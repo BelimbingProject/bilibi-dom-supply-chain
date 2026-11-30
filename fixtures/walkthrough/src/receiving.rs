@@ -696,15 +696,6 @@ pub(super) async fn run(
         "transaction impersonator mismatch refuses",
     )?;
     tx.rollback().await?;
-    for cap in [
-        receiving::MANAGE_RECEIPTS,
-        receiving::POST_RECEIPTS,
-        buying::VIEW,
-    ] {
-        let decision =
-            bilibi_authz::decide_company_proof(&**c, &impersonated, cap, Some(COMPANY)).await?;
-        println!("S5 impersonated {cap}: {}", decision.reason);
-    }
     let imp_draft = kept(
         r.create_receipt(db, &impersonated, COMPANY, &receipt(&order, "0", "1"))
             .await?,
