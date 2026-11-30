@@ -179,7 +179,7 @@ pub(super) async fn run(
     state(db, draft.id).await?;
 
     let ops = [operation(1, "2.5", "New tax review")];
-    let _review = preview(db, &plans, &browser, &ops).await?;
+    let old_review = preview(db, &plans, &browser, &ops).await?;
     saved(
         purchasing
             .update_tax_code(
@@ -194,10 +194,11 @@ pub(super) async fn run(
             )
             .await?,
     )?;
-    println!(
-        "H7 stale tax review: {:?}",
-        plans.commit(db, &manager, &browser, &ops).await
-    );
+    let new_review = preview(db, &plans, &browser, &ops).await?;
+    if new_review["valid"] != true || old_review["results"] == new_review["results"] {
+        return Err("the changed tax rate must change the price in the review".into());
+    }
+    println!("H7 the new tax rate changes the reviewed price");
     saved(
         purchasing
             .update_tax_code(
