@@ -284,6 +284,37 @@ async fn tenant_owner_role(
         .ok_or(Error::NotFound)
 }
 
+async fn staff_admin(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    name: &str,
+) -> Result<()> {
+    let person = services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
+        .create(
+            db,
+            admin,
+            &bilibi_person::PersonInput {
+                name: name.into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    users
+        .link_person(db, admin, admin.user(), person.id)
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    users
+        .set_desk(db, admin, COMPANY, person.id.get(), true)
+        .await?;
+    Ok(())
+}
+
 fn print_suppliers(suppliers: &[Supplier]) {
     for supplier in suppliers {
         println!(
@@ -397,6 +428,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let role = tenant_owner_role(&**client, &admin).await?;
     grants.assign_role(db, &admin, MANAGER, role, true).await?;
+    // Business decisions require a desk even for a grant-all administrator.
+    staff_admin(db, &services, &admin, "Purchasing proof administrator").await?;
+    let admin = authentication
+        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
