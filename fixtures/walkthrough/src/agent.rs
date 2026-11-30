@@ -46,11 +46,12 @@ fn saved<T>(outcome: Outcome<T>) -> Result<T> {
     }
 }
 async fn preview(
+    db: &mut bilibi_database::Db,
     plans: &Plans,
     browser: &Browser<'_>,
     operations: &[PlannedOperation],
 ) -> Result<Value> {
-    let plan = plans.preview(browser, operations).await?;
+    let plan = plans.preview(db, browser, operations).await?;
     println!("H7 review: {plan}");
     Ok(plan)
 }
@@ -71,7 +72,7 @@ async fn state(db: &Db, id: i64) -> Result<()> {
 }
 
 pub(super) async fn run(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     purchasing: &Purchasing,
     admin: &Scope,
@@ -82,7 +83,11 @@ pub(super) async fn run(
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let login = accounts
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     let browser = Browser {
         sessions: &sessions,
@@ -90,11 +95,11 @@ pub(super) async fn run(
     };
     let manager = sessions.check(&**db.get().await?, &login.token).await?;
     let supplier = purchasing
-        .list_suppliers(&manager, 1, true)
+        .list_suppliers(db, &manager, 1, true)
         .await?
         .remove(0);
     let tax = purchasing
-        .list_tax_codes(&manager, 1, true)
+        .list_tax_codes(db, &manager, 1, true)
         .await?
         .into_iter()
         .find(|tax| tax.code == "SST-10")
@@ -102,6 +107,7 @@ pub(super) async fn run(
     let draft = saved(
         purchasing
             .create_order(
+                db,
                 &manager,
                 1,
                 &NewOrder {
@@ -122,10 +128,10 @@ pub(super) async fn run(
             )
             .await?,
     )?;
-    saved(purchasing.submit_order(&manager, 1, draft.id).await?)?;
+    saved(purchasing.submit_order(db, &manager, 1, draft.id).await?)?;
     saved(
         purchasing
-            .approve_order(admin, 1, draft.id, "Within budget")
+            .approve_order(db, admin, 1, draft.id, "Within budget")
             .await?,
     )?;
     let operation = |count, quantity: &str, notes: &str| PlannedOperation {
@@ -135,6 +141,7 @@ pub(super) async fn run(
     };
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             VIEW,
@@ -143,41 +150,40 @@ pub(super) async fn run(
         .await?;
     println!(
         "H7 manage without view: {:?}",
-        purchasing.get_order(&manager, 1, draft.id).await.err()
+        purchasing.get_order(db, &manager, 1, draft.id).await.err()
     );
     let ops = [operation(0, "2.5000", " Bay 3 ")];
     println!(
         "H7 direct write: {:?}",
-        registry
-            .call(&mut **db.get().await?, &manager, KEY, &ops[0].input)
-            .await
+        registry.read(db, &manager, KEY, &ops[0].input).await
     );
     state(db, draft.id).await?;
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     state(db, draft.id).await?;
     println!(
         "H7 header-only commit: {:?}",
-        plans.commit(&manager, &browser, &ops).await?
+        plans.commit(db, &manager, &browser, &ops).await?
     );
     println!(
         "H7 replay: {:?}",
-        plans.commit(&manager, &browser, &ops).await
+        plans.commit(db, &manager, &browser, &ops).await
     );
     state(db, draft.id).await?;
 
     let pair = [operation(1, "2.5", "First"), operation(1, "2.5", "Second")];
-    let _review = preview(&plans, &browser, &pair).await?;
+    let _review = preview(db, &plans, &browser, &pair).await?;
     println!(
         "H7 duplicate-order atomic rollback: {:?}",
-        plans.commit(&manager, &browser, &pair).await
+        plans.commit(db, &manager, &browser, &pair).await
     );
     state(db, draft.id).await?;
 
     let ops = [operation(1, "2.5", "New tax review")];
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     saved(
         purchasing
             .update_tax_code(
+                db,
                 &manager,
                 1,
                 tax.id,
@@ -190,11 +196,12 @@ pub(super) async fn run(
     )?;
     println!(
         "H7 stale tax review: {:?}",
-        plans.commit(&manager, &browser, &ops).await
+        plans.commit(db, &manager, &browser, &ops).await
     );
     saved(
         purchasing
             .update_tax_code(
+                db,
                 &manager,
                 1,
                 tax.id,
@@ -207,9 +214,10 @@ pub(super) async fn run(
     )?;
 
     let ops = [operation(1, "2.5", "Permission check")];
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             MANAGE_ORDERS,
@@ -218,47 +226,51 @@ pub(super) async fn run(
         .await?;
     println!(
         "H7 permission revoked after preview: {:?}",
-        plans.commit(&manager, &browser, &ops).await
+        plans.commit(db, &manager, &browser, &ops).await
     );
     grants
-        .set_direct(admin, manager.user(), MANAGE_ORDERS, None)
+        .set_direct(db, admin, manager.user(), MANAGE_ORDERS, None)
         .await?;
     for mut op in [
         operation(1, "0", "Invalid quantity"),
         operation(1, "1.23456", "Invalid scale"),
     ] {
         op.input["reason"] = json!("");
-        preview(&plans, &browser, &[op]).await?;
+        preview(db, &plans, &browser, &[op]).await?;
     }
     let mut empty = operation(1, "2.5", "No lines");
     empty.input["lines"] = json!([]);
-    preview(&plans, &browser, &[empty]).await?;
+    preview(db, &plans, &browser, &[empty]).await?;
 
     let ops = [operation(1, "3.5", "Changed quantity")];
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     println!(
         "H7 changed-line commit: {:?}",
-        plans.commit(&manager, &browser, &ops).await?
+        plans.commit(db, &manager, &browser, &ops).await?
     );
     println!(
         "H7 own approval: {:?}",
-        purchasing.approve_order(&manager, 1, draft.id, "").await?
+        purchasing
+            .approve_order(db, &manager, 1, draft.id, "")
+            .await?
     );
     saved(
         purchasing
-            .approve_order(admin, 1, draft.id, "Reapproved")
+            .approve_order(db, admin, 1, draft.id, "Reapproved")
             .await?,
     )?;
-    saved(purchasing.send_order(&manager, 1, draft.id).await?)?;
+    saved(purchasing.send_order(db, &manager, 1, draft.id).await?)?;
     let ops = [operation(2, "3.5000", "Sent order header")];
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     println!(
         "H7 sent header-only commit: {:?}",
-        plans.commit(&manager, &browser, &ops).await?
+        plans.commit(db, &manager, &browser, &ops).await?
     );
     state(db, draft.id).await?;
-    grants.set_direct(admin, manager.user(), VIEW, None).await?;
-    accounts.logout(&login.token, &login.csrf).await?;
+    grants
+        .set_direct(db, admin, manager.user(), VIEW, None)
+        .await?;
+    accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");
     Ok(())
 }

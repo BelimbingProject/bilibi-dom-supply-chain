@@ -61,6 +61,7 @@ fn receipt(order: &Order, received: &str, rejected: &str) -> NewReceipt {
     }
 }
 async fn sent(
+    db: &mut bilibi_database::Db,
     p: &Purchasing,
     manager: &Scope,
     admin: &Scope,
@@ -81,6 +82,7 @@ async fn sent(
     let order = saved(show(
         "S5 draft order",
         p.create_order(
+            db,
             manager,
             COMPANY,
             &NewOrder {
@@ -94,20 +96,25 @@ async fn sent(
     ))?;
     saved(show(
         "S5 submit order",
-        p.submit_order(manager, COMPANY, order.id).await,
+        p.submit_order(db, manager, COMPANY, order.id).await,
     ))?;
     saved(show(
         "S5 approve order",
-        p.approve_order(admin, COMPANY, order.id, "").await,
+        p.approve_order(db, admin, COMPANY, order.id, "").await,
     ))?;
     saved(show(
         "S5 send order",
-        p.send_order(manager, COMPANY, order.id).await,
+        p.send_order(db, manager, COMPANY, order.id).await,
     ))
 }
-async fn quantity(p: &Purchasing, scope: &Scope, order: i64) -> Result<(OrderStatus, Decimal)> {
+async fn quantity(
+    db: &bilibi_database::Db,
+    p: &Purchasing,
+    scope: &Scope,
+    order: i64,
+) -> Result<(OrderStatus, Decimal)> {
     let o = p
-        .get_order(scope, COMPANY, order)
+        .get_order(db, scope, COMPANY, order)
         .await?
         .ok_or(Error::Internal)?;
     Ok((o.status, o.lines[0].received_quantity))
@@ -119,8 +126,9 @@ async fn evidence(db: &Db) -> Result<Value> {
 }
 
 pub(super) async fn run(
+    pool: &bilibi_database_pool::Pool,
     services: &Services,
-    db: &Db,
+    db: &mut Db,
     manager: &Scope,
     admin: &Scope,
     viewer: &Scope,
@@ -132,31 +140,36 @@ pub(super) async fn run(
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let s = saved(show(
         "S5 supplier",
-        p.create_supplier(manager, COMPANY, &supplier("RECEIPTS", "Receipt supplier"))
-            .await,
+        p.create_supplier(
+            db,
+            manager,
+            COMPANY,
+            &supplier("RECEIPTS", "Receipt supplier"),
+        )
+        .await,
     ))?;
-    let order = sent(&p, manager, admin, s.id, 1).await?;
-    let setting = r.get_settings(manager, COMPANY).await?;
+    let order = sent(db, &p, manager, admin, s.id, 1).await?;
+    let setting = r.get_settings(db, manager, COMPANY).await?;
     check(
         setting.over_receipt_tolerance_percent == Decimal::ZERO && setting.occurred_at.is_none(),
         "unset tolerance is zero without setter/time",
     )?;
     check(
         matches!(
-            r.list_receipts(viewer, COMPANY, ReceiptQuery::default())
+            r.list_receipts(db, viewer, COMPANY, ReceiptQuery::default())
                 .await,
             Err(Error::Forbidden)
         ),
         "Receiving read requires its own grant",
     )?;
     refused(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "10.0001", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "10.0001", "0"))
             .await?,
         "zero tolerance, one ten-thousandth over",
     )?;
     for invalid in ["-0.0001", "100.0001", "2.00001", "", "1_0", "1e-5", "1e-+2"] {
         refused(
-            r.configure(manager, COMPANY, invalid).await?,
+            r.configure(db, manager, COMPANY, invalid).await?,
             "invalid tolerance",
         )?;
     }
@@ -174,24 +187,25 @@ pub(super) async fn run(
         let mut input = receipt(&order, "1", "0");
         input.lines = vec![line(order.lines[0].id, accepted, rejected, reason)];
         refused(
-            r.create_receipt(manager, COMPANY, &input).await?,
+            r.create_receipt(db, manager, COMPANY, &input).await?,
             "invalid receipt quantities/reason",
         )?;
     }
     let mut duplicate = receipt(&order, "1", "0");
     duplicate.lines.push(duplicate.lines[0].clone());
     refused(
-        r.create_receipt(manager, COMPANY, &duplicate).await?,
+        r.create_receipt(db, manager, COMPANY, &duplicate).await?,
         "duplicate order line",
     )?;
     let mut invalid_date = receipt(&order, "1", "0");
     invalid_date.received_on = Some("2026-02-29".into());
     refused(
-        r.create_receipt(manager, COMPANY, &invalid_date).await?,
+        r.create_receipt(db, manager, COMPANY, &invalid_date)
+            .await?,
         "invalid calendar date",
     )?;
     let draft = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "3.125e+0", "225e-2"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "3.125e+0", "225e-2"))
             .await?,
     )?;
     check(
@@ -204,6 +218,7 @@ pub(super) async fn run(
     )?;
     let draft = kept(
         r.update_receipt(
+            db,
             manager,
             COMPANY,
             draft.id,
@@ -220,16 +235,16 @@ pub(super) async fn run(
             && draft.lines[0].received_quantity == decimal("4.125"),
         "draft updates replace lines and trim notes",
     )?;
-    let posted = kept(r.post_receipt(manager, COMPANY, draft.id).await?)?;
+    let posted = kept(r.post_receipt(db, manager, COMPANY, draft.id).await?)?;
     check(
         posted.status == ReceiptStatus::Posted
             && posted.events.len() == 2
-            && quantity(&p, manager, order.id).await?
+            && quantity(db, &p, manager, order.id).await?
                 == (OrderStatus::PartiallyReceived, decimal("4.125")),
         "mixed receipt posts with Purchasing in one commit",
     )?;
     let summary = r
-        .order_line_receipts(manager, COMPANY, order.lines[0].id)
+        .order_line_receipts(db, manager, COMPANY, order.lines[0].id)
         .await?;
     check(
         summary.received_quantity == decimal("4.125")
@@ -237,7 +252,9 @@ pub(super) async fn run(
             && summary.receipts.len() == 1,
         "summary includes accepted and rejected quantities independently",
     )?;
-    let empty = r.order_line_receipts(manager, COMPANY, i64::MAX).await?;
+    let empty = r
+        .order_line_receipts(db, manager, COMPANY, i64::MAX)
+        .await?;
     check(
         empty.order_id.is_none()
             && empty.received_quantity == Decimal::ZERO
@@ -246,7 +263,7 @@ pub(super) async fn run(
     )?;
     let before = evidence(db).await?;
     refused(
-        r.post_receipt(manager, COMPANY, draft.id).await?,
+        r.post_receipt(db, manager, COMPANY, draft.id).await?,
         "cannot post twice",
     )?;
     check(
@@ -257,6 +274,7 @@ pub(super) async fn run(
     // A revocation takes effect on the same sealed scope (a stale page).
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             receiving::POST_RECEIPTS,
@@ -266,6 +284,7 @@ pub(super) async fn run(
     check(
         matches!(
             r.reverse_receipt(
+                db,
                 manager,
                 COMPANY,
                 posted.id,
@@ -280,10 +299,11 @@ pub(super) async fn run(
         "mid-session post grant revocation denies reversal",
     )?;
     grants
-        .set_direct(admin, manager.user(), receiving::POST_RECEIPTS, None)
+        .set_direct(db, admin, manager.user(), receiving::POST_RECEIPTS, None)
         .await?;
     let reversal = kept(
         r.reverse_receipt(
+            db,
             manager,
             COMPANY,
             posted.id,
@@ -295,7 +315,7 @@ pub(super) async fn run(
         .await?,
     )?;
     let summary = r
-        .order_line_receipts(manager, COMPANY, order.lines[0].id)
+        .order_line_receipts(db, manager, COMPANY, order.lines[0].id)
         .await?;
     check(
         summary.received_quantity == Decimal::ZERO
@@ -305,7 +325,7 @@ pub(super) async fn run(
         "reversal subtracts both quantities and does not copy original notes",
     )?;
     let original = r
-        .get_receipt(manager, COMPANY, posted.id)
+        .get_receipt(db, manager, COMPANY, posted.id)
         .await?
         .ok_or(Error::Internal)?;
     check(
@@ -316,6 +336,7 @@ pub(super) async fn run(
     )?;
     refused(
         r.reverse_receipt(
+            db,
             manager,
             COMPANY,
             posted.id,
@@ -329,6 +350,7 @@ pub(super) async fn run(
     )?;
     refused(
         r.reverse_receipt(
+            db,
             manager,
             COMPANY,
             reversal.id,
@@ -342,29 +364,31 @@ pub(super) async fn run(
     )?;
 
     // Current setting is checked at post, not fixed when drafted.
-    kept(r.configure(manager, COMPANY, "10").await?)?;
+    kept(r.configure(db, manager, COMPANY, "10").await?)?;
     let over = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "11", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "11", "0"))
             .await?,
     )?;
-    kept(r.configure(manager, COMPANY, "0").await?)?;
+    kept(r.configure(db, manager, COMPANY, "0").await?)?;
     let before = evidence(db).await?;
     refused(
-        r.post_receipt(manager, COMPANY, over.id).await?,
+        r.post_receipt(db, manager, COMPANY, over.id).await?,
         "lowering tolerance after drafting refuses posting",
     )?;
     check(
-        evidence(db).await? == before && quantity(&p, manager, order.id).await?.1 == Decimal::ZERO,
+        evidence(db).await? == before
+            && quantity(db, &p, manager, order.id).await?.1 == Decimal::ZERO,
         "tolerance refusal leaves order and receipt evidence unchanged",
     )?;
-    kept(r.configure(manager, COMPANY, "10").await?)?;
-    kept(r.post_receipt(manager, COMPANY, over.id).await?)?;
+    kept(r.configure(db, manager, COMPANY, "10").await?)?;
+    kept(r.post_receipt(db, manager, COMPANY, over.id).await?)?;
     check(
-        quantity(&p, manager, order.id).await? == (OrderStatus::Closed, decimal("11")),
+        quantity(db, &p, manager, order.id).await? == (OrderStatus::Closed, decimal("11")),
         "exact tolerance ceiling is accepted and closes order",
     )?;
     kept(
         r.reverse_receipt(
+            db,
             manager,
             COMPANY,
             over.id,
@@ -376,24 +400,35 @@ pub(super) async fn run(
         .await?,
     )?;
     check(
-        quantity(&p, manager, order.id).await? == (OrderStatus::PartiallyReceived, Decimal::ZERO),
+        quantity(db, &p, manager, order.id).await?
+            == (OrderStatus::PartiallyReceived, Decimal::ZERO),
         "reversal reopens closed order before changing lines",
     )?;
-    kept(r.configure(manager, COMPANY, "0").await?)?;
+    kept(r.configure(db, manager, COMPANY, "0").await?)?;
 
     // Two concurrent drafts may each fit, but only one may consume capacity.
     let a = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "6", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "6", "0"))
             .await?,
     )?;
     let b = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "6", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "6", "0"))
             .await?,
     )?;
-    let (a_result, b_result) = tokio::join!(
-        r.post_receipt(manager, COMPANY, a.id),
-        r.post_receipt(manager, COMPANY, b.id)
-    );
+    let first_request = {
+        let r = r.clone();
+        let manager = manager.clone();
+        let id = a.id;
+        move |mut unit| async move { r.post_receipt(&mut unit, &manager, COMPANY, id).await }
+    };
+    let second_request = {
+        let r = r.clone();
+        let manager = manager.clone();
+        let id = b.id;
+        move |mut unit| async move { r.post_receipt(&mut unit, &manager, COMPANY, id).await }
+    };
+    let (a_result, b_result) =
+        bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let outcomes = [a_result?, b_result?];
     check(
         outcomes
@@ -406,11 +441,12 @@ pub(super) async fn run(
                 .filter(|o| matches!(o, Outcome::Refused(_)))
                 .count()
                 == 1
-            && quantity(&p, manager, order.id).await?.1 == decimal("6"),
+            && quantity(db, &p, manager, order.id).await?.1 == decimal("6"),
         "concurrent posts serialize; one wins and one refuses",
     )?;
     let losing = r
         .list_receipts(
+            db,
             manager,
             COMPANY,
             ReceiptQuery {
@@ -421,7 +457,7 @@ pub(super) async fn run(
         )
         .await?;
     let cancelled = kept(
-        r.cancel_receipt(manager, COMPANY, losing[0].id, "Duplicate delivery")
+        r.cancel_receipt(db, manager, COMPANY, losing[0].id, "Duplicate delivery")
             .await?,
     )?;
     check(
@@ -433,20 +469,22 @@ pub(super) async fn run(
 
     // Reject-only deliveries do not ask Purchasing for its receive grant.
     let rejects = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "0", "300"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "0", "300"))
             .await?,
     )?;
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             buying::RECEIVE_ORDERS,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let rejects = kept(r.post_receipt(manager, COMPANY, rejects.id).await?)?;
+    let rejects = kept(r.post_receipt(db, manager, COMPANY, rejects.id).await?)?;
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             buying::VIEW,
@@ -455,6 +493,7 @@ pub(super) async fn run(
         .await?;
     kept(
         r.reverse_receipt(
+            db,
             manager,
             COMPANY,
             rejects.id,
@@ -466,48 +505,49 @@ pub(super) async fn run(
         .await?,
     )?;
     grants
-        .set_direct(admin, manager.user(), buying::VIEW, None)
+        .set_direct(db, admin, manager.user(), buying::VIEW, None)
         .await?;
     check(
-        quantity(&p, manager, order.id).await?.1 == decimal("6"),
+        quantity(db, &p, manager, order.id).await?.1 == decimal("6"),
         "rejected-only post/reverse skips Purchasing write authority and reversal read authority",
     )?;
     let blocked = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "1", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "1", "0"))
             .await?,
     )?;
     let before = evidence(db).await?;
     check(
         matches!(
-            r.post_receipt(manager, COMPANY, blocked.id).await,
+            r.post_receipt(db, manager, COMPANY, blocked.id).await,
             Err(Error::Forbidden)
         ) && evidence(db).await? == before,
         "accepted receipt still requires Purchasing receive authority",
     )?;
     grants
-        .set_direct(admin, manager.user(), buying::RECEIVE_ORDERS, None)
+        .set_direct(db, admin, manager.user(), buying::RECEIVE_ORDERS, None)
         .await?;
 
     // A real outbox SQL failure happens after Purchasing has changed.
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     c.batch_execute("CREATE FUNCTION walkthrough_refuse_receipt_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.publisher='supply_chain/receiving' THEN RAISE EXCEPTION 'walkthrough outbox refusal'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_refuse_receipt_event BEFORE INSERT ON base_events FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_receipt_event()").await?;
     let before = evidence(db).await?;
-    let failed = r.post_receipt(manager, COMPANY, blocked.id).await;
+    let failed = r.post_receipt(db, manager, COMPANY, blocked.id).await;
     c.batch_execute("DROP TRIGGER walkthrough_refuse_receipt_event ON base_events; DROP FUNCTION walkthrough_refuse_receipt_event()").await?;
     check(
         failed.is_err()
             && evidence(db).await? == before
-            && quantity(&p, manager, order.id).await?.1 == decimal("6")
-            && r.get_receipt(manager, COMPANY, blocked.id)
+            && quantity(db, &p, manager, order.id).await?.1 == decimal("6")
+            && r.get_receipt(db, manager, COMPANY, blocked.id)
                 .await?
                 .ok_or(Error::Internal)?
                 .status
                 == ReceiptStatus::Draft,
         "late outbox failure rolls back receipt, order, history and audit",
     )?;
-    let blocked = kept(r.post_receipt(manager, COMPANY, blocked.id).await?)?;
+    let blocked = kept(r.post_receipt(db, manager, COMPANY, blocked.id).await?)?;
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             buying::RECEIVE_ORDERS,
@@ -518,6 +558,7 @@ pub(super) async fn run(
     check(
         matches!(
             r.reverse_receipt(
+                db,
                 manager,
                 COMPANY,
                 blocked.id,
@@ -532,18 +573,19 @@ pub(super) async fn run(
         "Purchasing refusal rolls back provisional reversal and its number",
     )?;
     grants
-        .set_direct(admin, manager.user(), buying::RECEIVE_ORDERS, None)
+        .set_direct(db, admin, manager.user(), buying::RECEIVE_ORDERS, None)
         .await?;
 
     // Superseded lines refuse even when the delivery is entirely rejected.
-    let amend_order = sent(&p, manager, admin, s.id, 1).await?;
+    let amend_order = sent(db, &p, manager, admin, s.id, 1).await?;
     let stale = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&amend_order, "0", "1"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&amend_order, "0", "1"))
             .await?,
     )?;
     saved(show(
         "S5 amend away line",
         p.amend_order(
+            db,
             manager,
             COMPANY,
             amend_order.id,
@@ -557,18 +599,20 @@ pub(super) async fn run(
     ))?;
     saved(show(
         "S5 reapprove",
-        p.approve_order(admin, COMPANY, amend_order.id, "").await,
+        p.approve_order(db, admin, COMPANY, amend_order.id, "")
+            .await,
     ))?;
     saved(show(
         "S5 resend",
-        p.send_order(manager, COMPANY, amend_order.id).await,
+        p.send_order(db, manager, COMPANY, amend_order.id).await,
     ))?;
     refused(
-        r.post_receipt(manager, COMPANY, stale.id).await?,
+        r.post_receipt(db, manager, COMPANY, stale.id).await?,
         "superseded line cannot post",
     )?;
     grants
         .set_direct(
+            db,
             admin,
             manager.user(),
             buying::VIEW,
@@ -577,6 +621,7 @@ pub(super) async fn run(
         .await?;
     kept(
         r.update_receipt(
+            db,
             manager,
             COMPANY,
             stale.id,
@@ -588,15 +633,15 @@ pub(super) async fn run(
         .await?,
     )?;
     kept(
-        r.cancel_receipt(manager, COMPANY, stale.id, "Superseded")
+        r.cancel_receipt(db, manager, COMPANY, stale.id, "Superseded")
             .await?,
     )?;
     grants
-        .set_direct(admin, manager.user(), buying::VIEW, None)
+        .set_direct(db, admin, manager.user(), buying::VIEW, None)
         .await?;
 
     // Supplied transaction attribution cannot be spliced with another scope.
-    let mut connection = db.get().await?;
+    let mut connection = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             &mut connection,
@@ -658,10 +703,13 @@ pub(super) async fn run(
     )?;
     tx.rollback().await?;
     let imp_draft = kept(
-        r.create_receipt(&impersonated, COMPANY, &receipt(&order, "0", "1"))
+        r.create_receipt(db, &impersonated, COMPANY, &receipt(&order, "0", "1"))
             .await?,
     )?;
-    let imp_posted = kept(r.post_receipt(&impersonated, COMPANY, imp_draft.id).await?)?;
+    let imp_posted = kept(
+        r.post_receipt(db, &impersonated, COMPANY, imp_draft.id)
+            .await?,
+    )?;
     check(
         imp_posted.created_by_impersonator_id == Some(admin.user())
             && imp_posted.posted_by_impersonator_id == Some(admin.user())
@@ -674,18 +722,19 @@ pub(super) async fn run(
 
     check(
         matches!(
-            r.get_receipt(manager, 100, posted.id).await,
+            r.get_receipt(db, manager, 100, posted.id).await,
             Err(Error::NotFound)
         ),
         "cross-tenant company remains hidden even with Receiving grants",
     )?;
     check(
-        r.get_receipt(manager, 2, posted.id).await?.is_none(),
+        r.get_receipt(db, manager, 2, posted.id).await?.is_none(),
         "sibling company cannot read another company's receipt",
     )?;
 
     let page1 = r
         .list_postings(
+            db,
             manager,
             COMPANY,
             PostingQuery {
@@ -696,6 +745,7 @@ pub(super) async fn run(
         .await?;
     let page2 = r
         .list_postings(
+            db,
             manager,
             COMPANY,
             PostingQuery {
@@ -715,6 +765,7 @@ pub(super) async fn run(
     check(
         matches!(
             r.list_postings(
+                db,
                 manager,
                 COMPANY,
                 PostingQuery {
@@ -728,7 +779,7 @@ pub(super) async fn run(
         "explicit zero cursor refuses",
     )?;
     check(
-        r.find_receipt_by_number(manager, COMPANY, posted.receipt_number)
+        r.find_receipt_by_number(db, manager, COMPANY, posted.receipt_number)
             .await?
             .ok_or(Error::Internal)?
             .id
@@ -736,7 +787,8 @@ pub(super) async fn run(
         "number lookup returns full receipt",
     )?;
     check(
-        r.order_receipts(manager, COMPANY, order.id).await?[0].received_quantity == decimal("7"),
+        r.order_receipts(db, manager, COMPANY, order.id).await?[0].received_quantity
+            == decimal("7"),
         "order summary agrees with Purchasing net accepted quantity",
     )?;
 
@@ -768,13 +820,13 @@ pub(super) async fn run(
         "PostgreSQL refuses history truncate",
     )?;
     let pending = kept(
-        r.create_receipt(manager, COMPANY, &receipt(&order, "1", "0"))
+        r.create_receipt(db, manager, COMPANY, &receipt(&order, "1", "0"))
             .await?,
     )?;
     check(c.execute("UPDATE supply_chain_receiving_receipts SET status='cancelled',cancelled_at=now() AT TIME ZONE 'UTC' WHERE id=$1", &[&pending.id]).await.is_err(), "deferred history trigger refuses unaudited transition at commit")?;
 
     // Large receipts exceed both a 100-line array and 64 KiB combined payload.
-    let large = sent(&p, manager, admin, s.id, 101).await?;
+    let large = sent(db, &p, manager, admin, s.id, 101).await?;
     let large_input = NewReceipt {
         order_id: large.id,
         notes: "界".repeat(1000),
@@ -785,8 +837,8 @@ pub(super) async fn run(
             .collect(),
         ..NewReceipt::default()
     };
-    let large_draft = kept(r.create_receipt(manager, COMPANY, &large_input).await?)?;
-    let large_posted = kept(r.post_receipt(manager, COMPANY, large_draft.id).await?)?;
+    let large_draft = kept(r.create_receipt(db, manager, COMPANY, &large_input).await?)?;
+    let large_posted = kept(r.post_receipt(db, manager, COMPANY, large_draft.id).await?)?;
     let row = c.query_one("SELECT count(*),sum(octet_length(payload::text)),max(octet_length(payload::text)),min((payload->>'part_count')::integer),max((payload->>'part_index')::integer) FROM base_events WHERE publisher='supply_chain/receiving' AND (payload->>'receipt_id')::bigint=$1", &[&large_posted.id]).await?;
     check(
         row.try_get::<_, i64>(0)? == 101
@@ -810,19 +862,21 @@ pub(super) async fn run(
         blocked.lines[0].id != posted.lines[0].id,
         "distinct deliveries retain distinct receipt-line identities",
     )?;
-    let percent = kept(r.configure(manager, COMPANY, "25e-1").await?)?;
+    let percent = kept(r.configure(db, manager, COMPANY, "25e-1").await?)?;
     check(
         percent.over_receipt_tolerance_percent == decimal("2.5"),
         "exponent tolerance is parsed exactly",
     )?;
     let companies = services.get::<bilibi_company::CompanyService>("core/company.companies")?;
     companies
-        .archive_company(admin, 62, Some("Receiving read-only proof"))
+        .archive_company(db, admin, 62, Some("Receiving read-only proof"))
         .await
         .map_err(|_| Error::Internal)?;
     check(
-        matches!(r.configure(admin, 62, "1").await?, Outcome::CompanyArchived)
-            && r.get_settings(admin, 62).await?.occurred_at.is_none(),
+        matches!(
+            r.configure(db, admin, 62, "1").await?,
+            Outcome::CompanyArchived
+        ) && r.get_settings(db, admin, 62).await?.occurred_at.is_none(),
         "archived company refuses writes but preserves reads",
     )?;
     println!("S5 Receiving walkthrough completed: lifecycle, tolerance, concurrency, permissions, atomic rollback, retention, summaries, cursor and outbox verified.");

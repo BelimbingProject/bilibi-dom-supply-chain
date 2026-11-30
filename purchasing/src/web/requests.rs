@@ -173,8 +173,8 @@ impl Requests {
             .map_or("all", String::as_str)
     }
 
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let granted = capabilities(&self.core, scope).await?;
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let granted = capabilities(db, &self.core, scope).await?;
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         self.can_approve = granted.contains(APPROVE_REQUESTS);
         self.can_order = granted.contains(MANAGE_ORDERS);
@@ -187,9 +187,9 @@ impl Requests {
             status: RequestStatus::parse(self.tab()),
             ..RequestQuery::default()
         };
-        self.requests = or_empty(purchasing.list_requests(scope, company, query).await)?;
+        self.requests = or_empty(purchasing.list_requests(db, scope, company, query).await)?;
         self.suppliers = if self.can_order {
-            or_empty(purchasing.list_suppliers(scope, company, true).await)?
+            or_empty(purchasing.list_suppliers(db, scope, company, true).await)?
         } else {
             Vec::new()
         };
@@ -198,7 +198,12 @@ impl Requests {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let kind = payload
             .get("type")
             .and_then(Value::as_str)
@@ -226,12 +231,12 @@ impl Requests {
             "save_request" | "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
                 // The capability is read again for every write event; the
                 // facade checks it a third time when the write runs.
-                let granted = capabilities(&self.core, scope).await?;
+                let granted = capabilities(db, &self.core, scope).await?;
                 self.can_manage = granted.contains(MANAGE_REQUESTS);
                 self.can_approve = granted.contains(APPROVE_REQUESTS);
                 self.can_order = granted.contains(MANAGE_ORDERS);
                 if self.permitted(kind) {
-                    self.write(scope, kind, payload).await?;
+                    self.write(db, scope, kind, payload).await?;
                 } else {
                     self.flash.error(DENIED);
                 }
@@ -271,9 +276,15 @@ impl Requests {
         }
     }
 
-    async fn write(&mut self, scope: &Scope, kind: &str, payload: &Value) -> Result<()> {
+    async fn write(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        kind: &str,
+        payload: &Value,
+    ) -> Result<()> {
         match kind {
-            "save_request" => self.save(scope, payload).await?,
+            "save_request" => self.save(db, scope, payload).await?,
             "submit" => self.hold(Action::Submit, payload),
             "decide" => match text(payload, "decision") {
                 "approve" => self.hold(Action::Approve, payload),
@@ -281,10 +292,10 @@ impl Requests {
                 _ => return Err(Error::Invalid),
             },
             "cancel" => self.hold(Action::Cancel, payload),
-            "create_order" => self.create_order(scope, payload).await?,
+            "create_order" => self.create_order(db, scope, payload).await?,
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
-                    self.run(scope, pending).await?;
+                    self.run(db, scope, pending).await?;
                 }
             }
             _ => return Err(Error::Invalid),
@@ -292,7 +303,12 @@ impl Requests {
         Ok(())
     }
 
-    async fn save(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let form: HashMap<String, String> = payload
             .as_object()
             .into_iter()
@@ -326,7 +342,7 @@ impl Requests {
         let result = self
             .core
             .purchasing
-            .create_request(scope, company_id(scope), &request)
+            .create_request(db, scope, company_id(scope), &request)
             .await;
         match outcome(result)? {
             Ok(request) => {
@@ -344,7 +360,12 @@ impl Requests {
         Ok(())
     }
 
-    async fn create_order(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn create_order(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let Some(request_id) = id(payload, "request_id") else {
             self.flash
                 .error("That purchase request is no longer available.");
@@ -358,7 +379,7 @@ impl Requests {
         let result = self
             .core
             .purchasing
-            .create_order_from_request(scope, company_id(scope), request_id, &order)
+            .create_order_from_request(db, scope, company_id(scope), request_id, &order)
             .await;
         match outcome(result)? {
             Ok(order) => {
@@ -377,30 +398,35 @@ impl Requests {
 
     /// Runs a confirmed action; the facade authorizes it for the scope's
     /// actor and records who performed it.
-    async fn run(&mut self, scope: &Scope, pending: Pending) -> Result<()> {
+    async fn run(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        pending: Pending,
+    ) -> Result<()> {
         let purchasing = &self.core.purchasing;
         let company = company_id(scope);
         let id = pending.request_id;
         let (result, message) = match pending.action {
             Action::Submit => (
-                purchasing.submit_request(scope, company, id).await,
+                purchasing.submit_request(db, scope, company, id).await,
                 "Request submitted for approval.",
             ),
             Action::Approve => (
                 purchasing
-                    .approve_request(scope, company, id, &pending.reason)
+                    .approve_request(db, scope, company, id, &pending.reason)
                     .await,
                 "Request approved.",
             ),
             Action::Reject => (
                 purchasing
-                    .reject_request(scope, company, id, &pending.reason)
+                    .reject_request(db, scope, company, id, &pending.reason)
                     .await,
                 "Request rejected.",
             ),
             Action::Cancel => (
                 purchasing
-                    .cancel_request(scope, company, id, &pending.reason)
+                    .cancel_request(db, scope, company, id, &pending.reason)
                     .await,
                 "Request cancelled.",
             ),
@@ -706,9 +732,9 @@ impl LiveState<Scope, Error> for Requests {
                     self.list = parse(values)?;
                     self.pending = None;
                 }
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             let (redirect, flash) = self
                 .redirect
                 .take()

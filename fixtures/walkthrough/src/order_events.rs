@@ -43,14 +43,14 @@ async fn evidence(db: &Db, order: i64) -> Result<Value> {
 
 pub(super) async fn run(
     services: &Services,
-    db: &Db,
+    db: &mut Db,
     manager: &Scope,
     admin: &Scope,
     viewer: &Scope,
 ) -> Result<()> {
     let p = services.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let supplier = p.list_suppliers(manager, COMPANY, true).await?[0].id;
+    let supplier = p.list_suppliers(db, manager, COMPANY, true).await?[0].id;
     let input = NewOrder {
         supplier_id: Some(supplier),
         currency_code: "MYR".into(),
@@ -61,25 +61,25 @@ pub(super) async fn run(
         ],
         ..NewOrder::default()
     };
-    let draft = kept(p.create_order(manager, COMPANY, &input).await?)?;
+    let draft = kept(p.create_order(db, manager, COMPANY, &input).await?)?;
     check(
         facts(db, draft.id, "order_status_changed")
             .await?
             .is_empty(),
         "draft creation publishes no transition",
     )?;
-    kept(p.submit_order(manager, COMPANY, draft.id).await?)?;
+    kept(p.submit_order(db, manager, COMPANY, draft.id).await?)?;
     let before = evidence(db, draft.id).await?;
     check(
         matches!(
-            p.approve_order(manager, COMPANY, draft.id, "").await?,
+            p.approve_order(db, manager, COMPANY, draft.id, "").await?,
             Outcome::Refused(_)
         ),
         "submitter cannot approve",
     )?;
     check(
         matches!(
-            p.approve_order(viewer, COMPANY, draft.id, "").await,
+            p.approve_order(db, viewer, COMPANY, draft.id, "").await,
             Err(Error::Forbidden)
         ),
         "missing capability cannot approve",
@@ -89,7 +89,7 @@ pub(super) async fn run(
         "refusals create no order, history, audit or outbox change",
     )?;
     let approved = kept(
-        p.approve_order(admin, COMPANY, draft.id, "S7 approval")
+        p.approve_order(db, admin, COMPANY, draft.id, "S7 approval")
             .await?,
     )?;
     let approval = facts(db, draft.id, "order_approved").await?;
@@ -112,7 +112,7 @@ pub(super) async fn run(
         ..OrderAmendment::default()
     };
     let unchanged = kept(
-        p.amend_order(manager, COMPANY, draft.id, &amendment)
+        p.amend_order(db, manager, COMPANY, draft.id, &amendment)
             .await?,
     )?;
     let header = facts(db, draft.id, "order_amended").await?;
@@ -132,7 +132,10 @@ pub(super) async fn run(
     let mut changed = amendment;
     changed.reason = "S7 quantity correction".into();
     changed.lines[0].quantity = "4.5001".into();
-    let amended = kept(p.amend_order(manager, COMPANY, draft.id, &changed).await?)?;
+    let amended = kept(
+        p.amend_order(db, manager, COMPANY, draft.id, &changed)
+            .await?,
+    )?;
     let changes = facts(db, draft.id, "order_amended").await?;
     check(
         amended.status == OrderStatus::Submitted
@@ -146,12 +149,12 @@ pub(super) async fn run(
         "changed-line amendment resubmits and snapshots all three retained generations",
     )?;
     kept(
-        p.approve_order(admin, COMPANY, draft.id, "S7 reapproval")
+        p.approve_order(db, admin, COMPANY, draft.id, "S7 reapproval")
             .await?,
     )?;
-    kept(p.send_order(manager, COMPANY, draft.id).await?)?;
+    kept(p.send_order(db, manager, COMPANY, draft.id).await?)?;
     kept(
-        p.close_order(manager, COMPANY, draft.id, "S7 closed short")
+        p.close_order(db, manager, COMPANY, draft.id, "S7 closed short")
             .await?,
     )?;
     let statuses = facts(db, draft.id, "order_status_changed").await?;
@@ -166,6 +169,7 @@ pub(super) async fn run(
 
     let empty = kept(
         p.create_order(
+            db,
             manager,
             COMPANY,
             &NewOrder {
@@ -176,7 +180,7 @@ pub(super) async fn run(
         .await?,
     )?;
     kept(
-        p.cancel_order(manager, COMPANY, empty.id, "S7 empty draft")
+        p.cancel_order(db, manager, COMPANY, empty.id, "S7 empty draft")
             .await?,
     )?;
     let cancelled = facts(db, empty.id, "order_status_changed").await?;
@@ -188,13 +192,13 @@ pub(super) async fn run(
     )?;
 
     // Inject a later-part SQL failure, after part 1 was recorded successfully.
-    let rollback = kept(p.create_order(manager, COMPANY, &input).await?)?;
-    kept(p.submit_order(manager, COMPANY, rollback.id).await?)?;
+    let rollback = kept(p.create_order(db, manager, COMPANY, &input).await?)?;
+    kept(p.submit_order(db, manager, COMPANY, rollback.id).await?)?;
     let before = evidence(db, rollback.id).await?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     c.batch_execute("CREATE FUNCTION walkthrough_refuse_order_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.publisher='supply_chain/purchasing' AND NEW.payload->>'part_index'='2' THEN RAISE EXCEPTION 'S7 later-part refusal'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_refuse_order_part BEFORE INSERT ON base_events FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_order_part()").await?;
     let failure = p
-        .approve_order(admin, COMPANY, rollback.id, "S7 forced refusal")
+        .approve_order(db, admin, COMPANY, rollback.id, "S7 forced refusal")
         .await;
     c.batch_execute("DROP TRIGGER walkthrough_refuse_order_part ON base_events; DROP FUNCTION walkthrough_refuse_order_part()").await?;
     check(
@@ -205,10 +209,10 @@ pub(super) async fn run(
     // A caller-owned receipt closes this order. Reserve the next history ID
     // in this isolated DB to inject a conflicting key before publication.
     kept(
-        p.approve_order(admin, COMPANY, rollback.id, "S7 recovered")
+        p.approve_order(db, admin, COMPANY, rollback.id, "S7 recovered")
             .await?,
     )?;
-    let sent = kept(p.send_order(manager, COMPANY, rollback.id).await?)?;
+    let sent = kept(p.send_order(db, manager, COMPANY, rollback.id).await?)?;
     let receipts: Vec<ReceiptLine> = sent
         .lines
         .iter()
@@ -218,7 +222,7 @@ pub(super) async fn run(
         })
         .collect();
     let before = evidence(db, rollback.id).await?;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             &mut client,
@@ -255,9 +259,8 @@ pub(super) async fn run(
         before == evidence(db, rollback.id).await?,
         "preflight refusal rolls back quantities, closure, history, audit and outbox",
     )?;
-    drop(client);
     kept(
-        p.record_receipt(manager, COMPANY, sent.id, &receipts, decimal("0"))
+        p.record_receipt(db, manager, COMPANY, sent.id, &receipts, decimal("0"))
             .await?,
     )?;
     let closed = facts(db, sent.id, "order_status_changed").await?;
@@ -269,7 +272,7 @@ pub(super) async fn run(
         "full receipt publishes final quantities with auto-close",
     )?;
     kept(
-        p.reverse_receipt(manager, COMPANY, sent.id, &receipts, "S7 reversal")
+        p.reverse_receipt(db, manager, COMPANY, sent.id, &receipts, "S7 reversal")
             .await?,
     )?;
     let reopened = facts(db, sent.id, "order_status_changed").await?;
@@ -285,6 +288,7 @@ pub(super) async fn run(
     let count = reopened.len();
     kept(
         p.record_receipt(
+            db,
             manager,
             COMPANY,
             sent.id,

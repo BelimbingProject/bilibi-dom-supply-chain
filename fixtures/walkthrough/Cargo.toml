@@ -19,6 +19,7 @@ bilibi-base.workspace = true
 bilibi-company.workspace = true
 bilibi-core.workspace = true
 bilibi-database.workspace = true
+bilibi-database-pool.workspace = true
 bilibi-domains.workspace = true
 bilibi-extensions.workspace = true
 bilibi-events.workspace = true

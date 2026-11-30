@@ -75,10 +75,8 @@ impl Receive {
             redirect: None,
         }
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.can_manage = capabilities(&self.core, scope)
-            .await?
-            .contains(MANAGE_RECEIPTS);
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
         let p = &self.core.purchasing;
         let company = company_id(scope);
         // Sent and partially received orders, newest first, as the facade
@@ -87,6 +85,7 @@ impl Receive {
         for status in RECEIVABLE {
             match p
                 .list_orders(
+                    db,
                     scope,
                     company,
                     OrderQuery {
@@ -104,7 +103,7 @@ impl Receive {
         orders.sort_by_key(|o| std::cmp::Reverse(o.order_number));
         self.orders = orders;
         self.order = match self.order_id {
-            Some(id) => match p.get_order(scope, company, id).await {
+            Some(id) => match p.get_order(db, scope, company, id).await {
                 Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status)),
                 Err(Error::Forbidden | Error::NotFound) => None,
                 Err(e) => return Err(e),
@@ -113,16 +112,19 @@ impl Receive {
         };
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         match text(payload, "type") {
             "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
             "choose" => {
                 self.order_id = params::positive_id(Some(text(payload, "picker[order_id]")))
             }
             "save_receipt" => {
-                self.can_manage = capabilities(&self.core, scope)
-                    .await?
-                    .contains(MANAGE_RECEIPTS);
+                self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
                 if !self.can_manage {
                     self.flash.error(DENIED);
                     return Ok(());
@@ -146,7 +148,7 @@ impl Receive {
                 match outcome(
                     self.core
                         .receiving
-                        .create_receipt(scope, company_id(scope), &input)
+                        .create_receipt(db, scope, company_id(scope), &input)
                         .await,
                 )? {
                     Ok(receipt) => {
@@ -321,9 +323,9 @@ impl LiveState<Scope, Error> for Receive {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.order_id = chosen(q),
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             let (redirect, flash) = self
                 .redirect
                 .take()
