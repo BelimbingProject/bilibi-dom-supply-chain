@@ -371,6 +371,10 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_database::NOTIFICATIONS,
         std::sync::Arc::new(pool.notifications()),
     )?;
+    services.provide(
+        "bootstrap.composition",
+        std::sync::Arc::new(bilibi_web::composition()),
+    )?;
     services.install(&modules)?;
     // Match the web host's documented development mode for this disposable
     // fixture; other environments retain the Platform's step-up enforcement.
