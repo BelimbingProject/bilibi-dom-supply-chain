@@ -120,7 +120,7 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &CAPABILITIES,
-        }],
+        }, RoleDefinition::staff(&CAPABILITIES)],
         system_principals: &[],
     })
 }
