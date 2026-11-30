@@ -28,12 +28,9 @@ pub const DEFAULT_LIMIT: i64 = 100;
 pub const MAX_LIMIT: i64 = 500;
 
 macro_rules! write {
-    ($self:ident, $scope:ident, $company:ident, $cap:ident, $action:literal, |$tx:ident| $body:expr) => {{
-        let mut client = $self.db.get().await?;
-        let Some(mut $tx) = $self
-            .begin(&mut client, $scope, $company, $cap, $action)
-            .await?
-        else {
+    ($self:ident, $db:ident, $scope:ident, $company:ident, $cap:ident, $action:literal, |$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await?;
+        let Some(mut $tx) = $self.begin(client, $scope, $company, $cap, $action).await? else {
             return Ok(Outcome::CompanyArchived);
         };
         let result = $body.await;
@@ -57,15 +54,14 @@ macro_rules! write {
 }
 
 pub struct Receiving {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     purchasing: Arc<Purchasing>,
     events: Arc<Events>,
 }
 impl Receiving {
     /// Current append-only setting, or zero with absent setter/time.
-    pub async fn get_settings(&self, scope: &Scope, company_id: i64) -> Result<Settings> {
-        let c = self.db.get().await?;
+    pub async fn get_settings(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Settings> {
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         records::settings(&**c, scope.tenant(), company_id).await
     }
@@ -73,12 +69,14 @@ impl Receiving {
     /// Append a tolerance version (0..100 percent, at most four places).
     pub async fn configure(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         percent: &str,
     ) -> Result<Outcome<Settings>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             CONFIGURE,
@@ -90,11 +88,12 @@ impl Receiving {
     /// Newest receipt number first, lines included, history empty.
     pub async fn list_receipts(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: ReceiptQuery,
     ) -> Result<Vec<Receipt>> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         limit(query.limit)?;
         if query.order_id.is_some_and(|id| id < 1) {
@@ -105,22 +104,24 @@ impl Receiving {
 
     pub async fn get_receipt(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         receipt_id: i64,
     ) -> Result<Option<Receipt>> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         records::get(&**c, scope.tenant(), company_id, receipt_id, true).await
     }
 
     pub async fn find_receipt_by_number(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         number: i64,
     ) -> Result<Option<Receipt>> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         let row = c.query_opt("SELECT id FROM supply_chain_receiving_receipts WHERE tenant_id=$1 AND company_id=$2 AND receipt_number=$3", &[&scope.tenant(), &company_id, &number]).await?;
         match row {
@@ -133,12 +134,14 @@ impl Receiving {
 
     pub async fn create_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         input: &NewReceipt,
     ) -> Result<Outcome<Receipt>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_RECEIPTS,
@@ -149,6 +152,7 @@ impl Receiving {
 
     pub async fn update_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         receipt_id: i64,
@@ -156,6 +160,7 @@ impl Receiving {
     ) -> Result<Outcome<Receipt>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_RECEIPTS,
@@ -166,6 +171,7 @@ impl Receiving {
 
     pub async fn cancel_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         receipt_id: i64,
@@ -173,6 +179,7 @@ impl Receiving {
     ) -> Result<Outcome<Receipt>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_RECEIPTS,
@@ -183,12 +190,14 @@ impl Receiving {
 
     pub async fn post_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         receipt_id: i64,
     ) -> Result<Outcome<Receipt>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             POST_RECEIPTS,
@@ -199,6 +208,7 @@ impl Receiving {
 
     pub async fn reverse_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         receipt_id: i64,
@@ -206,6 +216,7 @@ impl Receiving {
     ) -> Result<Outcome<Receipt>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             POST_RECEIPTS,
@@ -218,22 +229,24 @@ impl Receiving {
     /// Each contributing receipt retains positive-direction quantities.
     pub async fn order_receipts(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
     ) -> Result<Vec<OrderLineReceipts>> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         records::summaries(&**c, scope.tenant(), company_id, Some(order_id), None).await
     }
 
     pub async fn order_line_receipts(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         line_id: i64,
     ) -> Result<OrderLineReceipts> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         Ok(
             records::summaries(&**c, scope.tenant(), company_id, None, Some(line_id))
@@ -246,11 +259,12 @@ impl Receiving {
     /// Cursor is the Receiving posting-history ID, not receipt/outbox ID.
     pub async fn list_postings(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: PostingQuery,
     ) -> Result<Vec<Posting>> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         limit(query.limit)?;
         if query.after_posting_id.is_some_and(|id| id < 1) {

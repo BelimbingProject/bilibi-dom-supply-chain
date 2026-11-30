@@ -5,7 +5,7 @@ use super::orders::{badge, label, supplier};
 use super::{capabilities, company_id, outcome, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -254,11 +254,11 @@ impl OrderPage {
             format!("Purchase order {}", o.order_number)
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope, rows_changed: bool) -> Result<()> {
-        let grants = capabilities(&self.core, scope).await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
+        let grants = capabilities(db, &self.core, scope).await?;
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         let locale = self
             .core
             .locales
@@ -276,7 +276,7 @@ impl OrderPage {
         self.order = match self
             .core
             .purchasing
-            .get_order(scope, company_id(scope), self.id)
+            .get_order(db, scope, company_id(scope), self.id)
             .await
         {
             Ok(o) => o,
@@ -295,7 +295,12 @@ impl OrderPage {
         }
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type") {
             "lines_grid" => self.lines.event(payload)?,
             "history_grid" => self.history.event(payload)?,
@@ -308,7 +313,7 @@ impl OrderPage {
             }
             "dismiss" => self.pending = None,
             "transition" | "confirm" => {
-                let grants = capabilities(&self.core, scope).await?;
+                let grants = capabilities(db, &self.core, scope).await?;
                 self.can_manage = grants.contains(MANAGE_ORDERS);
                 self.can_approve = grants.contains(APPROVE_ORDERS);
                 let action = if text(payload, "type") == "transition" {
@@ -331,7 +336,7 @@ impl OrderPage {
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
-                    self.run(scope, pending).await?;
+                    self.run(db, scope, pending).await?;
                 }
                 return Ok(true);
             }
@@ -339,34 +344,39 @@ impl OrderPage {
         }
         Ok(false)
     }
-    async fn run(&mut self, scope: &Scope, pending: Pending) -> Result<()> {
+    async fn run(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        pending: Pending,
+    ) -> Result<()> {
         let p = &self.core.purchasing;
         let company = company_id(scope);
         let id = self.id;
         let reason = &pending.reason;
         let (result, message) = match pending.action {
             Action::Submit => (
-                p.submit_order(scope, company, id).await,
+                p.submit_order(db, scope, company, id).await,
                 "Order submitted for approval.",
             ),
             Action::Approve => (
-                p.approve_order(scope, company, id, reason).await,
+                p.approve_order(db, scope, company, id, reason).await,
                 "Order approved.",
             ),
             Action::Return => (
-                p.return_order(scope, company, id, reason).await,
+                p.return_order(db, scope, company, id, reason).await,
                 "Order returned to draft.",
             ),
             Action::Send => (
-                p.send_order(scope, company, id).await,
+                p.send_order(db, scope, company, id).await,
                 "Order marked as sent.",
             ),
             Action::Close => (
-                p.close_order(scope, company, id, reason).await,
+                p.close_order(db, scope, company, id, reason).await,
                 "Order closed.",
             ),
             Action::Cancel => (
-                p.cancel_order(scope, company, id, reason).await,
+                p.cancel_order(db, scope, company, id, reason).await,
                 "Order cancelled.",
             ),
         };
@@ -715,7 +725,7 @@ impl LiveState<Scope, Error> for OrderPage {
                     true
                 }
                 LiveInput::Event(p) if text(p, "type").starts_with("amend_") => {
-                    let grants = capabilities(&self.core, request.scope).await?;
+                    let grants = capabilities(request.db, &self.core, request.scope).await?;
                     if !grants.contains(MANAGE_ORDERS) {
                         self.amendment = None;
                         self.flash.error(DENIED);
@@ -727,7 +737,12 @@ impl LiveState<Scope, Error> for OrderPage {
                             let taxes = self
                                 .core
                                 .purchasing
-                                .list_tax_codes(request.scope, company_id(request.scope), false)
+                                .list_tax_codes(
+                                    request.db,
+                                    request.scope,
+                                    company_id(request.scope),
+                                    false,
+                                )
                                 .await?;
                             self.amendment = Some(super::order_amend::Editor::new(
                                 company_id(request.scope),
@@ -737,7 +752,7 @@ impl LiveState<Scope, Error> for OrderPage {
                         }
                     } else if let Some(editor) = &mut self.amendment {
                         if editor
-                            .event(&self.core, request.scope, request.credential, p)
+                            .event(request.db, &self.core, request.scope, request.credential, p)
                             .await?
                         {
                             self.amendment = None;
@@ -746,9 +761,9 @@ impl LiveState<Scope, Error> for OrderPage {
                     }
                     true
                 }
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();
             query.extend(self.history.list.to_params());
             query.extend(self.amendments.list.to_params());

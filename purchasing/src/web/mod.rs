@@ -15,7 +15,7 @@ mod requests;
 mod suppliers;
 
 use crate::{Outcome, Purchasing};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -24,7 +24,6 @@ use bilibi_ui::{
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) struct Core {
-    db: Db,
     purchasing: Purchasing,
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
@@ -34,14 +33,12 @@ pub(crate) struct Core {
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
-        db: Db,
         purchasing: Purchasing,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             purchasing,
             display,
             locales,
@@ -68,24 +65,24 @@ impl Page<Scope, Error> for Pages {
                 "orders" => {
                     let mut page =
                         orders::Orders::new(self.0.clone(), request.query, request.framed)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 "order" => {
                     let mut page =
                         order::OrderPage::new(self.0.clone(), request.path, request.query)?;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     title = Some(page.title());
                     page.render()?
                 }
                 "suppliers" => {
                     let mut page = suppliers::Suppliers::new(self.0.clone(), request.query)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 "requests" => {
                     let mut page = requests::Requests::new(self.0.clone(), request.query)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 _ => return Err(Error::NotFound),
@@ -127,13 +124,22 @@ fn company_id(scope: &Scope) -> i64 {
 }
 
 /// Whether the scope holds `capability` now (Bilimbi `Authz.can/2`).
-async fn can(core: &Core, scope: &Scope, capability: &str) -> Result<bool> {
-    Ok(capabilities(core, scope).await?.contains(capability))
+async fn can(
+    db: &bilibi_database::Db,
+    core: &Core,
+    scope: &Scope,
+    capability: &str,
+) -> Result<bool> {
+    Ok(capabilities(db, core, scope).await?.contains(capability))
 }
 
 /// The capabilities the scope holds now, for a page that asks after several.
-async fn capabilities(core: &Core, scope: &Scope) -> Result<BTreeSet<&'static str>> {
-    let client = core.db.get().await?;
+async fn capabilities(
+    db: &bilibi_database::Db,
+    _core: &Core,
+    scope: &Scope,
+) -> Result<BTreeSet<&'static str>> {
+    let client = db.get().await?;
     bilibi_authz::effective_capabilities(&**client, scope).await
 }
 

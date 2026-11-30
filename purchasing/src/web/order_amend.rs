@@ -116,6 +116,7 @@ impl Editor {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         core: &Core,
         scope: &Scope,
         credential: &str,
@@ -161,7 +162,7 @@ impl Editor {
                     }
                     return Ok(false);
                 }
-                match core.contracts.preview(&call, self.input.clone()).await {
+                match core.contracts.preview(db, &call, self.input.clone()).await {
                     Ok(response) if response["valid"] == true => {
                         self.flash = Flash::default();
                         let preview = &response["results"][0]["preview"]["result"];
@@ -183,7 +184,7 @@ impl Editor {
             "amend_commit" => {
                 // Taking the review prevents replay and automatic retry after any outcome.
                 if let Some(review) = self.review.take() {
-                    match core.contracts.commit(&call, review.input).await {
+                    match core.contracts.commit(db, &call, review.input).await {
                         Ok(_) => return Ok(true),
                         Err(error) => self.flash.error(operation_error(error)),
                     }

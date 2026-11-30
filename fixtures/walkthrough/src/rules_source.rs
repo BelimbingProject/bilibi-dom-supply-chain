@@ -5,11 +5,17 @@ use bilibi_supply_chain_purchasing::{
     NewOrder, NewOrderLine, NewSupplier, OrderAmendment, Purchasing,
 };
 use bilibi_tenancy::Scope;
-pub(super) async fn prepare(purchasing: &Purchasing, manager: &Scope, admin: &Scope) -> Result<()> {
+pub(super) async fn prepare(
+    db: &mut bilibi_database::Db,
+    purchasing: &Purchasing,
+    manager: &Scope,
+    admin: &Scope,
+) -> Result<()> {
     let supplier = saved(show(
         "rule source supplier",
         purchasing
             .create_supplier(
+                db,
                 manager,
                 1,
                 &NewSupplier {
@@ -32,6 +38,7 @@ pub(super) async fn prepare(purchasing: &Purchasing, manager: &Scope, admin: &Sc
         "rule source order",
         purchasing
             .create_order(
+                db,
                 manager,
                 1,
                 &NewOrder {
@@ -45,12 +52,12 @@ pub(super) async fn prepare(purchasing: &Purchasing, manager: &Scope, admin: &Sc
     ))?;
     saved(show(
         "submit rule source",
-        purchasing.submit_order(manager, 1, order.id).await,
+        purchasing.submit_order(db, manager, 1, order.id).await,
     ))?;
     saved(show(
         "independently approve rule source",
         purchasing
-            .approve_order(admin, 1, order.id, "Follow-up proof")
+            .approve_order(db, admin, 1, order.id, "Follow-up proof")
             .await,
     ))?;
     Ok(())
@@ -65,21 +72,30 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if mode == "prepare" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
-        bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
+        bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if mode == "prepare" {
-        bilibi_database::seeds::run(&db, &modules, services.catalog()?, &services).await?;
+        bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
         let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-        grants.reconcile().await?;
+        grants.reconcile(db).await?;
     }
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     // Amendments keep the proof actor and its authority unchanged.
@@ -89,28 +105,9 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
             .authenticate(&**client, 1, 4, "rules-source".into())
             .await?;
         let role = super::tenant_owner_role(&**client, &admin).await?;
-        drop(client);
         let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-        grants.assign_role(&admin, 1, role, true).await?;
-        let person = services
-            .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
-            .create(
-                &admin,
-                &bilibi_person::PersonInput {
-                    name: "Rules proof administrator".into(),
-                    kind: bilibi_person::PersonKind::Human,
-                    email: None,
-                    phone: None,
-                },
-            )
-            .await
-            .map_err(|_| bilibi_database::Error::Invalid)?;
-        let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
-        users
-            .link_person(&admin, 4, person.id)
-            .await
-            .map_err(|_| bilibi_database::Error::Invalid)?;
-        users.set_desk(&admin, 1, person.id.get(), true).await?;
+        grants.assign_role(db, &admin, 1, role, true).await?;
+        super::staff_admin(db, &services, &admin, "Rules proof administrator").await?;
     }
     let client = db.get().await?;
     let admin = auth
@@ -119,14 +116,13 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
     let manager = auth
         .authenticate(&**client, 1, 1, "rules-source".into())
         .await?;
-    drop(client);
     let purchasing = services.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?;
     if mode == "prepare" {
-        return prepare(&purchasing, &manager, &admin).await;
+        return prepare(db, &purchasing, &manager, &admin).await;
     }
     let id = order_id.ok_or(bilibi_database::Error::Invalid)?;
     let order = purchasing
-        .get_order(&manager, 1, id)
+        .get_order(db, &manager, 1, id)
         .await?
         .ok_or(bilibi_database::Error::NotFound)?;
     let mut lines: Vec<_> = order
@@ -154,6 +150,7 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
         "supported rules source amendment",
         purchasing
             .amend_order(
+                db,
                 &manager,
                 1,
                 id,
@@ -178,7 +175,7 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
         saved(show(
             "independently approve amended rule source",
             purchasing
-                .approve_order(&admin, 1, id, "A distinct approval snapshot")
+                .approve_order(db, &admin, 1, id, "A distinct approval snapshot")
                 .await,
         ))?;
     }

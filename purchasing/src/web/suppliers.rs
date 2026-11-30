@@ -155,15 +155,15 @@ impl Suppliers {
         query
     }
 
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.can_configure = can(&self.core, scope, CONFIGURE).await?;
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
         if !self.rows_changed {
             return Ok(());
         }
         let company = company_id(scope);
         let purchasing = &self.core.purchasing;
-        self.suppliers = or_empty(purchasing.list_suppliers(scope, company, false).await)?;
-        self.tax_codes = or_empty(purchasing.list_tax_codes(scope, company, false).await)?;
+        self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
+        self.tax_codes = or_empty(purchasing.list_tax_codes(db, scope, company, false).await)?;
         self.supplier_columns
             .load(&self.suppliers, |supplier| supplier.id.to_string());
         self.tax_code_columns
@@ -171,7 +171,12 @@ impl Suppliers {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let kind = payload
             .get("type")
             .and_then(Value::as_str)
@@ -196,9 +201,9 @@ impl Suppliers {
                 self.rows_changed = false;
             }
             "save_supplier" | "toggle_supplier" | "save_tax_code" | "toggle_tax_code" => {
-                self.can_configure = can(&self.core, scope, CONFIGURE).await?;
+                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if self.can_configure {
-                    self.write(scope, kind, payload).await?;
+                    self.write(db, scope, kind, payload).await?;
                 } else {
                     self.flash.error(DENIED);
                 }
@@ -225,7 +230,13 @@ impl Suppliers {
         Ok(())
     }
 
-    async fn write(&mut self, scope: &Scope, kind: &str, payload: &Value) -> Result<()> {
+    async fn write(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        kind: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let company = company_id(scope);
         let purchasing = &self.core.purchasing;
         match kind {
@@ -247,7 +258,11 @@ impl Suppliers {
                     admin1_code: value("admin1_code"),
                     active: true,
                 };
-                match outcome(purchasing.create_supplier(scope, company, &supplier).await)? {
+                match outcome(
+                    purchasing
+                        .create_supplier(db, scope, company, &supplier)
+                        .await,
+                )? {
                     Ok(supplier) => {
                         self.supplier_form.clear();
                         self.flash
@@ -268,7 +283,11 @@ impl Suppliers {
                     rate: value("rate"),
                     active: true,
                 };
-                match outcome(purchasing.create_tax_code(scope, company, &tax_code).await)? {
+                match outcome(
+                    purchasing
+                        .create_tax_code(db, scope, company, &tax_code)
+                        .await,
+                )? {
                     Ok(tax_code) => {
                         self.tax_code_form.clear();
                         self.flash
@@ -292,7 +311,7 @@ impl Suppliers {
                     ..SupplierChanges::default()
                 };
                 let result = purchasing
-                    .update_supplier(scope, company, shown.id, &changes)
+                    .update_supplier(db, scope, company, shown.id, &changes)
                     .await;
                 match outcome(result)? {
                     Ok(supplier) => self.flash.success(format!(
@@ -315,7 +334,7 @@ impl Suppliers {
                     ..TaxCodeChanges::default()
                 };
                 let result = purchasing
-                    .update_tax_code(scope, company, shown.id, &changes)
+                    .update_tax_code(db, scope, company, shown.id, &changes)
                     .await;
                 match outcome(result)? {
                     Ok(tax_code) => self.flash.success(format!(
@@ -454,9 +473,9 @@ impl LiveState<Scope, Error> for Suppliers {
                     self.supplier_list = parse(values, &SUPPLIERS)?;
                     self.tax_code_list = parse(values, &TAX_CODES)?;
                 }
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.query(),

@@ -3,7 +3,7 @@
 //! Goods receipts menu item under Purchasing's Supply chain root.
 use crate::{Receiving, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_events::{EventType, Events, EVENTS};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
@@ -38,12 +38,10 @@ inventory::submit! {
         dependencies: &["base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "supply_chain/purchasing"],
         migrations: &[("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql"))],
         services: &[Service { id: SERVICE, factory: |s| Ok(Arc::new(Receiving {
-            db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
             mutations: s.get::<MutationBoundary>("base/database.mutations")?,
             purchasing: s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
             events: s.get::<Events>(bilibi_events::SERVICE)?,
         })) }, Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-            s.get::<Db>("base/database.pool")?.as_ref().clone(),
             s.get::<Receiving>(SERVICE)?,
             s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,

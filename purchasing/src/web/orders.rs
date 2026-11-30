@@ -149,8 +149,8 @@ impl Orders {
             .get("status")
             .map_or("all", String::as_str)
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.can_manage = can(&self.core, scope, MANAGE_ORDERS).await?;
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -158,6 +158,7 @@ impl Orders {
         let company = company_id(scope);
         self.orders = or_empty(
             p.list_orders(
+                db,
                 scope,
                 company,
                 OrderQuery {
@@ -168,19 +169,24 @@ impl Orders {
             .await,
         )?;
         self.suppliers = if self.can_manage {
-            or_empty(p.list_suppliers(scope, company, true).await)?
+            or_empty(p.list_suppliers(db, scope, company, true).await)?
         } else {
             vec![]
         };
         self.taxes = if self.can_manage {
-            or_empty(p.list_tax_codes(scope, company, true).await)?
+            or_empty(p.list_tax_codes(db, scope, company, true).await)?
         } else {
             vec![]
         };
         self.columns.load(&self.orders, |o| o.id.to_string());
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         match text(payload, "type") {
             "orders_grid" => {
                 self.rows_changed = false;
@@ -196,7 +202,7 @@ impl Orders {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
             "save_order" => {
-                self.can_manage = can(&self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
                     self.flash
                         .error("You do not have permission to draft purchase orders.");
@@ -236,7 +242,7 @@ impl Orders {
                 match outcome(
                     self.core
                         .purchasing
-                        .create_order(scope, company_id(scope), &input)
+                        .create_order(db, scope, company_id(scope), &input)
                         .await,
                 )? {
                     Ok(o) => {
@@ -431,9 +437,9 @@ impl LiveState<Scope, Error> for Orders {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.list = parse(q)?,
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             let (redirect, flash) = self
                 .redirect
                 .take()

@@ -6,10 +6,15 @@ use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{NewOrder, Purchasing, SERVICE};
 use bilibi_tenancy::Scope;
 
-pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> Result<()> {
+pub(super) async fn run(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    admin: &Scope,
+) -> Result<()> {
     let p = services.get::<Purchasing>(SERVICE)?;
     let supplier = p
-        .list_suppliers(manager, COMPANY, true)
+        .list_suppliers(db, manager, COMPANY, true)
         .await?
         .first()
         .map(|s| s.id)
@@ -17,6 +22,7 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
     let order = saved(show(
         "S6 draft order to receive against",
         p.create_order(
+            db,
             manager,
             COMPANY,
             &NewOrder {
@@ -34,15 +40,15 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
     ))?;
     saved(show(
         "S6 submit order",
-        p.submit_order(manager, COMPANY, order.id).await,
+        p.submit_order(db, manager, COMPANY, order.id).await,
     ))?;
     saved(show(
         "S6 approve order",
-        p.approve_order(admin, COMPANY, order.id, "").await,
+        p.approve_order(db, admin, COMPANY, order.id, "").await,
     ))?;
     let order = saved(show(
         "S6 send order",
-        p.send_order(manager, COMPANY, order.id).await,
+        p.send_order(db, manager, COMPANY, order.id).await,
     ))?;
     println!(
         "S6: PO {} is sent; sign in as manager@example.test and open /supply-chain/receive?order={} to receive it, then post, cancel or reverse receipts from /supply-chain/receipts.",
@@ -53,6 +59,7 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
     let bulk = saved(show(
         "SU1 draft order for a large browser receipt",
         p.create_order(
+            db,
             manager,
             COMPANY,
             &NewOrder {
@@ -71,15 +78,15 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
     ))?;
     saved(show(
         "SU1 submit large order",
-        p.submit_order(manager, COMPANY, bulk.id).await,
+        p.submit_order(db, manager, COMPANY, bulk.id).await,
     ))?;
     saved(show(
         "SU1 approve large order",
-        p.approve_order(admin, COMPANY, bulk.id, "").await,
+        p.approve_order(db, admin, COMPANY, bulk.id, "").await,
     ))?;
     saved(show(
         "SU1 send large order",
-        p.send_order(manager, COMPANY, bulk.id).await,
+        p.send_order(db, manager, COMPANY, bulk.id).await,
     ))?;
     println!(
         "SU1: receive all 200 lines in the browser at /supply-chain/receive?order={}",
@@ -90,6 +97,7 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
         let order = saved(show(
             &format!("SU1 draft order for browser {decision}"),
             p.create_order(
+                db,
                 admin,
                 COMPANY,
                 &NewOrder {
@@ -104,7 +112,7 @@ pub(super) async fn run(services: &Services, manager: &Scope, admin: &Scope) -> 
         ))?;
         saved(show(
             "SU1 submit order for browser decision",
-            p.submit_order(admin, COMPANY, order.id).await,
+            p.submit_order(db, admin, COMPANY, order.id).await,
         ))?;
         println!(
             "SU1: manager browser {decision} at /supply-chain/purchase-orders/{}",

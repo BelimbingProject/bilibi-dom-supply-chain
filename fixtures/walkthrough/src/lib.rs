@@ -31,7 +31,8 @@ use bilibi_authz::{
     grants::Grants,
     roles::{self, Query, Sort},
 };
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_ports::{PortError, Ports};
 use bilibi_supply_chain_purchasing::{
@@ -43,7 +44,7 @@ use bilibi_supply_chain_purchasing::{
 use bilibi_tenancy::{Authentication, Scope};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{fmt::Debug, sync::Arc};
+use std::fmt::Debug;
 
 /// Tenant 1 (the platform operator), its primary company and the fixture's
 /// manager (affiliated with that company), viewer and grant-all admin.
@@ -283,6 +284,37 @@ async fn tenant_owner_role(
         .ok_or(Error::NotFound)
 }
 
+async fn staff_admin(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    name: &str,
+) -> Result<()> {
+    let person = services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
+        .create(
+            db,
+            admin,
+            &bilibi_person::PersonInput {
+                name: name.into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    users
+        .link_person(db, admin, admin.user(), person.id)
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    users
+        .set_desk(db, admin, COMPANY, person.id.get(), true)
+        .await?;
+    Ok(())
+}
+
 fn print_suppliers(suppliers: &[Supplier]) {
     for supplier in suppliers {
         println!(
@@ -345,18 +377,35 @@ pub async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    let migrated = bilibi_database::migrate(&db, &modules).await?;
+    bilibi_web::verify_composition(db).await?;
+    let migrated = bilibi_database::migrate(db, &modules).await?;
     println!(
         "mounted Domain modules: {:?}; {} migration(s) applied",
         bilibi_domains::MODULES,
         migrated.applied.len()
     );
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        std::sync::Arc::new(pool.notifications()),
+    )?;
+    services.provide(
+        "bootstrap.composition",
+        std::sync::Arc::new(bilibi_web::composition()),
+    )?;
     services.install(&modules)?;
     // Match the web host's documented development mode for this disposable
     // fixture; other environments retain the Platform's step-up enforcement.
@@ -368,17 +417,22 @@ pub async fn run(url: &str) -> Result<()> {
     // Reconciliation creates each tenant's contributed system roles, among
     // them Tenant Owner with the seven Purchasing capabilities.
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let purchasing = services.get::<Purchasing>(SERVICE)?;
     let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
 
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
     let role = tenant_owner_role(&**client, &admin).await?;
-    grants.assign_role(&admin, MANAGER, role, true).await?;
+    grants.assign_role(db, &admin, MANAGER, role, true).await?;
+    // Business decisions require a desk even for a grant-all administrator.
+    staff_admin(db, &services, &admin, "Purchasing proof administrator").await?;
+    let admin = authentication
+        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
@@ -390,13 +444,17 @@ pub async fn run(url: &str) -> Result<()> {
     for new in suppliers() {
         show(
             &format!("manager adds supplier {}", new.code),
-            purchasing.create_supplier(&manager, COMPANY, &new).await,
+            purchasing
+                .create_supplier(db, &manager, COMPANY, &new)
+                .await,
         );
     }
     for new in tax_codes() {
         show(
             &format!("manager adds tax code {}", new.code),
-            purchasing.create_tax_code(&manager, COMPANY, &new).await,
+            purchasing
+                .create_tax_code(db, &manager, COMPANY, &new)
+                .await,
         );
     }
 
@@ -405,13 +463,14 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager adds supplier PACK-CO again",
         purchasing
-            .create_supplier(&manager, COMPANY, &supplier("PACK-CO", "Packaging Co."))
+            .create_supplier(db, &manager, COMPANY, &supplier("PACK-CO", "Packaging Co."))
             .await,
     );
     show(
         "manager adds a supplier with no name and a bad email",
         purchasing
             .create_supplier(
+                db,
                 &manager,
                 COMPANY,
                 &NewSupplier {
@@ -424,13 +483,19 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager adds tax code FINE at 1.23456%",
         purchasing
-            .create_tax_code(&manager, COMPANY, &tax_code("FINE", "Too fine", "1.23456"))
+            .create_tax_code(
+                db,
+                &manager,
+                COMPANY,
+                &tax_code("FINE", "Too fine", "1.23456"),
+            )
             .await,
     );
     show(
         "viewer adds supplier VIEWER-CO",
         purchasing
             .create_supplier(
+                db,
                 &viewer,
                 COMPANY,
                 &supplier("VIEWER-CO", "Viewer's supplier"),
@@ -440,10 +505,15 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         &format!("manager, with tenant-wide reach, adds a supplier to company {OTHER_COMPANY}"),
         purchasing
-            .create_supplier(&manager, OTHER_COMPANY, &supplier("ELSEWHERE", "Elsewhere"))
+            .create_supplier(
+                db,
+                &manager,
+                OTHER_COMPANY,
+                &supplier("ELSEWHERE", "Elsewhere"),
+            )
             .await,
     );
-    match purchasing.list_suppliers(&viewer, COMPANY, false).await {
+    match purchasing.list_suppliers(db, &viewer, COMPANY, false).await {
         Ok(found) => println!(
             "viewer lists company {COMPANY}'s suppliers: {} found",
             found.len()
@@ -452,12 +522,15 @@ pub async fn run(url: &str) -> Result<()> {
     }
 
     // Details change and a supplier or tax code is deactivated, never deleted.
-    let suppliers_now = purchasing.list_suppliers(&manager, COMPANY, false).await?;
+    let suppliers_now = purchasing
+        .list_suppliers(db, &manager, COMPANY, false)
+        .await?;
     if let Some(pack) = suppliers_now.iter().find(|s| s.code == "PACK-CO") {
         show(
             "manager gives PACK-CO a contact and deactivates it",
             purchasing
                 .update_supplier(
+                    db,
                     &manager,
                     COMPANY,
                     pack.id,
@@ -473,6 +546,7 @@ pub async fn run(url: &str) -> Result<()> {
             "manager blanks PACK-CO's name",
             purchasing
                 .update_supplier(
+                    db,
                     &manager,
                     COMPANY,
                     pack.id,
@@ -487,15 +561,18 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager changes a supplier that does not exist",
         purchasing
-            .update_supplier(&manager, COMPANY, i64::MAX, &SupplierChanges::default())
+            .update_supplier(db, &manager, COMPANY, i64::MAX, &SupplierChanges::default())
             .await,
     );
-    let tax_codes_now = purchasing.list_tax_codes(&manager, COMPANY, false).await?;
+    let tax_codes_now = purchasing
+        .list_tax_codes(db, &manager, COMPANY, false)
+        .await?;
     if let Some(sst) = tax_codes_now.iter().find(|t| t.code == "SST-10") {
         show(
             "manager sets SST-10 to 8%",
             purchasing
                 .update_tax_code(
+                    db,
                     &manager,
                     COMPANY,
                     sst.id,
@@ -513,6 +590,7 @@ pub async fn run(url: &str) -> Result<()> {
             "manager sets EXEMPT to 101%",
             purchasing
                 .update_tax_code(
+                    db,
                     &manager,
                     COMPANY,
                     exempt.id,
@@ -531,6 +609,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts a request with no title and a bad line",
         purchasing
             .create_request(
+                db,
                 &manager,
                 COMPANY,
                 &NewRequest {
@@ -545,6 +624,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts a request for brackets",
         purchasing
             .create_request(
+                db,
                 &manager,
                 COMPANY,
                 &NewRequest {
@@ -560,6 +640,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager adds a second line to the draft",
         purchasing
             .update_request(
+                db,
                 &manager,
                 COMPANY,
                 brackets.id,
@@ -579,13 +660,14 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager submits it",
         purchasing
-            .submit_request(&manager, COMPANY, brackets.id)
+            .submit_request(db, &manager, COMPANY, brackets.id)
             .await,
     );
     show(
         "manager changes the submitted request's title",
         purchasing
             .update_request(
+                db,
                 &manager,
                 COMPANY,
                 brackets.id,
@@ -599,19 +681,19 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager approves the request they submitted",
         purchasing
-            .approve_request(&manager, COMPANY, brackets.id, "")
+            .approve_request(db, &manager, COMPANY, brackets.id, "")
             .await,
     );
     show(
         "viewer approves it",
         purchasing
-            .approve_request(&viewer, COMPANY, brackets.id, "")
+            .approve_request(db, &viewer, COMPANY, brackets.id, "")
             .await,
     );
     show(
         "admin approves it",
         purchasing
-            .approve_request(&admin, COMPANY, brackets.id, "Budgeted for Q4")
+            .approve_request(db, &admin, COMPANY, brackets.id, "Budgeted for Q4")
             .await,
     );
 
@@ -619,6 +701,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts a request with no lines",
         purchasing
             .create_request(
+                db,
                 &manager,
                 COMPANY,
                 &NewRequest {
@@ -630,12 +713,15 @@ pub async fn run(url: &str) -> Result<()> {
     ))?;
     show(
         "manager submits it",
-        purchasing.submit_request(&manager, COMPANY, empty.id).await,
+        purchasing
+            .submit_request(db, &manager, COMPANY, empty.id)
+            .await,
     );
     show(
         "manager adds a line",
         purchasing
             .update_request(
+                db,
                 &manager,
                 COMPANY,
                 empty.id,
@@ -648,24 +734,26 @@ pub async fn run(url: &str) -> Result<()> {
     );
     show(
         "manager submits it",
-        purchasing.submit_request(&manager, COMPANY, empty.id).await,
+        purchasing
+            .submit_request(db, &manager, COMPANY, empty.id)
+            .await,
     );
     show(
         "admin rejects it without a reason",
         purchasing
-            .reject_request(&admin, COMPANY, empty.id, " ")
+            .reject_request(db, &admin, COMPANY, empty.id, " ")
             .await,
     );
     show(
         "admin rejects it",
         purchasing
-            .reject_request(&admin, COMPANY, empty.id, "Use the stock in bay 4")
+            .reject_request(db, &admin, COMPANY, empty.id, "Use the stock in bay 4")
             .await,
     );
     show(
         "manager cancels the rejected request",
         purchasing
-            .cancel_request(&manager, COMPANY, empty.id, "No longer needed")
+            .cancel_request(db, &manager, COMPANY, empty.id, "No longer needed")
             .await,
     );
 
@@ -673,6 +761,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts a request for gloves",
         purchasing
             .create_request(
+                db,
                 &manager,
                 COMPANY,
                 &NewRequest {
@@ -687,6 +776,7 @@ pub async fn run(url: &str) -> Result<()> {
         "viewer drafts a request",
         purchasing
             .create_request(
+                db,
                 &viewer,
                 COMPANY,
                 &NewRequest {
@@ -699,16 +789,26 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager cancels the gloves draft",
         purchasing
-            .cancel_request(&manager, COMPANY, gloves.id, "Ordered with the brackets")
+            .cancel_request(
+                db,
+                &manager,
+                COMPANY,
+                gloves.id,
+                "Ordered with the brackets",
+            )
             .await,
     );
 
     // The order lifecycle. The approved bracket request is ordered from an
     // active supplier, priced on the draft, submitted by the manager and
     // approved by the admin, sent, received and closed.
-    let suppliers_now = purchasing.list_suppliers(&manager, COMPANY, false).await?;
+    let suppliers_now = purchasing
+        .list_suppliers(db, &manager, COMPANY, false)
+        .await?;
     let code = |code: &str| suppliers_now.iter().find(|s| s.code == code).map(|s| s.id);
-    let tax_codes_now = purchasing.list_tax_codes(&manager, COMPANY, false).await?;
+    let tax_codes_now = purchasing
+        .list_tax_codes(db, &manager, COMPANY, false)
+        .await?;
     let sst = tax_codes_now
         .iter()
         .find(|t| t.code == "SST-10")
@@ -724,6 +824,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager orders the bracket request from the inactive PACK-CO",
         purchasing
             .create_order_from_request(
+                db,
                 &manager,
                 COMPANY,
                 brackets.id,
@@ -735,6 +836,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager orders it in currency 'ringgit'",
         purchasing
             .create_order_from_request(
+                db,
                 &manager,
                 COMPANY,
                 brackets.id,
@@ -746,6 +848,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager orders the cancelled packaging request",
         purchasing
             .create_order_from_request(
+                db,
                 &manager,
                 COMPANY,
                 empty.id,
@@ -757,6 +860,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager orders the bracket request from KEDAI-BESI",
         purchasing
             .create_order_from_request(
+                db,
                 &manager,
                 COMPANY,
                 brackets.id,
@@ -769,6 +873,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager prices the draft with a tax code that does not exist",
         purchasing
             .update_order(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -796,6 +901,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager prices the draft",
         purchasing
             .update_order(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -812,25 +918,26 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager submits it",
         purchasing
-            .submit_order(&manager, COMPANY, bracket_order.id)
+            .submit_order(db, &manager, COMPANY, bracket_order.id)
             .await,
     );
     show(
         "manager approves the order they submitted",
         purchasing
-            .approve_order(&manager, COMPANY, bracket_order.id, "")
+            .approve_order(db, &manager, COMPANY, bracket_order.id, "")
             .await,
     );
     show(
         "admin returns it without a reason",
         purchasing
-            .return_order(&admin, COMPANY, bracket_order.id, "")
+            .return_order(db, &admin, COMPANY, bracket_order.id, "")
             .await,
     );
     show(
         "admin returns it",
         purchasing
             .return_order(
+                db,
                 &admin,
                 COMPANY,
                 bracket_order.id,
@@ -842,6 +949,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager corrects the reference",
         purchasing
             .update_order(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -855,36 +963,36 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager resubmits it",
         purchasing
-            .submit_order(&manager, COMPANY, bracket_order.id)
+            .submit_order(db, &manager, COMPANY, bracket_order.id)
             .await,
     );
     show(
         "viewer approves it",
         purchasing
-            .approve_order(&viewer, COMPANY, bracket_order.id, "")
+            .approve_order(db, &viewer, COMPANY, bracket_order.id, "")
             .await,
     );
     show(
         "admin approves it",
         purchasing
-            .approve_order(&admin, COMPANY, bracket_order.id, "Within budget")
+            .approve_order(db, &admin, COMPANY, bracket_order.id, "Within budget")
             .await,
     );
     show(
         "manager records a receipt against the approved, unsent order",
         purchasing
-            .record_receipt(&manager, COMPANY, bracket_order.id, &[], Decimal::ZERO)
+            .record_receipt(db, &manager, COMPANY, bracket_order.id, &[], Decimal::ZERO)
             .await,
     );
     let sent = saved(show(
         "manager sends it",
         purchasing
-            .send_order(&manager, COMPANY, bracket_order.id)
+            .send_order(db, &manager, COMPANY, bracket_order.id)
             .await,
     ))?;
     let (bracket_line, bolt_line) = (sent.lines[0].id, sent.lines[1].id);
     match purchasing
-        .find_order_by_number(&manager, COMPANY, sent.order_number)
+        .find_order_by_number(db, &manager, COMPANY, sent.order_number)
         .await?
     {
         Some(found) => println!(
@@ -896,7 +1004,7 @@ pub async fn run(url: &str) -> Result<()> {
         None => println!("manager finds PO-{}: not found", sent.order_number),
     }
     match purchasing
-        .get_order_line(&manager, COMPANY, bolt_line)
+        .get_order_line(db, &manager, COMPANY, bolt_line)
         .await?
     {
         Some(facts) => println!(
@@ -915,7 +1023,7 @@ pub async fn run(url: &str) -> Result<()> {
     let port_client = db.get().await?;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &manager,
         "a consumer reads the bolt line through the port",
         bolt_line,
@@ -923,7 +1031,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &viewer,
         "viewer reads it through the port",
         bolt_line,
@@ -931,7 +1039,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &manager,
         "a consumer reads a line that does not exist",
         i64::MAX,
@@ -960,6 +1068,7 @@ pub async fn run(url: &str) -> Result<()> {
         "viewer records a receipt",
         purchasing
             .record_receipt(
+                db,
                 &viewer,
                 COMPANY,
                 bracket_order.id,
@@ -972,6 +1081,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager receives 210 brackets with no tolerance",
         purchasing
             .record_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -984,6 +1094,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager receives 210 brackets within a 2% tolerance",
         purchasing
             .record_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -996,6 +1107,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager names the bracket line twice",
         purchasing
             .record_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1008,6 +1120,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager receives 120 brackets",
         purchasing
             .record_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1019,13 +1132,14 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager cancels the partially received order",
         purchasing
-            .cancel_order(&manager, COMPANY, bracket_order.id, "Supplier late")
+            .cancel_order(db, &manager, COMPANY, bracket_order.id, "Supplier late")
             .await,
     );
     show(
         "manager reverses 150 brackets",
         purchasing
             .reverse_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1038,6 +1152,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager reverses 20 damaged brackets",
         purchasing
             .reverse_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1050,6 +1165,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager receives the remaining brackets and every bolt",
         purchasing
             .record_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1064,6 +1180,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager reverses 10 bolts against the closed order",
         purchasing
             .reverse_receipt(
+                db,
                 &manager,
                 COMPANY,
                 bracket_order.id,
@@ -1075,7 +1192,13 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager closes it short",
         purchasing
-            .close_order(&manager, COMPANY, bracket_order.id, "Ten bolts written off")
+            .close_order(
+                db,
+                &manager,
+                COMPANY,
+                bracket_order.id,
+                "Ten bolts written off",
+            )
             .await,
     );
 
@@ -1086,6 +1209,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts an order for gloves",
         purchasing
             .create_order(
+                db,
                 &manager,
                 COMPANY,
                 &NewOrder {
@@ -1106,13 +1230,14 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager submits it",
         purchasing
-            .submit_order(&manager, COMPANY, gloves_order.id)
+            .submit_order(db, &manager, COMPANY, gloves_order.id)
             .await,
     );
     show(
         "manager amends the submitted order",
         purchasing
             .amend_order(
+                db,
                 &manager,
                 COMPANY,
                 gloves_order.id,
@@ -1123,13 +1248,13 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "admin approves it",
         purchasing
-            .approve_order(&admin, COMPANY, gloves_order.id, "")
+            .approve_order(db, &admin, COMPANY, gloves_order.id, "")
             .await,
     );
     show(
         "manager sends it",
         purchasing
-            .send_order(&manager, COMPANY, gloves_order.id)
+            .send_order(db, &manager, COMPANY, gloves_order.id)
             .await,
     );
     let gloves_lines = vec![order_line(
@@ -1143,6 +1268,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager amends it without a reason",
         purchasing
             .amend_order(
+                db,
                 &manager,
                 COMPANY,
                 gloves_order.id,
@@ -1157,6 +1283,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager amends the expected date only",
         purchasing
             .amend_order(
+                db,
                 &manager,
                 COMPANY,
                 gloves_order.id,
@@ -1173,6 +1300,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager amends the quantity to 30 boxes",
         purchasing
             .amend_order(
+                db,
                 &manager,
                 COMPANY,
                 gloves_order.id,
@@ -1193,25 +1321,32 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "manager approves the amended order",
         purchasing
-            .approve_order(&manager, COMPANY, gloves_order.id, "")
+            .approve_order(db, &manager, COMPANY, gloves_order.id, "")
             .await,
     );
     show(
         "admin approves it",
         purchasing
-            .approve_order(&admin, COMPANY, gloves_order.id, "Second shift budgeted")
+            .approve_order(
+                db,
+                &admin,
+                COMPANY,
+                gloves_order.id,
+                "Second shift budgeted",
+            )
             .await,
     );
     show(
         "manager cancels it without a reason",
         purchasing
-            .cancel_order(&manager, COMPANY, gloves_order.id, "")
+            .cancel_order(db, &manager, COMPANY, gloves_order.id, "")
             .await,
     );
     show(
         "manager cancels it",
         purchasing
             .cancel_order(
+                db,
                 &manager,
                 COMPANY,
                 gloves_order.id,
@@ -1223,6 +1358,7 @@ pub async fn run(url: &str) -> Result<()> {
         "manager drafts an order with no supplier and a bad line",
         purchasing
             .create_order(
+                db,
                 &manager,
                 COMPANY,
                 &NewOrder {
@@ -1237,7 +1373,7 @@ pub async fn run(url: &str) -> Result<()> {
     show(
         "viewer drafts an order",
         purchasing
-            .create_order(&viewer, COMPANY, &NewOrder::default())
+            .create_order(db, &viewer, COMPANY, &NewOrder::default())
             .await,
     );
 
@@ -1270,13 +1406,13 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await;
     for order in [bracket_order.id, gloves_order.id] {
-        if let Some(order) = purchasing.get_order(&manager, COMPANY, order).await? {
+        if let Some(order) = purchasing.get_order(db, &manager, COMPANY, order).await? {
             print_history(&order);
         }
     }
     println!("company {COMPANY}'s purchase orders:");
     for order in &purchasing
-        .list_orders(&manager, COMPANY, OrderQuery::default())
+        .list_orders(db, &manager, COMPANY, OrderQuery::default())
         .await?
     {
         print_order(order);
@@ -1289,6 +1425,7 @@ pub async fn run(url: &str) -> Result<()> {
             "admin drafts an order for the browser walkthrough",
             purchasing
                 .create_order(
+                    db,
                     &admin,
                     COMPANY,
                     &NewOrder {
@@ -1309,7 +1446,7 @@ pub async fn run(url: &str) -> Result<()> {
         if submit {
             saved(show(
                 "admin submits the browser order",
-                purchasing.submit_order(&admin, COMPANY, order.id).await,
+                purchasing.submit_order(db, &admin, COMPANY, order.id).await,
             ))?;
         }
     }
@@ -1333,6 +1470,7 @@ pub async fn run(url: &str) -> Result<()> {
             &format!("admin drafts {title}"),
             purchasing
                 .create_request(
+                    db,
                     &admin,
                     COMPANY,
                     &NewRequest {
@@ -1345,7 +1483,9 @@ pub async fn run(url: &str) -> Result<()> {
         ))?;
         show(
             &format!("admin submits {title}"),
-            purchasing.submit_request(&admin, COMPANY, request.id).await,
+            purchasing
+                .submit_request(db, &admin, COMPANY, request.id)
+                .await,
         );
     }
 
@@ -1373,7 +1513,7 @@ pub async fn run(url: &str) -> Result<()> {
     }
 
     if let Some(request) = purchasing
-        .get_request(&manager, COMPANY, brackets.id)
+        .get_request(db, &manager, COMPANY, brackets.id)
         .await?
     {
         println!("PR-{} history:", request.request_number);
@@ -1394,23 +1534,31 @@ pub async fn run(url: &str) -> Result<()> {
     println!("company {COMPANY}'s purchase requests:");
     print_requests(
         &purchasing
-            .list_requests(&manager, COMPANY, RequestQuery::default())
+            .list_requests(db, &manager, COMPANY, RequestQuery::default())
             .await?,
     );
     println!("company {COMPANY}'s suppliers:");
-    print_suppliers(&purchasing.list_suppliers(&manager, COMPANY, false).await?);
+    print_suppliers(
+        &purchasing
+            .list_suppliers(db, &manager, COMPANY, false)
+            .await?,
+    );
     println!("company {COMPANY}'s tax codes:");
-    print_tax_codes(&purchasing.list_tax_codes(&manager, COMPANY, false).await?);
-    agent::run(&db, &services, &purchasing, &admin)
+    print_tax_codes(
+        &purchasing
+            .list_tax_codes(db, &manager, COMPANY, false)
+            .await?,
+    );
+    agent::run(db, &services, &purchasing, &admin)
         .await
         .map_err(|error| {
             eprintln!("H7 walkthrough failed: {error}");
             Error::Internal
         })?;
-    receiving::run(&services, &db, &manager, &admin, &viewer).await?;
-    order_events::run(&services, &db, &manager, &admin, &viewer).await?;
+    receiving::run(&pool, &services, db, &manager, &admin, &viewer).await?;
+    order_events::run(&services, db, &manager, &admin, &viewer).await?;
 
-    receiving_pages::run(&services, &manager, &admin).await?;
+    receiving_pages::run(db, &services, &manager, &admin).await?;
     println!(
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD

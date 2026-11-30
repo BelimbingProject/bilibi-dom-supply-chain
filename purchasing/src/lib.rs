@@ -410,10 +410,10 @@ pub const MAX_LIMIT: i64 = 500;
 /// on `&mut $tx` answering an [`Outcome`]), committed when saved and rolled
 /// back otherwise.
 macro_rules! write {
-    ($self:ident, $scope:expr, $company_id:expr, $capability:expr, $action:literal, |$tx:ident| $body:expr) => {{
-        let mut client = $self.db.get().await?;
+    ($self:ident, $db:ident, $scope:expr, $company_id:expr, $capability:expr, $action:literal, |$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await?;
         let Some(mut $tx) = $self
-            .begin(&mut client, $scope, $company_id, $capability, $action)
+            .begin(client, $scope, $company_id, $capability, $action)
             .await?
         else {
             return Ok(Outcome::CompanyArchived);
@@ -426,8 +426,8 @@ macro_rules! write {
 
 /// Publish the final state under the same company/order lock and commit.
 macro_rules! order_write {
-    ($self:ident, $scope:ident, $company:ident, $order:ident, $cap:ident, $action:literal, |$tx:ident| $body:expr) => {
-        write!($self, $scope, $company, $cap, $action, |$tx| async {
+    ($self:ident, $db:ident, $scope:ident, $company:ident, $order:ident, $cap:ident, $action:literal, |$tx:ident| $body:expr) => {
+        write!($self, $db, $scope, $company, $cap, $action, |$tx| async {
             let before = order_events::before(&$tx, $company, $order).await?;
             let outcome = $body.await?;
             order_events::publish(&$self.events, &mut $tx, $company, before, &outcome).await?;
@@ -438,28 +438,24 @@ macro_rules! order_write {
 
 /// The facade (Bilimbi `Bilimbi.SupplyChain.Purchasing`).
 pub struct Purchasing {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,
 }
 impl Purchasing {
-    pub(crate) fn new(db: Db, mutations: Arc<MutationBoundary>, events: Arc<Events>) -> Self {
-        Self {
-            db,
-            mutations,
-            events,
-        }
+    pub(crate) fn new(mutations: Arc<MutationBoundary>, events: Arc<Events>) -> Self {
+        Self { mutations, events }
     }
 
     /// The company's suppliers ordered by code; `active_only` keeps the active
     /// ones. Capability [`VIEW`].
     pub async fn list_suppliers(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         active_only: bool,
     ) -> Result<Vec<Supplier>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         suppliers::list(&**client, scope.tenant(), company_id, active_only).await
     }
@@ -468,12 +464,14 @@ impl Purchasing {
     /// and optional contact and address facts. Capability [`CONFIGURE`].
     pub async fn create_supplier(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         supplier: &NewSupplier,
     ) -> Result<Outcome<Supplier>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             CONFIGURE,
@@ -485,11 +483,12 @@ impl Purchasing {
     /// One supplier of the company. Capability [`VIEW`].
     pub async fn get_supplier(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         supplier_id: i64,
     ) -> Result<Option<Supplier>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         suppliers::get(&**client, scope.tenant(), company_id, supplier_id).await
     }
@@ -499,6 +498,7 @@ impl Purchasing {
     /// Capability [`CONFIGURE`].
     pub async fn update_supplier(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         supplier_id: i64,
@@ -506,6 +506,7 @@ impl Purchasing {
     ) -> Result<Outcome<Supplier>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             CONFIGURE,
@@ -518,11 +519,12 @@ impl Purchasing {
     /// ones. Capability [`VIEW`].
     pub async fn list_tax_codes(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         active_only: bool,
     ) -> Result<Vec<TaxCode>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         tax_codes::list(&**client, scope.tenant(), company_id, active_only).await
     }
@@ -532,12 +534,14 @@ impl Purchasing {
     /// Capability [`CONFIGURE`].
     pub async fn create_tax_code(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         tax_code: &NewTaxCode,
     ) -> Result<Outcome<TaxCode>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             CONFIGURE,
@@ -551,6 +555,7 @@ impl Purchasing {
     /// Capability [`CONFIGURE`].
     pub async fn update_tax_code(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         tax_code_id: i64,
@@ -558,6 +563,7 @@ impl Purchasing {
     ) -> Result<Outcome<TaxCode>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             CONFIGURE,
@@ -571,6 +577,7 @@ impl Purchasing {
     /// `Error::Invalid`. Capability [`VIEW`].
     pub async fn list_requests(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: RequestQuery,
@@ -578,7 +585,7 @@ impl Purchasing {
         if !(1..=MAX_LIMIT).contains(&query.limit) {
             return Err(Error::Invalid);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         requests::list(&**client, scope.tenant(), company_id, query).await
     }
@@ -587,11 +594,12 @@ impl Purchasing {
     /// event first. Capability [`VIEW`].
     pub async fn get_request(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
     ) -> Result<Option<Request>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         requests::get(&**client, scope.tenant(), company_id, request_id).await
     }
@@ -602,12 +610,14 @@ impl Purchasing {
     /// yet; submission needs at least one. Capability [`MANAGE_REQUESTS`].
     pub async fn create_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request: &NewRequest,
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_REQUESTS,
@@ -621,6 +631,7 @@ impl Purchasing {
     /// is refused as an invalid transition. Capability [`MANAGE_REQUESTS`].
     pub async fn update_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
@@ -628,6 +639,7 @@ impl Purchasing {
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_REQUESTS,
@@ -640,12 +652,14 @@ impl Purchasing {
     /// Capability [`MANAGE_REQUESTS`].
     pub async fn submit_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_REQUESTS,
@@ -659,6 +673,7 @@ impl Purchasing {
     /// [`APPROVE_REQUESTS`].
     pub async fn approve_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
@@ -666,6 +681,7 @@ impl Purchasing {
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             APPROVE_REQUESTS,
@@ -686,6 +702,7 @@ impl Purchasing {
     /// [`APPROVE_REQUESTS`].
     pub async fn reject_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
@@ -693,6 +710,7 @@ impl Purchasing {
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             APPROVE_REQUESTS,
@@ -712,6 +730,7 @@ impl Purchasing {
     /// required. Capability [`MANAGE_REQUESTS`].
     pub async fn cancel_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
@@ -719,6 +738,7 @@ impl Purchasing {
     ) -> Result<Outcome<Request>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_REQUESTS,
@@ -734,6 +754,7 @@ impl Purchasing {
     /// (from two suppliers, say). Capability [`MANAGE_ORDERS`].
     pub async fn create_order_from_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
@@ -741,6 +762,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_ORDERS,
@@ -756,6 +778,7 @@ impl Purchasing {
     /// a `supplier_id` below 1 is `Error::Invalid`. Capability [`VIEW`].
     pub async fn list_orders(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: OrderQuery,
@@ -763,7 +786,7 @@ impl Purchasing {
         if !(1..=MAX_LIMIT).contains(&query.limit) || query.supplier_id.is_some_and(|id| id < 1) {
             return Err(Error::Invalid);
         }
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         orders::list(&**client, scope.tenant(), company_id, query).await
     }
@@ -774,11 +797,12 @@ impl Purchasing {
     /// [`VIEW`].
     pub async fn get_order(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
     ) -> Result<Option<Order>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         self.get_order_on(&**client, scope, company_id, order_id)
             .await
     }
@@ -800,11 +824,12 @@ impl Purchasing {
     /// [`Purchasing::get_order`] returns it. Capability [`VIEW`].
     pub async fn find_order_by_number(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         order_number: i64,
     ) -> Result<Option<Order>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         orders::find_by_number(&**client, scope.tenant(), company_id, order_number).await
     }
@@ -815,11 +840,12 @@ impl Purchasing {
     /// `supply_chain/purchasing.order_line` port on the caller's client.
     pub async fn get_order_line(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         line_id: i64,
     ) -> Result<Option<OrderLineFacts>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         order_line(&**client, scope, company_id, line_id).await
     }
 
@@ -832,12 +858,14 @@ impl Purchasing {
     /// [`MANAGE_ORDERS`].
     pub async fn create_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order: &NewOrder,
     ) -> Result<Outcome<Order>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_ORDERS,
@@ -851,6 +879,7 @@ impl Purchasing {
     /// as an invalid transition. Capability [`MANAGE_ORDERS`].
     pub async fn update_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -858,6 +887,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             MANAGE_ORDERS,
@@ -870,12 +900,14 @@ impl Purchasing {
     /// active supplier. Capability [`MANAGE_ORDERS`].
     pub async fn submit_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -891,6 +923,7 @@ impl Purchasing {
     /// [`APPROVE_ORDERS`].
     pub async fn approve_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -898,6 +931,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -912,6 +946,7 @@ impl Purchasing {
     /// so it is approved or cancelled instead. Capability [`APPROVE_ORDERS`].
     pub async fn return_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -919,6 +954,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -932,12 +968,14 @@ impl Purchasing {
     /// [`MANAGE_ORDERS`].
     pub async fn send_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -953,6 +991,7 @@ impl Purchasing {
     /// Capability [`MANAGE_ORDERS`].
     pub async fn close_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -960,6 +999,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -976,6 +1016,7 @@ impl Purchasing {
     /// Capability [`MANAGE_ORDERS`].
     pub async fn cancel_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -983,6 +1024,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -1000,6 +1042,7 @@ impl Purchasing {
     /// the header facts alone keeps its status. Capability [`MANAGE_ORDERS`].
     pub async fn amend_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -1007,6 +1050,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         order_write!(
             self,
+            db,
             scope,
             company_id,
             order_id,
@@ -1058,6 +1102,7 @@ impl Purchasing {
     /// [`RECEIVE_ORDERS`].
     pub async fn record_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -1066,6 +1111,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             RECEIVE_ORDERS,
@@ -1088,6 +1134,7 @@ impl Purchasing {
     /// Receiving's seam. Capability [`RECEIVE_ORDERS`].
     pub async fn reverse_receipt(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         order_id: i64,
@@ -1096,6 +1143,7 @@ impl Purchasing {
     ) -> Result<Outcome<Order>> {
         write!(
             self,
+            db,
             scope,
             company_id,
             RECEIVE_ORDERS,

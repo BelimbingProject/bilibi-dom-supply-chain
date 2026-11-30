@@ -114,21 +114,21 @@ impl Receipts {
             .get("status")
             .map_or("all", String::as_str)
     }
-    async fn grants(&mut self, scope: &Scope) -> Result<()> {
-        let grants = capabilities(&self.core, scope).await?;
+    async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let grants = capabilities(db, scope).await?;
         self.can_manage = grants.contains(MANAGE_RECEIPTS);
         self.can_configure = grants.contains(CONFIGURE);
         Ok(())
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.grants(scope).await?;
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.grants(db, scope).await?;
         if !self.rows_changed {
             return Ok(());
         }
         let r = &self.core.receiving;
         let company = company_id(scope);
         if self.settings.is_none() {
-            self.settings = match r.get_settings(scope, company).await {
+            self.settings = match r.get_settings(db, scope, company).await {
                 Ok(settings) => Some(settings),
                 Err(Error::Forbidden | Error::NotFound) => None,
                 Err(e) => return Err(e),
@@ -136,6 +136,7 @@ impl Receipts {
         }
         self.receipts = or_empty(
             r.list_receipts(
+                db,
                 scope,
                 company,
                 ReceiptQuery {
@@ -148,7 +149,12 @@ impl Receipts {
         self.columns.load(&self.receipts, |r| r.id.to_string());
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         match text(payload, "type") {
             "receipts_grid" => {
                 self.rows_changed = false;
@@ -165,7 +171,7 @@ impl Receipts {
             }
             "save_settings" => {
                 self.rows_changed = false;
-                self.grants(scope).await?;
+                self.grants(db, scope).await?;
                 if !self.can_configure {
                     self.flash.error(DENIED);
                     return Ok(());
@@ -174,7 +180,7 @@ impl Receipts {
                 match outcome(
                     self.core
                         .receiving
-                        .configure(scope, company_id(scope), &percent)
+                        .configure(db, scope, company_id(scope), &percent)
                         .await,
                 )? {
                     Ok(settings) => {
@@ -332,9 +338,9 @@ impl LiveState<Scope, Error> for Receipts {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.list = parse(q)?,
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

@@ -7,7 +7,7 @@ use super::{address, badge, capabilities, company_id, label, outcome, render, te
 use crate::contributions::RECEIPTS_PATH;
 use crate::{Receipt, ReceiptKind, ReceiptStatus, Reversal, MANAGE_RECEIPTS, POST_RECEIPTS};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -172,15 +172,15 @@ impl ReceiptPage {
             format!("Goods receipt {}", r.receipt_number)
         })
     }
-    async fn grants(&mut self, scope: &Scope) -> Result<()> {
-        let grants = capabilities(&self.core, scope).await?;
+    async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let grants = capabilities(db, scope).await?;
         self.can_manage = grants.contains(MANAGE_RECEIPTS);
         self.can_post = grants.contains(POST_RECEIPTS);
         Ok(())
     }
-    pub(super) async fn load(&mut self, scope: &Scope, rows_changed: bool) -> Result<()> {
-        self.grants(scope).await?;
-        let client = self.core.db.get().await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
+        self.grants(db, scope).await?;
+        let client = db.get().await?;
         let locale = self
             .core
             .locales
@@ -198,7 +198,7 @@ impl ReceiptPage {
         self.receipt = match self
             .core
             .receiving
-            .get_receipt(scope, company_id(scope), self.id)
+            .get_receipt(db, scope, company_id(scope), self.id)
             .await
         {
             Ok(r) => r,
@@ -213,14 +213,19 @@ impl ReceiptPage {
         }
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type") {
             "lines_grid" => self.lines.event(payload)?,
             "history_grid" => self.history.event(payload)?,
             "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
             "dismiss" => self.pending = None,
             kind @ ("transition" | "confirm") => {
-                self.grants(scope).await?;
+                self.grants(db, scope).await?;
                 let action = if kind == "transition" {
                     Action::parse(text(payload, "action"))
                 } else {
@@ -242,7 +247,7 @@ impl ReceiptPage {
                             reason: text(payload, "reason").chars().take(4096).collect(),
                         });
                     } else if let Some(pending) = self.pending.take() {
-                        self.run(scope, pending).await?;
+                        self.run(db, scope, pending).await?;
                     }
                 }
                 return Ok(true);
@@ -253,19 +258,27 @@ impl ReceiptPage {
     }
     /// The facade authorizes each action for the scope's actor when it runs
     /// and records who performed it; the page passes no actor.
-    async fn run(&mut self, scope: &Scope, pending: Pending) -> Result<()> {
+    async fn run(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        pending: Pending,
+    ) -> Result<()> {
         let r = &self.core.receiving;
         let company = company_id(scope);
         let id = self.id;
         match pending.action {
-            Action::Post => match outcome(r.post_receipt(scope, company, id).await)? {
+            Action::Post => match outcome(r.post_receipt(db, scope, company, id).await)? {
                 Ok(_) => self
                     .flash
                     .success("Receipt posted; the order's received quantities are updated."),
                 Err(message) => self.flash.error(message),
             },
             Action::Cancel => {
-                match outcome(r.cancel_receipt(scope, company, id, &pending.reason).await)? {
+                match outcome(
+                    r.cancel_receipt(db, scope, company, id, &pending.reason)
+                        .await,
+                )? {
                     Ok(_) => self.flash.success("Draft receipt cancelled."),
                     Err(message) => self.flash.error(message),
                 }
@@ -275,7 +288,7 @@ impl ReceiptPage {
                     reason: pending.reason,
                     ..Reversal::default()
                 };
-                match outcome(r.reverse_receipt(scope, company, id, &reversal).await)? {
+                match outcome(r.reverse_receipt(db, scope, company, id, &reversal).await)? {
                     Ok(reversal) => {
                         self.redirect = Some((
                             address(reversal.id),
@@ -631,9 +644,9 @@ impl LiveState<Scope, Error> for ReceiptPage {
                     self.pending = None;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();
             query.extend(self.history.list.to_params());
             let (redirect, flash) = self

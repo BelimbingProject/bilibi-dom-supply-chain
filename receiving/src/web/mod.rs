@@ -13,7 +13,7 @@ mod receipts;
 mod receive;
 
 use crate::{Outcome, Receiving};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_supply_chain_purchasing::Purchasing;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -23,7 +23,6 @@ use bilibi_ui::{
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) struct Core {
-    db: Db,
     receiving: Arc<Receiving>,
     purchasing: Arc<Purchasing>,
     display: Arc<bilibi_datetime::DisplayPolicy>,
@@ -33,14 +32,12 @@ pub(crate) struct Core {
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
-        db: Db,
         receiving: Arc<Receiving>,
         purchasing: Arc<Purchasing>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             receiving,
             purchasing,
             display,
@@ -66,18 +63,18 @@ impl Page<Scope, Error> for Pages {
                 "receipts" => {
                     let mut page =
                         receipts::Receipts::new(self.0.clone(), request.query, request.framed)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 "receive" => {
                     let mut page = receive::Receive::new(self.0.clone(), request.query);
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 "receipt" => {
                     let mut page =
                         receipt::ReceiptPage::new(self.0.clone(), request.path, request.query)?;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     title = Some(page.title());
                     page.render()?
                 }
@@ -120,8 +117,8 @@ fn company_id(scope: &Scope) -> i64 {
 
 /// The capabilities the scope holds now (Bilimbi `Authz.can/2`), read again
 /// for every write-shaped event.
-async fn capabilities(core: &Core, scope: &Scope) -> Result<BTreeSet<&'static str>> {
-    let client = core.db.get().await?;
+async fn capabilities(db: &bilibi_database::Db, scope: &Scope) -> Result<BTreeSet<&'static str>> {
+    let client = db.get().await?;
     bilibi_authz::effective_capabilities(&**client, scope).await
 }
 
