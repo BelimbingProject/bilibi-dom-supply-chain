@@ -56,7 +56,7 @@ inventory::submit! {
         roles: &[RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner",
             description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES,
-        }], system_principals: &[],
+        }, RoleDefinition::staff(&CAPABILITIES)], system_principals: &[],
     })
 }
 inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &EventType { version: 1 }) }
