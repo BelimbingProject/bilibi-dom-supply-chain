@@ -79,7 +79,7 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
     if mode == "prepare" {
         bilibi_database::migrate(db, &modules).await?;
         bilibi_walkthrough_fixture::install(db).await?;
-        bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+        bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     }
     let mut services = Services::default();
     services.provide(
@@ -105,7 +105,6 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
             .authenticate(&**client, 1, 4, "rules-source".into())
             .await?;
         let role = super::tenant_owner_role(&**client, &admin).await?;
-        drop(client);
         let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
         grants.assign_role(db, &admin, 1, role, true).await?;
         let person = services
@@ -136,7 +135,6 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
     let manager = auth
         .authenticate(&**client, 1, 1, "rules-source".into())
         .await?;
-    drop(client);
     let purchasing = services.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?;
     if mode == "prepare" {
         return prepare(db, &purchasing, &manager, &admin).await;

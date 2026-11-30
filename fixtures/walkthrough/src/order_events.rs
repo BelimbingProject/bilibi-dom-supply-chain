@@ -222,10 +222,10 @@ pub(super) async fn run(
         })
         .collect();
     let before = evidence(db, rollback.id).await?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("supply_chain.walkthrough.order_conflict"),
         )
         .await?;

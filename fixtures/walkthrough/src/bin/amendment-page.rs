@@ -6,7 +6,6 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::Error;
-use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{

@@ -641,12 +641,9 @@ pub(super) async fn run(
         .await?;
 
     // Supplied transaction attribution cannot be spliced with another scope.
-    let mut connection = db.get_mut().await?;
+    let connection = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut connection,
-            admin.mutation_context("walkthrough.mismatch"),
-        )
+        .begin(connection, admin.mutation_context("walkthrough.mismatch"))
         .await?;
     check(
         matches!(
@@ -678,10 +675,7 @@ pub(super) async fn run(
         )
         .await?;
     let mut tx = boundary
-        .begin(
-            &mut connection,
-            manager.mutation_context("walkthrough.mismatch"),
-        )
+        .begin(connection, manager.mutation_context("walkthrough.mismatch"))
         .await?;
     check(
         matches!(

@@ -44,7 +44,7 @@ use bilibi_supply_chain_purchasing::{
 use bilibi_tenancy::{Authentication, Scope};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{fmt::Debug, sync::Arc};
+use std::fmt::Debug;
 
 /// Tenant 1 (the platform operator), its primary company and the fixture's
 /// manager (affiliated with that company), viewer and grant-all admin.
@@ -983,7 +983,7 @@ pub async fn run(url: &str) -> Result<()> {
     let port_client = db.get().await?;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &manager,
         "a consumer reads the bolt line through the port",
         bolt_line,
@@ -991,7 +991,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &viewer,
         "viewer reads it through the port",
         bolt_line,
@@ -999,7 +999,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await;
     port_line(
         &ports,
-        &port_client,
+        port_client,
         &manager,
         "a consumer reads a line that does not exist",
         i64::MAX,
