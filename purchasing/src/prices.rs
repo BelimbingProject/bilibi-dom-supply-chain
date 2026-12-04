@@ -178,7 +178,7 @@ async fn overlaps(
         .query_opt(
             "SELECT 1 FROM supply_chain_purchasing_price_agreements \
              WHERE company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
-               AND min_quantity=$5 AND id <> $6 \
+               AND min_quantity=$5 AND id <> $6 AND active \
                AND effective_on <= COALESCE($8::text::date, DATE '9999-12-31') \
                AND $7::text::date <= COALESCE(effective_until, DATE '9999-12-31')",
             &[
