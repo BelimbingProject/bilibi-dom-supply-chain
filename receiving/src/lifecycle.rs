@@ -245,7 +245,9 @@ pub(crate) async fn cancel(
     ))
 }
 
-fn accepted(receipt: &Receipt) -> Vec<bilibi_supply_chain_purchasing::ReceiptLine> {
+pub(crate) fn accepted(
+    receipt: &Receipt,
+) -> impl Iterator<Item = bilibi_supply_chain_purchasing::ReceiptLine> + '_ {
     receipt
         .lines
         .iter()
@@ -254,7 +256,6 @@ fn accepted(receipt: &Receipt) -> Vec<bilibi_supply_chain_purchasing::ReceiptLin
             line_id: l.order_line_id,
             quantity: l.received_quantity,
         })
-        .collect()
 }
 fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<(), Refusal> {
     match result {
@@ -297,7 +298,7 @@ pub(crate) async fn post(
     if !errors.is_empty() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
-    let accepted = accepted(&current);
+    let accepted = accepted(&current).collect::<Vec<_>>();
     if !accepted.is_empty() {
         let tolerance = records::settings(tx.sql(), scope.tenant(), company)
             .await?
@@ -372,7 +373,7 @@ pub(crate) async fn reverse(
         },
     )
     .await?;
-    let accepted = accepted(&original);
+    let accepted = accepted(&original).collect::<Vec<_>>();
     if !accepted.is_empty() {
         refuse!(purchasing(
             service

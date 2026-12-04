@@ -412,6 +412,9 @@ fn facts(id: &str, value: &Value, table: Option<(&ListColumns, &str)>) -> Result
 }
 fn preview_errors(response: &Value) -> String {
     let error = &response["results"][0]["error"];
+    if let Some(sentence) = error["fields"]["record"][0].as_str() {
+        return sentence.to_owned();
+    }
     if let Some(fields) = error["fields"].as_object() {
         return fields
             .iter()

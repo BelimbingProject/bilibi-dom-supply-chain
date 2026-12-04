@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 askama.workspace = true
+bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-database.workspace = true
@@ -24,4 +25,5 @@ inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio-postgres.workspace = true

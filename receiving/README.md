@@ -1,6 +1,6 @@
 # Receiving (`supply_chain/receiving`)
 
-A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi.SupplyChain.Receiving` at `4b4f95c8effbd719077b35b9f792f3de413d8dba`. S5 owns the schema and facade; S6 adds the three pages and their menu item. Receiving has no agent operations.
+A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi.SupplyChain.Receiving` at `4b4f95c8effbd719077b35b9f792f3de413d8dba`. S5 owns the schema and facade; S6 adds the three pages and their menu item. See [Pages and menu](#pages-and-menu) for browser and AI Connect usage.
 
 ## Facade
 
@@ -52,7 +52,25 @@ Each posting records one event **per line**, in line-number order, inside the bu
 
 ## Pages and menu
 
-The Goods receipts menu item (`supply_chain.receipts`, order 25) sits under Purchasing's Supply chain root for accounts holding `supply-chain.receiving.view`. Service `supply_chain/receiving.pages` serves three framed live pages, each behind that capability. It declares their live-event writes as a `Pending::Every` page-write allowance (Bilibi `apps/base/agent_api/README.md`), because they write through the facade rather than an operation contract. They work in the session's selected workplace, read each write's capability again on every write-shaped event, and the facade checks it once more; a refusal or a lost grant is a flash with Bilimbi's sentence (`Refusal::text`), never a cleared page.
+The Goods receipts menu item (`supply_chain.receipts`, order 25) sits under
+Purchasing's Supply chain root. Service `supply_chain/receiving.pages` serves
+three pages for accounts with `supply-chain.receiving.view`. The pages use
+the selected workplace and show a refusal or lost grant as a flash with
+Bilimbi's wording.
+
+In AI Connect, use `supply_chain.receiving.receipt.list` to find receipts
+and `supply_chain.receiving.receipt.get` to open one with its lines,
+history and reversal links. Both require `supply-chain.receiving.view`.
+Reading the tolerance and who set it through
+`supply_chain.receiving.settings.get` also requires
+`supply-chain.receiving.configuration.manage`.
+
+When saving a draft in AI Connect, omit `received_on` to use today's date
+in UTC. To post, open the draft receipt with Purchasing view access and copy
+`posting_revision` into `expected_revision`. If the draft, order or
+tolerance version for accepted quantities changes before you commit,
+open the draft again and review the current revision. See the
+[shared write requirements](../README.md#mount).
 
 | Page | Path | Bilimbi | Does |
 | --- | --- | --- | --- |
@@ -68,7 +86,7 @@ The Goods receipts menu item (`supply_chain.receipts`, order 25) sits under Purc
 
 `fixtures/walkthrough` exercises the facade against a disposable migrated PostgreSQL 18 database, including refusal/rollback, tolerance, reversal, cursor, summary, authorization and SQL retention cases. There are no unit tests. The release gate is the pinned Platform's `scripts/domain-ci.sh`.
 
-Receipt forms retain every submitted line and pass complete text and tolerance values to the facade for validation; a page never saves a shortened number or silently omits oversized optional text. The line grid scrolls within the form at phone widths. The walkthrough leaves an additional sent order with 200 lines (`SU1 large receipt`) to verify browser submission beyond 512 controls without omitting lines.
+Receipt forms retain every submitted line and pass complete text and tolerance values to the shared operations for validation. The line grid scrolls within the form at phone widths. The walkthrough leaves an additional sent order with 200 lines (`SU1 large receipt`) to verify browser submission beyond 512 controls without omitting lines.
 
 Run the disposable walkthrough with `BILIBI_ENV=development`; it applies the same documented development step-up setting as the web host when assigning fixture roles. Other environments keep the Platform enforcement. This affects only the example crate.
 

@@ -1,9 +1,16 @@
-//! Shared reviewed reach for Bilimbi `Purchasing.amend_order/4`. The agent protocol
-//! mirrors Bilimbi `AgentAPI`: review first, then commit through the facade
-//! on the plan's audited transaction. The order page and agent doors use this same operation.
+//! Purchasing operations shared by the browser and AI Connect. Each write
+//! runs on the plan's audited transaction.
+mod catalog;
+pub(super) mod guard;
+pub(crate) mod orders;
+mod reads;
+pub(crate) mod requests;
+pub(crate) mod suppliers;
+mod support;
+
 use crate::{
-    order_changes, orders, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing, Refusal,
-    MANAGE_ORDERS, MODULE,
+    order_changes, orders as order_rows, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing,
+    Refusal, MANAGE_ORDERS, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -30,19 +37,18 @@ pub(crate) fn bind(events: Arc<Events>) -> bilibi_module_registry::Result<()> {
     })
 }
 
-fn refusal(refusal: Refusal) -> Error {
+pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
+    EVENTS
+        .get()
+        .ok_or_else(|| bilibi_database::Error::Internal.into())
+}
+
+fn refusal(scope: &Scope, refusal: Refusal) -> Error {
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        return support::refusal(scope, refusal);
+    }
     match refusal {
-        Refusal::Invalid(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for error in errors {
-                let field = error.line.map_or_else(
-                    || error.field.to_owned(),
-                    |line| format!("lines.{}.{}", line - 1, error.field),
-                );
-                fields.entry(field).or_default().push(error.message);
-            }
-            Error::InvalidInput(fields)
-        }
+        Refusal::Invalid(_) => support::refusal(scope, refusal),
         Refusal::OrderNotFound => Error::NotFound,
         other => Error::InvalidInput(BTreeMap::from([(
             if matches!(other, Refusal::NoLines) {
@@ -95,11 +101,11 @@ fn amendment(input: &Value) -> bilibi_agent_api::Result<OrderAmendment> {
 }
 
 fn record(order: &Order) -> Value {
-    let mut value = orders::to_json(order);
+    let mut value = order_rows::to_json(order);
     value["lines"] = json!(order
         .lines
         .iter()
-        .map(|line| orders::line_json(order.id, line))
+        .map(|line| order_rows::line_json(order.id, line))
         .collect::<Vec<_>>());
     value["subtotal"] = json!(order.subtotal.to_string());
     value["tax_total"] = json!(order.tax_total.to_string());
@@ -114,24 +120,9 @@ impl Purchasing {
         input: &Value,
     ) -> bilibi_agent_api::Result<Value> {
         let company_id = integer(input, "company_id")?;
-        // Use the operational desk proof on the plan's own connection.
-        bilibi_company::authorize_work_target(client, scope, company_id, MANAGE_ORDERS)
-            .await
-            .map_err(|error| match error {
-                bilibi_database::Error::NotFound => Error::NotFound,
-                other => other.into(),
-            })?;
-        // Platform need: require_writable currently accepts only GenericClient,
-        // not OperationClient. Keep this narrow lock on the plan's transaction;
-        // commit still uses the normal Company guard in amend_order_in.
-        let company = client.query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
-            &[&scope.tenant(), &company_id],
-        ).await?.ok_or(Error::NotFound)?;
-        if company.get::<_, String>(0) == "archived" {
-            return Err(archived());
-        }
-        let current = orders::amendment_current(
+        let mut review =
+            support::review(client, scope, input, MANAGE_ORDERS, "Amend purchase order").await?;
+        let current = order_rows::amendment_current(
             client,
             scope.tenant(),
             company_id,
@@ -150,7 +141,7 @@ impl Purchasing {
             &amendment(input)?,
         )
         .await?
-        .map_err(refusal)?;
+        .map_err(|reason| refusal(scope, reason))?;
         let replacement: Vec<_> = prepared.lines.iter().enumerate().map(|(index, line)| json!({
             "line_number":index + 1, "description":line.description,
             "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
@@ -159,11 +150,11 @@ impl Purchasing {
             "received_quantity":"0",
         })).collect();
         let before = record(&current);
-        Ok(json!({
-            "summary":"Amend purchase order", "company_id":company_id,
-            "reason":prepared.reason, "replaces_all_lines":true,
-            "reapproval_required":prepared.resubmitted, "before":before,
-            "after":{
+        review["reason"] = json!(prepared.reason);
+        review["replaces_all_lines"] = json!(true);
+        review["reapproval_required"] = json!(prepared.resubmitted);
+        review["before"] = before;
+        review["after"] = json!({
                 "id":current.id, "order_number":current.order_number,
                 "supplier_id":current.supplier_id, "currency_code":current.currency_code,
                 "reference":prepared.header.reference, "notes":prepared.header.notes,
@@ -174,8 +165,8 @@ impl Purchasing {
                 "approved_by_user_id":if prepared.resubmitted { None } else { current.approved_by_user_id },
                 "approval_cleared":prepared.resubmitted, "sending_cleared":prepared.resubmitted,
                 "lines":replacement,
-            },
-        }))
+        });
+        Ok(review)
     }
 }
 
@@ -184,6 +175,9 @@ impl WriteHandler for Amend {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -191,9 +185,9 @@ impl WriteHandler for Amend {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            Ok(Purchasing::preview_amendment(client, scope, input)
-                .await?
-                .into())
+            Purchasing::preview_amendment(client, scope, input)
+                .await
+                .map(Into::into)
         })
     }
     fn commit<'a>(
@@ -203,11 +197,12 @@ impl WriteHandler for Amend {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let company_id = integer(input, "company_id")?;
             let outcome = Purchasing::amend_order_in(
                 EVENTS.get().ok_or(bilibi_database::Error::Internal)?,
                 tx,
                 scope,
-                integer(input, "company_id")?,
+                company_id,
                 integer(input, "order_id")?,
                 &amendment(input)?,
                 count(input)?,
@@ -221,8 +216,8 @@ impl WriteHandler for Amend {
                 other => other.into(),
             })?;
             match outcome {
-                Outcome::Saved(order) => Ok(json!({"record":record(&order)}).into()),
-                Outcome::Refused(reason) => Err(refusal(reason)),
+                Outcome::Saved(order) => Ok(json!({"record": record(&order)}).into()),
+                Outcome::Refused(reason) => Err(refusal(scope, reason)),
                 Outcome::CompanyArchived => Err(archived()),
             }
         })
@@ -230,7 +225,7 @@ impl WriteHandler for Amend {
 }
 
 fn schema() -> Value {
-    json!({"type":"object","required":["company_id","order_id","expected_amendment_count","reason","lines"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id","expected_amendment_count","reason","lines"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "expected_amendment_count":{"type":"integer","minimum":0,"maximum":2147483646,"description":"Current amendment_count; stale counts are refused."},
@@ -239,7 +234,7 @@ fn schema() -> Value {
         "notes":{"type":"string","maxLength":1000,"description":"Omit to keep; blank clears."},
         "expected_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD; omit to keep, blank clears."},
         "lines":{"type":"array","description":"Complete replacement lines, at least one. Even unchanged lines receive new identities.","items":{
-            "type":"object","required":["description","quantity","unit","unit_price"],"properties":{
+            "type":"object","additionalProperties":false,"required":["description","quantity","unit","unit_price"],"properties":{
                 "description":{"type":"string","maxLength":500},
                 "external_item_ref":{"type":"string","maxLength":100},
                 "quantity":{"type":"string","maxLength":100,"description":"Positive exact decimal, at most four decimal places."},

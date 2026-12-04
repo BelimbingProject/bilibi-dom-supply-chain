@@ -2,7 +2,7 @@
 //! retain their action and reason on the server until the dialog answers.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::orders::{badge, label, supplier};
-use super::{capabilities, company_id, outcome, render, text, Core, Flash};
+use super::{capabilities, company_id, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -15,7 +15,7 @@ use bilibi_ui::{
     Facts, Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode,
     SortDir,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change purchase orders.";
@@ -61,6 +61,7 @@ impl Action {
 struct Pending {
     action: Action,
     reason: String,
+    revision: Option<String>,
 }
 struct Grid {
     columns: ListColumns,
@@ -299,6 +300,7 @@ impl OrderPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type") {
@@ -331,12 +333,26 @@ impl OrderPage {
                 if !action.permitted(self.can_manage, self.can_approve) {
                     self.flash.error(DENIED);
                 } else if text(payload, "type") == "transition" {
+                    let revision = if matches!(
+                        action,
+                        Action::Approve | Action::Return | Action::Send | Action::Close
+                    ) {
+                        let Some(order) = &self.order else {
+                            self.flash
+                                .error("That purchase order is no longer available.");
+                            return Ok(true);
+                        };
+                        Some(crate::agent_operations::orders::revision(order))
+                    } else {
+                        None
+                    };
                     self.pending = Some(Pending {
                         action,
+                        revision,
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
-                    self.run(db, scope, pending).await?;
+                    self.run(db, scope, credential, pending).await?;
                 }
                 return Ok(true);
             }
@@ -348,39 +364,52 @@ impl OrderPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let p = &self.core.purchasing;
         let company = company_id(scope);
         let id = self.id;
-        let reason = &pending.reason;
-        let (result, message) = match pending.action {
+        let (contract, reason, message) = match pending.action {
             Action::Submit => (
-                p.submit_order(db, scope, company, id).await,
+                crate::agent_operations::orders::SUBMIT,
+                None,
                 "Order submitted for approval.",
             ),
             Action::Approve => (
-                p.approve_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::APPROVE,
+                Some(pending.reason.as_str()),
                 "Order approved.",
             ),
             Action::Return => (
-                p.return_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::RETURN,
+                Some(pending.reason.as_str()),
                 "Order returned to draft.",
             ),
             Action::Send => (
-                p.send_order(db, scope, company, id).await,
+                crate::agent_operations::orders::SEND,
+                None,
                 "Order marked as sent.",
             ),
             Action::Close => (
-                p.close_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::CLOSE,
+                Some(pending.reason.as_str()),
                 "Order closed.",
             ),
             Action::Cancel => (
-                p.cancel_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::CANCEL,
+                Some(pending.reason.as_str()),
                 "Order cancelled.",
             ),
         };
-        match outcome(result)? {
+        let mut input = super::calls::action(company, "order_id", id, reason);
+        if let Some(revision) = pending.revision {
+            input["expected_revision"] = json!(revision);
+        }
+        match super::calls::submit(
+            db, &self.core, scope, credential, "confirm", contract, input,
+        )
+        .await?
+        {
             Ok(_) => self.flash.success(message),
             Err(message) => self.flash.error(message),
         };
@@ -486,13 +515,43 @@ impl OrderPage {
             return Ok(Html::EMPTY);
         };
         let subject = format!("Purchase order {}", o.order_number);
-        let (consequence,detail,confirm,working)=match pending.action {
-            Action::Submit=>(format!("{subject} will be submitted for approval."),"Its supplier, currency and lines are fixed from then on unless an approver returns it.","Submit","Submitting…"),
-            Action::Approve=>(format!("{subject} will be approved."),"From then on it changes only through a recorded amendment. This cannot be undone.","Approve","Approving…"),
-            Action::Return=>(format!("{subject} will go back to draft."),"The submitter sees your reason and may resubmit it.","Return","Returning…"),
-            Action::Send=>(format!("{subject} will be marked as sent to {}.",supplier(o)),"Receipts can be recorded against it from then on. This cannot be undone.","Mark sent","Marking…"),
-            Action::Close=>(format!("{subject} will be closed."),"No further receipt can be recorded against it. This cannot be undone.","Close","Closing…"),
-            Action::Cancel=>(format!("{subject} will be cancelled."),"It keeps its number, lines and history. This cannot be undone.","Cancel order","Cancelling…"),
+        let (consequence, detail, confirm, working) = match pending.action {
+            Action::Submit => (
+                format!("{subject} will be submitted for approval."),
+                "Its supplier, currency and lines are fixed from then on unless an approver returns it.",
+                "Submit",
+                "Submitting…",
+            ),
+            Action::Approve => (
+                format!("{subject} will be approved."),
+                "From then on it changes only through a recorded amendment. This cannot be undone.",
+                "Approve",
+                "Approving…",
+            ),
+            Action::Return => (
+                format!("{subject} will go back to draft."),
+                "The submitter sees your reason and may resubmit it.",
+                "Return",
+                "Returning…",
+            ),
+            Action::Send => (
+                format!("{subject} will be marked as sent to {}.", supplier(o)),
+                "Receipts can be recorded against it from then on. This cannot be undone.",
+                "Mark sent",
+                "Marking…",
+            ),
+            Action::Close => (
+                format!("{subject} will be closed."),
+                "No further receipt can be recorded against it. This cannot be undone.",
+                "Close",
+                "Closing…",
+            ),
+            Action::Cancel => (
+                format!("{subject} will be cancelled."),
+                "It keeps its number, lines and history. This cannot be undone.",
+                "Cancel order",
+                "Cancelling…",
+            ),
         };
         render(&ConfirmDialog {
             id: "order-confirm",
@@ -761,7 +820,10 @@ impl LiveState<Scope, Error> for OrderPage {
                     }
                     true
                 }
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             };
             self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();

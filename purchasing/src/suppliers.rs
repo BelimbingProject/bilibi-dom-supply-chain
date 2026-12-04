@@ -318,3 +318,15 @@ pub(crate) async fn update(
         .await?;
     Ok(Outcome::Saved(updated))
 }
+
+/// The locality and country, as Bilimbi joins the present ones.
+pub(crate) fn location(supplier: &Supplier) -> String {
+    [
+        supplier.locality.as_deref(),
+        supplier.country_iso.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
+}

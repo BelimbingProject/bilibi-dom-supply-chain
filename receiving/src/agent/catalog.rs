@@ -1,0 +1,130 @@
+//! Receiving writes the pages and AI Connect share.
+use super::{reads, support, writes};
+use crate::MODULE;
+use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
+use bilibi_module_registry::{Contribution, Provenance};
+
+macro_rules! read_op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: $capability,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::Read($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+macro_rules! op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: $capability,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::SafeWrite($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+static OPERATIONS: &[Operation] = &[
+    read_op!(
+        reads::RECEIPTS,
+        "List goods receipts",
+        "List this company's goods receipts and their lines.",
+        &["receipt", "receiving"],
+        crate::VIEW,
+        reads::list_schema,
+        &reads::RECEIPT_LIST
+    ),
+    read_op!(
+        reads::RECEIPT,
+        "Open a goods receipt",
+        "Read the receipt, its lines, history and reversal links.",
+        &["receipt", "receiving", "history"],
+        crate::VIEW,
+        reads::receipt_schema,
+        &reads::RECEIPT_READ
+    ),
+    read_op!(
+        reads::SETTINGS,
+        "Read over-receipt tolerance",
+        "Read the tolerance the Goods receipts page shows.",
+        &["receipt", "tolerance"],
+        crate::VIEW,
+        reads::settings_schema,
+        &reads::SETTINGS_READ
+    ),
+    op!(
+        writes::CONFIGURE_KEY,
+        "Set over-receipt tolerance",
+        "Append the company's over-receipt tolerance.",
+        &["receipt", "tolerance"],
+        crate::CONFIGURE,
+        writes::configure_schema,
+        &writes::CONFIGURE_OP
+    ),
+    op!(
+        writes::CREATE,
+        "Save a goods receipt",
+        "Save a draft goods receipt against a sent order.",
+        &["receipt", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        writes::create_schema,
+        &writes::CREATE_OP
+    ),
+    op!(
+        writes::POST,
+        "Post a goods receipt",
+        "Post a draft goods receipt and update the order.",
+        &["receipt", "receiving"],
+        crate::POST_RECEIPTS,
+        writes::post_schema,
+        &writes::POST_OP
+    ),
+    op!(
+        writes::CANCEL,
+        "Cancel a goods receipt",
+        "Cancel a draft goods receipt.",
+        &["receipt", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        writes::cancel_schema,
+        &writes::CANCEL_OP
+    ),
+    op!(
+        writes::REVERSE,
+        "Reverse a goods receipt",
+        "Reverse a posted goods receipt.",
+        &["receipt", "receiving"],
+        crate::POST_RECEIPTS,
+        writes::reverse_schema,
+        &writes::REVERSE_OP
+    ),
+];
+
+static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
+    key: "supply_chain.receiving.writes",
+    title: "Receiving writes",
+    summary: "Tolerance, draft receipts, posting, cancellation and reversal share one operation each with the pages.",
+    keywords: &["receiving", "receipt", "tolerance"],
+    capability: crate::VIEW,
+    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. List receipts and open a receipt with the view capability. The tolerance also requires the configuration grant. The receipt list matches the page: at most 100 rows, newest number first, with an optional status of draft, posted or cancelled. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. Every write requires the page view grant and the action grant. Save may send received_on; omit it to use UTC today, and a blank received_on is refused. Reverse sends only the reason the page sends. Quantities are decimal text. Unknown fields are refused. Post takes expected_revision from the draft detail's posting_revision. Cancel and reverse send a reason. A missing grant or a stale receipt changes nothing.",
+}];
+
+inventory::submit! {
+    Contribution::new(DEFINITIONS, "supply_chain/receiving.writes", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+        operations: OPERATIONS,
+        guides: GUIDES,
+    })
+}

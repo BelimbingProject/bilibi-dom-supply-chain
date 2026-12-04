@@ -1071,13 +1071,8 @@ impl Purchasing {
         amendment: &OrderAmendment,
         expected_amendment_count: i32,
     ) -> Result<Outcome<Order>> {
-        authorize(tx.sql(), scope, company_id, MANAGE_ORDERS).await?;
-        match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
-            Ok(_) => (),
-            Err(WriteError::Archived) => return Ok(Outcome::CompanyArchived),
-            Err(WriteError::NotFound) => return Err(Error::NotFound),
-            Err(WriteError::Access(error)) => return Err(error),
-            Err(_) => return Err(Error::Internal),
+        if !crate::agent_operations::guard::open(tx, scope, company_id, MANAGE_ORDERS).await? {
+            return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
         let outcome = order_changes::amend(
@@ -1235,7 +1230,7 @@ impl Purchasing {
 }
 
 /// Bilimbi `authorize/3` through Core Company's `authorize_company_target`.
-async fn authorize(
+pub(crate) async fn authorize(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,

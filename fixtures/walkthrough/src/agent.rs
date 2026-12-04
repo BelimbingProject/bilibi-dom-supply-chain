@@ -129,16 +129,92 @@ pub(super) async fn run(
             .await?,
     )?;
     saved(purchasing.submit_order(db, &manager, 1, draft.id).await?)?;
+    let approver_login = accounts
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let approver = sessions
+        .check(&**db.get().await?, &approver_login.token)
+        .await?;
+    let approval_browser = Browser {
+        sessions: &sessions,
+        token: &approver_login.token,
+    };
+    let order_revision = async |db: &mut Db, scope: &Scope, status: &str| -> Result<Value> {
+        let listed = registry
+            .read(
+                db,
+                scope,
+                "supply_chain.purchasing.order.list",
+                &json!({"company_id": 1, "status": status}),
+            )
+            .await?;
+        let row = listed["result"]["records"]
+            .as_array()
+            .ok_or("order list missing")?
+            .iter()
+            .find(|row| row["id"] == draft.id)
+            .ok_or("order missing from status list")?;
+        Ok(row["revision"].clone())
+    };
+    let approval = async |db: &mut Db| -> Result<PlannedOperation> {
+        Ok(PlannedOperation {
+            key: "supply_chain.purchasing.order.approve".into(),
+            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": order_revision(db, &approver, "submitted").await?, "reason": "Within budget"}),
+        })
+    };
+    let old = [approval(db).await?];
+    let reviewed = preview(db, &plans, &approval_browser, &old).await?;
+    if reviewed["valid"] != true {
+        return Err(format!("approval did not preview: {reviewed}").into());
+    }
     saved(
         purchasing
-            .approve_order(db, admin, 1, draft.id, "Within budget")
+            .return_order(db, admin, 1, draft.id, "Review submission again")
             .await?,
     )?;
+    saved(purchasing.submit_order(db, &manager, 1, draft.id).await?)?;
+    let stale = plans.commit(db, &approver, &approval_browser, &old).await;
+    let resubmitted = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if stale.is_ok() || resubmitted.status != bilibi_supply_chain_purchasing::OrderStatus::Submitted
+    {
+        return Err("stale approval changed the new submission".into());
+    }
+    let fresh = approval(db).await?;
+    plans
+        .submit(db, &approver, &approval_browser, &fresh)
+        .await?;
+    accounts
+        .logout(db, &approver_login.token, &approver_login.csrf)
+        .await?;
+
     let operation = |count, quantity: &str, notes: &str| PlannedOperation {
         key: KEY.into(),
         input: json!({"company_id":1,"order_id":draft.id,"expected_amendment_count":count,"reason":" Delivery arrangements ","notes":notes,
             "lines":[{"description":" Bracket ","quantity":quantity,"unit":"pcs","unit_price":"3.2000","tax_code_id":tax.id}]}),
     };
+    let send_order = async |db: &mut Db| -> Result<PlannedOperation> {
+        Ok(PlannedOperation {
+            key: "supply_chain.purchasing.order.send".into(),
+            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": order_revision(db, &manager, "approved").await?}),
+        })
+    };
+    let reviewed_send = [send_order(db).await?];
+    let send_preview = preview(db, &plans, &browser, &reviewed_send).await?;
+    if send_preview["valid"] != true {
+        return Err(format!("send did not preview: {send_preview}").into());
+    }
+    let ops = [operation(0, "2.5000", " Bay 3 ")];
+    let review = preview(db, &plans, &browser, &ops).await?;
+    if review["valid"] != true {
+        return Err(format!("header amendment did not preview: {review}").into());
+    }
     grants
         .set_direct(
             db,
@@ -148,22 +224,42 @@ pub(super) async fn run(
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    println!(
-        "H7 manage without view: {:?}",
-        purchasing.get_order(db, &manager, 1, draft.id).await.err()
-    );
-    let ops = [operation(0, "2.5000", " Bay 3 ")];
+    let denied_review = preview(db, &plans, &browser, &ops).await?;
+    let denied_commit = plans.commit(db, &manager, &browser, &ops).await;
+    grants
+        .set_direct(db, admin, manager.user(), VIEW, None)
+        .await?;
+    let unchanged = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if denied_review["valid"] != false
+        || denied_commit.is_ok()
+        || unchanged.amendment_count != 0
+        || unchanged.notes != draft.notes
+        || unchanged.lines[0].id != draft.lines[0].id
+    {
+        return Err("amendment without Purchasing view was not refused cleanly".into());
+    }
     println!(
         "H7 direct write: {:?}",
         registry.read(db, &manager, KEY, &ops[0].input).await
     );
-    state(db, draft.id).await?;
-    let _review = preview(db, &plans, &browser, &ops).await?;
-    state(db, draft.id).await?;
-    println!(
-        "H7 header-only commit: {:?}",
-        plans.commit(db, &manager, &browser, &ops).await?
-    );
+    let committed = plans.commit(db, &manager, &browser, &ops).await?;
+    let body = &committed["results"][0]["result"]["result"]["record"];
+    if body["amendment_count"] != 1 || body["notes"] != "Bay 3" {
+        return Err(format!("header amendment returned {body}").into());
+    }
+    let stale_send = plans.commit(db, &manager, &browser, &reviewed_send).await;
+    let unchanged = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if stale_send.is_ok()
+        || unchanged.status != bilibi_supply_chain_purchasing::OrderStatus::Approved
+    {
+        return Err("stale send changed the amended order".into());
+    }
     println!(
         "H7 replay: {:?}",
         plans.commit(db, &manager, &browser, &ops).await
@@ -260,7 +356,11 @@ pub(super) async fn run(
             .approve_order(db, admin, 1, draft.id, "Reapproved")
             .await?,
     )?;
-    saved(purchasing.send_order(db, &manager, 1, draft.id).await?)?;
+    let send = send_order(db).await?;
+    let sent = plans.submit(db, &manager, &browser, &send).await?;
+    if sent["result"]["record"]["status"] != "sent" {
+        return Err(format!("reviewed send did not mark the order sent: {sent}").into());
+    }
     let ops = [operation(2, "3.5000", "Sent order header")];
     let _review = preview(db, &plans, &browser, &ops).await?;
     println!(
@@ -268,9 +368,6 @@ pub(super) async fn run(
         plans.commit(db, &manager, &browser, &ops).await?
     );
     state(db, draft.id).await?;
-    grants
-        .set_direct(db, admin, manager.user(), VIEW, None)
-        .await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");
     Ok(())

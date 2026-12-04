@@ -21,7 +21,7 @@ fn from_row(row: &Row) -> Result<TaxCode> {
     })
 }
 
-fn to_json(tax_code: &TaxCode) -> Value {
+pub(crate) fn to_json(tax_code: &TaxCode) -> Value {
     json!({
         "id": tax_code.id, "code": tax_code.code, "name": tax_code.name,
         "rate": tax_code.rate.to_string(), "active": tax_code.active,

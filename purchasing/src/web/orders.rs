@@ -1,6 +1,6 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, outcome, render, text, Core, Flash};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode, MANAGE_ORDERS,
@@ -185,6 +185,7 @@ impl Orders {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
@@ -239,16 +240,24 @@ impl Orders {
                     expected_on: value("order[expected_on]"),
                     lines,
                 };
-                match outcome(
-                    self.core
-                        .purchasing
-                        .create_order(db, scope, company_id(scope), &input)
-                        .await,
-                )? {
-                    Ok(o) => {
+                match super::calls::submit(
+                    db,
+                    &self.core,
+                    scope,
+                    credential,
+                    "save_order",
+                    crate::agent_operations::orders::CREATE,
+                    super::calls::order(company_id(scope), &input),
+                )
+                .await?
+                {
+                    Ok(saved) => {
                         self.redirect = Some((
-                            address(o.id),
-                            format!("Purchase order {} saved as a draft.", o.order_number),
+                            address(saved.number("id")?),
+                            format!(
+                                "Purchase order {} saved as a draft.",
+                                saved.number("order_number")?
+                            ),
                         ))
                     }
                     Err(message) => self.flash.error(message),
@@ -437,7 +446,10 @@ impl LiveState<Scope, Error> for Orders {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.list = parse(q)?,
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             let (redirect, flash) = self

@@ -5,11 +5,12 @@
 //! a draft order from an approved request. Viewing needs
 //! `supply-chain.purchasing.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
-//! facade checks it once more. Submitting, deciding and cancelling wait for
-//! the shared confirmation dialog because nobody can undo them here; the
-//! dialog acts on the action it holds, never on a client-supplied one.
+//! shared operation checks it once more. Submitting, deciding and cancelling
+//! wait for the shared confirmation dialog, which acts on the action held on
+//! the server.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{capabilities, company_id, id, or_empty, outcome, render, text, Core, Flash};
+use super::{capabilities, company_id, id, or_empty, render, text, Core, Flash};
+use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
     NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
@@ -25,7 +26,7 @@ use bilibi_ui::{
     Filter, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir,
     Tab, Tabs,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -82,6 +83,7 @@ struct Pending {
     action: Action,
     request_id: i64,
     reason: String,
+    revision: Option<String>,
 }
 
 #[derive(Template)]
@@ -202,6 +204,7 @@ impl Requests {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let kind = payload
@@ -230,13 +233,13 @@ impl Requests {
             }
             "save_request" | "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
                 // The capability is read again for every write event; the
-                // facade checks it a third time when the write runs.
+                // shared operation checks it again when the write runs.
                 let granted = capabilities(db, &self.core, scope).await?;
                 self.can_manage = granted.contains(MANAGE_REQUESTS);
                 self.can_approve = granted.contains(APPROVE_REQUESTS);
                 self.can_order = granted.contains(MANAGE_ORDERS);
                 if self.permitted(kind) {
-                    self.write(db, scope, kind, payload).await?;
+                    self.write(db, scope, credential, kind, payload).await?;
                 } else {
                     self.flash.error(DENIED);
                 }
@@ -264,8 +267,20 @@ impl Requests {
     fn hold(&mut self, action: Action, payload: &Value) {
         match id(payload, "request_id") {
             Some(request_id) => {
+                let revision = if matches!(action, Action::Approve | Action::Reject) {
+                    let Some(request) = self.requests.iter().find(|row| row.id == request_id)
+                    else {
+                        self.flash
+                            .error("That purchase request is no longer available.");
+                        return;
+                    };
+                    Some(crate::agent_operations::requests::revision(request))
+                } else {
+                    None
+                };
                 self.pending = Some(Pending {
                     action,
+                    revision,
                     request_id,
                     reason: text(payload, "reason").to_owned(),
                 })
@@ -280,11 +295,12 @@ impl Requests {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
         match kind {
-            "save_request" => self.save(db, scope, payload).await?,
+            "save_request" => self.save(db, scope, credential, payload).await?,
             "submit" => self.hold(Action::Submit, payload),
             "decide" => match text(payload, "decision") {
                 "approve" => self.hold(Action::Approve, payload),
@@ -292,10 +308,10 @@ impl Requests {
                 _ => return Err(Error::Invalid),
             },
             "cancel" => self.hold(Action::Cancel, payload),
-            "create_order" => self.create_order(db, scope, payload).await?,
+            "create_order" => self.create_order(db, scope, credential, payload).await?,
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
-                    self.run(db, scope, pending).await?;
+                    self.run(db, scope, credential, pending).await?;
                 }
             }
             _ => return Err(Error::Invalid),
@@ -307,6 +323,7 @@ impl Requests {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let form: HashMap<String, String> = payload
@@ -315,7 +332,7 @@ impl Requests {
             .flatten()
             .filter(|(key, _)| key.starts_with("request["))
             .filter_map(|(key, value)| {
-                // The facade validates codepoint limits. Dropping a long field here
+                // The write validates codepoint limits. Dropping a long field here
                 // would silently save an absent justification or line instead.
                 let value = value.as_str()?;
                 Some((key.clone(), value.to_owned()))
@@ -339,17 +356,22 @@ impl Requests {
             needed_on: value("request[needed_on]"),
             lines,
         };
-        let result = self
-            .core
-            .purchasing
-            .create_request(db, scope, company_id(scope), &request)
-            .await;
-        match outcome(result)? {
-            Ok(request) => {
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "save_request",
+            crate::agent_operations::requests::CREATE,
+            super::calls::request(company_id(scope), &request),
+        )
+        .await?
+        {
+            Ok(saved) => {
                 self.form.clear();
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
-                    request.request_number
+                    saved.number("request_number")?
                 ));
             }
             Err(message) => {
@@ -364,6 +386,7 @@ impl Requests {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let Some(request_id) = id(payload, "request_id") else {
@@ -376,18 +399,23 @@ impl Requests {
             currency_code: text(payload, "currency_code").to_owned(),
             ..OrderFromRequest::default()
         };
-        let result = self
-            .core
-            .purchasing
-            .create_order_from_request(db, scope, company_id(scope), request_id, &order)
-            .await;
-        match outcome(result)? {
-            Ok(order) => {
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "create_order",
+            crate::agent_operations::orders::CREATE_FROM_REQUEST,
+            super::calls::from_request(company_id(scope), request_id, &order),
+        )
+        .await?
+        {
+            Ok(saved) => {
                 self.redirect = Some((
-                    super::orders::address(order.id),
+                    super::orders::address(saved.number("id")?),
                     format!(
                         "Purchase order {} drafted from the request.",
-                        order.order_number
+                        saved.number("order_number")?
                     ),
                 ))
             }
@@ -396,42 +424,32 @@ impl Requests {
         Ok(())
     }
 
-    /// Runs a confirmed action; the facade authorizes it for the scope's
+    /// Runs a confirmed action; the operation authorizes it for the scope's
     /// actor and records who performed it.
     async fn run(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let purchasing = &self.core.purchasing;
         let company = company_id(scope);
         let id = pending.request_id;
-        let (result, message) = match pending.action {
-            Action::Submit => (
-                purchasing.submit_request(db, scope, company, id).await,
-                "Request submitted for approval.",
-            ),
-            Action::Approve => (
-                purchasing
-                    .approve_request(db, scope, company, id, &pending.reason)
-                    .await,
-                "Request approved.",
-            ),
-            Action::Reject => (
-                purchasing
-                    .reject_request(db, scope, company, id, &pending.reason)
-                    .await,
-                "Request rejected.",
-            ),
-            Action::Cancel => (
-                purchasing
-                    .cancel_request(db, scope, company, id, &pending.reason)
-                    .await,
-                "Request cancelled.",
-            ),
+        let (contract, reason, message) = match pending.action {
+            Action::Submit => (SUBMIT, None, "Request submitted for approval."),
+            Action::Approve => (APPROVE, Some(pending.reason.as_str()), "Request approved."),
+            Action::Reject => (REJECT, Some(pending.reason.as_str()), "Request rejected."),
+            Action::Cancel => (CANCEL, Some(pending.reason.as_str()), "Request cancelled."),
         };
-        match outcome(result)? {
+        let mut input = super::calls::action(company, "request_id", id, reason);
+        if let Some(revision) = pending.revision {
+            input["expected_revision"] = json!(revision);
+        }
+        match super::calls::submit(
+            db, &self.core, scope, credential, "confirm", contract, input,
+        )
+        .await?
+        {
             Ok(_) => self.flash.success(message),
             Err(refusal) => self.flash.error(refusal),
         }
@@ -732,7 +750,10 @@ impl LiveState<Scope, Error> for Requests {
                     self.list = parse(values)?;
                     self.pending = None;
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             let (redirect, flash) = self

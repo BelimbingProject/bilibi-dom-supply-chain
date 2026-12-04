@@ -11,7 +11,7 @@ Bilibi checkout; it does not build on its own.
 | [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers and tax codes, its purchase requests and its purchase orders with lines, approval, amendments, goods received and an audited status history; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders and order detail pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries and durable line events |
 
-Receiving's schema and facade are available; its pages follow in S6. Other Supply Chain modules read and write
+Other Supply Chain modules read and write
 purchasing records only through `bilibi_supply_chain_purchasing::Purchasing`,
 the module's facade; none reads its tables. Receiving and Purchasing share one mutation transaction when posting or reversing goods, including audit and Base domain events. Cross-domain receipt consumers subscribe to the versioned events documented in `receiving/README.md`; no Receiving port is registered, following the captain's event rule.
 
@@ -40,7 +40,7 @@ After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders and Suppliers to accounts holding `supply-chain.purchasing.view`; the
 Tenant Owner role holds every Purchasing capability.
 
-Approved or sent orders can be amended through the reviewed operation `supply_chain.purchasing.order.amend`. Agents reach it on `/api/v1` and `/mcp`, and the order detail’s Amend action calls the same contract. It uses the existing facade and requires `supply-chain.purchasing.orders.manage`. The [operation contract](purchasing/README.md#reviewed-amendment-contract) documents replacement lines, the current amendment-count precondition, preview/commit, reapproval and refusals.
+Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu) and [Receiving](receiving/README.md#pages-and-menu) for their review steps.
 
 ## Pages
 
@@ -75,7 +75,7 @@ refusing a change to an approved request, a closed order, their lines or
 their history, and a transition without a history row. It also has the
 admin submit two more requests for the manager to decide in the browser.
 
-The same fixture also runs the H7 amendment operation through the real registry and plan services: preview leaves business records unchanged, manage-without-view succeeds, header-only changes keep status, line changes require fresh approval, and sent orders can be amended. It shows retries, stale tax facts, revoked permissions and two same-order amendments refused with atomic rollback. Session credentials are never printed.
+The same fixture also runs the H7 amendment operation through the registry and plan services. It checks that preview leaves records unchanged and that amendment requires view access. It covers header and line changes, sent orders, retries, revoked grants and field errors. Changed tax rates appear in a fresh preview, and a second amendment of the same order in one plan rolls back both writes. The parity walkthrough saves one supplier from a browser session and another from an AI Connect connection, compares their saved values and audit history, and checks a plan that also writes Receiving tolerance. Session credentials are never printed.
 
 The S5 continuation uses the Receiving facade for mixed accepted/rejected deliveries, draft replacement, cancellation, posting and reversal; exact decimal inputs, tolerance boundaries and changes between draft and post; competing concurrent deliveries; revoked grants, tenant/company isolation, impersonation and archived companies; net summaries and posting cursors. It forces a late outbox failure and a Purchasing reversal refusal to verify rollback of business records, history, audit and events. A 101-line Unicode receipt proves bounded, complete per-line events without imposing a receipt line limit. SQL probes verify retained evidence cannot be rewritten, deleted or truncated.
 

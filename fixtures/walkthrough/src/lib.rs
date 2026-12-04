@@ -15,12 +15,15 @@
 //! grant-all admin submitted for the manager to decide. A `bilibi-web run`
 //! against the same database then shows the Supply chain menu and its
 //! Suppliers and Purchase requests pages to `manager@example.test` and
-//! withholds them from `viewer@example.test`.
+//! withholds them from `viewer@example.test`. It also saves one supplier
+//! through the page contract and the same operation through the plan
+//! service, and a caller without the capability changes nothing.
 //!
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
 mod order_events;
+mod parity;
 mod receiving;
 mod rules_source;
 pub use rules_source::prepare_rules;
@@ -54,6 +57,7 @@ const OTHER_COMPANY: i64 = 2;
 const MANAGER: i64 = 1;
 const VIEWER: i64 = 2;
 const ADMIN: i64 = 4;
+const CORE_ADMIN: i64 = 6;
 
 fn supplier(code: &str, name: &str) -> NewSupplier {
     NewSupplier {
@@ -290,11 +294,20 @@ async fn staff_admin(
     admin: &Scope,
     name: &str,
 ) -> Result<()> {
+    // The fixture's operator provisions the approver. Linking one's own
+    // account requires a live browser session.
+    let operator = {
+        let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+        let client = db.get().await?;
+        authentication
+            .authenticate(&**client, admin.tenant(), CORE_ADMIN, "walkthrough".into())
+            .await?
+    };
     let person = services
         .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
         .create(
             db,
-            admin,
+            &operator,
             &bilibi_person::PersonInput {
                 name: name.into(),
                 kind: bilibi_person::PersonKind::Human,
@@ -306,11 +319,11 @@ async fn staff_admin(
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users
-        .link_person(db, admin, admin.user(), person.id)
+        .link_person(db, &operator, admin.user(), person.id)
         .await
         .map_err(|_| bilibi_database::Error::Invalid)?;
     users
-        .set_desk(db, admin, COMPANY, person.id.get(), true)
+        .set_desk(db, &operator, COMPANY, person.id.get(), true)
         .await?;
     Ok(())
 }
@@ -1559,6 +1572,10 @@ pub async fn run(url: &str) -> Result<()> {
     order_events::run(&services, db, &manager, &admin, &viewer).await?;
 
     receiving_pages::run(db, &services, &manager, &admin).await?;
+    parity::run(db, &services).await.map_err(|error| {
+        eprintln!("parity walkthrough failed: {error}");
+        Error::Internal
+    })?;
     println!(
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD

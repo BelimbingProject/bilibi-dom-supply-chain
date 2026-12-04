@@ -71,7 +71,7 @@ fn event_from_row(row: &Row) -> Result<RequestEvent> {
 
 /// The audit view of a request header: its facts and decision, not its
 /// bookkeeping stamps.
-fn to_json(request: &Request) -> Value {
+pub(crate) fn to_json(request: &Request) -> Value {
     json!({
         "id": request.id, "request_number": request.request_number,
         "status": request.status.as_str(), "title": request.title,
@@ -84,7 +84,7 @@ fn to_json(request: &Request) -> Value {
     })
 }
 
-fn line_json(request_id: i64, line: &RequestLine) -> Value {
+pub(crate) fn line_json(request_id: i64, line: &RequestLine) -> Value {
     json!({
         "id": line.id, "request_id": request_id, "line_number": line.line_number,
         "description": line.description, "external_item_ref": line.external_item_ref,
