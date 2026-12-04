@@ -452,7 +452,7 @@ pub(crate) fn create_schema() -> Value {
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
         "expected_on": text_prop(),
-        "custom_fields":{"type":"object","description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
+        "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()}
     }})
 }

@@ -307,7 +307,7 @@ pub(crate) fn create_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","title"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "title": text_prop(), "justification": text_prop(), "needed_on": text_prop(),
-        "custom_fields":{"type":"object","description":"Patch of tenant-defined values for record type purchase_request. Omit or send an empty object to store nothing."},
+        "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_request. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()}
     }})
 }
