@@ -438,7 +438,7 @@ async fn define(
     let fields =
         services.get::<bilibi_custom_fields::CustomFields>(bilibi_custom_fields::SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             client,
