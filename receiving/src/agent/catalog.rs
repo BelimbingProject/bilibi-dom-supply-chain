@@ -1,8 +1,25 @@
 //! Receiving writes the pages and AI Connect share.
-use super::{support, writes};
+use super::{reads, support, writes};
 use crate::MODULE;
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
 use bilibi_module_registry::{Contribution, Provenance};
+
+macro_rules! read_op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: crate::VIEW,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::Read($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
 
 macro_rules! op {
     ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
@@ -22,6 +39,22 @@ macro_rules! op {
 }
 
 static OPERATIONS: &[Operation] = &[
+    read_op!(
+        reads::RECEIPTS,
+        "List goods receipts",
+        "List this company's goods receipts and their lines.",
+        &["receipt", "receiving"],
+        reads::list_schema,
+        &reads::RECEIPT_LIST
+    ),
+    read_op!(
+        reads::SETTINGS,
+        "Read over-receipt tolerance",
+        "Read the tolerance the Goods receipts page shows.",
+        &["receipt", "tolerance"],
+        reads::settings_schema,
+        &reads::SETTINGS_READ
+    ),
     op!(
         writes::CONFIGURE_KEY,
         "Set over-receipt tolerance",
@@ -75,7 +108,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Tolerance, draft receipts, posting, cancellation and reversal share one operation each with the pages.",
     keywords: &["receiving", "receipt", "tolerance"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. Each operation serves every door and lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. Omit received_on to use UTC today; a blank received_on is refused. Quantities are decimal text. Post sends no reason. Cancel and reverse send a reason. A missing grant or a stale receipt changes nothing.",
+    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. List receipts and read the tolerance with the view capability. The receipt list matches the page: at most 100 rows, newest number first, with an optional status of draft, posted or cancelled. Each write serves every door, records history under its own operation, and refuses a plan that mixes another module's writes. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. The saved row is returned only when the caller also holds supply-chain.receiving.view. Save may send received_on; omit it to use UTC today, and a blank received_on is refused. Reverse sends only the reason the page sends. Quantities are decimal text. Unknown fields are refused. Post sends no reason. Cancel and reverse send a reason. A missing grant or a stale receipt changes nothing.",
 }];
 
 inventory::submit! {

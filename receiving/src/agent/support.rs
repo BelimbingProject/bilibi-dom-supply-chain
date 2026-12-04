@@ -14,6 +14,12 @@ macro_rules! agent_handler {
             fn owner(&self) -> &'static str {
                 $crate::MODULE
             }
+            fn audit_as_operation(&self) -> bool {
+                true
+            }
+            fn requires_single_owner_plan(&self) -> bool {
+                true
+            }
             fn preview<'a>(
                 &'a self,
                 client: &'a dyn bilibi_agent_api::OperationClient,
@@ -95,11 +101,34 @@ pub(crate) fn refusal(refusal: Refusal) -> AgentError {
 pub(crate) fn saved<T>(
     outcome: Result<Outcome<T>>,
     record: impl FnOnce(T) -> Value,
+    can_view: bool,
 ) -> AgentResult<Output> {
     match outcome.map_err(db)? {
-        Outcome::Saved(value) => Ok(json!({"record": record(value)}).into()),
+        Outcome::Saved(value) => Ok(disclose(record(value), can_view).into()),
         Outcome::Refused(reason) => Err(refusal(reason)),
         Outcome::CompanyArchived => Err(archived()),
+    }
+}
+
+pub(crate) async fn can_view_sql(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> AgentResult<bool> {
+    match crate::authorize(client, scope, company_id, crate::VIEW).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(error) => Err(db(error)),
+    }
+}
+
+fn disclose(record: Value, can_view: bool) -> Value {
+    if can_view {
+        return json!({"record": record});
+    }
+    match record.get("id").and_then(Value::as_i64) {
+        Some(id) => json!({"id": id, "outcome": "saved"}),
+        None => json!({"outcome": "saved"}),
     }
 }
 
@@ -170,7 +199,8 @@ macro_rules! company_write {
         {
             return Err(super::support::archived());
         }
-        super::support::saved($body.await, $record)
+        let can_view = super::support::can_view_sql($tx.sql(), $scope, $company).await?;
+        super::support::saved($body.await, $record, can_view)
     }};
 }
 pub(crate) use company_write;

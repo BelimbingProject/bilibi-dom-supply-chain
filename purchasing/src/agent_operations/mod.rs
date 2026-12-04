@@ -4,6 +4,7 @@
 mod catalog;
 mod guard;
 pub(crate) mod orders;
+mod reads;
 pub(crate) mod requests;
 pub(crate) mod suppliers;
 mod support;
@@ -197,6 +198,12 @@ impl WriteHandler for Amend {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -204,9 +211,17 @@ impl WriteHandler for Amend {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            Ok(Purchasing::preview_amendment(client, scope, input)
-                .await?
-                .into())
+            let preview = Purchasing::preview_amendment(client, scope, input).await?;
+            let company_id = integer(input, "company_id")?;
+            if support::can_view_client(client, scope, company_id).await? {
+                return Ok(preview.into());
+            }
+            Ok(json!({
+                "summary": preview["summary"],
+                "company_id": company_id,
+                "order_id": integer(input, "order_id")?,
+            })
+            .into())
         })
     }
     fn commit<'a>(
@@ -216,6 +231,7 @@ impl WriteHandler for Amend {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let company_id = integer(input, "company_id")?;
             let outcome = Purchasing::amend_order_in(
                 EVENTS.get().ok_or(bilibi_database::Error::Internal)?,
                 tx,
@@ -233,8 +249,9 @@ impl WriteHandler for Amend {
                 bilibi_database::Error::NotFound => Error::NotFound,
                 other => other.into(),
             })?;
+            let can_view = support::can_view_sql(tx.sql(), scope, company_id).await?;
             match outcome {
-                Outcome::Saved(order) => Ok(json!({"record":record(&order)}).into()),
+                Outcome::Saved(order) => Ok(support::disclose(record(&order), can_view).into()),
                 Outcome::Refused(reason) => Err(refusal(reason)),
                 Outcome::CompanyArchived => Err(archived()),
             }
@@ -243,7 +260,7 @@ impl WriteHandler for Amend {
 }
 
 fn schema() -> Value {
-    json!({"type":"object","required":["company_id","order_id","expected_amendment_count","reason","lines"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id","expected_amendment_count","reason","lines"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "expected_amendment_count":{"type":"integer","minimum":0,"maximum":2147483646,"description":"Current amendment_count; stale counts are refused."},
@@ -252,7 +269,7 @@ fn schema() -> Value {
         "notes":{"type":"string","maxLength":1000,"description":"Omit to keep; blank clears."},
         "expected_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD; omit to keep, blank clears."},
         "lines":{"type":"array","description":"Complete replacement lines, at least one. Even unchanged lines receive new identities.","items":{
-            "type":"object","required":["description","quantity","unit","unit_price"],"properties":{
+            "type":"object","additionalProperties":false,"required":["description","quantity","unit","unit_price"],"properties":{
                 "description":{"type":"string","maxLength":500},
                 "external_item_ref":{"type":"string","maxLength":100},
                 "quantity":{"type":"string","maxLength":100,"description":"Positive exact decimal, at most four decimal places."},

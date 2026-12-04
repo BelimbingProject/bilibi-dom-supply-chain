@@ -242,7 +242,7 @@ fn text_prop() -> Value {
 }
 
 pub(crate) fn supplier_create_schema() -> Value {
-    json!({"type":"object","required":["company_id","code","name"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","code","name"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "code": text_prop(), "name": text_prop(),
         "contact_name": text_prop(), "email": text_prop(), "phone": text_prop(),
@@ -253,7 +253,7 @@ pub(crate) fn supplier_create_schema() -> Value {
 }
 
 pub(crate) fn supplier_update_schema() -> Value {
-    json!({"type":"object","required":["company_id","supplier_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","supplier_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "name": text_prop(), "contact_name": text_prop(), "email": text_prop(),
@@ -264,14 +264,14 @@ pub(crate) fn supplier_update_schema() -> Value {
 }
 
 pub(crate) fn tax_create_schema() -> Value {
-    json!({"type":"object","required":["company_id","code","name","rate"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","code","name","rate"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "code": text_prop(), "name": text_prop(), "rate": text_prop(), "active":{"type":"boolean"}
     }})
 }
 
 pub(crate) fn tax_update_schema() -> Value {
-    json!({"type":"object","required":["company_id","tax_code_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","tax_code_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "tax_code_id":{"type":"integer","minimum":1},
         "name": text_prop(), "rate": text_prop(), "active":{"type":"boolean"}

@@ -1,9 +1,26 @@
 //! The Purchasing writes other than amendment. Amendment stays
 //! `supply_chain.purchasing.order.amend`.
-use super::{orders, requests, suppliers, support};
+use super::{orders, reads, requests, suppliers, support};
 use crate::MODULE;
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
 use bilibi_module_registry::{Contribution, Provenance};
+
+macro_rules! read_op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: crate::VIEW,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::Read($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
 
 macro_rules! op {
     ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
@@ -23,6 +40,38 @@ macro_rules! op {
 }
 
 static OPERATIONS: &[Operation] = &[
+    read_op!(
+        reads::SUPPLIERS,
+        "List suppliers",
+        "List this company's suppliers, as the Suppliers page does.",
+        &["supplier", "purchasing"],
+        reads::company_schema,
+        &reads::SUPPLIER_LIST
+    ),
+    read_op!(
+        reads::TAX_CODES,
+        "List tax codes",
+        "List this company's tax codes, as the Suppliers page does.",
+        &["tax", "purchasing"],
+        reads::company_schema,
+        &reads::TAX_LIST
+    ),
+    read_op!(
+        reads::REQUESTS,
+        "List purchase requests",
+        "List this company's purchase requests and their lines.",
+        &["request", "purchasing"],
+        reads::request_schema,
+        &reads::REQUEST_LIST
+    ),
+    read_op!(
+        reads::ORDERS,
+        "List purchase orders",
+        "List this company's purchase orders and their current lines.",
+        &["order", "purchasing"],
+        reads::order_schema,
+        &reads::ORDER_LIST
+    ),
     op!(
         suppliers::CREATE,
         "Add a supplier",
@@ -184,7 +233,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Suppliers, tax codes, purchase requests and purchase orders share one operation each with the pages.",
     keywords: &["purchasing", "supplier", "request", "order"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each operation serves every door and lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Omit lines on create_from_request to copy the request's lines at a unit price of zero. Quantities, rates and prices are decimal strings. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
+    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. List suppliers, tax codes, requests and orders with the view capability; the lists match the pages, at most 100 rows, newest number first for requests and orders. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each write serves every door, records history under its own operation, and refuses a plan that mixes another module's writes. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. The saved row is returned only when the caller also holds supply-chain.purchasing.view. Omit lines on create_from_request to copy the request's lines at a unit price of zero. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
 }];
 
 inventory::submit! {

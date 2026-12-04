@@ -32,7 +32,7 @@ fn from_row(row: &Row) -> Result<Supplier> {
 }
 
 /// The audit view of a supplier: its facts, not its bookkeeping stamps.
-fn to_json(supplier: &Supplier) -> Value {
+pub(crate) fn to_json(supplier: &Supplier) -> Value {
     json!({
         "id": supplier.id, "code": supplier.code, "name": supplier.name,
         "contact_name": supplier.contact_name, "email": supplier.email, "phone": supplier.phone,

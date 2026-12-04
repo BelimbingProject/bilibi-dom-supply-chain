@@ -246,14 +246,14 @@ fn text_prop() -> Value {
 }
 
 fn line_schema() -> Value {
-    json!({"type":"object","properties":{
+    json!({"type":"object","additionalProperties":false,"properties":{
         "description": text_prop(), "external_item_ref": text_prop(),
         "quantity": text_prop(), "unit": text_prop()
     }})
 }
 
 pub(crate) fn create_schema() -> Value {
-    json!({"type":"object","required":["company_id","title"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","title"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "title": text_prop(), "justification": text_prop(), "needed_on": text_prop(),
         "lines":{"type":"array","items": line_schema()}
@@ -261,14 +261,14 @@ pub(crate) fn create_schema() -> Value {
 }
 
 pub(crate) fn id_schema() -> Value {
-    json!({"type":"object","required":["company_id","request_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","request_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1}
     }})
 }
 
 pub(crate) fn reason_schema() -> Value {
-    json!({"type":"object","required":["company_id","request_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","request_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1},
         "reason": text_prop()

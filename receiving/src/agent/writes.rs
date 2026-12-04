@@ -71,10 +71,12 @@ fn new_receipt(input: &Value, order_id: i64) -> NewReceipt {
 }
 
 fn reversal(input: &Value) -> Reversal {
+    // The receipt page sends only the reason. The received date stays the
+    // operation's own UTC today, and the reversal does not take a note.
     Reversal {
         reason: bilibi_agent_api::text_field(input, "reason"),
-        received_on: received_on(input),
-        notes: bilibi_agent_api::text_field(input, "notes"),
+        received_on: None,
+        notes: String::new(),
     }
 }
 
@@ -268,7 +270,7 @@ fn text_prop() -> Value {
 }
 
 fn line_schema() -> Value {
-    json!({"type":"object","properties":{
+    json!({"type":"object","additionalProperties":false,"properties":{
         "order_line_id":{"type":"integer","minimum":1},
         "received_quantity": text_prop(),
         "rejected_quantity": text_prop(),
@@ -277,14 +279,14 @@ fn line_schema() -> Value {
 }
 
 pub(crate) fn configure_schema() -> Value {
-    json!({"type":"object","required":["company_id","over_receipt_tolerance_percent"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","over_receipt_tolerance_percent"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "over_receipt_tolerance_percent": text_prop()
     }})
 }
 
 pub(crate) fn create_schema() -> Value {
-    json!({"type":"object","required":["company_id","order_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "received_on": text_prop(),
@@ -295,14 +297,14 @@ pub(crate) fn create_schema() -> Value {
 }
 
 pub(crate) fn post_schema() -> Value {
-    json!({"type":"object","required":["company_id","receipt_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "receipt_id":{"type":"integer","minimum":1}
     }})
 }
 
 pub(crate) fn cancel_schema() -> Value {
-    json!({"type":"object","required":["company_id","receipt_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "receipt_id":{"type":"integer","minimum":1},
         "reason": text_prop()
@@ -310,11 +312,9 @@ pub(crate) fn cancel_schema() -> Value {
 }
 
 pub(crate) fn reverse_schema() -> Value {
-    json!({"type":"object","required":["company_id","receipt_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "receipt_id":{"type":"integer","minimum":1},
-        "reason": text_prop(),
-        "received_on": text_prop(),
-        "notes": text_prop()
+        "reason": text_prop()
     }})
 }

@@ -158,12 +158,21 @@ pub(super) async fn run(
         registry.read(db, &manager, KEY, &ops[0].input).await
     );
     state(db, draft.id).await?;
-    let _review = preview(db, &plans, &browser, &ops).await?;
+    let review = preview(db, &plans, &browser, &ops).await?;
+    let shown = &review["results"][0]["preview"]["result"];
+    if shown.get("before").is_some()
+        || shown.get("after").is_some()
+        || shown.to_string().contains("unit_price")
+    {
+        return Err(format!("manage without view showed the order: {shown}").into());
+    }
     state(db, draft.id).await?;
-    println!(
-        "H7 header-only commit: {:?}",
-        plans.commit(db, &manager, &browser, &ops).await?
-    );
+    let committed = plans.commit(db, &manager, &browser, &ops).await?;
+    let body = &committed["results"][0]["result"]["result"];
+    if body.get("record").is_some() || body["outcome"] != "saved" {
+        return Err(format!("manage without view returned the order: {body}").into());
+    }
+    println!("H7 header-only commit withheld the order");
     println!(
         "H7 replay: {:?}",
         plans.commit(db, &manager, &browser, &ops).await
@@ -178,6 +187,9 @@ pub(super) async fn run(
     );
     state(db, draft.id).await?;
 
+    grants
+        .set_direct(db, admin, manager.user(), VIEW, None)
+        .await?;
     let ops = [operation(1, "2.5", "New tax review")];
     let old_review = preview(db, &plans, &browser, &ops).await?;
     saved(
@@ -268,9 +280,6 @@ pub(super) async fn run(
         plans.commit(db, &manager, &browser, &ops).await?
     );
     state(db, draft.id).await?;
-    grants
-        .set_direct(db, admin, manager.user(), VIEW, None)
-        .await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");
     Ok(())

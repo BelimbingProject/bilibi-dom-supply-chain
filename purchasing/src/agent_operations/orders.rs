@@ -107,7 +107,8 @@ macro_rules! order_write {
         order_events::publish(super::events()?, $tx, $company, before, &outcome)
             .await
             .map_err(db)?;
-        saved(Ok(outcome), order_record)
+        let can_view = super::support::can_view_sql($tx.sql(), $scope, $company).await?;
+        saved(Ok(outcome), order_record, can_view)
     }};
 }
 
@@ -378,7 +379,7 @@ fn text_prop() -> Value {
 }
 
 fn line_schema() -> Value {
-    json!({"type":"object","properties":{
+    json!({"type":"object","additionalProperties":false,"properties":{
         "description": text_prop(), "external_item_ref": text_prop(),
         "quantity": text_prop(), "unit": text_prop(), "unit_price": text_prop(),
         "tax_code_id":{"type":"integer","minimum":1}
@@ -386,7 +387,7 @@ fn line_schema() -> Value {
 }
 
 pub(crate) fn create_schema() -> Value {
-    json!({"type":"object","required":["company_id","currency_code"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","currency_code"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
@@ -396,7 +397,7 @@ pub(crate) fn create_schema() -> Value {
 }
 
 pub(crate) fn from_request_schema() -> Value {
-    json!({"type":"object","required":["company_id","request_id","currency_code"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","request_id","currency_code"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
@@ -407,14 +408,14 @@ pub(crate) fn from_request_schema() -> Value {
 }
 
 pub(crate) fn id_schema() -> Value {
-    json!({"type":"object","required":["company_id","order_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1}
     }})
 }
 
 pub(crate) fn reason_schema() -> Value {
-    json!({"type":"object","required":["company_id","order_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "reason": text_prop()

@@ -144,6 +144,41 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     if browser_history != agent_history {
         return Err(format!("history differed: {browser_history:?} {agent_history:?}").into());
     }
+    let listed = registry
+        .read(
+            db,
+            &manager,
+            "supply_chain.purchasing.supplier.list",
+            &json!({"company_id": 1}),
+        )
+        .await?;
+    let records = listed["result"]["records"]
+        .as_array()
+        .ok_or("supplier list has no records")?;
+    if !records.iter().any(|row| row["code"] == "PARITY-AGENT")
+        || !records.iter().any(|row| row["code"] == "PARITY-BROWSER")
+    {
+        return Err(format!("supplier list missed the parity rows: {listed}").into());
+    }
+    let before_extra = count(db).await?;
+    let mut extra = input("PARITY-EXTRA", "Parity extra");
+    extra["as_of"] = json!("2026-01-01");
+    let unknown = plans
+        .submit(
+            db,
+            &manager,
+            &session,
+            &PlannedOperation {
+                key: KEY.into(),
+                input: extra,
+            },
+        )
+        .await;
+    if !matches!(unknown, Err(bilibi_agent_api::Error::InvalidInput(_)))
+        || count(db).await? != before_extra
+    {
+        return Err(format!("unknown field result {unknown:?}").into());
+    }
     accounts.logout(db, &login.token, &login.csrf).await?;
 
     let before = count(db).await?;
