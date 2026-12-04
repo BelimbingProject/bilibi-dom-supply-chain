@@ -81,10 +81,27 @@ pub(crate) async fn store(
     Ok(Ok(Value::Object(merge(current, &stored))))
 }
 
-pub(crate) fn inline(values: &Map<String, Value>) -> String {
+pub(crate) async fn labelled(
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    record_type: &str,
+    values: &Map<String, Value>,
+) -> Result<String> {
+    let definitions = definitions(db, scope, record_type).await?;
+    let text = inline(values, &definitions);
+    Ok(if text.is_empty() { "—".into() } else { text })
+}
+
+pub(crate) fn inline(values: &Map<String, Value>, definitions: &[Definition]) -> String {
     values
         .iter()
-        .map(|(key, value)| format!("{key}: {}", shown(value)))
+        .map(|(key, value)| {
+            let name = definitions
+                .iter()
+                .find(|definition| definition.key == *key)
+                .map_or(key.as_str(), |definition| definition.label.as_str());
+            format!("{name}: {}", shown(value))
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }

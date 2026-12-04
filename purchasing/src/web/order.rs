@@ -188,6 +188,7 @@ pub(super) struct OrderPage {
     history: Grid,
     amendments: Grid,
     display: DisplayContext,
+    custom_line: String,
 }
 impl OrderPage {
     pub(super) fn new(
@@ -248,6 +249,7 @@ impl OrderPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
+            custom_line: String::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -284,6 +286,7 @@ impl OrderPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
             self.history.columns.load(&o.events, |e| e.id.to_string());
@@ -293,6 +296,10 @@ impl OrderPage {
         } else {
             self.pending = None;
             self.amendment = None;
+        }
+        if let Some(fields) = &fields {
+            self.custom_line =
+                crate::custom::labelled(db, scope, crate::custom::ORDER, fields).await?;
         }
         Ok(())
     }
@@ -634,14 +641,7 @@ impl OrderPage {
                     ("Total", money(o.total)),
                     ("Amendments", o.amendment_count.to_string()),
                     ("Notes", o.notes.clone().unwrap_or("—".into())),
-                    ("Custom fields", {
-                        let text = crate::custom::inline(&o.custom_fields);
-                        if text.is_empty() {
-                            "—".into()
-                        } else {
-                            text
-                        }
-                    }),
+                    ("Custom fields", self.custom_line.clone()),
                 ]
                 .into_iter()
                 .map(|(title, value)| Fact {

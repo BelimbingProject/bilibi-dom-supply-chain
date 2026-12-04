@@ -31,6 +31,7 @@ pub(super) struct RequestPage {
     core: Arc<Core>,
     id: i64,
     request: Option<Request>,
+    custom_line: String,
     flash: Flash,
 }
 
@@ -40,6 +41,7 @@ impl RequestPage {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             request: None,
+            custom_line: String::new(),
             flash: Flash::default(),
         }
     }
@@ -50,6 +52,16 @@ impl RequestPage {
             .purchasing
             .get_request(db, scope, company_id(scope), self.id)
             .await?;
+        let fields = self
+            .request
+            .as_ref()
+            .map(|request| request.custom_fields.clone());
+        self.custom_line = if let Some(fields) = fields {
+            let definitions = crate::custom::definitions(db, scope, crate::custom::REQUEST).await?;
+            crate::custom::inline(&fields, &definitions)
+        } else {
+            String::new()
+        };
         Ok(())
     }
 
@@ -83,7 +95,7 @@ impl RequestPage {
             .render()
             .map_err(|_| Error::Internal);
         };
-        let custom = crate::custom::inline(&request.custom_fields);
+        let custom = self.custom_line.clone();
         let mut items = vec![
             ("Status", status_label(request.status.as_str())),
             (
