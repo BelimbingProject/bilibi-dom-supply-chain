@@ -8,10 +8,8 @@
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, company_id, id, or_empty, outcome, render, Core, Flash};
-use crate::{
-    NewSupplier, NewTaxCode, Supplier, SupplierChanges, TaxCode, TaxCodeChanges, CONFIGURE,
-};
+use super::{can, company_id, id, or_empty, render, Core, Flash};
+use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -175,6 +173,7 @@ impl Suppliers {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let kind = payload
@@ -203,7 +202,7 @@ impl Suppliers {
             "save_supplier" | "toggle_supplier" | "save_tax_code" | "toggle_tax_code" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if self.can_configure {
-                    self.write(db, scope, kind, payload).await?;
+                    self.write(db, scope, credential, kind, payload).await?;
                 } else {
                     self.flash.error(DENIED);
                 }
@@ -234,39 +233,29 @@ impl Suppliers {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
         let company = company_id(scope);
-        let purchasing = &self.core.purchasing;
+        macro_rules! run {
+            ($contract:expr, $input:expr $(,)?) => {
+                super::calls::submit(db, &self.core, scope, credential, kind, $contract, $input)
+            };
+        }
         match kind {
             "save_supplier" => {
                 let form = form_values(payload, "supplier", &SUPPLIER_FIELDS);
-                let value = |key: &str| form.get(key).cloned().unwrap_or_default();
-                let supplier = NewSupplier {
-                    code: value("code"),
-                    name: value("name"),
-                    contact_name: value("contact_name"),
-                    email: value("email"),
-                    phone: value("phone"),
-                    address_line1: value("address_line1"),
-                    address_line2: value("address_line2"),
-                    address_line3: value("address_line3"),
-                    locality: value("locality"),
-                    postcode: value("postcode"),
-                    country_iso: value("country_iso"),
-                    admin1_code: value("admin1_code"),
-                    active: true,
-                };
-                match outcome(
-                    purchasing
-                        .create_supplier(db, scope, company, &supplier)
-                        .await,
-                )? {
-                    Ok(supplier) => {
+                match run!(
+                    crate::agent_operations::suppliers::CREATE,
+                    super::calls::fields(company, &form, true),
+                )
+                .await?
+                {
+                    Ok(saved) => {
                         self.supplier_form.clear();
                         self.flash
-                            .success(format!("Supplier {} added.", supplier.code));
+                            .success(format!("Supplier {} added.", saved.text("code")));
                     }
                     Err(message) => {
                         self.supplier_form = form;
@@ -276,22 +265,16 @@ impl Suppliers {
             }
             "save_tax_code" => {
                 let form = form_values(payload, "tax_code", &TAX_CODE_FIELDS);
-                let value = |key: &str| form.get(key).cloned().unwrap_or_default();
-                let tax_code = NewTaxCode {
-                    code: value("code"),
-                    name: value("name"),
-                    rate: value("rate"),
-                    active: true,
-                };
-                match outcome(
-                    purchasing
-                        .create_tax_code(db, scope, company, &tax_code)
-                        .await,
-                )? {
-                    Ok(tax_code) => {
+                match run!(
+                    crate::agent_operations::suppliers::TAX_CREATE,
+                    super::calls::fields(company, &form, true),
+                )
+                .await?
+                {
+                    Ok(saved) => {
                         self.tax_code_form.clear();
                         self.flash
-                            .success(format!("Tax code {} added.", tax_code.code));
+                            .success(format!("Tax code {} added.", saved.text("code")));
                     }
                     Err(message) => {
                         self.tax_code_form = form;
@@ -306,18 +289,16 @@ impl Suppliers {
                     self.flash.error("That supplier is no longer available.");
                     return Ok(());
                 };
-                let changes = SupplierChanges {
-                    active: Some(!shown.active),
-                    ..SupplierChanges::default()
-                };
-                let result = purchasing
-                    .update_supplier(db, scope, company, shown.id, &changes)
-                    .await;
-                match outcome(result)? {
-                    Ok(supplier) => self.flash.success(format!(
+                match run!(
+                    crate::agent_operations::suppliers::UPDATE,
+                    super::calls::flagged(company, "supplier_id", shown.id, !shown.active),
+                )
+                .await?
+                {
+                    Ok(saved) => self.flash.success(format!(
                         "Supplier {} is now {}.",
-                        supplier.code,
-                        state(supplier.active)
+                        saved.text("code"),
+                        state(saved.flag("active"))
                     )),
                     Err(message) => self.flash.error(message),
                 }
@@ -329,18 +310,16 @@ impl Suppliers {
                     self.flash.error("That tax code is no longer available.");
                     return Ok(());
                 };
-                let changes = TaxCodeChanges {
-                    active: Some(!shown.active),
-                    ..TaxCodeChanges::default()
-                };
-                let result = purchasing
-                    .update_tax_code(db, scope, company, shown.id, &changes)
-                    .await;
-                match outcome(result)? {
-                    Ok(tax_code) => self.flash.success(format!(
+                match run!(
+                    crate::agent_operations::suppliers::TAX_UPDATE,
+                    super::calls::flagged(company, "tax_code_id", shown.id, !shown.active),
+                )
+                .await?
+                {
+                    Ok(saved) => self.flash.success(format!(
                         "Tax code {} is now {}.",
-                        tax_code.code,
-                        state(tax_code.active)
+                        saved.text("code"),
+                        state(saved.flag("active"))
                     )),
                     Err(message) => self.flash.error(message),
                 }
@@ -473,7 +452,10 @@ impl LiveState<Scope, Error> for Suppliers {
                     self.supplier_list = parse(values, &SUPPLIERS)?;
                     self.tax_code_list = parse(values, &TAX_CODES)?;
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {

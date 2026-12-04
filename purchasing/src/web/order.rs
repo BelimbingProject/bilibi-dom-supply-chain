@@ -2,7 +2,7 @@
 //! retain their action and reason on the server until the dialog answers.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::orders::{badge, label, supplier};
-use super::{capabilities, company_id, outcome, render, text, Core, Flash};
+use super::{capabilities, company_id, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -299,6 +299,7 @@ impl OrderPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type") {
@@ -336,7 +337,7 @@ impl OrderPage {
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
-                    self.run(db, scope, pending).await?;
+                    self.run(db, scope, credential, pending).await?;
                 }
                 return Ok(true);
             }
@@ -348,39 +349,54 @@ impl OrderPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let p = &self.core.purchasing;
         let company = company_id(scope);
         let id = self.id;
-        let reason = &pending.reason;
-        let (result, message) = match pending.action {
+        let (contract, reason, message) = match pending.action {
             Action::Submit => (
-                p.submit_order(db, scope, company, id).await,
+                crate::agent_operations::orders::SUBMIT,
+                None,
                 "Order submitted for approval.",
             ),
             Action::Approve => (
-                p.approve_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::APPROVE,
+                Some(pending.reason.as_str()),
                 "Order approved.",
             ),
             Action::Return => (
-                p.return_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::RETURN,
+                Some(pending.reason.as_str()),
                 "Order returned to draft.",
             ),
             Action::Send => (
-                p.send_order(db, scope, company, id).await,
+                crate::agent_operations::orders::SEND,
+                None,
                 "Order marked as sent.",
             ),
             Action::Close => (
-                p.close_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::CLOSE,
+                Some(pending.reason.as_str()),
                 "Order closed.",
             ),
             Action::Cancel => (
-                p.cancel_order(db, scope, company, id, reason).await,
+                crate::agent_operations::orders::CANCEL,
+                Some(pending.reason.as_str()),
                 "Order cancelled.",
             ),
         };
-        match outcome(result)? {
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "confirm",
+            contract,
+            super::calls::action(company, "order_id", id, reason),
+        )
+        .await?
+        {
             Ok(_) => self.flash.success(message),
             Err(message) => self.flash.error(message),
         };
@@ -761,7 +777,10 @@ impl LiveState<Scope, Error> for OrderPage {
                     }
                     true
                 }
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             };
             self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();

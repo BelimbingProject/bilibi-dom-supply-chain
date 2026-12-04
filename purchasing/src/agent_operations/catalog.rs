@@ -1,0 +1,195 @@
+//! The Purchasing writes other than amendment. Amendment stays
+//! `supply_chain.purchasing.order.amend`.
+use super::{orders, requests, suppliers, support};
+use crate::MODULE;
+use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
+use bilibi_module_registry::{Contribution, Provenance};
+
+macro_rules! op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: $capability,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::SafeWrite($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+static OPERATIONS: &[Operation] = &[
+    op!(
+        suppliers::CREATE,
+        "Add a supplier",
+        "Add a supplier for this company.",
+        &["supplier", "purchasing"],
+        crate::CONFIGURE,
+        suppliers::supplier_create_schema,
+        &suppliers::SUPPLIER_CREATE
+    ),
+    op!(
+        suppliers::UPDATE,
+        "Change a supplier",
+        "Change a supplier's details or whether it is active.",
+        &["supplier", "purchasing"],
+        crate::CONFIGURE,
+        suppliers::supplier_update_schema,
+        &suppliers::SUPPLIER_UPDATE
+    ),
+    op!(
+        suppliers::TAX_CREATE,
+        "Add a tax code",
+        "Add a tax code and its rate for this company.",
+        &["tax", "purchasing"],
+        crate::CONFIGURE,
+        suppliers::tax_create_schema,
+        &suppliers::TAX_CREATE_OP
+    ),
+    op!(
+        suppliers::TAX_UPDATE,
+        "Change a tax code",
+        "Change a tax code's name, rate or whether it is active.",
+        &["tax", "purchasing"],
+        crate::CONFIGURE,
+        suppliers::tax_update_schema,
+        &suppliers::TAX_UPDATE_OP
+    ),
+    op!(
+        requests::CREATE,
+        "Save a purchase request",
+        "Save a draft purchase request.",
+        &["request", "purchasing"],
+        crate::MANAGE_REQUESTS,
+        requests::create_schema,
+        &requests::REQUEST_CREATE
+    ),
+    op!(
+        requests::SUBMIT,
+        "Submit a purchase request",
+        "Submit a draft purchase request for approval.",
+        &["request", "purchasing"],
+        crate::MANAGE_REQUESTS,
+        requests::id_schema,
+        &requests::REQUEST_SUBMIT
+    ),
+    op!(
+        requests::APPROVE,
+        "Approve a purchase request",
+        "Approve a submitted purchase request.",
+        &["request", "purchasing"],
+        crate::APPROVE_REQUESTS,
+        requests::reason_schema,
+        &requests::REQUEST_APPROVE
+    ),
+    op!(
+        requests::REJECT,
+        "Reject a purchase request",
+        "Reject a submitted purchase request.",
+        &["request", "purchasing"],
+        crate::APPROVE_REQUESTS,
+        requests::reason_schema,
+        &requests::REQUEST_REJECT
+    ),
+    op!(
+        requests::CANCEL,
+        "Cancel a purchase request",
+        "Cancel a draft, submitted or approved purchase request.",
+        &["request", "purchasing"],
+        crate::MANAGE_REQUESTS,
+        requests::reason_schema,
+        &requests::REQUEST_CANCEL
+    ),
+    op!(
+        orders::CREATE,
+        "Save a purchase order",
+        "Save a draft purchase order.",
+        &["order", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::create_schema,
+        &orders::ORDER_CREATE
+    ),
+    op!(
+        orders::CREATE_FROM_REQUEST,
+        "Order an approved request",
+        "Draft a purchase order from an approved request.",
+        &["order", "request", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::from_request_schema,
+        &orders::ORDER_FROM_REQUEST
+    ),
+    op!(
+        orders::SUBMIT,
+        "Submit a purchase order",
+        "Submit a draft purchase order for approval.",
+        &["order", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::id_schema,
+        &orders::ORDER_SUBMIT
+    ),
+    op!(
+        orders::APPROVE,
+        "Approve a purchase order",
+        "Approve a submitted purchase order.",
+        &["order", "purchasing"],
+        crate::APPROVE_ORDERS,
+        orders::reason_schema,
+        &orders::ORDER_APPROVE
+    ),
+    op!(
+        orders::RETURN,
+        "Return a purchase order",
+        "Return a submitted purchase order to draft.",
+        &["order", "purchasing"],
+        crate::APPROVE_ORDERS,
+        orders::reason_schema,
+        &orders::ORDER_RETURN
+    ),
+    op!(
+        orders::SEND,
+        "Send a purchase order",
+        "Mark an approved purchase order as sent.",
+        &["order", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::id_schema,
+        &orders::ORDER_SEND
+    ),
+    op!(
+        orders::CLOSE,
+        "Close a purchase order",
+        "Close a sent or partly received purchase order.",
+        &["order", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::reason_schema,
+        &orders::ORDER_CLOSE
+    ),
+    op!(
+        orders::CANCEL,
+        "Cancel a purchase order",
+        "Cancel an open purchase order.",
+        &["order", "purchasing"],
+        crate::MANAGE_ORDERS,
+        orders::reason_schema,
+        &orders::ORDER_CANCEL
+    ),
+];
+
+static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
+    key: "supply_chain.purchasing.writes",
+    title: "Purchasing writes",
+    summary: "Suppliers, tax codes, purchase requests and purchase orders share one operation each with the pages.",
+    keywords: &["purchasing", "supplier", "request", "order"],
+    capability: crate::VIEW,
+    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each operation serves every door and lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Omit lines on create_from_request to copy the request's lines at a unit price of zero. Quantities, rates and prices are decimal strings. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
+}];
+
+inventory::submit! {
+    Contribution::new(DEFINITIONS, "supply_chain/purchasing.writes", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+        operations: OPERATIONS,
+        guides: GUIDES,
+    })
+}

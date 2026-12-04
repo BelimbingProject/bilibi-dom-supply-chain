@@ -15,12 +15,15 @@
 //! grant-all admin submitted for the manager to decide. A `bilibi-web run`
 //! against the same database then shows the Supply chain menu and its
 //! Suppliers and Purchase requests pages to `manager@example.test` and
-//! withholds them from `viewer@example.test`.
+//! withholds them from `viewer@example.test`. It also saves one supplier
+//! through the page contract and the same operation through the plan
+//! service, and a caller without the capability changes nothing.
 //!
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
 mod order_events;
+mod parity;
 mod receiving;
 mod rules_source;
 pub use rules_source::prepare_rules;
@@ -1555,6 +1558,10 @@ pub async fn run(url: &str) -> Result<()> {
             eprintln!("H7 walkthrough failed: {error}");
             Error::Internal
         })?;
+    parity::run(db, &services).await.map_err(|error| {
+        eprintln!("parity walkthrough failed: {error}");
+        Error::Internal
+    })?;
     receiving::run(&pool, &services, db, &manager, &admin, &viewer).await?;
     order_events::run(&services, db, &manager, &admin, &viewer).await?;
 

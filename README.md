@@ -40,7 +40,7 @@ After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders and Suppliers to accounts holding `supply-chain.purchasing.view`; the
 Tenant Owner role holds every Purchasing capability.
 
-Approved or sent orders can be amended through the reviewed operation `supply_chain.purchasing.order.amend`. Agents reach it on `/api/v1` and `/mcp`, and the order detail’s Amend action calls the same contract. It uses the existing facade and requires `supply-chain.purchasing.orders.manage`. The [operation contract](purchasing/README.md#reviewed-amendment-contract) documents replacement lines, the current amendment-count precondition, preview/commit, reapproval and refusals.
+Approved or sent orders can be amended through the reviewed operation `supply_chain.purchasing.order.amend`. Agents reach it on `/api/v1` and `/mcp`, and the order detail’s Amend action calls the same contract. It uses the existing facade and requires `supply-chain.purchasing.orders.manage`. The [operation contract](purchasing/README.md#reviewed-amendment-contract) documents replacement lines, the current amendment-count precondition, preview/commit, reapproval and refusals. Suppliers, tax codes, purchase requests, the other purchase-order lifecycle actions and Receiving's goods-receipt writes use the same plan protocol: each page event names the operation AI Connect calls.
 
 ## Pages
 

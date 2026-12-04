@@ -1,0 +1,86 @@
+//! Receiving writes the pages and AI Connect share.
+use super::{support, writes};
+use crate::MODULE;
+use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
+use bilibi_module_registry::{Contribution, Provenance};
+
+macro_rules! op {
+    ($key:expr, $title:literal, $summary:literal, $words:expr, $capability:expr, $input:expr, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $words,
+            capability: $capability,
+            input: $input,
+            output: support::record_output,
+            handler: Handler::SafeWrite($handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+static OPERATIONS: &[Operation] = &[
+    op!(
+        writes::CONFIGURE_KEY,
+        "Set over-receipt tolerance",
+        "Append the company's over-receipt tolerance.",
+        &["receipt", "tolerance"],
+        crate::CONFIGURE,
+        writes::configure_schema,
+        &writes::CONFIGURE_OP
+    ),
+    op!(
+        writes::CREATE,
+        "Save a goods receipt",
+        "Save a draft goods receipt against a sent order.",
+        &["receipt", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        writes::create_schema,
+        &writes::CREATE_OP
+    ),
+    op!(
+        writes::POST,
+        "Post a goods receipt",
+        "Post a draft goods receipt and update the order.",
+        &["receipt", "receiving"],
+        crate::POST_RECEIPTS,
+        writes::post_schema,
+        &writes::POST_OP
+    ),
+    op!(
+        writes::CANCEL,
+        "Cancel a goods receipt",
+        "Cancel a draft goods receipt.",
+        &["receipt", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        writes::cancel_schema,
+        &writes::CANCEL_OP
+    ),
+    op!(
+        writes::REVERSE,
+        "Reverse a goods receipt",
+        "Reverse a posted goods receipt.",
+        &["receipt", "receiving"],
+        crate::POST_RECEIPTS,
+        writes::reverse_schema,
+        &writes::REVERSE_OP
+    ),
+];
+
+static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
+    key: "supply_chain.receiving.writes",
+    title: "Receiving writes",
+    summary: "Tolerance, draft receipts, posting, cancellation and reversal share one operation each with the pages.",
+    keywords: &["receiving", "receipt", "tolerance"],
+    capability: crate::VIEW,
+    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. Each operation serves every door and lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. Omit received_on to use UTC today; a blank received_on is refused. Quantities are decimal text. Post sends no reason. Cancel and reverse send a reason. A missing grant or a stale receipt changes nothing.",
+}];
+
+inventory::submit! {
+    Contribution::new(DEFINITIONS, "supply_chain/receiving.writes", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+        operations: OPERATIONS,
+        guides: GUIDES,
+    })
+}

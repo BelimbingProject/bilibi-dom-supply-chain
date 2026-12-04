@@ -2,6 +2,7 @@
 //! One authorized facade over private SQL, validation and lifecycle rules.
 //! Writes serialize on the writable company and atomically commit receipt,
 //! Purchasing quantities, audit and durable domain events. See README.md.
+mod agent;
 mod contributions;
 mod lifecycle;
 mod records;
@@ -299,7 +300,7 @@ impl Receiving {
     }
 }
 
-async fn authorize(
+pub(crate) async fn authorize(
     c: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,

@@ -35,17 +35,22 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "supply_chain/purchasing"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "supply_chain/purchasing"],
         migrations: &[("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql"))],
-        services: &[Service { id: SERVICE, factory: |s| Ok(Arc::new(Receiving {
-            mutations: s.get::<MutationBoundary>("base/database.mutations")?,
-            purchasing: s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
-            events: s.get::<Events>(bilibi_events::SERVICE)?,
-        })) }, Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
+        services: &[Service { id: SERVICE, factory: |s| {
+            let receiving = Arc::new(Receiving {
+                mutations: s.get::<MutationBoundary>("base/database.mutations")?,
+                purchasing: s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
+                events: s.get::<Events>(bilibi_events::SERVICE)?,
+            });
+            crate::agent::bind(receiving.clone())?;
+            Ok(receiving)
+        } }, Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
             s.get::<Receiving>(SERVICE)?,
             s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
             s.get::<bilibi_locale::Locales>("base/locale.locales")?,
+            s.get(bilibi_agent_api::page::SERVICE)?,
         ))))) }],
     }
 }
@@ -63,19 +68,24 @@ inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &E
 inventory::submit! { Contribution::new(EVENTS, RECEIPT_REVERSED, provenance!(), &EventType { version: 1 }) }
 
 /// The registry service ID of the module's pages.
-const PAGES: &str = "supply_chain/receiving.pages";
+pub(crate) const PAGES: &str = "supply_chain/receiving.pages";
 /// The page paths, Bilimbi's `priv/web_routes.exs` verbatim.
 pub(crate) const RECEIPTS_PATH: &str = "/supply-chain/receipts";
 pub(crate) const RECEIVE_PATH: &str = "/supply-chain/receive";
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` README,
-// "Page writes declaration and check"). The host refuses a live-event write
-// from a page service that declares none.
+// Each write-shaped event names the operation the page and AI Connect share.
+// Grid, dialog and column events write nothing, so they are not listed.
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES, contracts: &[],
-        pending: Pending::Every { reason: "Saving, posting, cancelling and reversing goods receipts and the over-receipt tolerance write through the Receiving facade; no contract yet." },
+        service: PAGES,
+        contracts: &[
+            ("save_settings", crate::agent::CONFIGURE_KEY),
+            ("save_receipt", crate::agent::CREATE),
+            ("confirm", crate::agent::POST),
+            ("confirm", crate::agent::CANCEL),
+            ("confirm", crate::agent::REVERSE),
+        ],
+        pending: Pending::None,
     })
 }
 

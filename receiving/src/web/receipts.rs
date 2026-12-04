@@ -1,7 +1,7 @@
 //! Goods receipts list and over-receipt tolerance form (Bilimbi
 //! `Receiving.Web.ReceiptsLive`).
 use super::lists::{columns, sort, Table, TwoLineCell};
-use super::{badge, capabilities, company_id, label, or_empty, outcome, render, text, Core, Flash};
+use super::{badge, capabilities, company_id, label, or_empty, render, text, Core, Flash};
 use crate::contributions::{RECEIPTS_PATH, RECEIVE_PATH};
 use crate::{Receipt, ReceiptQuery, ReceiptStatus, Settings, CONFIGURE, MANAGE_RECEIPTS};
 use askama::Template;
@@ -153,6 +153,7 @@ impl Receipts {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
@@ -177,17 +178,31 @@ impl Receipts {
                     return Ok(());
                 }
                 let percent = text(payload, "settings[over_receipt_tolerance_percent]").to_owned();
-                match outcome(
-                    self.core
-                        .receiving
-                        .configure(db, scope, company_id(scope), &percent)
-                        .await,
-                )? {
-                    Ok(settings) => {
-                        self.flash.success(format!(
-                            "Over-receipt tolerance set to {} %.",
-                            settings.over_receipt_tolerance_percent
-                        ));
+                match super::calls::submit(
+                    db,
+                    &self.core,
+                    scope,
+                    credential,
+                    "save_settings",
+                    crate::agent::CONFIGURE_KEY,
+                    super::calls::tolerance(company_id(scope), &percent),
+                )
+                .await?
+                {
+                    Ok(saved) => {
+                        let shown = saved
+                            .text("over_receipt_tolerance_percent")
+                            .parse::<rust_decimal::Decimal>()
+                            .map_err(|_| Error::Internal)?;
+                        self.flash
+                            .success(format!("Over-receipt tolerance set to {shown} %."));
+                        let mut settings = self.settings.clone().unwrap_or_default();
+                        settings.over_receipt_tolerance_percent = shown;
+                        let setter = saved.number("set_by_user_id");
+                        settings.set_by_user_id = (setter > 0).then_some(setter);
+                        let impersonator = saved.number("set_by_impersonator_id");
+                        settings.set_by_impersonator_id =
+                            (impersonator > 0).then_some(impersonator);
                         self.settings = Some(settings);
                         self.percent.clear();
                     }
@@ -338,7 +353,10 @@ impl LiveState<Scope, Error> for Receipts {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.list = parse(q)?,
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {

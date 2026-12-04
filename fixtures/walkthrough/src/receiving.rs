@@ -722,7 +722,10 @@ pub(super) async fn run(
         "cross-tenant company remains hidden even with Receiving grants",
     )?;
     check(
-        r.get_receipt(db, manager, 2, posted.id).await?.is_none(),
+        matches!(
+            r.get_receipt(db, manager, 2, posted.id).await,
+            Err(Error::Forbidden)
+        ),
         "sibling company cannot read another company's receipt",
     )?;
 
@@ -862,6 +865,16 @@ pub(super) async fn run(
         "exponent tolerance is parsed exactly",
     )?;
     let companies = services.get::<bilibi_company::CompanyService>("core/company.companies")?;
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(
+            db,
+            admin,
+            62,
+            admin.actor().person().ok_or(Error::Internal)?.get(),
+            true,
+        )
+        .await?;
     companies
         .archive_company(db, admin, 62, Some("Receiving read-only proof"))
         .await

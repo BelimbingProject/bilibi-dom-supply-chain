@@ -1,9 +1,16 @@
 //! Shared reviewed reach for Bilimbi `Purchasing.amend_order/4`. The agent protocol
 //! mirrors Bilimbi `AgentAPI`: review first, then commit through the facade
 //! on the plan's audited transaction. The order page and agent doors use this same operation.
+mod catalog;
+mod guard;
+pub(crate) mod orders;
+pub(crate) mod requests;
+pub(crate) mod suppliers;
+mod support;
+
 use crate::{
-    order_changes, orders, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing, Refusal,
-    MANAGE_ORDERS, MODULE,
+    order_changes, orders as order_rows, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing,
+    Refusal, MANAGE_ORDERS, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -28,6 +35,12 @@ pub(crate) fn bind(events: Arc<Events>) -> bilibi_module_registry::Result<()> {
     EVENTS.set(events).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate purchasing agent binding".into())
     })
+}
+
+pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
+    EVENTS
+        .get()
+        .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
 fn refusal(refusal: Refusal) -> Error {
@@ -95,11 +108,11 @@ fn amendment(input: &Value) -> bilibi_agent_api::Result<OrderAmendment> {
 }
 
 fn record(order: &Order) -> Value {
-    let mut value = orders::to_json(order);
+    let mut value = order_rows::to_json(order);
     value["lines"] = json!(order
         .lines
         .iter()
-        .map(|line| orders::line_json(order.id, line))
+        .map(|line| order_rows::line_json(order.id, line))
         .collect::<Vec<_>>());
     value["subtotal"] = json!(order.subtotal.to_string());
     value["tax_total"] = json!(order.tax_total.to_string());
@@ -131,7 +144,7 @@ impl Purchasing {
         if company.get::<_, String>(0) == "archived" {
             return Err(archived());
         }
-        let current = orders::amendment_current(
+        let current = order_rows::amendment_current(
             client,
             scope.tenant(),
             company_id,

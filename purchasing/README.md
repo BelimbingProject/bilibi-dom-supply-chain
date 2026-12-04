@@ -312,7 +312,7 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/purchase-requests`), Purchase orders
 (`/supply-chain/purchase-orders`) and Suppliers (`/supply-chain/suppliers`)
 to accounts holding `supply-chain.purchasing.view`; the root stays hidden
-from everyone else. Approved and sent orders offer **Amend** on the order detail. The module contributes all four pages through service `supply_chain/purchasing.pages`, each behind `supply-chain.purchasing.view`, and declares `amend_review` and `amend_commit` against `supply_chain.purchasing.order.amend` (Bilibi `apps/base/agent_api/README.md`). Other Purchasing writes retain their `Pending::Every` facade allowance. The pages work in the session's selected workplace (`Scope::current_company()`), read each write's capability again on every write-shaped
+from everyone else. Approved and sent orders offer **Amend** on the order detail. The module contributes all four pages through service `supply_chain/purchasing.pages`, each behind `supply-chain.purchasing.view`, and declares each write-shaped event against the operation the page and AI Connect share, including `amend_review` and `amend_commit` against `supply_chain.purchasing.order.amend` (Bilibi `apps/base/agent_api/README.md`). Grid, dialog and column events are not listed. The pages work in the session's selected workplace (`Scope::current_company()`), read each write's capability again on every write-shaped
 event, and the facade checks it once more; a refusal or a lost grant is a
 flash with Bilimbi's sentence, never a cleared page.
 

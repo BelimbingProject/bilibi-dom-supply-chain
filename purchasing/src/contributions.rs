@@ -145,14 +145,33 @@ pub(crate) const SUPPLIERS_PATH: &str = "/supply-chain/suppliers";
 pub(crate) const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 pub(crate) const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` README,
-// "Page writes declaration and check"). The host refuses a live-event write
-// from a page service that declares none.
+// Each write-shaped event names the operation the page and AI Connect share.
+// Grid, dialog and column events write nothing, so they are not listed.
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES, contracts: &[("amend_review", crate::agent_operations::AMEND), ("amend_commit", crate::agent_operations::AMEND)],
-        pending: Pending::Every { reason: "Suppliers, tax codes, purchase requests and purchase order lifecycle actions write through the Purchasing facade. Order amendments call supply_chain.purchasing.order.amend." },
+        service: PAGES,
+        contracts: &[
+            ("save_supplier", crate::agent_operations::suppliers::CREATE),
+            ("toggle_supplier", crate::agent_operations::suppliers::UPDATE),
+            ("save_tax_code", crate::agent_operations::suppliers::TAX_CREATE),
+            ("toggle_tax_code", crate::agent_operations::suppliers::TAX_UPDATE),
+            ("save_request", crate::agent_operations::requests::CREATE),
+            ("confirm", crate::agent_operations::requests::SUBMIT),
+            ("confirm", crate::agent_operations::requests::APPROVE),
+            ("confirm", crate::agent_operations::requests::REJECT),
+            ("confirm", crate::agent_operations::requests::CANCEL),
+            ("confirm", crate::agent_operations::orders::SUBMIT),
+            ("confirm", crate::agent_operations::orders::APPROVE),
+            ("confirm", crate::agent_operations::orders::RETURN),
+            ("confirm", crate::agent_operations::orders::SEND),
+            ("confirm", crate::agent_operations::orders::CLOSE),
+            ("confirm", crate::agent_operations::orders::CANCEL),
+            ("create_order", crate::agent_operations::orders::CREATE_FROM_REQUEST),
+            ("save_order", crate::agent_operations::orders::CREATE),
+            ("amend_review", crate::agent_operations::AMEND),
+            ("amend_commit", crate::agent_operations::AMEND),
+        ],
+        pending: Pending::None,
     })
 }
 

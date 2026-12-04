@@ -1235,7 +1235,7 @@ impl Purchasing {
 }
 
 /// Bilimbi `authorize/3` through Core Company's `authorize_company_target`.
-async fn authorize(
+pub(crate) async fn authorize(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,

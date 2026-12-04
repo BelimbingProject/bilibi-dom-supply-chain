@@ -3,16 +3,18 @@
 //! (`ReceiptLive`), live pages over the [`Receiving`] facade and, for the
 //! orders a receipt is taken against, Purchasing's facade. Each page reads the
 //! signed-in account's own company from its sealed scope, checks the
-//! capability of every write-shaped event again before acting, and the facade
-//! checks it once more inside the write. A refusal or a lost grant is a flash,
-//! never a page-clearing error; `Refusal::text` and [`failure`] hold Bilimbi's
-//! sentences (`Web.Refusals`), so pages do not word refusals themselves.
+//! capability of every write-shaped event again before acting, and the
+//! operation checks it once more inside the write. A refusal or a lost grant
+//! is a flash, never a page-clearing error. The shared operation returns
+//! Bilimbi's sentence (`Refusal::text`), so pages do not word refusals
+//! themselves.
+mod calls;
 mod lists;
 mod receipt;
 mod receipts;
 mod receive;
 
-use crate::{Outcome, Receiving};
+use crate::Receiving;
 use bilibi_database::{Error, Result};
 use bilibi_supply_chain_purchasing::Purchasing;
 use bilibi_tenancy::Scope;
@@ -27,6 +29,7 @@ pub(crate) struct Core {
     purchasing: Arc<Purchasing>,
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 
 pub(crate) struct Pages(Arc<Core>);
@@ -36,12 +39,14 @@ impl Pages {
         purchasing: Arc<Purchasing>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
             receiving,
             purchasing,
             display,
             locales,
+            contracts,
         }))
     }
 }
@@ -129,31 +134,6 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
         Err(Error::Forbidden | Error::NotFound) => Ok(Vec::new()),
         other => other,
     }
-}
-
-/// The sentence for a write the facade did not run (Bilimbi
-/// `Refusals.text/1` for `:unauthorized`, `:company_not_found`, and the
-/// catch-all for an option the facade refused); any other error is a fault.
-fn failure(error: Error) -> Result<String> {
-    match error {
-        Error::Forbidden => Ok("You no longer have permission to do that for this company.".into()),
-        Error::NotFound => Ok("That company is no longer available.".into()),
-        Error::Invalid => Ok("The action could not be completed.".into()),
-        error => Err(error),
-    }
-}
-
-/// How a facade write ended, as the page flashes it: the record, or the
-/// error sentence.
-fn outcome<T>(result: Result<Outcome<T>>) -> Result<std::result::Result<T, String>> {
-    Ok(match result {
-        Ok(Outcome::Saved(record)) => Ok(record),
-        Ok(Outcome::Refused(refusal)) => Err(refusal.text()),
-        Ok(Outcome::CompanyArchived) => {
-            Err("This company is archived; nothing in it can change.".into())
-        }
-        Err(error) => Err(failure(error)?),
-    })
 }
 
 /// The one message a page shows, and the flash-group dismissal that clears it.

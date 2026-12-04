@@ -3,9 +3,9 @@
 //! page keeps the action and its reason on the server until the dialog
 //! answers, and checks the action's capability again on both events.
 use super::lists::{sort, Grid};
-use super::{address, badge, capabilities, company_id, label, outcome, render, text, Core, Flash};
+use super::{address, badge, capabilities, company_id, label, render, text, Core, Flash};
 use crate::contributions::RECEIPTS_PATH;
-use crate::{Receipt, ReceiptKind, ReceiptStatus, Reversal, MANAGE_RECEIPTS, POST_RECEIPTS};
+use crate::{Receipt, ReceiptKind, ReceiptStatus, MANAGE_RECEIPTS, POST_RECEIPTS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
@@ -217,6 +217,7 @@ impl ReceiptPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type") {
@@ -247,7 +248,7 @@ impl ReceiptPage {
                             reason: text(payload, "reason").chars().take(4096).collect(),
                         });
                     } else if let Some(pending) = self.pending.take() {
-                        self.run(db, scope, pending).await?;
+                        self.run(db, scope, credential, pending).await?;
                     }
                 }
                 return Ok(true);
@@ -256,51 +257,49 @@ impl ReceiptPage {
         }
         Ok(false)
     }
-    /// The facade authorizes each action for the scope's actor when it runs
+    /// The operation authorizes each action for the scope's actor when it runs
     /// and records who performed it; the page passes no actor.
     async fn run(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let r = &self.core.receiving;
         let company = company_id(scope);
         let id = self.id;
-        match pending.action {
-            Action::Post => match outcome(r.post_receipt(db, scope, company, id).await)? {
-                Ok(_) => self
+        let (contract, input) = match pending.action {
+            Action::Post => (crate::agent::POST, super::calls::action(company, id, None)),
+            Action::Cancel => (
+                crate::agent::CANCEL,
+                super::calls::action(company, id, Some(pending.reason.as_str())),
+            ),
+            Action::Reverse => (
+                crate::agent::REVERSE,
+                super::calls::action(company, id, Some(pending.reason.as_str())),
+            ),
+        };
+        match super::calls::submit(
+            db, &self.core, scope, credential, "confirm", contract, input,
+        )
+        .await?
+        {
+            Ok(saved) => match pending.action {
+                Action::Post => self
                     .flash
                     .success("Receipt posted; the order's received quantities are updated."),
-                Err(message) => self.flash.error(message),
+                Action::Cancel => self.flash.success("Draft receipt cancelled."),
+                Action::Reverse => {
+                    self.redirect = Some((
+                        address(saved.number("id")),
+                        format!(
+                            "Receipt reversed by goods receipt {}.",
+                            saved.text("receipt_number")
+                        ),
+                    ))
+                }
             },
-            Action::Cancel => {
-                match outcome(
-                    r.cancel_receipt(db, scope, company, id, &pending.reason)
-                        .await,
-                )? {
-                    Ok(_) => self.flash.success("Draft receipt cancelled."),
-                    Err(message) => self.flash.error(message),
-                }
-            }
-            Action::Reverse => {
-                let reversal = Reversal {
-                    reason: pending.reason,
-                    ..Reversal::default()
-                };
-                match outcome(r.reverse_receipt(db, scope, company, id, &reversal).await)? {
-                    Ok(reversal) => {
-                        self.redirect = Some((
-                            address(reversal.id),
-                            format!(
-                                "Receipt reversed by goods receipt {}.",
-                                reversal.receipt_number
-                            ),
-                        ))
-                    }
-                    Err(message) => self.flash.error(message),
-                }
-            }
+            Err(message) => self.flash.error(message),
         }
         Ok(())
     }
@@ -644,7 +643,10 @@ impl LiveState<Scope, Error> for ReceiptPage {
                     self.pending = None;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             };
             self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();

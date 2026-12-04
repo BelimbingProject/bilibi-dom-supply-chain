@@ -1,7 +1,7 @@
 //! Receive goods against one sent purchase order and save a draft receipt
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
 //! page keeps it in its address (`?order=<id>`).
-use super::{capabilities, company_id, label, outcome, render, text, Core, Flash};
+use super::{capabilities, company_id, label, render, text, Core, Flash};
 use crate::contributions::RECEIPTS_PATH;
 use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
 use askama::Template;
@@ -116,6 +116,7 @@ impl Receive {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
@@ -145,16 +146,24 @@ impl Receive {
                     notes: value("notes"),
                     lines: self.lines(),
                 };
-                match outcome(
-                    self.core
-                        .receiving
-                        .create_receipt(db, scope, company_id(scope), &input)
-                        .await,
-                )? {
-                    Ok(receipt) => {
+                match super::calls::submit(
+                    db,
+                    &self.core,
+                    scope,
+                    credential,
+                    "save_receipt",
+                    crate::agent::CREATE,
+                    super::calls::receipt(company_id(scope), &input),
+                )
+                .await?
+                {
+                    Ok(saved) => {
                         self.redirect = Some((
-                            super::address(receipt.id),
-                            format!("Goods receipt {} saved as a draft.", receipt.receipt_number),
+                            super::address(saved.number("id")),
+                            format!(
+                                "Goods receipt {} saved as a draft.",
+                                saved.text("receipt_number")
+                            ),
                         ))
                     }
                     Err(message) => self.flash.error(message),
@@ -323,7 +332,10 @@ impl LiveState<Scope, Error> for Receive {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => self.order_id = chosen(q),
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             let (redirect, flash) = self

@@ -1,6 +1,6 @@
 # Receiving (`supply_chain/receiving`)
 
-A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi.SupplyChain.Receiving` at `4b4f95c8effbd719077b35b9f792f3de413d8dba`. S5 owns the schema and facade; S6 adds the three pages and their menu item. Receiving has no agent operations.
+A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi.SupplyChain.Receiving` at `4b4f95c8effbd719077b35b9f792f3de413d8dba`. S5 owns the schema and facade; S6 adds the three pages and their menu item. Configure, save, post, cancel and reverse are reviewed operations the pages and AI Connect share.
 
 ## Facade
 
@@ -52,7 +52,7 @@ Each posting records one event **per line**, in line-number order, inside the bu
 
 ## Pages and menu
 
-The Goods receipts menu item (`supply_chain.receipts`, order 25) sits under Purchasing's Supply chain root for accounts holding `supply-chain.receiving.view`. Service `supply_chain/receiving.pages` serves three framed live pages, each behind that capability. It declares their live-event writes as a `Pending::Every` page-write allowance (Bilibi `apps/base/agent_api/README.md`), because they write through the facade rather than an operation contract. They work in the session's selected workplace, read each write's capability again on every write-shaped event, and the facade checks it once more; a refusal or a lost grant is a flash with Bilimbi's sentence (`Refusal::text`), never a cleared page.
+The Goods receipts menu item (`supply_chain.receipts`, order 25) sits under Purchasing's Supply chain root for accounts holding `supply-chain.receiving.view`. Service `supply_chain/receiving.pages` serves three framed live pages, each behind that capability. Each write-shaped event names the operation the page and AI Connect share (`supply_chain.receiving.configure`, `receipt.create`, `receipt.post`, `receipt.cancel`, `receipt.reverse`); grid, dialog and column events are not listed. They work in the session's selected workplace, read each write's capability again on every write-shaped event, and the operation checks it once more; a refusal or a lost grant is a flash with Bilimbi's sentence (`Refusal::text`), never a cleared page.
 
 | Page | Path | Bilimbi | Does |
 | --- | --- | --- | --- |
