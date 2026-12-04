@@ -484,7 +484,16 @@ impl OrderPage {
         {
             add("order-close", "Close", Action::Close, "Closing reason")?;
         }
-        let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
+        let returning = self.can_manage
+            && matches!(
+                o.status,
+                OrderStatus::PartiallyReceived | OrderStatus::Closed
+            );
+        if returning {
+            buttons.push(super::returns::return_goods_button(o.id)?);
+        }
+        let final_status = o.status == OrderStatus::Cancelled
+            || (o.status == OrderStatus::Closed && !self.can_manage);
         if self.can_manage && !final_status {
             add(
                 "order-cancel",
@@ -625,6 +634,14 @@ impl OrderPage {
                     ("Total", money(o.total)),
                     ("Amendments", o.amendment_count.to_string()),
                     ("Notes", o.notes.clone().unwrap_or("—".into())),
+                    ("Custom fields", {
+                        let text = crate::custom::inline(&o.custom_fields);
+                        if text.is_empty() {
+                            "—".into()
+                        } else {
+                            text
+                        }
+                    }),
                 ]
                 .into_iter()
                 .map(|(title, value)| Fact {

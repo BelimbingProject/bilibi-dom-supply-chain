@@ -1,0 +1,680 @@
+//! Purchase returns: the list and draft form at `/supply-chain/purchase-returns`,
+//! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
+//! cancel run at once. Posting needs someone other than the submitter.
+use super::lists::{columns, sort, table};
+use super::{can, company_id, id, or_empty, outcome, render, text, Core, Flash};
+use crate::{
+    GoodsReturn, NewGoodsReturn, Order, OrderStatus, ReturnLineInput, ReturnQuery, ReturnStatus,
+    APPROVE_ORDERS, MANAGE_ORDERS,
+};
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    list_state::ParamNames,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    params, BackLink, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Fact, Facts,
+    Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink,
+    SortDir, StatusKind,
+};
+use rust_decimal::Decimal;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock},
+};
+
+const DENIED: &str = "You do not have permission to change purchase orders.";
+const PATH: &str = "/supply-chain/purchase-returns";
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        sortable: ["number", "order", "status", "reason", "lines"]
+            .into_iter()
+            .map(|column| (column.to_owned(), SortDir::Asc))
+            .collect::<BTreeMap<_, _>>(),
+        default_sort: Some("number".into()),
+        param_names: ParamNames {
+            sort_by: "sort".into(),
+            sort_dir: "dir".into(),
+            ..ParamNames::default()
+        },
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("purchase return list spec")
+});
+
+#[derive(Template)]
+#[template(path = "returns.html")]
+struct ListView<'a> {
+    flash: FlashMap<'a>,
+    can_manage: bool,
+    fields: Vec<Field>,
+    lines: Vec<[Field; 2]>,
+    returns: Html,
+}
+
+#[derive(Template)]
+#[template(path = "return_actions.html")]
+struct Actions<'a> {
+    buttons: Vec<Html>,
+    note: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "return.html")]
+struct DetailView<'a> {
+    flash: FlashMap<'a>,
+    goods: Option<&'a GoodsReturn>,
+    back: Html,
+    facts: Html,
+    lines: Html,
+    actions: Html,
+    missing: Html,
+}
+
+pub(super) struct Returns {
+    core: Arc<Core>,
+    framed: bool,
+    can_manage: bool,
+    form: HashMap<String, String>,
+    order: Option<Order>,
+    returns: Vec<GoodsReturn>,
+    list: ListState,
+    columns: ListColumns,
+    rows_changed: bool,
+    flash: Flash,
+    redirect: Option<(String, String)>,
+}
+
+impl Returns {
+    pub(super) fn new(
+        core: Arc<Core>,
+        query: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
+        let mut form = HashMap::new();
+        if let Some(order) = query.get("order").filter(|value| !value.is_empty()) {
+            form.insert("return[order_id]".into(), order.clone());
+        }
+        Ok(Self {
+            core,
+            framed,
+            can_manage: false,
+            form,
+            order: None,
+            returns: Vec::new(),
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount(
+                "purchase-returns-table",
+                columns(
+                    &[
+                        ("number", "Number"),
+                        ("order", "Order"),
+                        ("status", "Status"),
+                        ("reason", "Reason"),
+                        ("lines", "Lines"),
+                    ],
+                    &[],
+                ),
+            )
+            .map_err(|_| Error::Internal)?,
+            rows_changed: true,
+            flash: Flash::default(),
+            redirect: None,
+        })
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        if !self.rows_changed {
+            return Ok(());
+        }
+        let company = company_id(scope);
+        let purchasing = &self.core.purchasing;
+        self.returns = or_empty(
+            purchasing
+                .list_returns(db, scope, company, ReturnQuery::default())
+                .await,
+        )?;
+        let order_id = self
+            .form
+            .get("return[order_id]")
+            .and_then(|value| value.parse().ok())
+            .filter(|id: &i64| *id > 0);
+        self.order = match order_id {
+            Some(order_id) => purchasing.get_order(db, scope, company, order_id).await?,
+            None => None,
+        };
+        self.columns
+            .load(&self.returns, |goods| goods.id.to_string());
+        Ok(())
+    }
+
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
+        match text(payload, "type") {
+            "returns_grid" => {
+                self.rows_changed = false;
+                if let ColumnsOutcome::Sort(column) = self.columns.handle(
+                    &params::string_values_checked(payload, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                ) {
+                    if !self.list.next_sort(&column) {
+                        return Err(Error::Invalid);
+                    }
+                }
+            }
+            "clear-flash" => {
+                self.rows_changed = false;
+                self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "save_return" => {
+                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                if !self.can_manage {
+                    self.flash.error(DENIED);
+                    return Ok(());
+                }
+                self.save(db, scope, payload).await?;
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
+        let order_kept = self.form.get("return[order_id]").cloned();
+        self.form = payload
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("return["))
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .take(32)
+            .collect();
+        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let lines = (0..5)
+            .filter_map(|row| {
+                let line_key = format!("return[lines][{row}][order_line_id]");
+                let quantity = value(&format!("return[lines][{row}][quantity]"));
+                let order_line_id = params::positive_id(Some(self.form.get(&line_key)?.as_str()));
+                if order_line_id.is_none() && quantity.trim().is_empty() {
+                    return None;
+                }
+                Some(ReturnLineInput {
+                    order_line_id: order_line_id.unwrap_or(0),
+                    quantity,
+                })
+            })
+            .collect();
+        let input = NewGoodsReturn {
+            order_id: id(payload, "return[order_id]"),
+            reason: value("return[reason]"),
+            lines,
+        };
+        match outcome(
+            self.core
+                .purchasing
+                .create_return(db, scope, company_id(scope), &input)
+                .await,
+        )? {
+            Ok(goods) => {
+                self.redirect = Some((
+                    format!("{PATH}/{}", goods.id),
+                    format!("Return {} saved as a draft.", goods.return_number),
+                ));
+            }
+            Err(message) => {
+                if !self.form.contains_key("return[order_id]") {
+                    if let Some(order) = order_kept {
+                        self.form.insert("return[order_id]".into(), order);
+                    }
+                }
+                self.flash.error(message);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(&self) -> Result<String> {
+        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let received = self.order.as_ref().map(|order| {
+            order
+                .lines
+                .iter()
+                .filter(|line| {
+                    line.received_quantity > Decimal::ZERO
+                        && line.superseded_by_amendment_id.is_none()
+                })
+                .map(|line| {
+                    Choice::new(
+                        format!(
+                            "Line {} {} — received {}",
+                            line.line_number, line.description, line.received_quantity
+                        ),
+                        line.id.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let order_field = Field::in_form("return", "order_id")
+            .label("Purchase order")
+            .value(value("return[order_id]"))
+            .hint(match &self.order {
+                Some(order)
+                    if matches!(
+                        order.status,
+                        OrderStatus::PartiallyReceived | OrderStatus::Closed
+                    ) =>
+                {
+                    "Lines below are the ones this order has received."
+                }
+                Some(_) => "Only a partially received or closed order can be returned.",
+                None => "Open Return goods on the purchase order to list its received lines.",
+            });
+        let fields = vec![
+            order_field,
+            Field::in_form("return", "reason")
+                .label("Reason")
+                .kind(InputKind::Textarea)
+                .value(value("return[reason]"))
+                .hint("Why these goods are going back."),
+        ];
+        let lines = (0..5)
+            .map(|row| {
+                let line_name = format!("return[lines][{row}][order_line_id]");
+                let quantity_name = format!("return[lines][{row}][quantity]");
+                let line = Field::named(&line_name)
+                    .id(format!("return_line_{row}_id"))
+                    .aria_label(format!("Line {} order line", row + 1))
+                    .value(value(&line_name));
+                let line = if let Some(options) = &received {
+                    line.kind(InputKind::Select)
+                        .prompt("Choose a received line")
+                        .options(options.clone())
+                } else {
+                    line.hint("The id of a received line on that order.")
+                };
+                let quantity = Field::named(&quantity_name)
+                    .id(format!("return_line_{row}_quantity"))
+                    .aria_label(format!("Line {} quantity", row + 1))
+                    .attr("inputmode", "decimal")
+                    .value(value(&quantity_name))
+                    .hint("How many to send back. It cannot pass what was received.");
+                [line, quantity]
+            })
+            .collect();
+        let mut returns: Vec<_> = self.returns.iter().collect();
+        sort(&mut returns, &self.list, |a, b, column| match column {
+            "order" => a.order_id.cmp(&b.order_id),
+            "status" => a.status.as_str().cmp(b.status.as_str()),
+            "reason" => a.reason.cmp(&b.reason),
+            "lines" => a.lines.len().cmp(&b.lines.len()),
+            _ => a.return_number.cmp(&b.return_number),
+        });
+        let rows = returns
+            .into_iter()
+            .map(|goods| {
+                let href = format!("{PATH}/{}", goods.id);
+                let order_href = format!("/supply-chain/purchase-orders/{}", goods.order_id);
+                Ok(FlexRow::new(goods.id.to_string())
+                    .slot(
+                        "number",
+                        render(&RecordLink {
+                            workspace: self.framed,
+                            kind: crate::MODULE,
+                            record_id: &goods.id.to_string(),
+                            href: &href,
+                            class: "text-link hover:underline",
+                            body: Html::text(&format!("Return {}", goods.return_number)),
+                        })?,
+                    )
+                    .slot(
+                        "order",
+                        render(&RecordLink {
+                            workspace: self.framed,
+                            kind: crate::MODULE,
+                            record_id: &goods.order_id.to_string(),
+                            href: &order_href,
+                            class: "text-link hover:underline",
+                            body: Html::text(&format!("Order {}", goods.order_id)),
+                        })?,
+                    )
+                    .slot("status", Html::text(label(goods.status)))
+                    .slot("reason", Html::text(goods.reason.as_deref().unwrap_or("—")))
+                    .slot("lines", Html::text(&goods.lines.len().to_string())))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let returns = table(
+            "purchase-returns-table",
+            "Purchase returns",
+            "returns_grid",
+            &self.columns,
+            &self.list,
+            rows,
+            false,
+            EmptyState::missing(
+                "No purchase returns yet",
+                "Return goods from a partially received or closed purchase order.",
+            ),
+        )?;
+        ListView {
+            flash: self.flash.map(),
+            can_manage: self.can_manage,
+            fields,
+            lines,
+            returns,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+}
+
+impl LiveState<Scope, Error> for Returns {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            self.rows_changed = true;
+            match request.input {
+                LiveInput::Refresh => {}
+                LiveInput::Params(query) => {
+                    self.list =
+                        ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
+                }
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+            }
+            self.load(request.db, request.scope).await?;
+            let (redirect, flash) = self
+                .redirect
+                .take()
+                .map_or((None, None), |(path, message)| {
+                    (Some(path), Some((StatusKind::Success, message)))
+                });
+            Ok(LiveBody {
+                html: self.render()?,
+                query: self.list.to_params(),
+                rows: self.returns.len(),
+                redirect,
+                flash,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+pub(super) struct ReturnPage {
+    core: Arc<Core>,
+    id: i64,
+    goods: Option<GoodsReturn>,
+    can_manage: bool,
+    can_approve: bool,
+    flash: Flash,
+}
+
+impl ReturnPage {
+    pub(super) fn new(core: Arc<Core>, path: &HashMap<String, String>) -> Self {
+        Self {
+            core,
+            id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
+            goods: None,
+            can_manage: false,
+            can_approve: false,
+            flash: Flash::default(),
+        }
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let grants = super::capabilities(db, &self.core, scope).await?;
+        self.can_manage = grants.contains(MANAGE_ORDERS);
+        self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.goods = self
+            .core
+            .purchasing
+            .get_return(db, scope, company_id(scope), self.id)
+            .await?;
+        Ok(())
+    }
+
+    async fn act(&mut self, db: &mut bilibi_database::Db, scope: &Scope, kind: &str) -> Result<()> {
+        let allowed = match kind {
+            "post_return" => self.can_approve,
+            "submit_return" | "cancel_return" => self.can_manage,
+            _ => false,
+        };
+        if !allowed {
+            self.flash.error(DENIED);
+            return Ok(());
+        }
+        let purchasing = &self.core.purchasing;
+        let company = company_id(scope);
+        let result = match kind {
+            "submit_return" => purchasing.submit_return(db, scope, company, self.id).await,
+            "post_return" => purchasing.post_return(db, scope, company, self.id).await,
+            "cancel_return" => purchasing.cancel_return(db, scope, company, self.id).await,
+            _ => return Err(Error::Invalid),
+        };
+        let message = match kind {
+            "submit_return" => "Return submitted. Someone else posts it.",
+            "post_return" => "Return posted. Received quantities now exclude these goods.",
+            _ => "Return cancelled.",
+        };
+        match outcome(result)? {
+            Ok(_) => self.flash.success(message),
+            Err(message) => self.flash.error(message),
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(&self) -> Result<String> {
+        let back = render(&BackLink {
+            href: PATH,
+            title: "Back to purchase returns",
+            ..BackLink::default()
+        })?;
+        let missing = render(
+            &EmptyState::missing(
+                "This purchase return is not available.",
+                "It may belong to another company, or the link is out of date.",
+            )
+            .id("return-missing")
+            .action(render(&Button {
+                href: PATH,
+                body: Html::text("Back to purchase returns"),
+                ..Button::default()
+            })?),
+        )?;
+        let Some(goods) = &self.goods else {
+            return DetailView {
+                flash: self.flash.map(),
+                goods: None,
+                back,
+                facts: Html::EMPTY,
+                lines: Html::EMPTY,
+                actions: Html::EMPTY,
+                missing,
+            }
+            .render()
+            .map_err(|_| Error::Internal);
+        };
+        let order_href = format!("/supply-chain/purchase-orders/{}", goods.order_id);
+        let facts = render(&Facts {
+            id: "return-facts",
+            items: vec![
+                Fact {
+                    title: "Order",
+                    value: render(&RecordLink {
+                        workspace: false,
+                        kind: crate::MODULE,
+                        record_id: &goods.order_id.to_string(),
+                        href: &order_href,
+                        class: "text-link hover:underline",
+                        body: Html::text(&format!("Purchase order {}", goods.order_id)),
+                    })?,
+                    ..Fact::default()
+                },
+                Fact {
+                    title: "Status",
+                    value: Html::text(label(goods.status)),
+                    ..Fact::default()
+                },
+                Fact {
+                    title: "Reason",
+                    value: Html::text(goods.reason.as_deref().unwrap_or("—")),
+                    ..Fact::default()
+                },
+            ],
+        })?;
+        let rows = goods
+            .lines
+            .iter()
+            .map(|line| {
+                Ok(FlexRow::new(line.id.to_string())
+                    .slot("description", Html::text(&line.description))
+                    .slot("quantity", Html::text(&line.quantity.to_string()))
+                    .slot("price", Html::text(&line.unit_price.to_string()))
+                    .slot(
+                        "amount",
+                        Html::text(&(line.quantity * line.unit_price).to_string()),
+                    ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let columns = ListColumns::mount(
+            "return-lines-table",
+            columns(
+                &[
+                    ("description", "Description"),
+                    ("quantity", "Quantity"),
+                    ("price", "Unit price"),
+                    ("amount", "Amount"),
+                ],
+                &["quantity", "price", "amount"],
+            ),
+        )
+        .map_err(|_| Error::Internal)?;
+        let list =
+            ListState::parse(&HashMap::new(), columns_spec()).map_err(|_| Error::Internal)?;
+        let lines = table(
+            "return-lines-table",
+            "Returned lines",
+            "return_lines_grid",
+            &columns,
+            &list,
+            rows,
+            false,
+            EmptyState::missing("No lines", "A return needs at least one received line."),
+        )?;
+        let mut buttons = Vec::new();
+        let button = |id: &str, label: &str, event: &str, variant: ButtonVariant| {
+            render(&Button {
+                id,
+                button_type: "button",
+                event,
+                variant,
+                body: Html::text(label),
+                ..Button::default()
+            })
+        };
+        if self.can_manage && goods.status == ReturnStatus::Draft {
+            buttons.push(button(
+                "return-submit",
+                "Submit",
+                "submit_return",
+                ButtonVariant::Primary,
+            )?);
+        }
+        if self.can_approve && goods.status == ReturnStatus::Submitted {
+            buttons.push(button(
+                "return-post",
+                "Post",
+                "post_return",
+                ButtonVariant::Primary,
+            )?);
+        }
+        if self.can_manage && matches!(goods.status, ReturnStatus::Draft | ReturnStatus::Submitted)
+        {
+            buttons.push(button(
+                "return-cancel",
+                "Cancel return",
+                "cancel_return",
+                ButtonVariant::Danger,
+            )?);
+        }
+        let note = match goods.status {
+            ReturnStatus::Submitted => {
+                "Someone other than the person who submitted this return posts it."
+            }
+            ReturnStatus::Posted => {
+                "This return is posted. The order's received quantities already exclude these goods."
+            }
+            ReturnStatus::Cancelled => "This return is cancelled. It keeps its number and lines.",
+            ReturnStatus::Draft => "",
+        };
+        let actions = render(&Actions { buttons, note })?;
+        DetailView {
+            flash: self.flash.map(),
+            goods: self.goods.as_ref(),
+            back,
+            facts,
+            lines,
+            actions,
+            missing,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+}
+
+fn columns_spec() -> Arc<ListSpec> {
+    ListSpec::default().shared().expect("return line list spec")
+}
+
+fn label(status: ReturnStatus) -> &'static str {
+    match status {
+        ReturnStatus::Draft => "Draft",
+        ReturnStatus::Submitted => "Submitted",
+        ReturnStatus::Posted => "Posted",
+        ReturnStatus::Cancelled => "Cancelled",
+    }
+}
+
+/// The order-detail control that opens this list with the order filled in.
+pub(super) fn return_goods_button(order_id: i64) -> Result<Html> {
+    let href = format!("{PATH}?order={order_id}");
+    render(&Button {
+        id: "order-return-goods",
+        href: &href,
+        body: Html::text("Return goods"),
+        ..Button::default()
+    })
+}
+
+impl LiveState<Scope, Error> for ReturnPage {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if let LiveInput::Event(payload) = request.input {
+                match text(payload, "type") {
+                    "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
+                    "return_lines_grid" => {}
+                    kind @ ("submit_return" | "post_return" | "cancel_return") => {
+                        self.act(request.db, request.scope, kind).await?
+                    }
+                    _ => return Err(Error::Invalid),
+                }
+            }
+            self.load(request.db, request.scope).await?;
+            Ok(LiveBody {
+                html: self.render()?,
+                ..LiveBody::default()
+            })
+        })
+    }
+}

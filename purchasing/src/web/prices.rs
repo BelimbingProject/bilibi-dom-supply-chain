@@ -1,0 +1,393 @@
+//! `/supply-chain/price-agreements`: effective-dated unit prices by supplier,
+//! item, currency and minimum quantity. Viewing needs
+//! `supply-chain.purchasing.view`. Adding and the active switch need
+//! `supply-chain.purchasing.configuration.manage`, read again on every write.
+use super::lists::{columns, sort, table};
+use super::{can, company_id, id, or_empty, outcome, render, text, Core, Flash};
+use crate::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, Supplier, CONFIGURE};
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    list_state::ParamNames,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    params, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns,
+    ListSpec, ListState, SortDir, Toggle,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock},
+};
+
+const DENIED: &str = "You do not have permission to configure purchasing.";
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        sortable: [
+            "supplier", "item", "currency", "minimum", "price", "from", "until", "state",
+        ]
+        .into_iter()
+        .map(|column| (column.to_owned(), SortDir::Asc))
+        .collect::<BTreeMap<_, _>>(),
+        default_sort: Some("supplier".into()),
+        param_names: ParamNames {
+            sort_by: "sort".into(),
+            sort_dir: "dir".into(),
+            ..ParamNames::default()
+        },
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("price agreement list spec")
+});
+
+#[derive(Template)]
+#[template(path = "prices.html")]
+struct View<'a> {
+    flash: FlashMap<'a>,
+    can_configure: bool,
+    fields: Vec<Field>,
+    active: Field,
+    agreements: Html,
+}
+
+pub(super) struct Prices {
+    core: Arc<Core>,
+    can_configure: bool,
+    form: HashMap<String, String>,
+    agreements: Vec<PriceAgreement>,
+    suppliers: Vec<Supplier>,
+    list: ListState,
+    columns: ListColumns,
+    rows_changed: bool,
+    flash: Flash,
+}
+
+impl Prices {
+    pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+        Ok(Self {
+            core,
+            can_configure: false,
+            form: HashMap::new(),
+            agreements: Vec::new(),
+            suppliers: Vec::new(),
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount(
+                "price-agreements-table",
+                columns(
+                    &[
+                        ("supplier", "Supplier"),
+                        ("item", "Item"),
+                        ("currency", "Currency"),
+                        ("minimum", "Minimum"),
+                        ("price", "Unit price"),
+                        ("from", "From"),
+                        ("until", "Until"),
+                        ("state", "Active"),
+                    ],
+                    &["minimum", "price"],
+                ),
+            )
+            .map_err(|_| Error::Internal)?,
+            rows_changed: true,
+            flash: Flash::default(),
+        })
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        if !self.rows_changed {
+            return Ok(());
+        }
+        let company = company_id(scope);
+        let purchasing = &self.core.purchasing;
+        self.agreements = or_empty(
+            purchasing
+                .list_price_agreements(db, scope, company, None, 0)
+                .await,
+        )?;
+        self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
+        self.columns
+            .load(&self.agreements, |agreement| agreement.id.to_string());
+        Ok(())
+    }
+
+    fn supplier_name(&self, supplier_id: i64) -> String {
+        self.suppliers
+            .iter()
+            .find(|supplier| supplier.id == supplier_id)
+            .map(|supplier| supplier.name.clone())
+            .unwrap_or_else(|| format!("Supplier {supplier_id}"))
+    }
+
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
+        match text(payload, "type") {
+            "agreements_grid" => {
+                self.rows_changed = false;
+                if let ColumnsOutcome::Sort(column) = self.columns.handle(
+                    &params::string_values_checked(payload, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                ) {
+                    if !self.list.next_sort(&column) {
+                        return Err(Error::Invalid);
+                    }
+                }
+            }
+            "clear-flash" => {
+                self.rows_changed = false;
+                self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "save_agreement" | "toggle_agreement" => {
+                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                if !self.can_configure {
+                    self.flash.error(DENIED);
+                    return Ok(());
+                }
+                if text(payload, "type") == "save_agreement" {
+                    self.save(db, scope, payload).await?;
+                } else {
+                    self.toggle(db, scope, payload).await?;
+                }
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
+        self.form = payload
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("agreement["))
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .take(32)
+            .collect();
+        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let input = NewPriceAgreement {
+            supplier_id: id(payload, "agreement[supplier_id]"),
+            external_item_ref: value("agreement[external_item_ref]"),
+            currency_code: value("agreement[currency_code]"),
+            min_quantity: value("agreement[min_quantity]"),
+            unit_price: value("agreement[unit_price]"),
+            effective_on: value("agreement[effective_on]"),
+            effective_until: value("agreement[effective_until]"),
+            active: value("agreement[active]") != "false",
+        };
+        match outcome(
+            self.core
+                .purchasing
+                .create_price_agreement(db, scope, company_id(scope), &input)
+                .await,
+        )? {
+            Ok(agreement) => {
+                self.form.clear();
+                self.flash.success(format!(
+                    "Price agreement for {} saved.",
+                    agreement.external_item_ref
+                ));
+            }
+            Err(message) => self.flash.error(message),
+        }
+        Ok(())
+    }
+
+    async fn toggle(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
+        let Some(agreement_id) = id(payload, "id") else {
+            self.flash
+                .error("That price agreement is no longer available.");
+            return Ok(());
+        };
+        let active = self
+            .agreements
+            .iter()
+            .find(|agreement| agreement.id == agreement_id)
+            .map(|agreement| agreement.active);
+        let Some(active) = active else {
+            self.flash
+                .error("That price agreement is no longer available.");
+            return Ok(());
+        };
+        match outcome(
+            self.core
+                .purchasing
+                .update_price_agreement(
+                    db,
+                    scope,
+                    company_id(scope),
+                    agreement_id,
+                    &PriceAgreementChanges {
+                        active: Some(!active),
+                        ..PriceAgreementChanges::default()
+                    },
+                )
+                .await,
+        )? {
+            Ok(_) => self.flash.success(if active {
+                String::from("Price agreement turned off.")
+            } else {
+                String::from("Price agreement turned on.")
+            }),
+            Err(message) => self.flash.error(message),
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(&self) -> Result<String> {
+        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let field = |name: &str, title: &str| {
+            Field::in_form("agreement", name)
+                .label(title)
+                .value(value(&format!("agreement[{name}]")))
+        };
+        let fields = vec![
+            field("supplier_id", "Supplier")
+                .kind(InputKind::Select)
+                .prompt("Choose a supplier")
+                .options(
+                    self.suppliers
+                        .iter()
+                        .filter(|supplier| supplier.active)
+                        .map(|supplier| {
+                            bilibi_ui::Choice::new(&supplier.name, supplier.id.to_string())
+                        })
+                        .collect(),
+                )
+                .hint("The supplier this price belongs to."),
+            field("external_item_ref", "Item reference")
+                .hint("The same reference a purchase order line uses."),
+            field("currency_code", "Currency")
+                .attr("maxlength", "3")
+                .hint("Three letters, the same as the purchase order."),
+            field("min_quantity", "Minimum quantity")
+                .attr("inputmode", "decimal")
+                .hint("The price applies when the ordered quantity is at least this. Use 0 for any quantity."),
+            field("unit_price", "Unit price")
+                .attr("inputmode", "decimal")
+                .hint("The price for one unit."),
+            field("effective_on", "Effective from")
+                .kind(InputKind::Date)
+                .hint("The first day this price can fill a blank order line."),
+            field("effective_until", "Effective until")
+                .kind(InputKind::Date)
+                .hint("The last day, or leave blank to keep the price open."),
+        ];
+        let active = field("active", "Active")
+            .kind(InputKind::Switch)
+            .value(if value("agreement[active]") == "false" {
+                String::from("false")
+            } else {
+                String::from("true")
+            })
+            .hint("Off agreements are kept and are not used on new lines.");
+        let mut agreements: Vec<_> = self.agreements.iter().collect();
+        sort(&mut agreements, &self.list, |a, b, column| {
+            let name = |agreement: &PriceAgreement| self.supplier_name(agreement.supplier_id);
+            match column {
+                "item" => a.external_item_ref.cmp(&b.external_item_ref),
+                "currency" => a.currency_code.cmp(&b.currency_code),
+                "minimum" => a.min_quantity.cmp(&b.min_quantity),
+                "price" => a.unit_price.cmp(&b.unit_price),
+                "from" => a.effective_on.cmp(&b.effective_on),
+                "until" => a.effective_until.cmp(&b.effective_until),
+                "state" => a.active.cmp(&b.active),
+                _ => name(a).cmp(&name(b)),
+            }
+        });
+        let rows = agreements
+            .into_iter()
+            .map(|agreement| {
+                let id_text = agreement.id.to_string();
+                let state = if self.can_configure {
+                    render(&Toggle {
+                        on: agreement.active,
+                        label: "Active",
+                        id: &format!("price-active-{}", agreement.id),
+                        event: "toggle_agreement",
+                        name: "id",
+                        value: &id_text,
+                        disabled: false,
+                    })?
+                } else {
+                    Html::text(if agreement.active { "On" } else { "Off" })
+                };
+                Ok(FlexRow::new(id_text)
+                    .slot(
+                        "supplier",
+                        Html::text(&self.supplier_name(agreement.supplier_id)),
+                    )
+                    .slot("item", Html::text(&agreement.external_item_ref))
+                    .slot("currency", Html::text(&agreement.currency_code))
+                    .slot("minimum", Html::text(&agreement.min_quantity.to_string()))
+                    .slot("price", Html::text(&agreement.unit_price.to_string()))
+                    .slot("from", Html::text(&agreement.effective_on))
+                    .slot(
+                        "until",
+                        Html::text(agreement.effective_until.as_deref().unwrap_or("—")),
+                    )
+                    .slot("state", state))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let agreements = table(
+            "price-agreements-table",
+            "Price agreements",
+            "agreements_grid",
+            &self.columns,
+            &self.list,
+            rows,
+            false,
+            EmptyState::missing(
+                "No price agreements yet",
+                "Add the unit price a supplier charges for an item.",
+            ),
+        )?;
+        View {
+            flash: self.flash.map(),
+            can_configure: self.can_configure,
+            fields,
+            active,
+            agreements,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+}
+
+impl LiveState<Scope, Error> for Prices {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            self.rows_changed = true;
+            match request.input {
+                LiveInput::Refresh => {}
+                LiveInput::Params(query) => {
+                    self.list =
+                        ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
+                }
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+            }
+            self.load(request.db, request.scope).await?;
+            Ok(LiveBody {
+                html: self.render()?,
+                query: self.list.to_params(),
+                rows: self.agreements.len(),
+                ..LiveBody::default()
+            })
+        })
+    }
+}

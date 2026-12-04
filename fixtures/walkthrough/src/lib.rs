@@ -22,6 +22,7 @@
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
+mod enhancements;
 mod order_events;
 mod parity;
 mod receiving;
@@ -645,6 +646,7 @@ pub async fn run(url: &str) -> Result<()> {
                     justification: "The line 2 rebuild needs new mounts.".into(),
                     needed_on: "2026-11-30".into(),
                     lines: vec![line("Steel bracket 40 mm", "200", "pcs")],
+                    ..NewRequest::default()
                 },
             )
             .await,
@@ -1576,8 +1578,9 @@ pub async fn run(url: &str) -> Result<()> {
         eprintln!("parity walkthrough failed: {error}");
         Error::Internal
     })?;
+    enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
     println!(
-        "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
+        "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD
     );
     Ok(())

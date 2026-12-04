@@ -8,7 +8,7 @@ Bilibi checkout; it does not build on its own.
 
 | Module | Descriptor ID | Crate | Owns |
 | --- | --- | --- | --- |
-| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers and tax codes, its purchase requests and its purchase orders with lines, approval, amendments, goods received and an audited status history; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders and order detail pages |
+| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries and durable line events |
 
 Other Supply Chain modules read and write
@@ -37,8 +37,9 @@ Platform's `apps/domains/Cargo.toml`, `apps/domains/src/lib.rs` and
 `Cargo.lock` change while mounted and are never committed there.
 
 After migrating, the Supply chain menu offers Purchase requests, Purchase
-orders and Suppliers to accounts holding `supply-chain.purchasing.view`; the
-Tenant Owner role holds every Purchasing capability.
+orders, Price agreements, Purchase returns and Suppliers to accounts holding
+`supply-chain.purchasing.view`; the Tenant Owner role holds every Purchasing
+capability.
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu) and [Receiving](receiving/README.md#pages-and-menu) for their review steps.
 
@@ -48,9 +49,11 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | --- | --- | --- |
 | Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate |
 | Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, submit, approve or reject, cancel (each confirmed) and Create order |
-
+| Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; search opens this page |
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
-| Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, reviewed amendment form and confirmed submit, approve, return, send, close and cancel |
+| Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, reviewed amendment form, confirmed submit, approve, return, send, close and cancel, and Return goods when the order has been received |
+| Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
+| Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to submit, post or cancel |
 
 Details are in
 [`purchasing/README.md`](purchasing/README.md#pages-and-menu).
@@ -89,7 +92,7 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```
 
 Sign in at <http://localhost:3000> as `manager@example.test` (password
-`bilibi-dev`): the sidebar shows the Supply chain menu with its three items.
+`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
 deactivate one. On Purchase requests, save a draft with lines, submit it
 (confirmed), try to approve it yourself (refused), approve Forklift service

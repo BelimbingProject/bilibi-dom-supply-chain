@@ -1,0 +1,219 @@
+//! One purchase request at `/supply-chain/purchase-requests/{id}`. The list
+//! stays the only menu item; this page is where search and the list open a
+//! request, including its custom field values.
+use super::lists::{columns, table};
+use super::{company_id, render, Core, Flash};
+use crate::{Request, RequestLine, RequestStatus};
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
+    ListSpec, ListState,
+};
+use std::{collections::HashMap, sync::Arc};
+
+const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
+
+#[derive(Template)]
+#[template(path = "request.html")]
+struct View<'a> {
+    flash: FlashMap<'a>,
+    request: Option<&'a Request>,
+    back: Html,
+    facts: Html,
+    lines: Html,
+    missing: Html,
+}
+
+pub(super) struct RequestPage {
+    core: Arc<Core>,
+    id: i64,
+    request: Option<Request>,
+    flash: Flash,
+}
+
+impl RequestPage {
+    pub(super) fn new(core: Arc<Core>, path: &HashMap<String, String>) -> Self {
+        Self {
+            core,
+            id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
+            request: None,
+            flash: Flash::default(),
+        }
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.request = self
+            .core
+            .purchasing
+            .get_request(db, scope, company_id(scope), self.id)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) fn render(&self) -> Result<String> {
+        let back = render(&BackLink {
+            href: REQUESTS_PATH,
+            title: "Back to purchase requests",
+            ..BackLink::default()
+        })?;
+        let missing = render(
+            &EmptyState::missing(
+                "This purchase request is not available.",
+                "It may belong to another company, or the link is out of date.",
+            )
+            .id("request-missing")
+            .action(render(&Button {
+                href: REQUESTS_PATH,
+                body: Html::text("Back to purchase requests"),
+                ..Button::default()
+            })?),
+        )?;
+        let Some(request) = &self.request else {
+            return View {
+                flash: self.flash.map(),
+                request: None,
+                back,
+                facts: Html::EMPTY,
+                lines: Html::EMPTY,
+                missing,
+            }
+            .render()
+            .map_err(|_| Error::Internal);
+        };
+        let custom = crate::custom::inline(&request.custom_fields);
+        let mut items = vec![
+            ("Status", status_label(request.status.as_str())),
+            (
+                "Needed by",
+                request.needed_on.clone().unwrap_or_else(|| "—".into()),
+            ),
+            (
+                "Justification",
+                request.justification.clone().unwrap_or_else(|| "—".into()),
+            ),
+        ];
+        if !custom.is_empty() {
+            items.push(("Custom fields", custom));
+        }
+        let facts = render(&Facts {
+            id: "request-facts",
+            items: items
+                .into_iter()
+                .map(|(title, value)| Fact {
+                    title,
+                    value: Html::text(&value),
+                    ..Fact::default()
+                })
+                .collect(),
+        })?;
+        let columns = ListColumns::mount(
+            "request-lines-table",
+            columns(
+                &[
+                    ("number", "#"),
+                    ("description", "Description"),
+                    ("quantity", "Quantity"),
+                    ("unit", "Unit"),
+                    ("item", "Item reference"),
+                ],
+                &["quantity"],
+            ),
+        )
+        .map_err(|_| Error::Internal)?;
+        let list = ListState::parse(
+            &HashMap::new(),
+            ListSpec::default().shared().expect("request lines"),
+        )
+        .map_err(|_| Error::Internal)?;
+        let rows = request
+            .lines
+            .iter()
+            .map(|line: &RequestLine| {
+                Ok(FlexRow::new(line.id.to_string())
+                    .slot("number", Html::text(&line.line_number.to_string()))
+                    .slot("description", Html::text(&line.description))
+                    .slot("quantity", Html::text(&line.quantity.to_string()))
+                    .slot("unit", Html::text(&line.unit))
+                    .slot(
+                        "item",
+                        Html::text(line.external_item_ref.as_deref().unwrap_or("—")),
+                    ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let lines = table(
+            "request-lines-table",
+            "Request lines",
+            "request_lines_grid",
+            &columns,
+            &list,
+            rows,
+            false,
+            EmptyState::missing("No lines yet", "A draft can be saved before it has lines."),
+        )?;
+        View {
+            flash: self.flash.map(),
+            request: self.request.as_ref(),
+            back,
+            facts,
+            lines,
+            missing,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+}
+
+pub(super) fn address(id: i64) -> String {
+    format!("{REQUESTS_PATH}/{id}")
+}
+
+/// A status as a person reads it.
+pub(super) fn status_label(status: &str) -> String {
+    let words = status.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The badge tone a request status uses.
+pub(super) fn status_kind(status: RequestStatus) -> bilibi_ui::BadgeKind {
+    use bilibi_ui::BadgeKind;
+    match status {
+        RequestStatus::Draft => BadgeKind::Neutral,
+        RequestStatus::Submitted => BadgeKind::Warning,
+        RequestStatus::Approved => BadgeKind::Success,
+        RequestStatus::Rejected | RequestStatus::Cancelled => BadgeKind::Danger,
+    }
+}
+
+impl LiveState<Scope, Error> for RequestPage {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            if let LiveInput::Event(payload) = request.input {
+                let kind = super::text(payload, "type");
+                if kind != "clear-flash" && kind != "request_lines_grid" {
+                    return Err(Error::Invalid);
+                }
+                if kind != "clear-flash" {
+                    self.load(request.db, request.scope).await?;
+                    return Ok(LiveBody {
+                        html: self.render()?,
+                        ..LiveBody::default()
+                    });
+                }
+                self.flash
+                    .clear(payload.get("key").and_then(serde_json::Value::as_str));
+            }
+            self.load(request.db, request.scope).await?;
+            Ok(LiveBody {
+                html: self.render()?,
+                ..LiveBody::default()
+            })
+        })
+    }
+}

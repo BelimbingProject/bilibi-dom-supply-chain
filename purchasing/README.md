@@ -233,7 +233,7 @@ migration; an applied file is never edited.
   - Answer: the line, `{"id", "line_number", "description",
     "external_item_ref", "quantity", "unit", "unit_price", "tax_code_id",
     "tax_rate", "received_quantity", "amendment_id",
-    "superseded_by_amendment_id", "line_total", "tax_amount"}`, with its
+    "superseded_by_amendment_id", "price_agreement_id", "line_total", "tax_amount"}`, with its
     order's `"order_id"`, `"order_number"`, `"order_status"`,
     `"supplier_id"` and `"currency_code"`. Decimals are strings; absent
     values are `null`. A line of no order of the company is `NotFound`.
@@ -248,7 +248,7 @@ Purchasing declares three Base event types. Each facade write records its events
 
 | Event name | When recorded |
 | --- | --- |
-| `supply_chain/purchasing.order_status_changed` | Every actual transition between existing statuses: submit, return, approve, send, cancel, manual close, amendment resubmission, receipt-driven partial/full receipt and reopening on reversal |
+| `supply_chain/purchasing.order_status_changed` | Every actual transition between existing statuses: submit, return, approve, send, cancel, manual close, amendment resubmission, receipt-driven partial/full receipt, reopening on reversal, and reopening when a purchase return is posted against a closed order |
 | `supply_chain/purchasing.order_approved` | Each successful approval, including fresh approval after an amendment |
 | `supply_chain/purchasing.order_amended` | Every amendment, including header-only changes: even identical replacement lines have new identities |
 
@@ -310,11 +310,25 @@ See the [domain walkthrough](../README.md#walkthrough) for the amendment and sha
 
 The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/purchase-requests`), Purchase orders
-(`/supply-chain/purchase-orders`) and Suppliers (`/supply-chain/suppliers`)
+(`/supply-chain/purchase-orders`), Price agreements
+(`/supply-chain/price-agreements`), Purchase returns
+(`/supply-chain/purchase-returns`) and Suppliers (`/supply-chain/suppliers`)
 to accounts holding `supply-chain.purchasing.view`; the root stays hidden
-from everyone else. The module contributes all four pages through service
-`supply_chain/purchasing.pages`. The pages use the selected workplace and
-show a refusal or lost grant as a flash with Bilimbi's wording.
+from everyone else. Approved and sent orders offer **Amend** on the order
+detail. A partially received or closed order offers **Return goods**, which
+opens the purchase-return form for that order. The module contributes these
+pages through service `supply_chain/purchasing.pages`, each behind
+`supply-chain.purchasing.view`. Supplier, tax code, request, order and
+amendment writes name the operation the page and AI Connect share. Price
+agreements and purchase returns still write through the Purchasing facade
+(`Pending::Every`). Search opens one purchase request at
+`/supply-chain/purchase-requests/{id}` and one purchase order at
+`/supply-chain/purchase-orders/{id}`; neither address is a second menu item.
+The pages work in the session's selected workplace
+(`Scope::current_company()`), read each write's capability again on every
+write-shaped event, and the operation or facade checks it once more; a
+refusal or a lost grant is a flash with Bilimbi's sentence, never a cleared
+page.
 
 In AI Connect, find the list operations under `supply_chain.purchasing`.
 They require `supply-chain.purchasing.view`. Purchase requests show the
@@ -345,7 +359,10 @@ current record before trying again. See the
   live transport posts a form without the button that submitted it.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
-- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery and notes. Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
+- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price uses the supplier price agreement for that item, currency, date and quantity. Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
+- **Price agreements**: one list of effective-dated unit prices. The form asks for supplier, item reference, currency, minimum quantity, unit price and the dates it applies. The active switch turns a price off without deleting it. Writing needs `supply-chain.purchasing.configuration.manage`.
+- **Purchase returns**: one list and one return page. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
+- **Purchase request**: the record search and the request number open. It shows the title, status, lines and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
 - **Purchase order** (Bilimbi `OrderLive`): header and facts, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following.
 
 Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.

@@ -16,8 +16,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at";
-const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id";
+const COLUMNS: &str = "id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields";
+const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id";
+const LINE_COUNT: usize = 13;
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
 const AMENDMENT_COLUMNS: &str =
@@ -57,6 +58,7 @@ fn from_row(row: &Row) -> Result<Order> {
         cancelled_at: row.try_get(18)?,
         inserted_at: row.try_get(19)?,
         updated_at: row.try_get(20)?,
+        custom_fields: crate::custom::object(row.try_get(21)?)?,
         lines: Vec::new(),
         subtotal: Decimal::ZERO,
         tax_total: Decimal::ZERO,
@@ -93,6 +95,7 @@ fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
         received_quantity: row.try_get(offset + 9)?,
         amendment_id: row.try_get(offset + 10)?,
         superseded_by_amendment_id: row.try_get(offset + 11)?,
+        price_agreement_id: row.try_get(offset + 12)?,
         line_total,
         tax_amount,
     })
@@ -123,6 +126,7 @@ pub(crate) fn to_json(order: &Order) -> Value {
         "created_by_impersonator_id": order.created_by_impersonator_id,
         "submitted_by_user_id": order.submitted_by_user_id,
         "approved_by_user_id": order.approved_by_user_id,
+        "custom_fields": order.custom_fields,
     })
 }
 
@@ -136,6 +140,7 @@ pub(crate) fn line_json(order_id: i64, line: &OrderLine) -> Value {
         "received_quantity": line.received_quantity.to_string(),
         "amendment_id": line.amendment_id,
         "superseded_by_amendment_id": line.superseded_by_amendment_id,
+        "price_agreement_id": line.price_agreement_id,
     })
 }
 
@@ -410,11 +415,11 @@ pub(crate) async fn line_facts(
     };
     Ok(Some(OrderLineFacts {
         line: line_at(&row, 0)?,
-        order_id: row.try_get(12)?,
-        order_number: row.try_get(13)?,
-        order_status: status(row.try_get(14)?)?,
-        supplier_id: row.try_get(15)?,
-        currency_code: row.try_get(16)?,
+        order_id: row.try_get(LINE_COUNT)?,
+        order_number: row.try_get(LINE_COUNT + 1)?,
+        order_status: status(row.try_get(LINE_COUNT + 2)?)?,
+        supplier_id: row.try_get(LINE_COUNT + 3)?,
+        currency_code: row.try_get(LINE_COUNT + 4)?,
     }))
 }
 

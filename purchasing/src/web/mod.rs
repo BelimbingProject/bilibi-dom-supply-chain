@@ -12,7 +12,10 @@ mod lists;
 mod order;
 mod order_amend;
 mod orders;
+mod prices;
+mod request;
 mod requests;
+mod returns;
 mod suppliers;
 
 use crate::Purchasing;
@@ -53,8 +56,12 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "suppliers" => Some("Suppliers"),
             "requests" => Some("Purchase requests"),
+            "request" => Some("Purchase request"),
             "orders" => Some("Purchase orders"),
             "order" => Some("Purchase order"),
+            "prices" => Some("Price agreements"),
+            "returns" => Some("Purchase returns"),
+            "return" => Some("Purchase return"),
             _ => None,
         }
     }
@@ -82,7 +89,29 @@ impl Page<Scope, Error> for Pages {
                     page.render()?
                 }
                 "requests" => {
-                    let mut page = requests::Requests::new(self.0.clone(), request.query)?;
+                    let mut page =
+                        requests::Requests::new(self.0.clone(), request.query, request.framed)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "request" => {
+                    let mut page = request::RequestPage::new(self.0.clone(), request.path);
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "prices" => {
+                    let mut page = prices::Prices::new(self.0.clone(), request.query)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "returns" => {
+                    let mut page =
+                        returns::Returns::new(self.0.clone(), request.query, request.framed)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "return" => {
+                    let mut page = returns::ReturnPage::new(self.0.clone(), request.path);
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
@@ -109,7 +138,19 @@ impl Page<Scope, Error> for Pages {
                     request.query,
                 )?),
                 "suppliers" => Box::new(suppliers::Suppliers::new(self.0.clone(), request.query)?),
-                "requests" => Box::new(requests::Requests::new(self.0.clone(), request.query)?),
+                "requests" => Box::new(requests::Requests::new(
+                    self.0.clone(),
+                    request.query,
+                    request.framed,
+                )?),
+                "request" => Box::new(request::RequestPage::new(self.0.clone(), request.path)),
+                "prices" => Box::new(prices::Prices::new(self.0.clone(), request.query)?),
+                "returns" => Box::new(returns::Returns::new(
+                    self.0.clone(),
+                    request.query,
+                    request.framed,
+                )?),
+                "return" => Box::new(returns::ReturnPage::new(self.0.clone(), request.path)),
                 _ => return Ok(None),
             };
             Ok(Some(state))

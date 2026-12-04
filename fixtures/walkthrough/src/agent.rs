@@ -124,6 +124,7 @@ pub(super) async fn run(
                         tax_code_id: Some(tax.id),
                         ..NewOrderLine::default()
                     }],
+                    ..NewOrder::default()
                 },
             )
             .await?,

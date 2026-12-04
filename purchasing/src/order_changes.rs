@@ -65,7 +65,14 @@ pub(crate) async fn prepare_amendment(
         input.notes.as_deref(),
         input.expected_on.as_deref(),
     );
-    let lines = validate_lines(client, tenant, company_id, &mut checks, &input.lines).await?;
+    let ask = (current.supplier_id > 0 && current.currency_code.len() == 3).then_some(
+        crate::prices::PriceAsk {
+            supplier_id: current.supplier_id,
+            currency_code: &current.currency_code,
+            on: header.expected_on.as_deref(),
+        },
+    );
+    let lines = validate_lines(client, tenant, company_id, &mut checks, &input.lines, ask).await?;
     Ok(checks
         .finish()
         .map_err(Refusal::Invalid)
@@ -126,6 +133,7 @@ pub(crate) async fn amend(
                     "amended_by_user_id": actor.0, "amended_by_impersonator_id": actor.1,
                 }),
             }];
+            let fields = serde_json::Value::Object(current.custom_fields.clone());
             let header = update_header(
                 sql,
                 company_id,
@@ -134,6 +142,7 @@ pub(crate) async fn amend(
                 &current.currency_code,
                 &amendable,
                 amendment_number,
+                &fields,
                 &mut changes,
             )
             .await?;

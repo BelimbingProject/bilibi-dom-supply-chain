@@ -13,6 +13,7 @@
 {%- for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
 {% call forms::input(field=notes) %}{% endcall %}
+{%- for field in custom %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 <div class="overflow-x-auto">
 <table id="order-form-lines" class="w-full text-left text-sm">
 <thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Description</th><th class="px-1 py-1">Quantity</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Unit price</th><th class="px-1 py-1">Tax code</th><th class="px-1 py-1">Item reference</th></tr></thead>

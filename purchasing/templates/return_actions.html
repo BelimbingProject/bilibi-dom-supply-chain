@@ -1,0 +1,4 @@
+<div class="mt-3 flex flex-wrap items-center gap-2">
+{% for button in buttons %}{{ button }}{% endfor %}
+{% if !note.is_empty() %}<p id="return-note" class="text-sm text-ink-muted">{{ note }}</p>{% endif %}
+</div>

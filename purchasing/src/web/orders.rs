@@ -90,6 +90,7 @@ struct View<'a> {
     can_manage: bool,
     fields: Vec<Field>,
     notes: Field,
+    custom: Vec<Field>,
     lines: Vec<[Field; 6]>,
     tabs: Html,
     orders: Html,
@@ -102,6 +103,8 @@ pub(super) struct Orders {
     can_manage: bool,
     framed: bool,
     form: HashMap<String, String>,
+    definitions: Vec<bilibi_custom_fields::Definition>,
+    custom_controls: Vec<Field>,
     orders: Vec<Order>,
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
@@ -136,6 +139,8 @@ impl Orders {
             can_manage: false,
             framed,
             form: HashMap::new(),
+            definitions: Vec::new(),
+            custom_controls: Vec::new(),
             orders: vec![],
             suppliers: vec![],
             taxes: vec![],
@@ -151,6 +156,13 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        self.definitions = if self.can_manage {
+            crate::custom::definitions(db, scope, crate::custom::ORDER).await?
+        } else {
+            Vec::new()
+        };
+        self.custom_controls =
+            crate::custom::controls(db, scope, "order", &self.form, &self.definitions).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -215,7 +227,7 @@ impl Orders {
                     .flatten()
                     .filter(|(k, _)| k.starts_with("order["))
                     .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
-                    .take(64)
+                    .take(160)
                     .collect();
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
                 let lines = (0..5)
@@ -239,6 +251,7 @@ impl Orders {
                     notes: value("order[notes]"),
                     expected_on: value("order[expected_on]"),
                     lines,
+                    custom_fields: crate::custom::patch(&self.form, "order", &self.definitions),
                 };
                 match super::calls::submit(
                     db,
@@ -320,9 +333,11 @@ impl Orders {
                         ))
                         .value(value(&line_name(row, name)));
                     match name {
-                        "quantity" | "unit_price" => control
+                        "quantity" => control.attr("inputmode", "decimal").wrapper_class("w-24"),
+                        "unit_price" => control
                             .attr("inputmode", "decimal")
-                            .wrapper_class(if name == "quantity" { "w-24" } else { "w-28" }),
+                            .wrapper_class("w-28")
+                            .hint("Leave blank to use the supplier price agreement."),
                         "unit" => control.wrapper_class("w-24"),
                         // A grid cell keeps no field margin (`mb-4` by default),
                         // or the select rides above its row's inputs.
@@ -431,6 +446,7 @@ impl Orders {
             can_manage: self.can_manage,
             fields,
             notes: field("notes", "Notes").kind(InputKind::Textarea),
+            custom: self.custom_controls.clone(),
             lines,
             tabs,
             orders,

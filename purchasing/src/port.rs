@@ -26,6 +26,7 @@ fn line_json(line: &OrderLine) -> Value {
         "amendment_id": line.amendment_id,
         "superseded_by_amendment_id": line.superseded_by_amendment_id,
         "line_total": decimal(line.line_total), "tax_amount": decimal(line.tax_amount),
+        "price_agreement_id": line.price_agreement_id,
     })
 }
 

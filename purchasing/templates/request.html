@@ -1,0 +1,17 @@
+{#- One purchase request. The list remains the only menu item. -#}
+{%- import "components.html" as ui -%}
+{%- import "feedback.html" as feedback -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="purchasing-request", variant=bilibi_ui::PageVariant::Detail) %}
+{% if let Some(request) = request %}
+<div class="space-y-5">
+{% call ui::header(subtitle="What was asked for, and any values this company added for its own records.", actions=back) %}Purchase request {{ request.request_number }}{% endcall %}
+{% call ui::card(id="request-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="request-details-heading", title="Details") %}{% endcall %}<h2 class="mb-3 text-base font-medium">{{ request.title }}</h2>{{ facts }}{% endcall %}
+{% call ui::card(id="request-lines", inner_class="p-0") %}{{ lines }}{% endcall %}
+</div>
+{% else %}
+<div class="mt-5">{{ missing }}</div>
+{% endif %}
+{% endcall %}
+</div>

@@ -45,6 +45,7 @@ pub(crate) struct ValidLine {
     pub(crate) unit_price: Decimal,
     pub(crate) tax_code_id: Option<i64>,
     pub(crate) tax_rate: Option<Decimal>,
+    pub(crate) price_agreement_id: Option<i64>,
 }
 
 /// numeric(20, 4): sixteen digits before the point.
@@ -76,54 +77,83 @@ pub(crate) async fn validate_lines(
     company_id: i64,
     checks: &mut Checks,
     lines: &[NewOrderLine],
+    ask: Option<crate::prices::PriceAsk<'_>>,
 ) -> Result<Vec<ValidLine>> {
     let rates: HashMap<i64, Decimal> = tax_codes::list(client, tenant, company_id, true)
         .await?
         .into_iter()
         .map(|tax_code| (tax_code.id, tax_code.rate))
         .collect();
-    Ok(lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let number = index + 1;
-            let mut valid = ValidLine {
-                description: checks
-                    .take_line(number, required_text("description", &line.description, 500)),
-                external_item_ref: checks.take_line(
-                    number,
-                    optional_text("external_item_ref", &line.external_item_ref, 100),
+    let mut valid_lines = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let number = index + 1;
+        let external_item_ref = checks.take_line(
+            number,
+            optional_text("external_item_ref", &line.external_item_ref, 100),
+        );
+        let line_quantity = checks.take_line(number, quantity("quantity", &line.quantity));
+        let (price, agreement) = if line.unit_price.trim().is_empty() {
+            match (ask, external_item_ref.as_deref()) {
+                (Some(ask), Some(item)) => {
+                    match crate::prices::quote(client, tenant, company_id, ask, item, line_quantity)
+                        .await?
+                    {
+                        Some(quote) => (quote.unit_price, Some(quote.price_agreement_id)),
+                        None => (
+                            checks.take_line(
+                                number,
+                                Err(FieldError::new("unit_price", crate::validate::BLANK)),
+                            ),
+                            None,
+                        ),
+                    }
+                }
+                _ => (
+                    checks.take_line(
+                        number,
+                        Err(FieldError::new("unit_price", crate::validate::BLANK)),
+                    ),
+                    None,
                 ),
-                quantity: checks.take_line(number, quantity("quantity", &line.quantity)),
-                unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
-                unit_price: checks.take_line(number, unit_price(&line.unit_price)),
-                tax_code_id: line.tax_code_id,
-                tax_rate: None,
-            };
-            if let Some(id) = line.tax_code_id {
-                valid.tax_rate = checks.take_line(
-                    number,
-                    rates.get(&id).copied().map(Some).ok_or_else(|| {
-                        FieldError::new("tax_code_id", "is not an active tax code of this company")
-                    }),
-                );
             }
-            if valid
-                .quantity
-                .checked_mul(valid.unit_price)
-                .is_none_or(|line_total| line_total >= LINE_TOTAL_LIMIT)
-            {
-                checks.take_line(
-                    number,
-                    Err::<(), _>(FieldError::new(
-                        "unit_price",
-                        "makes the line total too large",
-                    )),
-                );
-            }
-            valid
-        })
-        .collect())
+        } else {
+            (checks.take_line(number, unit_price(&line.unit_price)), None)
+        };
+        let mut valid = ValidLine {
+            description: checks
+                .take_line(number, required_text("description", &line.description, 500)),
+            external_item_ref,
+            quantity: line_quantity,
+            unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
+            unit_price: price,
+            tax_code_id: line.tax_code_id,
+            tax_rate: None,
+            price_agreement_id: agreement,
+        };
+        if let Some(id) = line.tax_code_id {
+            valid.tax_rate = checks.take_line(
+                number,
+                rates.get(&id).copied().map(Some).ok_or_else(|| {
+                    FieldError::new("tax_code_id", "is not an active tax code of this company")
+                }),
+            );
+        }
+        if valid
+            .quantity
+            .checked_mul(valid.unit_price)
+            .is_none_or(|line_total| line_total >= LINE_TOTAL_LIMIT)
+        {
+            checks.take_line(
+                number,
+                Err::<(), _>(FieldError::new(
+                    "unit_price",
+                    "makes the line total too large",
+                )),
+            );
+        }
+        valid_lines.push(valid);
+    }
+    Ok(valid_lines)
 }
 
 /// An optional ISO date or an `is invalid` refusal of `field`.
@@ -151,13 +181,13 @@ pub(crate) async fn insert_lines(
         let row = sql
             .query_one(
                 &format!(
-                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate) \
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {LINE_COLUMNS}"
+                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING {LINE_COLUMNS}"
                 ),
                 &[
                     &tenant, &company_id, &order_id, &amendment, &number, &line.description,
                     &line.external_item_ref, &line.quantity, &line.unit, &line.unit_price,
-                    &line.tax_code_id, &line.tax_rate,
+                    &line.tax_code_id, &line.tax_rate, &line.price_agreement_id,
                 ],
             )
             .await?;
@@ -179,16 +209,18 @@ pub(crate) async fn insert_header(
     currency_code: &str,
     amendable: &Amendable,
     actor: (i64, Option<i64>),
+    custom_fields: &serde_json::Value,
 ) -> Result<Order> {
     let row = sql
         .query_one(
             &format!(
-                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,custom_fields,inserted_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,$11,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
             ),
             &[
                 &tenant, &company_id, &request_id, &supplier_id, &currency_code,
                 &amendable.reference, &amendable.notes, &amendable.expected_on, &actor.0, &actor.1,
+                custom_fields,
             ],
         )
         .await?;
@@ -481,17 +513,19 @@ pub(crate) async fn update_header(
     currency_code: &str,
     amendable: &Amendable,
     amendment_count: i32,
+    custom_fields: &serde_json::Value,
     changes: &mut Vec<Change>,
 ) -> Result<Order> {
     let row = sql
         .query_one(
             &format!(
-                "UPDATE supply_chain_purchasing_orders SET supplier_id=$3,currency_code=$4,reference=$5,notes=$6,expected_on=$7::text::date,amendment_count=$8,updated_at=now() AT TIME ZONE 'UTC' \
+                "UPDATE supply_chain_purchasing_orders SET supplier_id=$3,currency_code=$4,reference=$5,notes=$6,expected_on=$7::text::date,amendment_count=$8,custom_fields=$9,updated_at=now() AT TIME ZONE 'UTC' \
                  WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
             ),
             &[
                 &company_id, &current.id, &supplier_id, &currency_code,
                 &amendable.reference, &amendable.notes, &amendable.expected_on, &amendment_count,
+                custom_fields,
             ],
         )
         .await?;
