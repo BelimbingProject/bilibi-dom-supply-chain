@@ -2,8 +2,8 @@
 use super::support::{db, id};
 use crate::{
     orders, prices, requests, returns, suppliers, tax_codes, GoodsReturn, Order, OrderQuery,
-    OrderStatus, Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus,
-    DEFAULT_LIMIT, MAX_LIMIT, VIEW,
+    OrderStatus, Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus, DEFAULT_LIMIT,
+    MAX_LIMIT, VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_tenancy::Scope;
@@ -251,9 +251,7 @@ fn return_record(goods: &GoodsReturn) -> Value {
     value
 }
 
-async fn connection<'a>(
-    client: &'a dyn OperationClient,
-) -> bilibi_agent_api::Result<Client<'a>> {
+async fn connection<'a>(client: &'a dyn OperationClient) -> bilibi_agent_api::Result<Client<'a>> {
     if let Some(tx) = client.transaction() {
         Ok(Client::Tx(tx))
     } else {
