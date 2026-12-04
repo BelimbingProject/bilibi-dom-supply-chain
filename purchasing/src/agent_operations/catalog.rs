@@ -83,8 +83,8 @@ static OPERATIONS: &[Operation] = &[
     ),
     op!(
         suppliers::UPDATE,
-        "Change a supplier",
-        "Change a supplier's details or whether it is active.",
+        "Activate or deactivate a supplier",
+        "Set whether a supplier is active.",
         &["supplier", "purchasing"],
         crate::CONFIGURE,
         suppliers::supplier_update_schema,
@@ -101,8 +101,8 @@ static OPERATIONS: &[Operation] = &[
     ),
     op!(
         suppliers::TAX_UPDATE,
-        "Change a tax code",
-        "Change a tax code's name, rate or whether it is active.",
+        "Activate or deactivate a tax code",
+        "Set whether a tax code is active.",
         &["tax", "purchasing"],
         crate::CONFIGURE,
         suppliers::tax_update_schema,
@@ -132,7 +132,7 @@ static OPERATIONS: &[Operation] = &[
         "Approve a submitted purchase request.",
         &["request", "purchasing"],
         crate::APPROVE_REQUESTS,
-        requests::reason_schema,
+        requests::decision_schema,
         &requests::REQUEST_APPROVE
     ),
     op!(
@@ -141,7 +141,7 @@ static OPERATIONS: &[Operation] = &[
         "Reject a submitted purchase request.",
         &["request", "purchasing"],
         crate::APPROVE_REQUESTS,
-        requests::reason_schema,
+        requests::decision_schema,
         &requests::REQUEST_REJECT
     ),
     op!(
@@ -186,7 +186,7 @@ static OPERATIONS: &[Operation] = &[
         "Approve a submitted purchase order.",
         &["order", "purchasing"],
         crate::APPROVE_ORDERS,
-        orders::reason_schema,
+        orders::decision_schema,
         &orders::ORDER_APPROVE
     ),
     op!(
@@ -195,7 +195,7 @@ static OPERATIONS: &[Operation] = &[
         "Return a submitted purchase order to draft.",
         &["order", "purchasing"],
         crate::APPROVE_ORDERS,
-        orders::reason_schema,
+        orders::decision_schema,
         &orders::ORDER_RETURN
     ),
     op!(
@@ -233,7 +233,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Suppliers, tax codes, purchase requests and purchase orders share one operation each with the pages.",
     keywords: &["purchasing", "supplier", "request", "order"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. List suppliers, tax codes, requests and orders with the view capability; the lists match the pages, at most 100 rows, newest number first for requests and orders. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each write serves every door, records history under its own operation, and refuses a plan that mixes another module's writes. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. The saved row is returned only when the caller also holds supply-chain.purchasing.view. Omit lines on create_from_request to copy the request's lines at a unit price of zero. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
+    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. List suppliers, tax codes, requests and orders with the view capability. Supplier and tax-code lists return every row by default. Request and order lists return up to 100 rows, newest number first. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Every write requires the page view grant and the action grant. Create from request copies the approved lines at a unit price of zero. For request approve or reject and order approve or return, take expected_revision from the current list row. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
 }];
 
 inventory::submit! {

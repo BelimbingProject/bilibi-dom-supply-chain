@@ -26,7 +26,7 @@ use bilibi_ui::{
     Filter, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir,
     Tab, Tabs,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -83,6 +83,7 @@ struct Pending {
     action: Action,
     request_id: i64,
     reason: String,
+    revision: Option<String>,
 }
 
 #[derive(Template)]
@@ -266,8 +267,20 @@ impl Requests {
     fn hold(&mut self, action: Action, payload: &Value) {
         match id(payload, "request_id") {
             Some(request_id) => {
+                let revision = if matches!(action, Action::Approve | Action::Reject) {
+                    let Some(request) = self.requests.iter().find(|row| row.id == request_id)
+                    else {
+                        self.flash
+                            .error("That purchase request is no longer available.");
+                        return;
+                    };
+                    Some(crate::agent_operations::requests::revision(request))
+                } else {
+                    None
+                };
                 self.pending = Some(Pending {
                     action,
+                    revision,
                     request_id,
                     reason: text(payload, "reason").to_owned(),
                 })
@@ -358,7 +371,7 @@ impl Requests {
                 self.form.clear();
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
-                    saved.text("request_number")
+                    saved.number("request_number")?
                 ));
             }
             Err(message) => {
@@ -399,10 +412,10 @@ impl Requests {
         {
             Ok(saved) => {
                 self.redirect = Some((
-                    super::orders::address(saved.number("id")),
+                    super::orders::address(saved.number("id")?),
                     format!(
                         "Purchase order {} drafted from the request.",
-                        saved.text("order_number")
+                        saved.number("order_number")?
                     ),
                 ))
             }
@@ -428,14 +441,12 @@ impl Requests {
             Action::Reject => (REJECT, Some(pending.reason.as_str()), "Request rejected."),
             Action::Cancel => (CANCEL, Some(pending.reason.as_str()), "Request cancelled."),
         };
+        let mut input = super::calls::action(company, "request_id", id, reason);
+        if let Some(revision) = pending.revision {
+            input["expected_revision"] = json!(revision);
+        }
         match super::calls::submit(
-            db,
-            &self.core,
-            scope,
-            credential,
-            "confirm",
-            contract,
-            super::calls::action(company, "request_id", id, reason),
+            db, &self.core, scope, credential, "confirm", contract, input,
         )
         .await?
         {

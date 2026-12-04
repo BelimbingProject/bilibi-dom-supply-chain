@@ -40,7 +40,7 @@ After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders and Suppliers to accounts holding `supply-chain.purchasing.view`; the
 Tenant Owner role holds every Purchasing capability.
 
-Approved or sent orders can be amended through the reviewed operation `supply_chain.purchasing.order.amend`. Agents reach it on `/api/v1` and `/mcp`, and the order detail’s Amend action calls the same contract. It uses the existing facade and requires `supply-chain.purchasing.orders.manage`. The [operation contract](purchasing/README.md#reviewed-amendment-contract) documents replacement lines, the current amendment-count precondition, preview/commit, reapproval and refusals. Suppliers, tax codes, purchase requests, the other purchase-order lifecycle actions and Receiving's goods-receipt writes use the same plan protocol: each page event names the operation AI Connect calls.
+Approved or sent orders can be amended through the reviewed operation `supply_chain.purchasing.order.amend`. Agents reach it on `/api/v1` and `/mcp`, and the order detail’s Amend action calls the same contract. It uses the existing facade and requires `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. The [operation contract](purchasing/README.md#reviewed-amendment-contract) documents replacement lines, the current amendment-count precondition, preview/commit, reapproval and refusals. Suppliers, tax codes, purchase requests, the other purchase-order lifecycle actions and Receiving's goods-receipt writes use the same plan protocol: each page event names the operation AI Connect calls.
 
 ## Pages
 
@@ -75,7 +75,7 @@ refusing a change to an approved request, a closed order, their lines or
 their history, and a transition without a history row. It also has the
 admin submit two more requests for the manager to decide in the browser.
 
-The same fixture also runs the H7 amendment operation through the real registry and plan services: preview leaves business records unchanged, manage-without-view succeeds, header-only changes keep status, line changes require fresh approval, and sent orders can be amended. It shows retries, stale tax facts, revoked permissions and two same-order amendments refused with atomic rollback. Session credentials are never printed.
+The same fixture also runs the H7 amendment operation through the real registry and plan services: preview leaves business records unchanged, amendment without view is refused, header-only changes keep status, line changes require fresh approval, and sent orders can be amended. It shows retries, stale tax facts, revoked permissions and two same-order amendments refused with atomic rollback. Session credentials are never printed.
 
 The S5 continuation uses the Receiving facade for mixed accepted/rejected deliveries, draft replacement, cancellation, posting and reversal; exact decimal inputs, tolerance boundaries and changes between draft and post; competing concurrent deliveries; revoked grants, tenant/company isolation, impersonation and archived companies; net summaries and posting cursors. It forces a late outbox failure and a Purchasing reversal refusal to verify rollback of business records, history, audit and events. A 101-line Unicode receipt proves bounded, complete per-line events without imposing a receipt line limit. SQL probes verify retained evidence cannot be rewritten, deleted or truncated.
 

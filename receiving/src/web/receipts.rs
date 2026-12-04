@@ -191,18 +191,14 @@ impl Receipts {
                 {
                     Ok(saved) => {
                         let shown = saved
-                            .text("over_receipt_tolerance_percent")
+                            .text("over_receipt_tolerance_percent")?
                             .parse::<rust_decimal::Decimal>()
                             .map_err(|_| Error::Internal)?;
                         self.flash
                             .success(format!("Over-receipt tolerance set to {shown} %."));
                         let mut settings = self.settings.clone().unwrap_or_default();
                         settings.over_receipt_tolerance_percent = shown;
-                        let setter = saved.number("set_by_user_id");
-                        settings.set_by_user_id = (setter > 0).then_some(setter);
-                        let impersonator = saved.number("set_by_impersonator_id");
-                        settings.set_by_impersonator_id =
-                            (impersonator > 0).then_some(impersonator);
+                        settings.set_by_user_id = Some(saved.number("set_by_user_id")?);
                         self.settings = Some(settings);
                         self.percent.clear();
                     }

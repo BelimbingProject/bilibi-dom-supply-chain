@@ -18,14 +18,11 @@ pub(crate) const UPDATE: &str = "supply_chain.purchasing.supplier.update";
 pub(crate) const TAX_CREATE: &str = "supply_chain.purchasing.tax_code.create";
 pub(crate) const TAX_UPDATE: &str = "supply_chain.purchasing.tax_code.update";
 
-fn supplier_record(supplier: Supplier) -> Value {
+pub(super) fn supplier_record(supplier: &Supplier) -> Value {
     json!({
         "id": supplier.id, "code": supplier.code, "name": supplier.name,
-        "contact_name": supplier.contact_name, "email": supplier.email, "phone": supplier.phone,
-        "address_line1": supplier.address_line1, "address_line2": supplier.address_line2,
-        "address_line3": supplier.address_line3, "locality": supplier.locality,
-        "postcode": supplier.postcode, "country_iso": supplier.country_iso,
-        "admin1_code": supplier.admin1_code, "active": supplier.active,
+        "contact_name": supplier.contact_name, "email": supplier.email,
+        "location": suppliers::location(supplier), "active": supplier.active,
     })
 }
 
@@ -51,30 +48,7 @@ fn new_supplier(input: &Value) -> NewSupplier {
         postcode: text("postcode"),
         country_iso: text("country_iso"),
         admin1_code: text("admin1_code"),
-        active: input["active"].as_bool().unwrap_or(true),
-    }
-}
-
-fn supplier_changes(input: &Value) -> SupplierChanges {
-    let text = |field| {
-        input
-            .get(field)
-            .filter(|value| !value.is_null())
-            .map(|_| bilibi_agent_api::text_field(input, field))
-    };
-    SupplierChanges {
-        name: text("name"),
-        contact_name: text("contact_name"),
-        email: text("email"),
-        phone: text("phone"),
-        address_line1: text("address_line1"),
-        address_line2: text("address_line2"),
-        address_line3: text("address_line3"),
-        locality: text("locality"),
-        postcode: text("postcode"),
-        country_iso: text("country_iso"),
-        admin1_code: text("admin1_code"),
-        active: input["active"].as_bool(),
+        active: true,
     }
 }
 
@@ -83,21 +57,7 @@ fn new_tax_code(input: &Value) -> NewTaxCode {
         code: bilibi_agent_api::text_field(input, "code"),
         name: bilibi_agent_api::text_field(input, "name"),
         rate: bilibi_agent_api::text_field(input, "rate"),
-        active: input["active"].as_bool().unwrap_or(true),
-    }
-}
-
-fn tax_changes(input: &Value) -> TaxCodeChanges {
-    TaxCodeChanges {
-        name: input
-            .get("name")
-            .filter(|value| !value.is_null())
-            .map(|_| bilibi_agent_api::text_field(input, "name")),
-        rate: input
-            .get("rate")
-            .filter(|value| !value.is_null())
-            .map(|_| bilibi_agent_api::text_field(input, "rate")),
-        active: input["active"].as_bool(),
+        active: true,
     }
 }
 
@@ -125,7 +85,7 @@ async fn commit_supplier_create(
         company_id,
         CONFIGURE,
         suppliers::create(tx, scope.tenant(), company_id, &supplier),
-        supplier_record
+        |supplier| supplier_record(&supplier)
     )
 }
 
@@ -136,9 +96,7 @@ async fn preview_supplier_update(
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Change supplier").await?;
     review["supplier_id"] = json!(id(input, "supplier_id")?);
-    if let Some(active) = input["active"].as_bool() {
-        review["active"] = json!(active);
-    }
+    review["active"] = json!(active(input)?);
     Ok(review)
 }
 
@@ -149,14 +107,17 @@ async fn commit_supplier_update(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let supplier_id = id(input, "supplier_id")?;
-    let changes = supplier_changes(input);
+    let changes = SupplierChanges {
+        active: Some(active(input)?),
+        ..SupplierChanges::default()
+    };
     company_write!(
         tx,
         scope,
         company_id,
         CONFIGURE,
         suppliers::update(tx, scope.tenant(), company_id, supplier_id, &changes),
-        supplier_record
+        |supplier| supplier_record(&supplier)
     )
 }
 
@@ -196,9 +157,7 @@ async fn preview_tax_update(
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Change tax code").await?;
     review["tax_code_id"] = json!(id(input, "tax_code_id")?);
-    if let Some(active) = input["active"].as_bool() {
-        review["active"] = json!(active);
-    }
+    review["active"] = json!(active(input)?);
     Ok(review)
 }
 
@@ -209,7 +168,10 @@ async fn commit_tax_update(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let tax_code_id = id(input, "tax_code_id")?;
-    let changes = tax_changes(input);
+    let changes = TaxCodeChanges {
+        active: Some(active(input)?),
+        ..TaxCodeChanges::default()
+    };
     company_write!(
         tx,
         scope,
@@ -248,32 +210,35 @@ pub(crate) fn supplier_create_schema() -> Value {
         "contact_name": text_prop(), "email": text_prop(), "phone": text_prop(),
         "address_line1": text_prop(), "address_line2": text_prop(), "address_line3": text_prop(),
         "locality": text_prop(), "postcode": text_prop(), "country_iso": text_prop(),
-        "admin1_code": text_prop(), "active":{"type":"boolean"}
+        "admin1_code": text_prop()
     }})
 }
 
 pub(crate) fn supplier_update_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","supplier_id"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
-        "supplier_id":{"type":"integer","minimum":1},
-        "name": text_prop(), "contact_name": text_prop(), "email": text_prop(),
-        "phone": text_prop(), "address_line1": text_prop(), "address_line2": text_prop(),
-        "address_line3": text_prop(), "locality": text_prop(), "postcode": text_prop(),
-        "country_iso": text_prop(), "admin1_code": text_prop(), "active":{"type":"boolean"}
-    }})
+    toggle_schema("supplier_id")
 }
 
 pub(crate) fn tax_create_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","code","name","rate"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "code": text_prop(), "name": text_prop(), "rate": text_prop(), "active":{"type":"boolean"}
+        "code": text_prop(), "name": text_prop(), "rate": text_prop()
     }})
 }
 
 pub(crate) fn tax_update_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","tax_code_id"],"properties":{
+    toggle_schema("tax_code_id")
+}
+
+fn toggle_schema(field: &str) -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id",field,"active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "tax_code_id":{"type":"integer","minimum":1},
-        "name": text_prop(), "rate": text_prop(), "active":{"type":"boolean"}
+        (field):{"type":"integer","minimum":1},
+        "active":{"type":"boolean"}
     }})
+}
+
+fn active(input: &Value) -> Result<bool> {
+    input["active"]
+        .as_bool()
+        .ok_or_else(|| bilibi_agent_api::invalid("active", "is invalid"))
 }

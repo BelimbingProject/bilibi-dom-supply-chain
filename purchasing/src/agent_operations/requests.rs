@@ -1,7 +1,7 @@
 //! Reviewed purchase-request operations. Pages and AI Connect commit through
 //! these handlers on the plan's transaction; request history stays inside
 //! the private request writes.
-use super::support::{company_write, id, review, review_record};
+use super::support::{check_revision, company_write, db, id, review, review_record};
 use crate::agent_handler;
 use crate::requests::{self};
 use crate::{
@@ -19,11 +19,21 @@ pub(crate) const APPROVE: &str = "supply_chain.purchasing.request.approve";
 pub(crate) const REJECT: &str = "supply_chain.purchasing.request.reject";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.request.cancel";
 
+pub(crate) fn revision(request: &Request) -> String {
+    super::support::revision(
+        request.status.as_str(),
+        request.submitted_at,
+        request.updated_at,
+    )
+}
+
 fn request_record(request: Request) -> Value {
     json!({
         "id": request.id,
         "request_number": request.request_number,
         "status": request.status.as_str(),
+        "revision": revision(&request),
+        "submitted_by_user_id": request.submitted_by_user_id,
         "title": request.title,
         "justification": request.justification,
         "needed_on": request.needed_on,
@@ -129,20 +139,47 @@ async fn commit_submit(
     )
 }
 
+async fn preview_decision(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+    summary: &str,
+) -> Result<Value> {
+    let mut reviewed = review_record(
+        client,
+        scope,
+        input,
+        APPROVE_REQUESTS,
+        summary,
+        "request_id",
+    )
+    .await?;
+    let company = id(input, "company_id")?;
+    let request = id(input, "request_id")?;
+    let current = if let Some(tx) = client.transaction() {
+        requests::get(tx, scope.tenant(), company, request).await
+    } else {
+        requests::get(
+            client.sql_client().await.map_err(db)?,
+            scope.tenant(),
+            company,
+            request,
+        )
+        .await
+    }
+    .map_err(db)?
+    .ok_or(bilibi_agent_api::Error::NotFound)?;
+    check_revision(input, &revision(&current))?;
+    reviewed["record"] = request_record(current);
+    Ok(reviewed)
+}
+
 async fn preview_approve(
     client: &dyn OperationClient,
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    review_record(
-        client,
-        scope,
-        input,
-        APPROVE_REQUESTS,
-        "Approve purchase request",
-        "request_id",
-    )
-    .await
+    preview_decision(client, scope, input, "Approve purchase request").await
 }
 
 async fn commit_approve(
@@ -158,15 +195,7 @@ async fn preview_reject(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    review_record(
-        client,
-        scope,
-        input,
-        APPROVE_REQUESTS,
-        "Reject purchase request",
-        "request_id",
-    )
-    .await
+    preview_decision(client, scope, input, "Reject purchase request").await
 }
 
 async fn commit_reject(
@@ -191,7 +220,15 @@ async fn decide(
         scope,
         company_id,
         APPROVE_REQUESTS,
-        requests::decide(tx, scope, company_id, request_id, to, &reason),
+        async {
+            let current = requests::get(tx.sql(), scope.tenant(), company_id, request_id)
+                .await?
+                .ok_or(bilibi_database::Error::NotFound)?;
+            if input["expected_revision"].as_str() != Some(revision(&current).as_str()) {
+                return Err(bilibi_database::Error::Conflict);
+            }
+            requests::decide(tx, scope, company_id, request_id, to, &reason).await
+        },
         request_record
     )
 }
@@ -273,4 +310,8 @@ pub(crate) fn reason_schema() -> Value {
         "request_id":{"type":"integer","minimum":1},
         "reason": text_prop()
     }})
+}
+
+pub(crate) fn decision_schema() -> Value {
+    super::support::decision_schema(reason_schema())
 }

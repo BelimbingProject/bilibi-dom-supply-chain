@@ -1,31 +1,24 @@
 //! Configure, save, post, cancel and reverse. Each calls the private
 //! lifecycle write on the plan's transaction.
-use super::service;
 use super::support::agent_handler;
-use super::support::{company_write, id, review, review_record};
-use crate::lifecycle::{self};
+use super::support::{company_write, db, id, review, review_record};
+use super::{reads, service};
+use crate::{lifecycle, records};
 use crate::{
-    NewReceipt, NewReceiptLine, Receipt, Reversal, Settings, CONFIGURE, MANAGE_RECEIPTS,
-    POST_RECEIPTS,
+    NewReceipt, NewReceiptLine, Receipt, Reversal, CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
+use bilibi_supply_chain_purchasing::Order;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 pub(crate) const CONFIGURE_KEY: &str = "supply_chain.receiving.configure";
 pub(crate) const CREATE: &str = "supply_chain.receiving.receipt.create";
 pub(crate) const POST: &str = "supply_chain.receiving.receipt.post";
 pub(crate) const CANCEL: &str = "supply_chain.receiving.receipt.cancel";
 pub(crate) const REVERSE: &str = "supply_chain.receiving.receipt.reverse";
-
-fn settings_record(settings: Settings) -> Value {
-    json!({
-        "over_receipt_tolerance_percent": settings.over_receipt_tolerance_percent.to_string(),
-        "set_by_user_id": settings.set_by_user_id,
-        "set_by_impersonator_id": settings.set_by_impersonator_id,
-    })
-}
 
 fn receipt_record(receipt: Receipt) -> Value {
     json!({
@@ -113,7 +106,7 @@ async fn commit_configure(
         company_id,
         CONFIGURE,
         lifecycle::configure(tx, scope, company_id, &percent),
-        settings_record
+        reads::settings_record
     )
 }
 
@@ -154,8 +147,64 @@ async fn commit_create(
     )
 }
 
+pub(crate) fn post_revision(receipt: &Receipt, order: &Order) -> String {
+    let quantities = order
+        .lines
+        .iter()
+        .map(|line| {
+            json!([
+                line.id,
+                line.quantity.to_string(),
+                line.received_quantity.to_string()
+            ])
+        })
+        .collect::<Vec<_>>();
+    let facts = json!([
+        reads::receipt_json(receipt),
+        receipt.updated_at,
+        order.status.as_str(),
+        order.amendment_count,
+        order.updated_at,
+        quantities,
+    ]);
+    Sha256::digest(facts.to_string())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+async fn post_facts(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    receipt_id: i64,
+    input: &Value,
+) -> bilibi_database::Result<Value> {
+    let receipt = records::get(sql, scope.tenant(), company, receipt_id, false)
+        .await?
+        .ok_or(bilibi_database::Error::NotFound)?;
+    let order = service()
+        .map_err(|_| bilibi_database::Error::Internal)?
+        .purchasing
+        .get_order_on(sql, scope, company, receipt.order_id)
+        .await?
+        .ok_or(bilibi_database::Error::NotFound)?;
+    if input["expected_revision"].as_str() != Some(post_revision(&receipt, &order).as_str()) {
+        return Err(bilibi_database::Error::Conflict);
+    }
+    Ok(json!({
+        "receipt": reads::receipt_json(&receipt),
+        "order_status": order.status.as_str(),
+        "order_lines": order.lines.iter().map(|line| json!({
+            "id": line.id, "line_number": line.line_number, "description": line.description,
+            "unit": line.unit, "ordered_quantity": line.quantity.to_string(),
+            "received_quantity": line.received_quantity.to_string(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
 async fn preview_post(client: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
-    review_record(
+    let mut reviewed = review_record(
         client,
         scope,
         input,
@@ -163,7 +212,23 @@ async fn preview_post(client: &dyn OperationClient, scope: &Scope, input: &Value
         "Post a goods receipt",
         "receipt_id",
     )
-    .await
+    .await?;
+    let company = id(input, "company_id")?;
+    let receipt = id(input, "receipt_id")?;
+    reviewed["record"] = if let Some(tx) = client.transaction() {
+        post_facts(tx, scope, company, receipt, input).await
+    } else {
+        post_facts(
+            client.sql_client().await.map_err(db)?,
+            scope,
+            company,
+            receipt,
+            input,
+        )
+        .await
+    }
+    .map_err(db)?;
+    Ok(reviewed)
 }
 
 async fn commit_post(
@@ -179,7 +244,10 @@ async fn commit_post(
         scope,
         company_id,
         POST_RECEIPTS,
-        lifecycle::post(service, tx, scope, company_id, receipt_id),
+        async {
+            post_facts(tx.sql(), scope, company_id, receipt_id, input).await?;
+            lifecycle::post(service, tx, scope, company_id, receipt_id).await
+        },
         receipt_record
     )
 }
@@ -297,9 +365,10 @@ pub(crate) fn create_schema() -> Value {
 }
 
 pub(crate) fn post_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id","expected_revision"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "receipt_id":{"type":"integer","minimum":1}
+        "receipt_id":{"type":"integer","minimum":1},
+        "expected_revision":{"type":"string","description":"The posting_revision from the draft receipt detail."}
     }})
 }
 

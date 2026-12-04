@@ -15,7 +15,7 @@ use bilibi_ui::{
     Facts, Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode,
     SortDir,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change purchase orders.";
@@ -61,6 +61,7 @@ impl Action {
 struct Pending {
     action: Action,
     reason: String,
+    revision: Option<String>,
 }
 struct Grid {
     columns: ListColumns,
@@ -332,8 +333,19 @@ impl OrderPage {
                 if !action.permitted(self.can_manage, self.can_approve) {
                     self.flash.error(DENIED);
                 } else if text(payload, "type") == "transition" {
+                    let revision = if matches!(action, Action::Approve | Action::Return) {
+                        let Some(order) = &self.order else {
+                            self.flash
+                                .error("That purchase order is no longer available.");
+                            return Ok(true);
+                        };
+                        Some(crate::agent_operations::orders::revision(order))
+                    } else {
+                        None
+                    };
                     self.pending = Some(Pending {
                         action,
+                        revision,
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
@@ -386,14 +398,12 @@ impl OrderPage {
                 "Order cancelled.",
             ),
         };
+        let mut input = super::calls::action(company, "order_id", id, reason);
+        if let Some(revision) = pending.revision {
+            input["expected_revision"] = json!(revision);
+        }
         match super::calls::submit(
-            db,
-            &self.core,
-            scope,
-            credential,
-            "confirm",
-            contract,
-            super::calls::action(company, "order_id", id, reason),
+            db, &self.core, scope, credential, "confirm", contract, input,
         )
         .await?
         {
@@ -502,13 +512,43 @@ impl OrderPage {
             return Ok(Html::EMPTY);
         };
         let subject = format!("Purchase order {}", o.order_number);
-        let (consequence,detail,confirm,working)=match pending.action {
-            Action::Submit=>(format!("{subject} will be submitted for approval."),"Its supplier, currency and lines are fixed from then on unless an approver returns it.","Submit","Submitting…"),
-            Action::Approve=>(format!("{subject} will be approved."),"From then on it changes only through a recorded amendment. This cannot be undone.","Approve","Approving…"),
-            Action::Return=>(format!("{subject} will go back to draft."),"The submitter sees your reason and may resubmit it.","Return","Returning…"),
-            Action::Send=>(format!("{subject} will be marked as sent to {}.",supplier(o)),"Receipts can be recorded against it from then on. This cannot be undone.","Mark sent","Marking…"),
-            Action::Close=>(format!("{subject} will be closed."),"No further receipt can be recorded against it. This cannot be undone.","Close","Closing…"),
-            Action::Cancel=>(format!("{subject} will be cancelled."),"It keeps its number, lines and history. This cannot be undone.","Cancel order","Cancelling…"),
+        let (consequence, detail, confirm, working) = match pending.action {
+            Action::Submit => (
+                format!("{subject} will be submitted for approval."),
+                "Its supplier, currency and lines are fixed from then on unless an approver returns it.",
+                "Submit",
+                "Submitting…",
+            ),
+            Action::Approve => (
+                format!("{subject} will be approved."),
+                "From then on it changes only through a recorded amendment. This cannot be undone.",
+                "Approve",
+                "Approving…",
+            ),
+            Action::Return => (
+                format!("{subject} will go back to draft."),
+                "The submitter sees your reason and may resubmit it.",
+                "Return",
+                "Returning…",
+            ),
+            Action::Send => (
+                format!("{subject} will be marked as sent to {}.", supplier(o)),
+                "Receipts can be recorded against it from then on. This cannot be undone.",
+                "Mark sent",
+                "Marking…",
+            ),
+            Action::Close => (
+                format!("{subject} will be closed."),
+                "No further receipt can be recorded against it. This cannot be undone.",
+                "Close",
+                "Closing…",
+            ),
+            Action::Cancel => (
+                format!("{subject} will be cancelled."),
+                "It keeps its number, lines and history. This cannot be undone.",
+                "Cancel order",
+                "Cancelling…",
+            ),
         };
         render(&ConfirmDialog {
             id: "order-confirm",

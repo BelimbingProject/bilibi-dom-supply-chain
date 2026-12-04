@@ -28,8 +28,8 @@ fn company(input: &Value) -> bilibi_agent_api::Result<i64> {
 
 fn status_text(input: &Value) -> bilibi_agent_api::Result<Option<&str>> {
     match input.get("status") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.is_empty() || value == "all" => Ok(None),
+        None => Ok(None),
+        Some(Value::String(value)) if value == "all" => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.as_str())),
         Some(_) => Err(bilibi_agent_api::invalid("status", "is invalid")),
     }
@@ -37,6 +37,7 @@ fn status_text(input: &Value) -> bilibi_agent_api::Result<Option<&str>> {
 
 fn request_json(request: &Request) -> Value {
     let mut value = requests::to_json(request);
+    value["revision"] = json!(super::requests::revision(request));
     value["lines"] = json!(request
         .lines
         .iter()
@@ -46,15 +47,7 @@ fn request_json(request: &Request) -> Value {
 }
 
 fn order_json(order: &Order) -> Value {
-    let mut value = orders::to_json(order);
-    value["lines"] = json!(order
-        .lines
-        .iter()
-        .map(|line| orders::line_json(order.id, line))
-        .collect::<Vec<_>>());
-    value["subtotal"] = json!(order.subtotal.to_string());
-    value["tax_total"] = json!(order.tax_total.to_string());
-    value["total"] = json!(order.total.to_string());
+    let mut value = super::orders::order_record(order);
     if let Some(supplier) = &order.supplier {
         value["supplier_code"] = json!(supplier.code);
         value["supplier_name"] = json!(supplier.name);
@@ -88,7 +81,7 @@ impl ReadHandler for SupplierList {
                     .await
                     .map_err(db)?
             };
-            Ok(json!({"records": rows.iter().map(suppliers::to_json).collect::<Vec<_>>()}).into())
+            Ok(json!({"records": rows.iter().map(super::suppliers::supplier_record).collect::<Vec<_>>()}).into())
         })
     }
 }

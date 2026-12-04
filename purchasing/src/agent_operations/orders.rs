@@ -1,7 +1,9 @@
 //! Reviewed purchase-order operations other than amendment. Creates do not
 //! publish order facts. Lifecycle transitions publish the same facts the
 //! facade publishes, on this plan's transaction.
-use super::support::{archived, company_write, db, id, review, review_record, saved};
+use super::support::{
+    archived, check_revision, company_write, db, id, review, review_record, saved,
+};
 use crate::agent_handler;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
@@ -21,7 +23,11 @@ pub(crate) const SEND: &str = "supply_chain.purchasing.order.send";
 pub(crate) const CLOSE: &str = "supply_chain.purchasing.order.close";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.order.cancel";
 
-fn order_record(order: Order) -> Value {
+pub(crate) fn revision(order: &Order) -> String {
+    super::support::revision(order.status.as_str(), order.submitted_at, order.updated_at)
+}
+
+pub(super) fn order_record(order: &Order) -> Value {
     let mut value = orders::to_json(&order);
     value["lines"] = json!(order
         .lines
@@ -31,6 +37,7 @@ fn order_record(order: Order) -> Value {
     value["subtotal"] = json!(order.subtotal.to_string());
     value["tax_total"] = json!(order.tax_total.to_string());
     value["total"] = json!(order.total.to_string());
+    value["revision"] = json!(revision(order));
     value
 }
 
@@ -50,56 +57,41 @@ fn order_lines(value: &Value) -> Vec<NewOrderLine> {
         .collect()
 }
 
-fn header(input: &Value) -> (Option<i64>, String, String, String, String) {
-    (
-        input.get("supplier_id").and_then(Value::as_i64),
-        bilibi_agent_api::text_field(input, "currency_code"),
-        bilibi_agent_api::text_field(input, "reference"),
-        bilibi_agent_api::text_field(input, "notes"),
-        bilibi_agent_api::text_field(input, "expected_on"),
-    )
-}
-
 fn new_order(input: &Value) -> NewOrder {
-    let (supplier_id, currency_code, reference, notes, expected_on) = header(input);
     NewOrder {
-        supplier_id,
-        currency_code,
-        reference,
-        notes,
-        expected_on,
+        supplier_id: input["supplier_id"].as_i64(),
+        currency_code: bilibi_agent_api::text_field(input, "currency_code"),
+        reference: bilibi_agent_api::text_field(input, "reference"),
+        notes: bilibi_agent_api::text_field(input, "notes"),
+        expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         lines: order_lines(&input["lines"]),
     }
 }
 
 fn from_request(input: &Value) -> OrderFromRequest {
-    let (supplier_id, currency_code, reference, notes, expected_on) = header(input);
     OrderFromRequest {
-        supplier_id,
-        currency_code,
-        reference,
-        notes,
-        expected_on,
-        lines: input.get("lines").and_then(|lines| {
-            if lines.is_null() {
-                None
-            } else {
-                Some(order_lines(lines))
-            }
-        }),
+        supplier_id: input["supplier_id"].as_i64(),
+        currency_code: bilibi_agent_api::text_field(input, "currency_code"),
+        ..OrderFromRequest::default()
     }
 }
 
 /// Gate, publish order facts, then save. A macro so the transition's future
 /// borrows `tx` in the caller's async function.
 macro_rules! order_write {
-    ($tx:expr, $scope:expr, $company:expr, $order:expr, $capability:expr, $body:expr) => {{
+    ($tx:expr, $scope:expr, $company:expr, $order:expr, $capability:expr, $body:expr $(, $decision:expr)?) => {{
         if !super::guard::open($tx, $scope, $company, $capability)
             .await
             .map_err(db)?
         {
             return Err(archived());
         }
+        $(
+            let current = orders::get($tx.sql(), $scope.tenant(), $company, $order)
+                .await.map_err(db)?
+                .ok_or(bilibi_agent_api::Error::NotFound)?;
+            check_revision($decision, &revision(&current))?;
+        )?
         let before = order_events::before($tx, $company, $order)
             .await
             .map_err(db)?;
@@ -107,8 +99,7 @@ macro_rules! order_write {
         order_events::publish(super::events()?, $tx, $company, before, &outcome)
             .await
             .map_err(db)?;
-        let can_view = super::support::can_view_sql($tx.sql(), $scope, $company).await?;
-        saved(Ok(outcome), order_record, can_view)
+        saved(Ok(outcome), |order| order_record(&order))
     }};
 }
 
@@ -138,7 +129,7 @@ async fn commit_create(
         company_id,
         MANAGE_ORDERS,
         order_lifecycle::create(tx, scope, company_id, &order),
-        order_record
+        |order| order_record(&order)
     )
 }
 
@@ -174,7 +165,7 @@ async fn commit_from_request(
         company_id,
         MANAGE_ORDERS,
         order_lifecycle::create_from_request(tx, scope, company_id, request_id, &order),
-        order_record
+        |order| order_record(&order)
     )
 }
 
@@ -213,19 +204,39 @@ async fn commit_submit(
     )
 }
 
+async fn preview_decision(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+    summary: &str,
+) -> Result<Value> {
+    let mut reviewed = preview_transition(client, scope, input, APPROVE_ORDERS, summary).await?;
+    let company = id(input, "company_id")?;
+    let order = id(input, "order_id")?;
+    let current = if let Some(tx) = client.transaction() {
+        orders::get(tx, scope.tenant(), company, order).await
+    } else {
+        orders::get(
+            client.sql_client().await.map_err(db)?,
+            scope.tenant(),
+            company,
+            order,
+        )
+        .await
+    }
+    .map_err(db)?
+    .ok_or(bilibi_agent_api::Error::NotFound)?;
+    check_revision(input, &revision(&current))?;
+    reviewed["record"] = order_record(&current);
+    Ok(reviewed)
+}
+
 async fn preview_approve(
     client: &dyn OperationClient,
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_transition(
-        client,
-        scope,
-        input,
-        APPROVE_ORDERS,
-        "Approve purchase order",
-    )
-    .await
+    preview_decision(client, scope, input, "Approve purchase order").await
 }
 
 async fn commit_approve(
@@ -242,7 +253,8 @@ async fn commit_approve(
         company_id,
         order_id,
         APPROVE_ORDERS,
-        order_lifecycle::approve(tx, scope, company_id, order_id, &reason)
+        order_lifecycle::approve(tx, scope, company_id, order_id, &reason),
+        input
     )
 }
 
@@ -251,14 +263,7 @@ async fn preview_return(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_transition(
-        client,
-        scope,
-        input,
-        APPROVE_ORDERS,
-        "Return purchase order",
-    )
-    .await
+    preview_decision(client, scope, input, "Return purchase order").await
 }
 
 async fn commit_return(
@@ -275,7 +280,8 @@ async fn commit_return(
         company_id,
         order_id,
         APPROVE_ORDERS,
-        order_lifecycle::return_to_draft(tx, scope, company_id, order_id, &reason)
+        order_lifecycle::return_to_draft(tx, scope, company_id, order_id, &reason),
+        input
     )
 }
 
@@ -401,9 +407,7 @@ pub(crate) fn from_request_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
-        "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
-        "expected_on": text_prop(),
-        "lines":{"type":"array","items": line_schema()}
+        "currency_code": text_prop()
     }})
 }
 
@@ -420,4 +424,8 @@ pub(crate) fn reason_schema() -> Value {
         "order_id":{"type":"integer","minimum":1},
         "reason": text_prop()
     }})
+}
+
+pub(crate) fn decision_schema() -> Value {
+    super::support::decision_schema(reason_schema())
 }

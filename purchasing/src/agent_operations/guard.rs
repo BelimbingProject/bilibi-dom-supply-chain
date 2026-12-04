@@ -14,6 +14,7 @@ pub(crate) async fn open(
     company_id: i64,
     capability: &str,
 ) -> Result<bool> {
+    authorize(tx.sql(), scope, company_id, crate::VIEW).await?;
     authorize(tx.sql(), scope, company_id, capability).await?;
     match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
         Ok(_) => Ok(true),

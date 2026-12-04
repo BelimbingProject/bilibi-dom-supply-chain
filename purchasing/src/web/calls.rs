@@ -16,22 +16,16 @@ const CHANGED: &str = "This record changed. Review it and try again.";
 pub(crate) struct Wrote(Value);
 
 impl Wrote {
-    pub(crate) fn text(&self, field: &str) -> String {
-        match &self.0[field] {
-            Value::String(value) => value.clone(),
-            Value::Bool(value) => value.to_string(),
-            Value::Number(value) => value.to_string(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        }
+    pub(crate) fn text(&self, field: &str) -> Result<&str> {
+        self.0[field].as_str().ok_or(Error::Internal)
     }
 
-    pub(crate) fn flag(&self, field: &str) -> bool {
-        self.0[field].as_bool().unwrap_or(false)
+    pub(crate) fn number(&self, field: &str) -> Result<i64> {
+        self.0[field].as_i64().ok_or(Error::Internal)
     }
 
-    pub(crate) fn number(&self, field: &str) -> i64 {
-        self.0[field].as_i64().unwrap_or(0)
+    pub(crate) fn flag(&self, field: &str) -> Result<bool> {
+        self.0[field].as_bool().ok_or(Error::Internal)
     }
 }
 
@@ -59,7 +53,16 @@ pub(crate) async fn submit(
         )
         .await
     {
-        Ok(value) => Ok(Ok(Wrote(value["result"]["record"].clone()))),
+        Ok(value) => {
+            let result = &value["result"];
+            if result["record"].is_object() {
+                Ok(Ok(Wrote(result["record"].clone())))
+            } else if result["outcome"] == "saved" {
+                Ok(Err("Saved. The record is unavailable.".into()))
+            } else {
+                Err(Error::Internal)
+            }
+        }
         Err(error) => flash(error),
     }
 }
@@ -145,10 +148,9 @@ fn plan_text(response: &Value) -> String {
         .to_owned()
 }
 
-pub(crate) fn fields(company: i64, form: &HashMap<String, String>, active: bool) -> Value {
+pub(crate) fn fields(company: i64, form: &HashMap<String, String>) -> Value {
     let mut value = Map::new();
     value.insert("company_id".into(), json!(company));
-    value.insert("active".into(), json!(active));
     for (key, text) in form {
         value.insert(key.clone(), json!(text));
     }
@@ -196,15 +198,9 @@ pub(crate) fn from_request(company: i64, request_id: i64, input: &OrderFromReque
         "company_id": company,
         "request_id": request_id,
         "currency_code": input.currency_code,
-        "reference": input.reference,
-        "notes": input.notes,
-        "expected_on": input.expected_on,
     });
     if let Some(supplier_id) = input.supplier_id {
         value["supplier_id"] = json!(supplier_id);
-    }
-    if let Some(lines) = &input.lines {
-        value["lines"] = order_lines(lines);
     }
     value
 }

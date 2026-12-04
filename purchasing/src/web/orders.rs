@@ -253,10 +253,10 @@ impl Orders {
                 {
                     Ok(saved) => {
                         self.redirect = Some((
-                            address(saved.number("id")),
+                            address(saved.number("id")?),
                             format!(
                                 "Purchase order {} saved as a draft.",
-                                saved.text("order_number")
+                                saved.number("order_number")?
                             ),
                         ))
                     }

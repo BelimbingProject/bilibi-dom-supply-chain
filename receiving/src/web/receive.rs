@@ -159,10 +159,10 @@ impl Receive {
                 {
                     Ok(saved) => {
                         self.redirect = Some((
-                            super::address(saved.number("id")),
+                            super::address(saved.number("id")?),
                             format!(
                                 "Goods receipt {} saved as a draft.",
-                                saved.text("receipt_number")
+                                saved.number("receipt_number")?
                             ),
                         ))
                     }

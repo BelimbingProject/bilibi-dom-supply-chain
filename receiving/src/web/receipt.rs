@@ -15,7 +15,7 @@ use bilibi_ui::{
     params, BackLink, Button, ButtonVariant, ConfirmDialog, EmptyState, Fact, Facts, Field,
     FlashMap, FlexRow, Html, InputKind, StatusKind,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change goods receipts.";
@@ -54,6 +54,7 @@ impl Action {
 struct Pending {
     action: Action,
     reason: String,
+    revision: Option<String>,
 }
 
 #[derive(Template)]
@@ -243,8 +244,36 @@ impl ReceiptPage {
                 }
                 if let Some(action) = action {
                     if kind == "transition" {
+                        let revision = if matches!(action, Action::Post) {
+                            let Some(receipt) = &self.receipt else {
+                                self.flash
+                                    .error("That goods receipt is no longer available.");
+                                return Ok(true);
+                            };
+                            let order = match self
+                                .core
+                                .purchasing
+                                .get_order(db, scope, company_id(scope), receipt.order_id)
+                                .await
+                            {
+                                Ok(Some(order)) => order,
+                                Ok(None) | Err(Error::NotFound) => {
+                                    self.flash.error(crate::Refusal::OrderNotFound.text());
+                                    return Ok(true);
+                                }
+                                Err(Error::Forbidden) => {
+                                    self.flash.error(DENIED);
+                                    return Ok(true);
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            Some(crate::agent::post_revision(receipt, &order))
+                        } else {
+                            None
+                        };
                         self.pending = Some(Pending {
                             action,
+                            revision,
                             reason: text(payload, "reason").chars().take(4096).collect(),
                         });
                     } else if let Some(pending) = self.pending.take() {
@@ -268,7 +297,7 @@ impl ReceiptPage {
     ) -> Result<()> {
         let company = company_id(scope);
         let id = self.id;
-        let (contract, input) = match pending.action {
+        let (contract, mut input) = match pending.action {
             Action::Post => (crate::agent::POST, super::calls::action(company, id, None)),
             Action::Cancel => (
                 crate::agent::CANCEL,
@@ -279,6 +308,9 @@ impl ReceiptPage {
                 super::calls::action(company, id, Some(pending.reason.as_str())),
             ),
         };
+        if let Some(revision) = pending.revision {
+            input["expected_revision"] = json!(revision);
+        }
         match super::calls::submit(
             db, &self.core, scope, credential, "confirm", contract, input,
         )
@@ -291,10 +323,10 @@ impl ReceiptPage {
                 Action::Cancel => self.flash.success("Draft receipt cancelled."),
                 Action::Reverse => {
                     self.redirect = Some((
-                        address(saved.number("id")),
+                        address(saved.number("id")?),
                         format!(
                             "Receipt reversed by goods receipt {}.",
-                            saved.text("receipt_number")
+                            saved.number("receipt_number")?
                         ),
                     ))
                 }

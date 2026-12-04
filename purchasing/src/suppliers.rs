@@ -32,7 +32,7 @@ fn from_row(row: &Row) -> Result<Supplier> {
 }
 
 /// The audit view of a supplier: its facts, not its bookkeeping stamps.
-pub(crate) fn to_json(supplier: &Supplier) -> Value {
+fn to_json(supplier: &Supplier) -> Value {
     json!({
         "id": supplier.id, "code": supplier.code, "name": supplier.name,
         "contact_name": supplier.contact_name, "email": supplier.email, "phone": supplier.phone,
@@ -317,4 +317,16 @@ pub(crate) async fn update(
         })
         .await?;
     Ok(Outcome::Saved(updated))
+}
+
+/// The locality and country, as Bilimbi joins the present ones.
+pub(crate) fn location(supplier: &Supplier) -> String {
+    [
+        supplier.locality.as_deref(),
+        supplier.country_iso.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
 }

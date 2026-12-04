@@ -2,7 +2,7 @@
 //! mirrors Bilimbi `AgentAPI`: review first, then commit through the facade
 //! on the plan's audited transaction. The order page and agent doors use this same operation.
 mod catalog;
-mod guard;
+pub(super) mod guard;
 pub(crate) mod orders;
 mod reads;
 pub(crate) mod requests;
@@ -128,23 +128,8 @@ impl Purchasing {
         input: &Value,
     ) -> bilibi_agent_api::Result<Value> {
         let company_id = integer(input, "company_id")?;
-        // Use the operational desk proof on the plan's own connection.
-        bilibi_company::authorize_work_target(client, scope, company_id, MANAGE_ORDERS)
-            .await
-            .map_err(|error| match error {
-                bilibi_database::Error::NotFound => Error::NotFound,
-                other => other.into(),
-            })?;
-        // Platform need: require_writable currently accepts only GenericClient,
-        // not OperationClient. Keep this narrow lock on the plan's transaction;
-        // commit still uses the normal Company guard in amend_order_in.
-        let company = client.query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
-            &[&scope.tenant(), &company_id],
-        ).await?.ok_or(Error::NotFound)?;
-        if company.get::<_, String>(0) == "archived" {
-            return Err(archived());
-        }
+        let mut review =
+            support::review(client, scope, input, MANAGE_ORDERS, "Amend purchase order").await?;
         let current = order_rows::amendment_current(
             client,
             scope.tenant(),
@@ -173,11 +158,11 @@ impl Purchasing {
             "received_quantity":"0",
         })).collect();
         let before = record(&current);
-        Ok(json!({
-            "summary":"Amend purchase order", "company_id":company_id,
-            "reason":prepared.reason, "replaces_all_lines":true,
-            "reapproval_required":prepared.resubmitted, "before":before,
-            "after":{
+        review["reason"] = json!(prepared.reason);
+        review["replaces_all_lines"] = json!(true);
+        review["reapproval_required"] = json!(prepared.resubmitted);
+        review["before"] = before;
+        review["after"] = json!({
                 "id":current.id, "order_number":current.order_number,
                 "supplier_id":current.supplier_id, "currency_code":current.currency_code,
                 "reference":prepared.header.reference, "notes":prepared.header.notes,
@@ -188,8 +173,8 @@ impl Purchasing {
                 "approved_by_user_id":if prepared.resubmitted { None } else { current.approved_by_user_id },
                 "approval_cleared":prepared.resubmitted, "sending_cleared":prepared.resubmitted,
                 "lines":replacement,
-            },
-        }))
+        });
+        Ok(review)
     }
 }
 
@@ -201,9 +186,6 @@ impl WriteHandler for Amend {
     fn audit_as_operation(&self) -> bool {
         true
     }
-    fn requires_single_owner_plan(&self) -> bool {
-        true
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -211,17 +193,9 @@ impl WriteHandler for Amend {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let preview = Purchasing::preview_amendment(client, scope, input).await?;
-            let company_id = integer(input, "company_id")?;
-            if support::can_view_client(client, scope, company_id).await? {
-                return Ok(preview.into());
-            }
-            Ok(json!({
-                "summary": preview["summary"],
-                "company_id": company_id,
-                "order_id": integer(input, "order_id")?,
-            })
-            .into())
+            Purchasing::preview_amendment(client, scope, input)
+                .await
+                .map(Into::into)
         })
     }
     fn commit<'a>(
@@ -236,7 +210,7 @@ impl WriteHandler for Amend {
                 EVENTS.get().ok_or(bilibi_database::Error::Internal)?,
                 tx,
                 scope,
-                integer(input, "company_id")?,
+                company_id,
                 integer(input, "order_id")?,
                 &amendment(input)?,
                 count(input)?,
@@ -249,9 +223,8 @@ impl WriteHandler for Amend {
                 bilibi_database::Error::NotFound => Error::NotFound,
                 other => other.into(),
             })?;
-            let can_view = support::can_view_sql(tx.sql(), scope, company_id).await?;
             match outcome {
-                Outcome::Saved(order) => Ok(support::disclose(record(&order), can_view).into()),
+                Outcome::Saved(order) => Ok(json!({"record": record(&order)}).into()),
                 Outcome::Refused(reason) => Err(refusal(reason)),
                 Outcome::CompanyArchived => Err(archived()),
             }

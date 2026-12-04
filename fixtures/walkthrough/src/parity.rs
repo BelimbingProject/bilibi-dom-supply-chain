@@ -5,15 +5,21 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Db;
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_tenancy::ProofFuture;
 use serde_json::{json, Value};
+use std::time::Duration;
 use tokio_postgres::Transaction;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const KEY: &str = "supply_chain.purchasing.supplier.create";
+const CONFIGURE: &str = "supply_chain.receiving.configure";
+const CONNECTION_NAME: &str = "Supply Chain parity walkthrough";
+const BROWSER_NAME: &str = "Parity browser";
+const AGENT_NAME: &str = "Parity agent";
 const PAGES: &str = "supply_chain/purchasing.pages";
 
 struct Session<'a> {
@@ -31,8 +37,32 @@ impl PlanAuthority for Session<'_> {
     }
 }
 
+struct Agent<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
+}
+
+impl PlanAuthority for Agent<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, CONNECTION_NAME, None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => bilibi_database::Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
 fn input(code: &str, name: &str) -> Value {
-    json!({"company_id": 1, "code": code, "name": name, "active": true})
+    json!({"company_id": 1, "code": code, "name": name})
 }
 
 async fn count(db: &Db) -> Result<i64> {
@@ -49,7 +79,7 @@ async fn count(db: &Db) -> Result<i64> {
 
 /// Audit of one create, with `id` removed and the code and name blanked so
 /// two doors can be compared.
-async fn history(db: &Db, code: &str) -> Result<(String, Value)> {
+async fn history(db: &Db, code: &str, name: &str) -> Result<(String, Value, String)> {
     let row = db.get().await?.query_one(
         "SELECT event, auditable_type, old_values, new_values, trace_id FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='supply_chain.purchasing.supplier' AND new_values->>'code'=$1",
         &[&code],
@@ -61,6 +91,9 @@ async fn history(db: &Db, code: &str) -> Result<(String, Value)> {
     let trace: String = row.get(4);
     if event != "created" || auditable != "supply_chain.purchasing.supplier" || old != json!({}) {
         return Err(format!("{code} audit was {event} {auditable} {old}").into());
+    }
+    if new_values["name"] != name {
+        return Err(format!("{code} history did not retain the submitted name").into());
     }
     let object = new_values.as_object_mut().ok_or("audit new_values")?;
     object.remove("id");
@@ -77,7 +110,7 @@ async fn history(db: &Db, code: &str) -> Result<(String, Value)> {
     if wrote.is_empty() {
         return Err(format!("{code} has no {KEY} action in its history").into());
     }
-    Ok((event, new_values))
+    Ok((event, new_values, trace))
 }
 
 pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
@@ -104,9 +137,18 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
         )
         .await?;
     let manager = sessions.check(&**db.get().await?, &login.token).await?;
-    let session = Session {
-        sessions: &sessions,
-        token: &login.token,
+    let access = services.get::<AgentAccess>("core/agent.grants")?;
+    let device = access.start_device(db, CLIENT_ID, CONNECTION_NAME).await?;
+    access
+        .decide(db, &manager, &device.user_code, Decision::Approve)
+        .await?;
+    tokio::time::sleep(Duration::from_secs(device.interval.try_into()?)).await;
+    let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
+    let claims = access.authenticate(db, &tokens.access_token, None).await?;
+    let agent_scope = access.seal(db, &claims, CONNECTION_NAME, None).await?;
+    let agent = Agent {
+        access: &access,
+        claims,
     };
     let browser = pages
         .submit(
@@ -118,31 +160,50 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
                 event: "save_supplier",
                 contract: KEY,
             },
-            input("PARITY-BROWSER", "Parity browser"),
+            input("PARITY-BROWSER", BROWSER_NAME),
         )
         .await?;
-    let agent = plans
-        .submit(
-            db,
-            &manager,
-            &session,
-            &PlannedOperation {
-                key: KEY.into(),
-                input: input("PARITY-AGENT", "Parity agent"),
-            },
-        )
-        .await?;
-    if browser["result"]["record"]["code"] != "PARITY-BROWSER"
-        || agent["result"]["record"]["code"] != "PARITY-AGENT"
-        || browser["result"]["record"]["active"] != true
-        || agent["result"]["record"]["active"] != true
-    {
-        return Err(format!("envelopes {browser} {agent}").into());
+    let ops = [
+        PlannedOperation {
+            key: KEY.into(),
+            input: input("PARITY-AGENT", AGENT_NAME),
+        },
+        PlannedOperation {
+            key: CONFIGURE.into(),
+            input: json!({"company_id": 1, "over_receipt_tolerance_percent": "7.625"}),
+        },
+    ];
+    let review = plans.preview(db, &agent, &ops).await?;
+    if review["valid"] != true {
+        return Err(format!("mixed-module plan did not preview: {review}").into());
     }
-    let browser_history = history(db, "PARITY-BROWSER").await?;
-    let agent_history = history(db, "PARITY-AGENT").await?;
-    if browser_history != agent_history {
-        return Err(format!("history differed: {browser_history:?} {agent_history:?}").into());
+    let committed = plans.commit(db, &agent_scope, &agent, &ops).await?;
+    let browser_row = &browser["result"]["record"];
+    let agent_row = &committed["results"][0]["result"]["result"]["record"];
+    let setting = &committed["results"][1]["result"]["result"]["record"];
+    if browser_row["code"] != "PARITY-BROWSER"
+        || browser_row["name"] != BROWSER_NAME
+        || browser_row["active"] != true
+        || agent_row["code"] != "PARITY-AGENT"
+        || agent_row["name"] != AGENT_NAME
+        || agent_row["active"] != true
+        || setting["over_receipt_tolerance_percent"] != "7.625"
+        || setting["set_by_user_id"] != agent_scope.user()
+        || setting.get("set_by_impersonator_id").is_some()
+    {
+        return Err(format!("envelopes {browser} {committed}").into());
+    }
+    let (browser_event, browser_history, _) = history(db, "PARITY-BROWSER", BROWSER_NAME).await?;
+    let (agent_event, agent_history, trace) = history(db, "PARITY-AGENT", AGENT_NAME).await?;
+    if browser_event != agent_event || browser_history != agent_history {
+        return Err(format!("history differed: {browser_history} {agent_history}").into());
+    }
+    let setting_audit = db.get().await?.query_one(
+        "SELECT m.trace_id FROM base_audit_mutations m JOIN base_audit_actions a ON a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id WHERE m.tenant_id=1 AND m.trace_id=$1 AND m.auditable_type='supply_chain.receiving.setting' AND m.new_values->>'over_receipt_tolerance_percent'='7.625' AND a.event=$2",
+        &[&trace, &CONFIGURE],
+    ).await?;
+    if setting_audit.get::<_, String>(0) != trace {
+        return Err("tolerance history did not use the mixed plan's trace".into());
     }
     let listed = registry
         .read(
@@ -155,8 +216,12 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     let records = listed["result"]["records"]
         .as_array()
         .ok_or("supplier list has no records")?;
-    if !records.iter().any(|row| row["code"] == "PARITY-AGENT")
-        || !records.iter().any(|row| row["code"] == "PARITY-BROWSER")
+    if !records
+        .iter()
+        .any(|row| row["code"] == "PARITY-AGENT" && row["name"] == AGENT_NAME)
+        || !records
+            .iter()
+            .any(|row| row["code"] == "PARITY-BROWSER" && row["name"] == BROWSER_NAME)
     {
         return Err(format!("supplier list missed the parity rows: {listed}").into());
     }
@@ -166,8 +231,8 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     let unknown = plans
         .submit(
             db,
-            &manager,
-            &session,
+            &agent_scope,
+            &agent,
             &PlannedOperation {
                 key: KEY.into(),
                 input: extra,
@@ -179,6 +244,7 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     {
         return Err(format!("unknown field result {unknown:?}").into());
     }
+    access.revoke(db, &manager, agent.claims.connection).await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
 
     let before = count(db).await?;

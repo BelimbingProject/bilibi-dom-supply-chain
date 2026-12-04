@@ -16,18 +16,12 @@ const CHANGED: &str = "This record changed. Review it and try again.";
 pub(crate) struct Wrote(Value);
 
 impl Wrote {
-    pub(crate) fn text(&self, field: &str) -> String {
-        match &self.0[field] {
-            Value::String(value) => value.clone(),
-            Value::Bool(value) => value.to_string(),
-            Value::Number(value) => value.to_string(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        }
+    pub(crate) fn text(&self, field: &str) -> Result<&str> {
+        self.0[field].as_str().ok_or(Error::Internal)
     }
 
-    pub(crate) fn number(&self, field: &str) -> i64 {
-        self.0[field].as_i64().unwrap_or(0)
+    pub(crate) fn number(&self, field: &str) -> Result<i64> {
+        self.0[field].as_i64().ok_or(Error::Internal)
     }
 }
 
@@ -55,7 +49,16 @@ pub(crate) async fn submit(
         )
         .await
     {
-        Ok(value) => Ok(Ok(Wrote(value["result"]["record"].clone()))),
+        Ok(value) => {
+            let result = &value["result"];
+            if result["record"].is_object() {
+                Ok(Ok(Wrote(result["record"].clone())))
+            } else if result["outcome"] == "saved" {
+                Ok(Err("Saved. The record is unavailable.".into()))
+            } else {
+                Err(Error::Internal)
+            }
+        }
         Err(error) => flash(error),
     }
 }

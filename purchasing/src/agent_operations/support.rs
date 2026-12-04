@@ -17,9 +17,6 @@ macro_rules! agent_handler {
             fn audit_as_operation(&self) -> bool {
                 true
             }
-            fn requires_single_owner_plan(&self) -> bool {
-                true
-            }
             fn preview<'a>(
                 &'a self,
                 client: &'a dyn bilibi_agent_api::OperationClient,
@@ -38,6 +35,34 @@ macro_rules! agent_handler {
             }
         }
     };
+}
+
+pub(crate) fn revision(
+    status: &str,
+    submitted_at: Option<std::time::SystemTime>,
+    updated_at: std::time::SystemTime,
+) -> String {
+    json!([status, submitted_at, updated_at]).to_string()
+}
+
+pub(crate) fn check_revision(input: &Value, revision: &str) -> AgentResult<()> {
+    if input["expected_revision"].as_str() == Some(revision) {
+        Ok(())
+    } else {
+        Err(db(Error::Conflict))
+    }
+}
+
+pub(crate) fn decision_schema(mut schema: Value) -> Value {
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("expected_revision"));
+    schema["properties"]["expected_revision"] = json!({
+        "type": "string",
+        "description": "The revision from the list row being reviewed."
+    });
+    schema
 }
 
 pub(crate) fn record_output() -> Value {
@@ -100,49 +125,11 @@ pub(crate) fn refusal(refusal: Refusal) -> AgentError {
 pub(crate) fn saved<T>(
     outcome: Result<Outcome<T>>,
     record: impl FnOnce(T) -> Value,
-    can_view: bool,
 ) -> AgentResult<Output> {
     match outcome.map_err(db)? {
-        Outcome::Saved(value) => Ok(disclose(record(value), can_view).into()),
+        Outcome::Saved(value) => Ok(json!({"record": record(value)}).into()),
         Outcome::Refused(reason) => Err(refusal(reason)),
         Outcome::CompanyArchived => Err(archived()),
-    }
-}
-
-/// The page's view grant. A write capability does not reveal the saved row.
-pub(crate) async fn can_view_sql(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-) -> AgentResult<bool> {
-    match crate::authorize(client, scope, company_id, crate::VIEW).await {
-        Ok(()) => Ok(true),
-        Err(Error::Forbidden) => Ok(false),
-        Err(error) => Err(db(error)),
-    }
-}
-
-pub(crate) async fn can_view_client(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    company_id: i64,
-) -> AgentResult<bool> {
-    match bilibi_company::authorize_work_target(client, scope, company_id, crate::VIEW).await {
-        Ok(_) => Ok(true),
-        Err(Error::Forbidden) => Ok(false),
-        Err(error) => Err(db(error)),
-    }
-}
-
-/// `record` is the browser's row. Without view, the caller gets the new id
-/// and that the write saved, not the row's facts.
-pub(crate) fn disclose(record: Value, can_view: bool) -> Value {
-    if can_view {
-        return json!({"record": record});
-    }
-    match record.get("id").and_then(Value::as_i64) {
-        Some(id) => json!({"id": id, "outcome": "saved"}),
-        None => json!({"outcome": "saved"}),
     }
 }
 
@@ -156,19 +143,18 @@ pub(crate) async fn review(
     summary: &str,
 ) -> AgentResult<Value> {
     let company_id = id(input, "company_id")?;
+    bilibi_company::authorize_work_target(client, scope, company_id, crate::VIEW)
+        .await
+        .map_err(db)?;
     bilibi_company::authorize_work_target(client, scope, company_id, capability)
         .await
         .map_err(db)?;
-    let company = client
-        .query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-            &[&scope.tenant(), &company_id],
-        )
-        .await
-        .map_err(db)?
-        .ok_or(AgentError::NotFound)?;
-    if company.get::<_, String>(0) == "archived" {
-        return Err(archived());
+    match bilibi_company::require_writable(client, scope, company_id, true).await {
+        Ok(_) => {}
+        Err(bilibi_company::WriteError::Archived) => return Err(archived()),
+        Err(bilibi_company::WriteError::NotFound) => return Err(AgentError::NotFound),
+        Err(bilibi_company::WriteError::Access(error)) => return Err(db(error)),
+        Err(_) => return Err(db(Error::Internal)),
     }
     Ok(json!({"summary": summary, "company_id": company_id}))
 }
@@ -199,8 +185,7 @@ macro_rules! company_write {
         {
             return Err(super::support::archived());
         }
-        let can_view = super::support::can_view_sql($tx.sql(), $scope, $company).await?;
-        super::support::saved($body.await, $record, can_view)
+        super::support::saved($body.await, $record)
     }};
 }
 pub(crate) use company_write;

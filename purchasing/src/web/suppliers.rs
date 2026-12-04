@@ -248,14 +248,14 @@ impl Suppliers {
                 let form = form_values(payload, "supplier", &SUPPLIER_FIELDS);
                 match run!(
                     crate::agent_operations::suppliers::CREATE,
-                    super::calls::fields(company, &form, true),
+                    super::calls::fields(company, &form),
                 )
                 .await?
                 {
                     Ok(saved) => {
                         self.supplier_form.clear();
                         self.flash
-                            .success(format!("Supplier {} added.", saved.text("code")));
+                            .success(format!("Supplier {} added.", saved.text("code")?));
                     }
                     Err(message) => {
                         self.supplier_form = form;
@@ -267,14 +267,14 @@ impl Suppliers {
                 let form = form_values(payload, "tax_code", &TAX_CODE_FIELDS);
                 match run!(
                     crate::agent_operations::suppliers::TAX_CREATE,
-                    super::calls::fields(company, &form, true),
+                    super::calls::fields(company, &form),
                 )
                 .await?
                 {
                     Ok(saved) => {
                         self.tax_code_form.clear();
                         self.flash
-                            .success(format!("Tax code {} added.", saved.text("code")));
+                            .success(format!("Tax code {} added.", saved.text("code")?));
                     }
                     Err(message) => {
                         self.tax_code_form = form;
@@ -297,8 +297,8 @@ impl Suppliers {
                 {
                     Ok(saved) => self.flash.success(format!(
                         "Supplier {} is now {}.",
-                        saved.text("code"),
-                        state(saved.flag("active"))
+                        saved.text("code")?,
+                        state(saved.flag("active")?)
                     )),
                     Err(message) => self.flash.error(message),
                 }
@@ -318,8 +318,8 @@ impl Suppliers {
                 {
                     Ok(saved) => self.flash.success(format!(
                         "Tax code {} is now {}.",
-                        saved.text("code"),
-                        state(saved.flag("active"))
+                        saved.text("code")?,
+                        state(saved.flag("active")?)
                     )),
                     Err(message) => self.flash.error(message),
                 }
@@ -353,7 +353,7 @@ impl Suppliers {
             |a: &&Supplier, b: &&Supplier, column| match column {
                 "name" => a.name.cmp(&b.name),
                 "contact" => a.contact_name.cmp(&b.contact_name),
-                "location" => location(a).cmp(&location(b)),
+                "location" => crate::suppliers::location(a).cmp(&crate::suppliers::location(b)),
                 "state" => b.active.cmp(&a.active),
                 _ => a.code.cmp(&b.code),
             },
@@ -368,7 +368,10 @@ impl Suppliers {
                 .slot("code", Html::text(&supplier.code))
                 .slot("name", Html::text(&supplier.name))
                 .slot("contact", contact)
-                .slot("location", Html::text(&location(supplier)))
+                .slot(
+                    "location",
+                    Html::text(&crate::suppliers::location(supplier)),
+                )
                 .slot("state", bilibi_ui::active_badge(supplier.active));
             if self.can_configure {
                 row.actions = toggle(
@@ -474,18 +477,6 @@ fn state(active: bool) -> &'static str {
     } else {
         "inactive"
     }
-}
-
-/// The locality and country, as Bilimbi joins the present ones.
-fn location(supplier: &Supplier) -> String {
-    [
-        supplier.locality.as_deref(),
-        supplier.country_iso.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(", ")
 }
 
 fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {
