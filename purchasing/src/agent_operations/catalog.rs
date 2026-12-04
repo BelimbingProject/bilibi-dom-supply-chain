@@ -213,7 +213,7 @@ static OPERATIONS: &[Operation] = &[
         "Close a sent or partly received purchase order.",
         &["order", "purchasing"],
         crate::MANAGE_ORDERS,
-        orders::reason_schema,
+        orders::decision_schema,
         &orders::ORDER_CLOSE
     ),
     op!(
@@ -233,7 +233,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Suppliers, tax codes, purchase requests and purchase orders share one operation each with the pages.",
     keywords: &["purchasing", "supplier", "request", "order"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. List suppliers, tax codes, requests and orders with the view capability. Supplier and tax-code lists return every row by default. Request and order lists return up to 100 rows, newest number first. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Every write requires the page view grant and the action grant. Create from request copies the approved lines at a unit price of zero. For order approve, return or send, take expected_revision from the current list row. For request approve or reject, preview to obtain the revision, then preview and commit with that value as expected_revision. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
+    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. List suppliers, tax codes, requests and orders with the view capability. Supplier and tax-code lists return every row by default. Request and order lists return up to 100 rows, newest number first. Amendment of an approved or sent order stays supply_chain.purchasing.order.amend. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Every write requires the page view grant and the action grant. Create from request copies the approved lines at a unit price of zero. For order approve, return, send or close, take expected_revision from the current list row. For request approve or reject, preview to obtain the revision, then preview and commit with that value as expected_revision. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
 }];
 
 inventory::submit! {

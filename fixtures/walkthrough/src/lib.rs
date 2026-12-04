@@ -57,6 +57,7 @@ const OTHER_COMPANY: i64 = 2;
 const MANAGER: i64 = 1;
 const VIEWER: i64 = 2;
 const ADMIN: i64 = 4;
+const CORE_ADMIN: i64 = 6;
 
 fn supplier(code: &str, name: &str) -> NewSupplier {
     NewSupplier {
@@ -293,11 +294,20 @@ async fn staff_admin(
     admin: &Scope,
     name: &str,
 ) -> Result<()> {
+    // The fixture's operator provisions the approver. Linking one's own
+    // account requires a live browser session.
+    let operator = {
+        let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+        let client = db.get().await?;
+        authentication
+            .authenticate(&**client, admin.tenant(), CORE_ADMIN, "walkthrough".into())
+            .await?
+    };
     let person = services
         .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
         .create(
             db,
-            admin,
+            &operator,
             &bilibi_person::PersonInput {
                 name: name.into(),
                 kind: bilibi_person::PersonKind::Human,
@@ -309,11 +319,11 @@ async fn staff_admin(
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users
-        .link_person(db, admin, admin.user(), person.id)
+        .link_person(db, &operator, admin.user(), person.id)
         .await
         .map_err(|_| bilibi_database::Error::Invalid)?;
     users
-        .set_desk(db, admin, COMPANY, person.id.get(), true)
+        .set_desk(db, &operator, COMPANY, person.id.get(), true)
         .await?;
     Ok(())
 }

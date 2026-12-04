@@ -24,7 +24,13 @@ pub(crate) const CLOSE: &str = "supply_chain.purchasing.order.close";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.order.cancel";
 
 pub(crate) fn revision(order: &Order) -> String {
-    super::support::revision(order.status.as_str(), order.submitted_at, order.updated_at)
+    // A receipt can change line balances without updating the order header.
+    let received = order
+        .lines
+        .iter()
+        .map(|line| (line.id, line.received_quantity))
+        .collect::<Vec<_>>();
+    json!([order.status.as_str(), order.submitted_at, order.updated_at, received]).to_string()
 }
 
 pub(super) fn order_record(order: &Order) -> Value {
@@ -336,7 +342,7 @@ async fn preview_close(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_transition(client, scope, input, MANAGE_ORDERS, "Close purchase order").await
+    preview_decision(client, scope, input, MANAGE_ORDERS, "Close purchase order").await
 }
 
 async fn commit_close(
@@ -353,7 +359,8 @@ async fn commit_close(
         company_id,
         order_id,
         MANAGE_ORDERS,
-        order_lifecycle::close(tx, scope, company_id, order_id, &reason)
+        order_lifecycle::close(tx, scope, company_id, order_id, &reason),
+        input
     )
 }
 

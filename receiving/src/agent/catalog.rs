@@ -62,7 +62,7 @@ static OPERATIONS: &[Operation] = &[
         "Read over-receipt tolerance",
         "Read the tolerance the Goods receipts page shows.",
         &["receipt", "tolerance"],
-        crate::CONFIGURE,
+        crate::VIEW,
         reads::settings_schema,
         &reads::SETTINGS_READ
     ),
