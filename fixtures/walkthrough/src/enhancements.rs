@@ -441,7 +441,7 @@ async fn define(
     let mut client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             Context::user(
                 scope.tenant(),
                 scope.user(),
