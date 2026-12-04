@@ -1,13 +1,15 @@
 //! Reviewed operations for price agreements, price lookup and purchase returns.
 //! Each commit calls the same private writes the pages reach through these
 //! operations, on the plan's transaction.
-use crate::agent_operations::{archived, events, integer, refusal};
+use crate::agent_operations::guard::open;
+use crate::agent_operations::support::{archived, db, review};
+use crate::agent_operations::{events, integer, refusal};
 use crate::{
     prices, returns, NewGoodsReturn, NewPriceAgreement, Outcome, PriceAgreementChanges,
     ReturnLineInput, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS, MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
@@ -24,41 +26,6 @@ pub(crate) const RETURN_CANCEL: &str = "supply_chain.purchasing.return.cancel";
 
 fn text_opt(input: &Value, field: &str) -> Option<String> {
     input.get(field).and_then(Value::as_str).map(str::to_owned)
-}
-
-async fn lock_company(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-    capability: &str,
-) -> bilibi_agent_api::Result<()> {
-    crate::authorize(tx.sql(), scope, company_id, capability).await?;
-    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
-        Ok(_) => Ok(()),
-        Err(bilibi_company::WriteError::Archived) => Err(archived()),
-        Err(bilibi_company::WriteError::NotFound) => Err(Error::NotFound),
-        Err(_) => Err(bilibi_database::Error::Internal.into()),
-    }
-}
-
-async fn preview_lock(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    company_id: i64,
-    capability: &str,
-) -> bilibi_agent_api::Result<()> {
-    bilibi_company::authorize_work_target(client, scope, company_id, capability).await?;
-    let company = client
-        .query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
-            &[&scope.tenant(), &company_id],
-        )
-        .await?
-        .ok_or(Error::NotFound)?;
-    if company.get::<_, String>(0) == "archived" {
-        return Err(archived());
-    }
-    Ok(())
 }
 
 fn return_input(input: &Value) -> bilibi_agent_api::Result<NewGoodsReturn> {
@@ -87,8 +54,16 @@ impl WriteHandler for PriceSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            preview_lock(client, scope, integer(input, "company_id")?, CONFIGURE).await?;
-            Ok(json!({ "summary": "Save a supplier price agreement", "company_id": input["company_id"], "price_agreement_id": input["price_agreement_id"] }).into())
+            let mut reviewed = review(
+                client,
+                scope,
+                input,
+                CONFIGURE,
+                "Save a supplier price agreement",
+            )
+            .await?;
+            reviewed["price_agreement_id"] = input["price_agreement_id"].clone();
+            Ok(reviewed.into())
         })
     }
     fn commit<'a>(
@@ -99,7 +74,9 @@ impl WriteHandler for PriceSave {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = integer(input, "company_id")?;
-            lock_company(tx, scope, company_id, CONFIGURE).await?;
+            if !open(tx, scope, company_id, CONFIGURE).await.map_err(db)? {
+                return Err(archived());
+            }
             let outcome = if let Some(id) = input["price_agreement_id"].as_i64() {
                 prices::update(
                     tx,
@@ -174,6 +151,8 @@ impl ReadHandler for PriceLookup {
                 quantity,
             )
             .await?;
+            let quote =
+                quote.map_err(|error| bilibi_agent_api::invalid(error.field, error.message))?;
             Ok(match quote {
                 Some(quote) => json!({ "price_agreement_id": quote.price_agreement_id, "unit_price": quote.unit_price.to_string() }),
                 None => json!({ "unit_price": Value::Null }),
@@ -194,8 +173,17 @@ impl WriteHandler for ReturnSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            preview_lock(client, scope, integer(input, "company_id")?, MANAGE_ORDERS).await?;
-            Ok(json!({ "summary": "Save a purchase return", "return_id": input["return_id"], "order_id": input["order_id"] }).into())
+            let mut reviewed = review(
+                client,
+                scope,
+                input,
+                MANAGE_ORDERS,
+                "Save a purchase return",
+            )
+            .await?;
+            reviewed["return_id"] = input["return_id"].clone();
+            reviewed["order_id"] = input["order_id"].clone();
+            Ok(reviewed.into())
         })
     }
     fn commit<'a>(
@@ -206,7 +194,12 @@ impl WriteHandler for ReturnSave {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = integer(input, "company_id")?;
-            lock_company(tx, scope, company_id, MANAGE_ORDERS).await?;
+            if !open(tx, scope, company_id, MANAGE_ORDERS)
+                .await
+                .map_err(db)?
+            {
+                return Err(archived());
+            }
             let goods = return_input(input)?;
             let outcome = if let Some(id) = input["return_id"].as_i64() {
                 returns::update(tx, scope, company_id, id, &goods).await?
@@ -234,8 +227,9 @@ impl WriteHandler for ReturnAct {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            preview_lock(client, scope, integer(input, "company_id")?, self.1).await?;
-            Ok(json!({ "summary": self.0, "return_id": input["return_id"] }).into())
+            let mut reviewed = review(client, scope, input, self.1, self.0).await?;
+            reviewed["return_id"] = input["return_id"].clone();
+            Ok(reviewed.into())
         })
     }
     fn commit<'a>(
@@ -247,7 +241,9 @@ impl WriteHandler for ReturnAct {
         Box::pin(async move {
             let company_id = integer(input, "company_id")?;
             let return_id = integer(input, "return_id")?;
-            lock_company(tx, scope, company_id, self.1).await?;
+            if !open(tx, scope, company_id, self.1).await.map_err(db)? {
+                return Err(archived());
+            }
             let outcome = match self.0 {
                 "submit" => returns::submit(tx, scope, company_id, return_id).await?,
                 "cancel" => returns::cancel(tx, scope, company_id, return_id).await?,

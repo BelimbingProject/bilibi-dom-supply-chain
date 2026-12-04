@@ -318,15 +318,14 @@ from everyone else. Approved and sent orders offer **Amend** on the order
 detail. A partially received or closed order offers **Return goods**, which
 opens the purchase-return form for that order. The module contributes these
 pages through service `supply_chain/purchasing.pages`, each behind
-`supply-chain.purchasing.view`. Supplier, tax code, request, order and
-amendment writes name the operation the page and AI Connect share. Price
-agreements and purchase returns still write through the Purchasing facade
-(`Pending::Every`). Search opens one purchase request at
+`supply-chain.purchasing.view`. Supplier, tax code, request, order,
+amendment, price agreement and purchase return writes name the operation
+the page and AI Connect share. Search opens one purchase request at
 `/supply-chain/purchase-requests/{id}` and one purchase order at
 `/supply-chain/purchase-orders/{id}`; neither address is a second menu item.
 The pages work in the session's selected workplace
 (`Scope::current_company()`), read each write's capability again on every
-write-shaped event, and the operation or facade checks it once more; a
+write-shaped event, and the operation checks it once more; a
 refusal or a lost grant is a flash with Bilimbi's sentence, never a cleared
 page.
 

@@ -6,7 +6,7 @@ pub(crate) mod orders;
 mod reads;
 pub(crate) mod requests;
 pub(crate) mod suppliers;
-mod support;
+pub(super) mod support;
 
 use crate::{
     order_changes, orders as order_rows, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing,

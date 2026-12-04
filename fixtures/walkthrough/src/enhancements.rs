@@ -140,7 +140,8 @@ pub async fn run(
             Decimal::new(10, 0),
             Some("2026-12-04"),
         )
-        .await?;
+        .await?
+        .map_err(|_| Error::Internal)?;
     let large = purchasing
         .quote_price(
             db,
@@ -152,7 +153,8 @@ pub async fn run(
             Decimal::new(150, 0),
             Some("2026-12-04"),
         )
-        .await?;
+        .await?
+        .map_err(|_| Error::Internal)?;
     let expired = purchasing
         .quote_price(
             db,
@@ -164,7 +166,8 @@ pub async fn run(
             Decimal::new(1, 0),
             Some("2026-12-04"),
         )
-        .await?;
+        .await?
+        .map_err(|_| Error::Internal)?;
     println!(
         "lookup 10 -> {:?} {}, lookup 150 -> {:?} {}, lookup after the end date -> {:?}",
         small.map(|quote| quote.price_agreement_id),

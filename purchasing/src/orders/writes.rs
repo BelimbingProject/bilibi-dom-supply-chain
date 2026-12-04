@@ -98,14 +98,15 @@ pub(crate) async fn validate_lines(
                     match crate::prices::quote(client, tenant, company_id, ask, item, line_quantity)
                         .await?
                     {
-                        Some(quote) => (quote.unit_price, Some(quote.price_agreement_id)),
-                        None => (
+                        Ok(Some(quote)) => (quote.unit_price, Some(quote.price_agreement_id)),
+                        Ok(None) => (
                             checks.take_line(
                                 number,
                                 Err(FieldError::new("unit_price", crate::validate::BLANK)),
                             ),
                             None,
                         ),
+                        Err(error) => (checks.take_line(number, Err(error)), None),
                     }
                 }
                 _ => (

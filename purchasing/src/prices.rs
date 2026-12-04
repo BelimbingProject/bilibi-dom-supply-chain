@@ -246,6 +246,7 @@ pub(crate) async fn get(
 
 /// The active agreement with the greatest minimum quantity at or below
 /// `quantity`, then the latest effective date. None when nothing matches.
+/// An `on` that is not a real calendar day is a field error.
 pub(crate) async fn quote(
     client: &dyn bilibi_agent_api::OperationClient,
     tenant: i64,
@@ -253,8 +254,14 @@ pub(crate) async fn quote(
     ask: PriceAsk<'_>,
     item: &str,
     quantity: Decimal,
-) -> Result<Option<PriceQuote>> {
-    let on = ask.on.map(str::to_owned);
+) -> Result<std::result::Result<Option<PriceQuote>, FieldError>> {
+    let on = match ask.on {
+        Some(value) => match date("on", value) {
+            Ok(parsed) => parsed,
+            Err(error) => return Ok(Err(error)),
+        },
+        None => None,
+    };
     let Some(row) = client
         .query_opt(
             "SELECT id, unit_price FROM supply_chain_purchasing_price_agreements \
@@ -276,12 +283,12 @@ pub(crate) async fn quote(
         )
         .await?
     else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    Ok(Some(PriceQuote {
+    Ok(Ok(Some(PriceQuote {
         price_agreement_id: row.try_get(0)?,
         unit_price: row.try_get(1)?,
-    }))
+    })))
 }
 
 pub(crate) async fn create(
@@ -489,6 +496,7 @@ impl Purchasing {
     }
 
     /// The unit price a purchase order line would take when its price is left blank.
+    /// A date that is not a real calendar day is a field error.
     pub async fn quote_price(
         &self,
         db: &Db,
@@ -499,7 +507,7 @@ impl Purchasing {
         external_item_ref: &str,
         quantity: Decimal,
         on: Option<&str>,
-    ) -> Result<Option<PriceQuote>> {
+    ) -> Result<std::result::Result<Option<PriceQuote>, FieldError>> {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         quote(
