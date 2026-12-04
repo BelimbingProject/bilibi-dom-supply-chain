@@ -294,17 +294,17 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 
 ## Reviewed amendment contract
 
-`supply_chain.purchasing.order.amend` exposes `amend_order` through the Platform's `/api/v1` and `/mcp` plan protocol, with `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. Describe the operation and read guide `supply_chain.purchasing.order` before constructing a plan. Direct operation calls never write. The order record page calls this same contract for its amendment form. The contract serves every door (`channels: every`) and lists no step-up (`step_up: []`): Supply Chain declares no Base Step-up operation, as Bilimbi has none.
+`supply_chain.purchasing.order.amend` requires `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. Describe the operation and read guide `supply_chain.purchasing.order` before constructing a plan. Direct operation calls never write.
 
 Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref` and `tax_code_id`. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
 
 Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, existing line identities, and whether approval and sending will be cleared. Only approved and sent orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes resubmit the order under the amender and require another person to approve it; header-only changes preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
 
-Commit uses the plan's `MutationTransaction`, reauthorizes through Core Company, locks the writable company and order, and captures all changes through the existing facade. Plan revalidation detects changed order or tax facts and revoked grants. `expected_amendment_count` is checked again under lock, so two amendments to the same order in one plan refuse the second and roll back the whole plan, including audit and code consumption. Use separate reviewed plans instead. Invalid values and business refusals retain the facade's text in field errors (line paths are zero-based, such as `lines.0.quantity`); missing orders return `not_found` and stale counts return `stale_plan`.
+Preview and commit authorize through Core Company and take the writable company lock on the plan connection. Commit also locks the order and captures changes through the facade on the plan's transaction. The write resolves current tax rates under the lock. If a rate changes after preview, review the amendment again to see the current totals.
 
-Preview and commit both authorize through Core Company and hold the writable company lock on the plan connection.
+Commit checks `expected_amendment_count` under lock. Two amendments to the same order in one plan cause the second to fail and roll back the whole plan, including audit and code consumption. Use separate reviewed plans. For AI Connect, business refusals use the facade's wording and line errors use zero-based paths such as `lines.0.quantity`. A missing order returns `not_found`. A stale amendment count returns a conflict with reason `record_changed`.
 
-`fixtures/walkthrough` exercises the real registry and plan services with authenticated sessions: amendment refusal without view, direct-write refusal, mutation-free preview, header-only and changed-line writes, sent-order amendments, retries, duplicate-order atomic rollback, tax drift, grant revocation and field errors. It prints no credentials and creates records only through the facades in its disposable database.
+See the [domain walkthrough](../README.md#walkthrough) for the amendment and shared-operation checks.
 
 ## Pages and menu
 
@@ -312,9 +312,19 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/purchase-requests`), Purchase orders
 (`/supply-chain/purchase-orders`) and Suppliers (`/supply-chain/suppliers`)
 to accounts holding `supply-chain.purchasing.view`; the root stays hidden
-from everyone else. Approved and sent orders offer **Amend** on the order detail. The module contributes all four pages through service `supply_chain/purchasing.pages`, each behind `supply-chain.purchasing.view`, and declares each write-shaped event against the operation the page and AI Connect share, including `amend_review` and `amend_commit` against `supply_chain.purchasing.order.amend` (Bilibi `apps/base/agent_api/README.md`). AI Connect lists the same suppliers, tax codes, requests and orders through `supply_chain.purchasing.supplier.list`, `tax_code.list`, `request.list` and `order.list`, each requiring `supply-chain.purchasing.view`. To write, you need both the page's view grant and the grant for that action. Each write records history under its operation key, including in plans that also contain Receiving writes. To approve, return, send or close an order, pass the list row's `revision` as `expected_revision`. To approve or reject a request, get the revision from the decision preview, then preview and commit with it as `expected_revision`. If the record changes before you commit, read it again and review the new revision. Input objects refuse fields they do not name. Grid, dialog and column events are not listed. The pages work in the session's selected workplace (`Scope::current_company()`), read each write's capability again on every write-shaped
-event, and the facade checks it once more; a refusal or a lost grant is a
-flash with Bilimbi's sentence, never a cleared page.
+from everyone else. The module contributes all four pages through service
+`supply_chain/purchasing.pages`. The pages use the selected workplace and
+show a refusal or lost grant as a flash with Bilimbi's wording.
+
+In AI Connect, find the list operations under `supply_chain.purchasing`.
+They require `supply-chain.purchasing.view`. Purchase requests show the
+summary fields from the browser list. To approve, return, send or close
+an order, use the order list row's `revision` as `expected_revision`.
+For a request approval or rejection, first preview the operation to get
+the request's revision. Include it as `expected_revision` when you run
+the final preview and commit. If the revision is stale, review the
+current record before trying again. See the
+[shared write requirements](../README.md#mount).
 
 - **Suppliers** (Bilimbi `SuppliersLive`): the suppliers and tax codes, each
   a FlexTable (column settings, row height and compact rows, sort on every
@@ -338,7 +348,7 @@ flash with Bilimbi's sentence, never a cleared page.
 - **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery and notes. Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
 - **Purchase order** (Bilimbi `OrderLive`): header and facts, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following.
 
-Form text reaches the facade intact: its limits count Unicode codepoints, so a valid multibyte justification or description must not be dropped by a byte limit in the page. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
+Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 
 All routes and menu pages declare company scope. Switching desks reloads their lists for the selected workplace; every operation rechecks desk access and its existing capability.
 
@@ -348,7 +358,9 @@ Open an approved or sent purchase order and choose **Amend**. The form starts wi
 
 Choose **Review amendment** to see the current and proposed order, resolved tax rates, replacement lines and whether fresh approval and sending are required. **Confirm amendment** writes exactly those reviewed operations; **Back to changes** discards the review so the edited form must be reviewed again. **Cancel**, Escape and closing the dialog discard the editor without changing the order. A stale review requires a new review; a refused write preserves the form and changes no business records.
 
-The page calls `PageContracts::preview` and `PageContracts::commit` for `supply_chain.purchasing.order.amend`, using the live browser credential. It retains the reviewed input on the server rather than reconstructing it from confirmation payloads. The same operation handles agent reviews and writes through `/api/v1` and `/mcp`, including capability checks, company locking, amendment-count and reference-fact fences, audit, history and events. The page adds no amendment route or menu item. Requests, orders and receipts remain separate records.
+The page keeps the reviewed input on the server and uses the
+[reviewed amendment contract](#reviewed-amendment-contract) to confirm it.
+The editor stays on the order detail page.
 
 For browser and agent proof, start a mounted Platform with `./bilibi start` against an empty disposable database, then run the following against that same database with the launcher's development keys available:
 

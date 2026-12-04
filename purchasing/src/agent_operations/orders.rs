@@ -30,11 +30,17 @@ pub(crate) fn revision(order: &Order) -> String {
         .iter()
         .map(|line| (line.id, line.received_quantity))
         .collect::<Vec<_>>();
-    json!([order.status.as_str(), order.submitted_at, order.updated_at, received]).to_string()
+    json!([
+        order.status.as_str(),
+        order.submitted_at,
+        order.updated_at,
+        received
+    ])
+    .to_string()
 }
 
 pub(super) fn order_record(order: &Order) -> Value {
-    let mut value = orders::to_json(&order);
+    let mut value = orders::to_json(order);
     value["lines"] = json!(order
         .lines
         .iter()

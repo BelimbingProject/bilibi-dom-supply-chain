@@ -5,9 +5,9 @@
 //! a draft order from an approved request. Viewing needs
 //! `supply-chain.purchasing.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
-//! facade checks it once more. Submitting, deciding and cancelling wait for
-//! the shared confirmation dialog because nobody can undo them here; the
-//! dialog acts on the action it holds, never on a client-supplied one.
+//! shared operation checks it once more. Submitting, deciding and cancelling
+//! wait for the shared confirmation dialog, which acts on the action held on
+//! the server.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::{capabilities, company_id, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
@@ -233,7 +233,7 @@ impl Requests {
             }
             "save_request" | "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
                 // The capability is read again for every write event; the
-                // facade checks it a third time when the write runs.
+                // shared operation checks it again when the write runs.
                 let granted = capabilities(db, &self.core, scope).await?;
                 self.can_manage = granted.contains(MANAGE_REQUESTS);
                 self.can_approve = granted.contains(APPROVE_REQUESTS);
@@ -332,7 +332,7 @@ impl Requests {
             .flatten()
             .filter(|(key, _)| key.starts_with("request["))
             .filter_map(|(key, value)| {
-                // The facade validates codepoint limits. Dropping a long field here
+                // The write validates codepoint limits. Dropping a long field here
                 // would silently save an absent justification or line instead.
                 let value = value.as_str()?;
                 Some((key.clone(), value.to_owned()))
@@ -424,7 +424,7 @@ impl Requests {
         Ok(())
     }
 
-    /// Runs a confirmed action; the facade authorizes it for the scope's
+    /// Runs a confirmed action; the operation authorizes it for the scope's
     /// actor and records who performed it.
     async fn run(
         &mut self,

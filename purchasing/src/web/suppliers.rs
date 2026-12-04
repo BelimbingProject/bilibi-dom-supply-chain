@@ -3,7 +3,7 @@
 //! forms and the Deactivate/Activate toggle. Viewing needs
 //! `supply-chain.purchasing.view`; adding and toggling need
 //! `supply-chain.purchasing.configuration.manage`, read again on every
-//! write event and checked by the facade once more.
+//! write event and checked by the shared operation once more.
 //!
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
@@ -536,7 +536,7 @@ fn tax_code_fields(form: &HashMap<String, String>) -> Vec<Field> {
         .collect()
 }
 
-/// Keep each submitted field intact for the facade's codepoint validation.
+/// Keep each submitted field intact for codepoint validation.
 /// The shared query-form coercion drops values over 1 KiB; optional address
 /// fields must instead be refused when too long, never silently discarded.
 fn form_values(payload: &Value, namespace: &str, fields: &[&str]) -> HashMap<String, String> {

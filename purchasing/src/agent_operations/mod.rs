@@ -1,6 +1,5 @@
-//! Shared reviewed reach for Bilimbi `Purchasing.amend_order/4`. The agent protocol
-//! mirrors Bilimbi `AgentAPI`: review first, then commit through the facade
-//! on the plan's audited transaction. The order page and agent doors use this same operation.
+//! Purchasing operations shared by the browser and AI Connect. Each write
+//! runs on the plan's audited transaction.
 mod catalog;
 pub(super) mod guard;
 pub(crate) mod orders;

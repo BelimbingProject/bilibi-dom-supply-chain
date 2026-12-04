@@ -1,9 +1,9 @@
 //! The Purchasing pages (Bilimbi `Purchasing.Web`): Suppliers
 //! (`SuppliersLive`), Purchase requests (`RequestsLive`), Purchase orders
 //! (`OrdersLive`) and order detail (`OrderLive`), live pages over
-//! the [`Purchasing`] facade. Each page reads the signed-in account's own
-//! company from its sealed scope, checks the capability of every
-//! write-shaped event again before acting, and the facade checks it once
+//! the [`Purchasing`] facade and shared writes. Each page reads the signed-in
+//! account's company from its sealed scope, checks the capability of every
+//! write-shaped event again before acting, and the operation checks it once
 //! more inside the write. A refusal or a lost grant is a flash, never a
 //! page-clearing error. The shared operation returns Bilimbi's sentence
 //! (`Refusal::text`), so pages do not word refusals themselves.

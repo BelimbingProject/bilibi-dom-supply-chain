@@ -32,10 +32,9 @@ fn receipt_record(receipt: Receipt) -> Value {
 }
 
 fn received_on(input: &Value) -> Option<String> {
-    match input.get("received_on") {
-        None => None,
-        Some(_) => Some(bilibi_agent_api::text_field(input, "received_on")),
-    }
+    input
+        .get("received_on")
+        .map(|_| bilibi_agent_api::text_field(input, "received_on"))
 }
 
 fn lines(input: &Value) -> Vec<NewReceiptLine> {
