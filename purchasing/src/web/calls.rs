@@ -169,6 +169,7 @@ pub(crate) fn request(company: i64, input: &NewRequest) -> Value {
         "title": input.title,
         "justification": input.justification,
         "needed_on": input.needed_on,
+        "custom_fields": input.custom_fields,
         "lines": input.lines.iter().map(|line| json!({
             "description": line.description,
             "external_item_ref": line.external_item_ref,
@@ -185,6 +186,7 @@ pub(crate) fn order(company: i64, input: &NewOrder) -> Value {
         "reference": input.reference,
         "notes": input.notes,
         "expected_on": input.expected_on,
+        "custom_fields": input.custom_fields,
         "lines": order_lines(&input.lines),
     });
     if let Some(supplier_id) = input.supplier_id {

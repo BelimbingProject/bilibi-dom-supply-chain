@@ -169,7 +169,6 @@ pub(crate) async fn create_from_request(
             })
             .collect(),
     };
-    let carried = request.custom_fields.clone();
     let order = NewOrder {
         supplier_id: input.supplier_id,
         currency_code: input.currency_code.clone(),
@@ -179,7 +178,16 @@ pub(crate) async fn create_from_request(
         lines,
         custom_fields: serde_json::Map::new(),
     };
-    insert(tx, scope, company_id, &order, Some(request.id), &carried).await
+    // A request's custom fields belong to that record type. The new order starts empty.
+    insert(
+        tx,
+        scope,
+        company_id,
+        &order,
+        Some(request.id),
+        &serde_json::Map::new(),
+    )
+    .await
 }
 
 pub(crate) async fn update(

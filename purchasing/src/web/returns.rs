@@ -2,10 +2,9 @@
 //! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
 //! cancel run at once. Posting needs someone other than the submitter.
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, outcome, render, text, Core, Flash};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
 use crate::{
-    GoodsReturn, NewGoodsReturn, Order, OrderStatus, ReturnLineInput, ReturnQuery, ReturnStatus,
-    APPROVE_ORDERS, MANAGE_ORDERS,
+    GoodsReturn, Order, OrderStatus, ReturnQuery, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -18,7 +17,7 @@ use bilibi_ui::{
     SortDir, StatusKind,
 };
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -156,6 +155,7 @@ impl Returns {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
@@ -180,7 +180,7 @@ impl Returns {
                     self.flash.error(DENIED);
                     return Ok(());
                 }
-                self.save(db, scope, payload).await?;
+                self.save(db, scope, credential, payload).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -191,6 +191,7 @@ impl Returns {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let order_kept = self.form.get("return[order_id]").cloned();
@@ -203,7 +204,7 @@ impl Returns {
             .take(32)
             .collect();
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let lines = (0..5)
+        let lines: Vec<Value> = (0..5)
             .filter_map(|row| {
                 let line_key = format!("return[lines][{row}][order_line_id]");
                 let quantity = value(&format!("return[lines][{row}][quantity]"));
@@ -211,27 +212,37 @@ impl Returns {
                 if order_line_id.is_none() && quantity.trim().is_empty() {
                     return None;
                 }
-                Some(ReturnLineInput {
-                    order_line_id: order_line_id.unwrap_or(0),
-                    quantity,
-                })
+                Some(json!({
+                    "order_line_id": order_line_id.unwrap_or(0),
+                    "quantity": quantity,
+                }))
             })
             .collect();
-        let input = NewGoodsReturn {
-            order_id: id(payload, "return[order_id]"),
-            reason: value("return[reason]"),
-            lines,
-        };
-        match outcome(
-            self.core
-                .purchasing
-                .create_return(db, scope, company_id(scope), &input)
-                .await,
-        )? {
-            Ok(goods) => {
+        let mut body = json!({
+            "company_id": company_id(scope),
+            "reason": value("return[reason]"),
+            "lines": lines,
+        });
+        if let Some(order_id) = id(payload, "return[order_id]") {
+            body["order_id"] = json!(order_id);
+        }
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "save_return",
+            crate::agent_contracts::RETURN_SAVE,
+            body,
+        )
+        .await?
+        {
+            Ok(saved) => {
+                let id = saved.number("id")?;
+                let number = saved.number("return_number")?;
                 self.redirect = Some((
-                    format!("{PATH}/{}", goods.id),
-                    format!("Return {} saved as a draft.", goods.return_number),
+                    format!("{PATH}/{id}"),
+                    format!("Return {number} saved as a draft."),
                 ));
             }
             Err(message) => {
@@ -390,7 +401,10 @@ impl LiveState<Scope, Error> for Returns {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             let (redirect, flash) = self
@@ -444,30 +458,39 @@ impl ReturnPage {
         Ok(())
     }
 
-    async fn act(&mut self, db: &mut bilibi_database::Db, scope: &Scope, kind: &str) -> Result<()> {
-        let allowed = match kind {
-            "post_return" => self.can_approve,
-            "submit_return" | "cancel_return" => self.can_manage,
-            _ => false,
+    async fn act(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        kind: &str,
+    ) -> Result<()> {
+        let (allowed, contract) = match kind {
+            "post_return" => (self.can_approve, crate::agent_contracts::RETURN_POST),
+            "submit_return" => (self.can_manage, crate::agent_contracts::RETURN_SUBMIT),
+            "cancel_return" => (self.can_manage, crate::agent_contracts::RETURN_CANCEL),
+            _ => return Err(Error::Invalid),
         };
         if !allowed {
             self.flash.error(DENIED);
             return Ok(());
         }
-        let purchasing = &self.core.purchasing;
-        let company = company_id(scope);
-        let result = match kind {
-            "submit_return" => purchasing.submit_return(db, scope, company, self.id).await,
-            "post_return" => purchasing.post_return(db, scope, company, self.id).await,
-            "cancel_return" => purchasing.cancel_return(db, scope, company, self.id).await,
-            _ => return Err(Error::Invalid),
-        };
         let message = match kind {
             "submit_return" => "Return submitted. Someone else posts it.",
             "post_return" => "Return posted. Received quantities now exclude these goods.",
             _ => "Return cancelled.",
         };
-        match outcome(result)? {
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            kind,
+            contract,
+            json!({ "company_id": company_id(scope), "return_id": self.id }),
+        )
+        .await?
+        {
             Ok(_) => self.flash.success(message),
             Err(message) => self.flash.error(message),
         }
@@ -665,7 +688,8 @@ impl LiveState<Scope, Error> for ReturnPage {
                     "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
                     "return_lines_grid" => {}
                     kind @ ("submit_return" | "post_return" | "cancel_return") => {
-                        self.act(request.db, request.scope, kind).await?
+                        self.act(request.db, request.scope, request.credential, kind)
+                            .await?
                     }
                     _ => return Err(Error::Invalid),
                 }

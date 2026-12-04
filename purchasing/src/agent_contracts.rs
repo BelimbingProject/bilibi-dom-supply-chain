@@ -1,12 +1,10 @@
-//! Reviewed operations for price agreements, price lookup, purchase returns
-//! and saving a request or order. Each commit calls the same facade functions
-//! the pages use, on the plan's transaction.
+//! Reviewed operations for price agreements, price lookup and purchase returns.
+//! Each commit calls the same private writes the pages reach through these
+//! operations, on the plan's transaction.
 use crate::agent_operations::{archived, events, integer, refusal};
 use crate::{
-    order_lifecycle, prices, requests, returns, NewGoodsReturn, NewOrder, NewOrderLine,
-    NewPriceAgreement, NewRequest, NewRequestLine, OrderChanges, Outcome, PriceAgreementChanges,
-    RequestChanges, ReturnLineInput, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
-    MODULE, VIEW,
+    prices, returns, NewGoodsReturn, NewPriceAgreement, Outcome, PriceAgreementChanges,
+    ReturnLineInput, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -15,8 +13,7 @@ use bilibi_agent_api::{
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
-use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use serde_json::{json, Value};
 
 pub(crate) const PRICE_SAVE: &str = "supply_chain.purchasing.price_agreement.save";
 pub(crate) const PRICE_LOOKUP: &str = "supply_chain.purchasing.price.lookup";
@@ -24,19 +21,6 @@ pub(crate) const RETURN_SAVE: &str = "supply_chain.purchasing.return.save";
 pub(crate) const RETURN_SUBMIT: &str = "supply_chain.purchasing.return.submit";
 pub(crate) const RETURN_POST: &str = "supply_chain.purchasing.return.post";
 pub(crate) const RETURN_CANCEL: &str = "supply_chain.purchasing.return.cancel";
-pub(crate) const REQUEST_SAVE: &str = "supply_chain.purchasing.request.save";
-pub(crate) const ORDER_SAVE: &str = "supply_chain.purchasing.order.save";
-
-fn custom_fields(input: &Value) -> bilibi_agent_api::Result<Map<String, Value>> {
-    match &input["custom_fields"] {
-        Value::Null => Ok(Map::new()),
-        Value::Object(fields) => Ok(fields.clone()),
-        _ => Err(Error::InvalidInput(BTreeMap::from([(
-            "custom_fields".into(),
-            vec!["must be an object".into()],
-        )]))),
-    }
-}
 
 fn text_opt(input: &Value, field: &str) -> Option<String> {
     input.get(field).and_then(Value::as_str).map(str::to_owned)
@@ -75,36 +59,6 @@ async fn preview_lock(
         return Err(archived());
     }
     Ok(())
-}
-
-fn order_lines(input: &Value) -> Vec<NewOrderLine> {
-    input["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|line| NewOrderLine {
-            description: bilibi_agent_api::text_field(line, "description"),
-            external_item_ref: bilibi_agent_api::text_field(line, "external_item_ref"),
-            quantity: bilibi_agent_api::text_field(line, "quantity"),
-            unit: bilibi_agent_api::text_field(line, "unit"),
-            unit_price: bilibi_agent_api::text_field(line, "unit_price"),
-            tax_code_id: line["tax_code_id"].as_i64(),
-        })
-        .collect()
-}
-
-fn request_lines(input: &Value) -> Vec<NewRequestLine> {
-    input["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|line| NewRequestLine {
-            description: bilibi_agent_api::text_field(line, "description"),
-            external_item_ref: bilibi_agent_api::text_field(line, "external_item_ref"),
-            quantity: bilibi_agent_api::text_field(line, "quantity"),
-            unit: bilibi_agent_api::text_field(line, "unit"),
-        })
-        .collect()
 }
 
 fn return_input(input: &Value) -> bilibi_agent_api::Result<NewGoodsReturn> {
@@ -334,155 +288,6 @@ impl WriteHandler for ReturnAct {
     }
 }
 
-struct RequestSave;
-impl WriteHandler for RequestSave {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn preview<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            preview_lock(
-                client,
-                scope,
-                integer(input, "company_id")?,
-                MANAGE_REQUESTS,
-            )
-            .await?;
-            let _ = custom_fields(input)?;
-            Ok(
-                json!({ "summary": "Save a purchase request", "request_id": input["request_id"] })
-                    .into(),
-            )
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let company_id = integer(input, "company_id")?;
-            lock_company(tx, scope, company_id, MANAGE_REQUESTS).await?;
-            let fields = custom_fields(input)?;
-            let outcome = if let Some(id) = input["request_id"].as_i64() {
-                requests::update(
-                    tx,
-                    scope,
-                    company_id,
-                    id,
-                    &RequestChanges {
-                        title: text_opt(input, "title"),
-                        justification: text_opt(input, "justification"),
-                        needed_on: text_opt(input, "needed_on"),
-                        lines: input
-                            .get("lines")
-                            .and_then(Value::as_array)
-                            .map(|_| request_lines(input)),
-                        custom_fields: fields,
-                    },
-                )
-                .await?
-            } else {
-                requests::create(
-                    tx,
-                    scope,
-                    company_id,
-                    &NewRequest {
-                        title: bilibi_agent_api::text_field(input, "title"),
-                        justification: bilibi_agent_api::text_field(input, "justification"),
-                        needed_on: bilibi_agent_api::text_field(input, "needed_on"),
-                        lines: request_lines(input),
-                        custom_fields: fields,
-                    },
-                )
-                .await?
-            };
-            Ok(match outcome {
-                Outcome::Saved(request) => json!({ "record": requests::to_json(&request) }).into(),
-                Outcome::Refused(reason) => return Err(refusal(reason)),
-                Outcome::CompanyArchived => return Err(archived()),
-            })
-        })
-    }
-}
-
-struct OrderSave;
-impl WriteHandler for OrderSave {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn preview<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            preview_lock(client, scope, integer(input, "company_id")?, MANAGE_ORDERS).await?;
-            let _ = custom_fields(input)?;
-            Ok(json!({ "summary": "Save a purchase order. A blank unit price uses the supplier price agreement.", "order_id": input["order_id"] }).into())
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let company_id = integer(input, "company_id")?;
-            lock_company(tx, scope, company_id, MANAGE_ORDERS).await?;
-            let fields = custom_fields(input)?;
-            let lines = order_lines(input);
-            let outcome = if let Some(id) = input["order_id"].as_i64() {
-                order_lifecycle::update(
-                    tx,
-                    scope,
-                    company_id,
-                    id,
-                    &OrderChanges {
-                        supplier_id: input.get("supplier_id").and_then(Value::as_i64),
-                        currency_code: text_opt(input, "currency_code"),
-                        reference: text_opt(input, "reference"),
-                        notes: text_opt(input, "notes"),
-                        expected_on: text_opt(input, "expected_on"),
-                        lines: input.get("lines").and_then(Value::as_array).map(|_| lines),
-                        custom_fields: fields,
-                    },
-                )
-                .await?
-            } else {
-                order_lifecycle::create(
-                    tx,
-                    scope,
-                    company_id,
-                    &NewOrder {
-                        supplier_id: input["supplier_id"].as_i64(),
-                        currency_code: bilibi_agent_api::text_field(input, "currency_code"),
-                        reference: bilibi_agent_api::text_field(input, "reference"),
-                        notes: bilibi_agent_api::text_field(input, "notes"),
-                        expected_on: bilibi_agent_api::text_field(input, "expected_on"),
-                        lines,
-                        custom_fields: fields,
-                    },
-                )
-                .await?
-            };
-            Ok(match outcome {
-                Outcome::Saved(order) => json!({ "record": crate::orders::to_json(&order) }).into(),
-                Outcome::Refused(reason) => return Err(refusal(reason)),
-                Outcome::CompanyArchived => return Err(archived()),
-            })
-        })
-    }
-}
-
 fn price_input() -> Value {
     json!({"type":"object","required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
@@ -493,7 +298,7 @@ fn price_input() -> Value {
         "min_quantity":{"type":"string"},
         "unit_price":{"type":"string"},
         "effective_on":{"type":"string","description":"YYYY-MM-DD"},
-        "effective_until":{"type":"string","description":"YYYY-MM-DD; blank or omitted means open-ended."},
+        "effective_until":{"type":"string","description":"YYYY-MM-DD. On update, omit to keep the stored date; a blank value clears it. On create, blank or omitted is open-ended."},
         "active":{"type":"boolean"}
     }})
 }
@@ -506,8 +311,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.enh
         Operation { key: RETURN_SUBMIT, title: "Submit a purchase return", summary: "Submit a draft purchase return so someone else can post it.", keywords: &["return", "submit"], capability: MANAGE_ORDERS, input: || json!({"type":"object","required":["company_id","return_id"],"properties":{"company_id":{"type":"integer"},"return_id":{"type":"integer"}}}), output: || json!({"type":"object"}), handler: Handler::SafeWrite(&ReturnAct("submit", MANAGE_ORDERS)), channels: Channels::Every, step_up: &[] },
         Operation { key: RETURN_POST, title: "Post a purchase return", summary: "Post a submitted return and reduce received quantity. The submitter cannot post it. A closed order reopens.", keywords: &["return", "post"], capability: APPROVE_ORDERS, input: || json!({"type":"object","required":["company_id","return_id"],"properties":{"company_id":{"type":"integer"},"return_id":{"type":"integer"}}}), output: || json!({"type":"object"}), handler: Handler::SafeWrite(&ReturnAct("post", APPROVE_ORDERS)), channels: Channels::Every, step_up: &[] },
         Operation { key: RETURN_CANCEL, title: "Cancel a purchase return", summary: "Cancel a draft or submitted purchase return. A posted return stays posted.", keywords: &["return", "cancel"], capability: MANAGE_ORDERS, input: || json!({"type":"object","required":["company_id","return_id"],"properties":{"company_id":{"type":"integer"},"return_id":{"type":"integer"}}}), output: || json!({"type":"object"}), handler: Handler::SafeWrite(&ReturnAct("cancel", MANAGE_ORDERS)), channels: Channels::Every, step_up: &[] },
-        Operation { key: REQUEST_SAVE, title: "Save a purchase request", summary: "Create a purchase request or update a draft, including a patch of custom field values.", keywords: &["request", "requisition", "custom"], capability: MANAGE_REQUESTS, input: || json!({"type":"object","required":["company_id","title"],"properties":{"company_id":{"type":"integer"},"request_id":{"type":"integer"},"title":{"type":"string"},"justification":{"type":"string"},"needed_on":{"type":"string"},"custom_fields":{"type":"object"},"lines":{"type":"array","items":{"type":"object","properties":{"description":{"type":"string","maxLength":500},"external_item_ref":{"type":"string","maxLength":100},"quantity":{"type":"string","maxLength":100},"unit":{"type":"string","maxLength":20}}}}}}), output: || json!({"type":"object"}), handler: Handler::SafeWrite(&RequestSave), channels: Channels::Every, step_up: &[] },
-        Operation { key: ORDER_SAVE, title: "Save a purchase order", summary: "Create a purchase order or update a draft. Leave unit_price blank to use the supplier price agreement.", keywords: &["order", "price", "custom"], capability: MANAGE_ORDERS, input: || json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer"},"order_id":{"type":"integer"},"supplier_id":{"type":"integer"},"currency_code":{"type":"string"},"reference":{"type":"string"},"notes":{"type":"string"},"expected_on":{"type":"string"},"custom_fields":{"type":"object"},"lines":{"type":"array","items":{"type":"object","properties":{"description":{"type":"string"},"external_item_ref":{"type":"string"},"quantity":{"type":"string"},"unit":{"type":"string"},"unit_price":{"type":"string","description":"Blank uses the supplier price agreement."},"tax_code_id":{"type":"integer"}}}}}}), output: || json!({"type":"object"}), handler: Handler::SafeWrite(&OrderSave), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide {
         key: "supply_chain.purchasing.buying",
@@ -515,6 +318,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.enh
         summary: "Supplier prices fill a blank order line. Returns send received goods back. Custom fields belong to the tenant.",
         keywords: &["price", "return", "custom"],
         capability: VIEW,
-        body: "Leave a purchase order line unit_price blank to take the supplier price agreement: the active price for that supplier, item reference, currency and date whose minimum quantity is the greatest one still at or below the ordered quantity. A typed price is kept. Save agreements with supply_chain.purchasing.price_agreement.save and read one price with supply_chain.purchasing.price.lookup. Omit `on` to use today (UTC).\n\nA purchase return names current lines of a partially received or closed order. The quantity plus other draft and submitted returns cannot pass the received quantity. Submit it, then someone other than the submitter posts it. Posting reduces received quantity. A closed order reopens to partially received. A posted return is final.\n\ncustom_fields on request.save and order.save is a patch for record types purchase_request and purchase_order. An empty object or a missing object keeps the stored values. A null value clears one key. Unknown keys are refused. Do not invent keys.",
+        body: "Leave a purchase order line unit_price blank to take the supplier price agreement: the active price for that supplier, item reference, currency and date whose minimum quantity is the greatest one still at or below the ordered quantity. A typed price, including zero, is kept. Save agreements with supply_chain.purchasing.price_agreement.save. List them with supply_chain.purchasing.price_agreement.list and read one with supply_chain.purchasing.price_agreement.get. Read one price with supply_chain.purchasing.price.lookup. Omit `on` to use today (UTC). On an update, omit effective_until to keep the stored end date; send a blank value to leave the agreement open-ended.\n\nA purchase return names current lines of a partially received or closed order. The quantity plus other draft and submitted returns cannot pass the received quantity. Save it with supply_chain.purchasing.return.save, submit it, then someone other than the submitter posts it. List returns with supply_chain.purchasing.return.list and read one, including its lines, with supply_chain.purchasing.return.get. Posting reduces received quantity. A closed order reopens to partially received. A posted return is final.\n\ncustom_fields on supply_chain.purchasing.request.create and supply_chain.purchasing.order.create is a patch for record types purchase_request and purchase_order. Omit it or send an empty object to store nothing. A null value clears one key. Unknown keys are refused. An order created from a request starts with an empty custom_fields object. Do not invent keys.",
     }],
 }) }

@@ -2,8 +2,8 @@
 use bilibi_database::{Context, Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    NewGoodsReturn, NewOrder, NewOrderLine, NewPriceAgreement, NewRequest, Outcome, Purchasing,
-    ReceiptLine, ReturnLineInput,
+    NewGoodsReturn, NewOrder, NewOrderLine, NewPriceAgreement, NewRequest, NewRequestLine,
+    OrderFromRequest, Outcome, Purchasing, ReceiptLine, ReturnLineInput,
 };
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -425,6 +425,64 @@ pub async fn run(
         "order custom fields: {}",
         Value::Object(order.custom_fields)
     );
+    let mut carried = serde_json::Map::new();
+    carried.insert("site_note".into(), json!("bay 3"));
+    let noted = saved(show(
+        "manager drafts a request with a line and a custom field",
+        purchasing
+            .create_request(
+                db,
+                manager,
+                COMPANY,
+                &NewRequest {
+                    title: "Noted stock".into(),
+                    lines: vec![NewRequestLine {
+                        description: "Noted bolt".into(),
+                        quantity: "2".into(),
+                        unit: "pcs".into(),
+                        ..NewRequestLine::default()
+                    }],
+                    custom_fields: carried,
+                    ..NewRequest::default()
+                },
+            )
+            .await,
+    ))?;
+    saved(show(
+        "manager submits the noted request",
+        purchasing
+            .submit_request(db, manager, COMPANY, noted.id)
+            .await,
+    ))?;
+    saved(show(
+        "admin approves the noted request",
+        purchasing
+            .approve_request(db, admin, COMPANY, noted.id, "Stock the bay")
+            .await,
+    ))?;
+    let ordered = saved(show(
+        "manager orders the noted request",
+        purchasing
+            .create_order_from_request(
+                db,
+                manager,
+                COMPANY,
+                noted.id,
+                &OrderFromRequest {
+                    supplier_id: Some(supplier.id),
+                    currency_code: "MYR".into(),
+                    ..OrderFromRequest::default()
+                },
+            )
+            .await,
+    ))?;
+    println!(
+        "order from request custom fields: {}",
+        Value::Object(ordered.custom_fields.clone())
+    );
+    if !ordered.custom_fields.is_empty() {
+        return Err(Error::Internal);
+    }
     Ok(())
 }
 

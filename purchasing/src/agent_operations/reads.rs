@@ -1,8 +1,9 @@
 //! The lists the Purchasing pages show, for a caller who holds view.
 use super::support::{db, id};
 use crate::{
-    orders, requests, suppliers, tax_codes, Order, OrderQuery, OrderStatus, Request, RequestQuery,
-    RequestStatus, DEFAULT_LIMIT, VIEW,
+    orders, prices, requests, returns, suppliers, tax_codes, GoodsReturn, Order, OrderQuery,
+    OrderStatus, Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus,
+    DEFAULT_LIMIT, MAX_LIMIT, VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_tenancy::Scope;
@@ -12,15 +13,27 @@ pub(crate) const SUPPLIERS: &str = "supply_chain.purchasing.supplier.list";
 pub(crate) const TAX_CODES: &str = "supply_chain.purchasing.tax_code.list";
 pub(crate) const REQUESTS: &str = "supply_chain.purchasing.request.list";
 pub(crate) const ORDERS: &str = "supply_chain.purchasing.order.list";
+pub(crate) const PRICE_AGREEMENTS: &str = "supply_chain.purchasing.price_agreement.list";
+pub(crate) const PRICE_AGREEMENT: &str = "supply_chain.purchasing.price_agreement.get";
+pub(crate) const RETURNS: &str = "supply_chain.purchasing.return.list";
+pub(crate) const RETURN: &str = "supply_chain.purchasing.return.get";
 
 pub(crate) struct SupplierList;
 pub(crate) struct TaxList;
 pub(crate) struct RequestList;
 pub(crate) struct OrderList;
+pub(crate) struct PriceList;
+pub(crate) struct PriceGet;
+pub(crate) struct ReturnList;
+pub(crate) struct ReturnGet;
 pub(crate) static SUPPLIER_LIST: SupplierList = SupplierList;
 pub(crate) static TAX_LIST: TaxList = TaxList;
 pub(crate) static REQUEST_LIST: RequestList = RequestList;
 pub(crate) static ORDER_LIST: OrderList = OrderList;
+pub(crate) static PRICE_LIST: PriceList = PriceList;
+pub(crate) static PRICE_GET: PriceGet = PriceGet;
+pub(crate) static RETURN_LIST: ReturnList = ReturnList;
+pub(crate) static RETURN_GET: ReturnGet = ReturnGet;
 
 fn company(input: &Value) -> bilibi_agent_api::Result<i64> {
     id(input, "company_id")
@@ -44,6 +57,7 @@ fn request_json(request: &Request) -> Value {
         "needed_on": request.needed_on,
         "status": request.status.as_str(),
         "decision_reason": request.decision_reason,
+        "custom_fields": request.custom_fields,
     })
 }
 
@@ -200,6 +214,207 @@ impl ReadHandler for OrderList {
     }
 }
 
+fn limit_of(input: &Value) -> bilibi_agent_api::Result<i64> {
+    match input.get("limit") {
+        None | Some(Value::Null) => Ok(DEFAULT_LIMIT),
+        Some(value) => value
+            .as_i64()
+            .filter(|limit| (1..=MAX_LIMIT).contains(limit))
+            .ok_or_else(|| bilibi_agent_api::invalid("limit", "is invalid")),
+    }
+}
+
+fn supplier_filter(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    match input.get("supplier_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|id| *id > 0)
+            .map(Some)
+            .ok_or_else(|| bilibi_agent_api::invalid("supplier_id", "is invalid")),
+    }
+}
+
+fn return_record(goods: &GoodsReturn) -> Value {
+    let mut value = returns::to_json(goods);
+    value["lines"] = json!(goods
+        .lines
+        .iter()
+        .map(|line| json!({
+            "id": line.id,
+            "order_line_id": line.order_line_id,
+            "description": line.description,
+            "quantity": line.quantity.to_string(),
+            "unit_price": line.unit_price.to_string(),
+        }))
+        .collect::<Vec<_>>());
+    value
+}
+
+async fn connection<'a>(
+    client: &'a dyn OperationClient,
+) -> bilibi_agent_api::Result<Client<'a>> {
+    if let Some(tx) = client.transaction() {
+        Ok(Client::Tx(tx))
+    } else {
+        Ok(Client::Pool(client.sql_client().await.map_err(db)?))
+    }
+}
+
+enum Client<'a> {
+    Tx(&'a tokio_postgres::Transaction<'a>),
+    Pool(&'a tokio_postgres::Client),
+}
+
+impl ReadHandler for PriceList {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let supplier_id = supplier_filter(input)?;
+            let limit = limit_of(input)?;
+            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+                .await
+                .map_err(db)?;
+            let held = connection(client).await?;
+            let rows = match held {
+                Client::Tx(tx) => prices::list(tx, scope.tenant(), company_id, supplier_id, limit)
+                    .await
+                    .map_err(db)?,
+                Client::Pool(sql) => {
+                    prices::list(sql, scope.tenant(), company_id, supplier_id, limit)
+                        .await
+                        .map_err(db)?
+                }
+            };
+            Ok(json!({"records": rows.iter().map(prices::to_json).collect::<Vec<_>>()}).into())
+        })
+    }
+}
+
+impl ReadHandler for PriceGet {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let id = id(input, "price_agreement_id")?;
+            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+                .await
+                .map_err(db)?;
+            let held = connection(client).await?;
+            let row = match held {
+                Client::Tx(tx) => prices::get(tx, scope.tenant(), company_id, id)
+                    .await
+                    .map_err(db)?,
+                Client::Pool(sql) => prices::get(sql, scope.tenant(), company_id, id)
+                    .await
+                    .map_err(db)?,
+            };
+            let Some(row) = row else {
+                return Err(bilibi_agent_api::Error::NotFound);
+            };
+            Ok(json!({"record": prices::to_json(&row)}).into())
+        })
+    }
+}
+
+impl ReadHandler for ReturnList {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let status = match status_text(input)? {
+                None => None,
+                Some(value) => Some(
+                    ReturnStatus::parse(value)
+                        .ok_or_else(|| bilibi_agent_api::invalid("status", "is invalid"))?,
+                ),
+            };
+            let order_id = match input.get("order_id") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_i64()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| bilibi_agent_api::invalid("order_id", "is invalid"))?,
+                ),
+            };
+            let query = ReturnQuery {
+                status,
+                order_id,
+                limit: limit_of(input)?,
+            };
+            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+                .await
+                .map_err(db)?;
+            let held = connection(client).await?;
+            let rows = match held {
+                Client::Tx(tx) => returns::list(tx, scope.tenant(), company_id, query)
+                    .await
+                    .map_err(db)?,
+                Client::Pool(sql) => returns::list(sql, scope.tenant(), company_id, query)
+                    .await
+                    .map_err(db)?,
+            };
+            Ok(json!({"records": rows.iter().map(return_record).collect::<Vec<_>>()}).into())
+        })
+    }
+}
+
+impl ReadHandler for ReturnGet {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let return_id = id(input, "return_id")?;
+            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+                .await
+                .map_err(db)?;
+            let held = connection(client).await?;
+            let row = match held {
+                Client::Tx(tx) => returns::get(tx, scope.tenant(), company_id, return_id)
+                    .await
+                    .map_err(db)?,
+                Client::Pool(sql) => returns::get(sql, scope.tenant(), company_id, return_id)
+                    .await
+                    .map_err(db)?,
+            };
+            let Some(row) = row else {
+                return Err(bilibi_agent_api::Error::NotFound);
+            };
+            Ok(json!({"record": return_record(&row)}).into())
+        })
+    }
+}
+
 pub(crate) fn company_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
@@ -211,6 +426,37 @@ pub(crate) fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "status":{"type":"string","description":"draft, submitted, approved, rejected or cancelled. Omit or all for every status."}
+    }})
+}
+
+pub(crate) fn price_list_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "supplier_id":{"type":"integer","minimum":1},
+        "limit":{"type":"integer","minimum":1,"maximum":500}
+    }})
+}
+
+pub(crate) fn price_get_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","price_agreement_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "price_agreement_id":{"type":"integer","minimum":1}
+    }})
+}
+
+pub(crate) fn return_list_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "order_id":{"type":"integer","minimum":1},
+        "status":{"type":"string","description":"draft, submitted, posted or cancelled. Omit or all for every status."},
+        "limit":{"type":"integer","minimum":1,"maximum":500}
+    }})
+}
+
+pub(crate) fn return_get_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","return_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "return_id":{"type":"integer","minimum":1}
     }})
 }
 

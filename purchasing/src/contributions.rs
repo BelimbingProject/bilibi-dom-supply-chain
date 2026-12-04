@@ -175,12 +175,14 @@ inventory::submit! {
             ("save_order", crate::agent_operations::orders::CREATE),
             ("amend_review", crate::agent_operations::AMEND),
             ("amend_commit", crate::agent_operations::AMEND),
+            ("save_agreement", crate::agent_contracts::PRICE_SAVE),
+            ("toggle_agreement", crate::agent_contracts::PRICE_SAVE),
+            ("save_return", crate::agent_contracts::RETURN_SAVE),
+            ("submit_return", crate::agent_contracts::RETURN_SUBMIT),
+            ("post_return", crate::agent_contracts::RETURN_POST),
+            ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
-        // Price agreements and purchase returns still write through the facade.
-        // The contracts above are the writes the page and AI Connect share.
-        pending: Pending::Every {
-            reason: "Price agreements and purchase returns still write through the Purchasing facade. Amendments use supply_chain.purchasing.order.amend.",
-        },
+        pending: Pending::None,
     })
 }
 

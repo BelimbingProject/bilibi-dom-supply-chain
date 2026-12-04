@@ -12,7 +12,7 @@ use crate::{NewOrder, NewOrderLine, Order, OrderFromRequest, APPROVE_ORDERS, MAN
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.order.create";
 pub(crate) const CREATE_FROM_REQUEST: &str = "supply_chain.purchasing.order.create_from_request";
@@ -69,6 +69,13 @@ fn order_lines(value: &Value) -> Vec<NewOrderLine> {
         .collect()
 }
 
+fn custom_fields(input: &Value) -> Map<String, Value> {
+    match &input["custom_fields"] {
+        Value::Object(fields) => fields.clone(),
+        _ => Map::new(),
+    }
+}
+
 fn new_order(input: &Value) -> NewOrder {
     NewOrder {
         supplier_id: input["supplier_id"].as_i64(),
@@ -77,6 +84,7 @@ fn new_order(input: &Value) -> NewOrder {
         notes: bilibi_agent_api::text_field(input, "notes"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         lines: order_lines(&input["lines"]),
+        custom_fields: custom_fields(input),
     }
 }
 
@@ -444,6 +452,7 @@ pub(crate) fn create_schema() -> Value {
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
         "expected_on": text_prop(),
+        "custom_fields":{"type":"object","description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()}
     }})
 }

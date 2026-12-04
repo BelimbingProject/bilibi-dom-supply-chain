@@ -220,6 +220,15 @@ pub(crate) async fn list(
     Ok(goods)
 }
 
+pub(crate) async fn get(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    id: i64,
+) -> Result<Option<GoodsReturn>> {
+    load(client, tenant, company_id, id, false).await
+}
+
 async fn reserved(
     client: &(impl GenericClient + Sync),
     company_id: i64,

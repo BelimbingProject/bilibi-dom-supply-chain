@@ -3,8 +3,8 @@
 //! `supply-chain.purchasing.view`. Adding and the active switch need
 //! `supply-chain.purchasing.configuration.manage`, read again on every write.
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, outcome, render, text, Core, Flash};
-use crate::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, Supplier, CONFIGURE};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use crate::{PriceAgreement, Supplier, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -14,7 +14,7 @@ use bilibi_ui::{
     params, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns,
     ListSpec, ListState, SortDir, Toggle,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -125,6 +125,7 @@ impl Prices {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
@@ -150,9 +151,9 @@ impl Prices {
                     return Ok(());
                 }
                 if text(payload, "type") == "save_agreement" {
-                    self.save(db, scope, payload).await?;
+                    self.save(db, scope, credential, payload).await?;
                 } else {
-                    self.toggle(db, scope, payload).await?;
+                    self.toggle(db, scope, credential, payload).await?;
                 }
             }
             _ => return Err(Error::Invalid),
@@ -164,6 +165,7 @@ impl Prices {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         self.form = payload
@@ -175,28 +177,35 @@ impl Prices {
             .take(32)
             .collect();
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let input = NewPriceAgreement {
-            supplier_id: id(payload, "agreement[supplier_id]"),
-            external_item_ref: value("agreement[external_item_ref]"),
-            currency_code: value("agreement[currency_code]"),
-            min_quantity: value("agreement[min_quantity]"),
-            unit_price: value("agreement[unit_price]"),
-            effective_on: value("agreement[effective_on]"),
-            effective_until: value("agreement[effective_until]"),
-            active: value("agreement[active]") != "false",
-        };
-        match outcome(
-            self.core
-                .purchasing
-                .create_price_agreement(db, scope, company_id(scope), &input)
-                .await,
-        )? {
-            Ok(agreement) => {
+        let mut body = json!({
+            "company_id": company_id(scope),
+            "external_item_ref": value("agreement[external_item_ref]"),
+            "currency_code": value("agreement[currency_code]"),
+            "min_quantity": value("agreement[min_quantity]"),
+            "unit_price": value("agreement[unit_price]"),
+            "effective_on": value("agreement[effective_on]"),
+            "effective_until": value("agreement[effective_until]"),
+            "active": value("agreement[active]") != "false",
+        });
+        if let Some(supplier_id) = id(payload, "agreement[supplier_id]") {
+            body["supplier_id"] = json!(supplier_id);
+        }
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "save_agreement",
+            crate::agent_contracts::PRICE_SAVE,
+            body,
+        )
+        .await?
+        {
+            Ok(saved) => {
+                let item = saved.text("external_item_ref")?.to_owned();
                 self.form.clear();
-                self.flash.success(format!(
-                    "Price agreement for {} saved.",
-                    agreement.external_item_ref
-                ));
+                self.flash
+                    .success(format!("Price agreement for {item} saved."));
             }
             Err(message) => self.flash.error(message),
         }
@@ -207,6 +216,7 @@ impl Prices {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let Some(agreement_id) = id(payload, "id") else {
@@ -224,21 +234,21 @@ impl Prices {
                 .error("That price agreement is no longer available.");
             return Ok(());
         };
-        match outcome(
-            self.core
-                .purchasing
-                .update_price_agreement(
-                    db,
-                    scope,
-                    company_id(scope),
-                    agreement_id,
-                    &PriceAgreementChanges {
-                        active: Some(!active),
-                        ..PriceAgreementChanges::default()
-                    },
-                )
-                .await,
-        )? {
+        match super::calls::submit(
+            db,
+            &self.core,
+            scope,
+            credential,
+            "toggle_agreement",
+            crate::agent_contracts::PRICE_SAVE,
+            json!({
+                "company_id": company_id(scope),
+                "price_agreement_id": agreement_id,
+                "active": !active,
+            }),
+        )
+        .await?
+        {
             Ok(_) => self.flash.success(if active {
                 String::from("Price agreement turned off.")
             } else {
@@ -379,7 +389,10 @@ impl LiveState<Scope, Error> for Prices {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {
