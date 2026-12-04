@@ -99,7 +99,7 @@ macro_rules! order_write {
         order_events::publish(super::events()?, $tx, $company, before, &outcome)
             .await
             .map_err(db)?;
-        saved(Ok(outcome), |order| order_record(&order))
+        saved($scope, Ok(outcome), |order| order_record(&order))
     }};
 }
 
@@ -204,16 +204,13 @@ async fn commit_submit(
     )
 }
 
-async fn preview_decision(
+async fn current_order(
     client: &dyn OperationClient,
     scope: &Scope,
-    input: &Value,
-    summary: &str,
-) -> Result<Value> {
-    let mut reviewed = preview_transition(client, scope, input, APPROVE_ORDERS, summary).await?;
-    let company = id(input, "company_id")?;
-    let order = id(input, "order_id")?;
-    let current = if let Some(tx) = client.transaction() {
+    company: i64,
+    order: i64,
+) -> Result<Order> {
+    if let Some(tx) = client.transaction() {
         orders::get(tx, scope.tenant(), company, order).await
     } else {
         orders::get(
@@ -225,7 +222,20 @@ async fn preview_decision(
         .await
     }
     .map_err(db)?
-    .ok_or(bilibi_agent_api::Error::NotFound)?;
+    .ok_or(bilibi_agent_api::Error::NotFound)
+}
+
+async fn preview_decision(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+    capability: &str,
+    summary: &str,
+) -> Result<Value> {
+    let mut reviewed = preview_transition(client, scope, input, capability, summary).await?;
+    let company = id(input, "company_id")?;
+    let order = id(input, "order_id")?;
+    let current = current_order(client, scope, company, order).await?;
     check_revision(input, &revision(&current))?;
     reviewed["record"] = order_record(&current);
     Ok(reviewed)
@@ -236,7 +246,14 @@ async fn preview_approve(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_decision(client, scope, input, "Approve purchase order").await
+    preview_decision(
+        client,
+        scope,
+        input,
+        APPROVE_ORDERS,
+        "Approve purchase order",
+    )
+    .await
 }
 
 async fn commit_approve(
@@ -263,7 +280,14 @@ async fn preview_return(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_decision(client, scope, input, "Return purchase order").await
+    preview_decision(
+        client,
+        scope,
+        input,
+        APPROVE_ORDERS,
+        "Return purchase order",
+    )
+    .await
 }
 
 async fn commit_return(
@@ -286,7 +310,7 @@ async fn commit_return(
 }
 
 async fn preview_send(client: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
-    preview_transition(client, scope, input, MANAGE_ORDERS, "Send purchase order").await
+    preview_decision(client, scope, input, MANAGE_ORDERS, "Send purchase order").await
 }
 
 async fn commit_send(
@@ -302,7 +326,8 @@ async fn commit_send(
         company_id,
         order_id,
         MANAGE_ORDERS,
-        order_lifecycle::send(tx, scope, company_id, order_id)
+        order_lifecycle::send(tx, scope, company_id, order_id),
+        input
     )
 }
 
@@ -337,7 +362,15 @@ async fn preview_cancel(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_transition(client, scope, input, MANAGE_ORDERS, "Cancel purchase order").await
+    let reviewed =
+        preview_transition(client, scope, input, MANAGE_ORDERS, "Cancel purchase order").await?;
+    let company = id(input, "company_id")?;
+    let order = current_order(client, scope, company, id(input, "order_id")?).await?;
+    order_lifecycle::check_cancellation(client, scope, company, &order)
+        .await
+        .map_err(db)?
+        .map_err(|reason| super::support::refusal(scope, reason))?;
+    Ok(reviewed)
 }
 
 async fn commit_cancel(
@@ -428,4 +461,8 @@ pub(crate) fn reason_schema() -> Value {
 
 pub(crate) fn decision_schema() -> Value {
     super::support::decision_schema(reason_schema())
+}
+
+pub(crate) fn send_schema() -> Value {
+    super::support::decision_schema(id_schema())
 }

@@ -143,13 +143,13 @@ pub(super) async fn run(
         sessions: &sessions,
         token: &approver_login.token,
     };
-    let approval = async |db: &mut Db| -> Result<PlannedOperation> {
+    let order_revision = async |db: &mut Db, scope: &Scope, status: &str| -> Result<Value> {
         let listed = registry
             .read(
                 db,
-                &approver,
+                scope,
                 "supply_chain.purchasing.order.list",
-                &json!({"company_id": 1, "status": "submitted"}),
+                &json!({"company_id": 1, "status": status}),
             )
             .await?;
         let row = listed["result"]["records"]
@@ -157,10 +157,13 @@ pub(super) async fn run(
             .ok_or("order list missing")?
             .iter()
             .find(|row| row["id"] == draft.id)
-            .ok_or("submitted order missing")?;
+            .ok_or("order missing from status list")?;
+        Ok(row["revision"].clone())
+    };
+    let approval = async |db: &mut Db| -> Result<PlannedOperation> {
         Ok(PlannedOperation {
             key: "supply_chain.purchasing.order.approve".into(),
-            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": row["revision"], "reason": "Within budget"}),
+            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": order_revision(db, &approver, "submitted").await?, "reason": "Within budget"}),
         })
     };
     let old = [approval(db).await?];
@@ -196,6 +199,17 @@ pub(super) async fn run(
         input: json!({"company_id":1,"order_id":draft.id,"expected_amendment_count":count,"reason":" Delivery arrangements ","notes":notes,
             "lines":[{"description":" Bracket ","quantity":quantity,"unit":"pcs","unit_price":"3.2000","tax_code_id":tax.id}]}),
     };
+    let send_order = async |db: &mut Db| -> Result<PlannedOperation> {
+        Ok(PlannedOperation {
+            key: "supply_chain.purchasing.order.send".into(),
+            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": order_revision(db, &manager, "approved").await?}),
+        })
+    };
+    let reviewed_send = [send_order(db).await?];
+    let send_preview = preview(db, &plans, &browser, &reviewed_send).await?;
+    if send_preview["valid"] != true {
+        return Err(format!("send did not preview: {send_preview}").into());
+    }
     let ops = [operation(0, "2.5000", " Bay 3 ")];
     let review = preview(db, &plans, &browser, &ops).await?;
     if review["valid"] != true {
@@ -235,6 +249,16 @@ pub(super) async fn run(
     let body = &committed["results"][0]["result"]["result"]["record"];
     if body["amendment_count"] != 1 || body["notes"] != "Bay 3" {
         return Err(format!("header amendment returned {body}").into());
+    }
+    let stale_send = plans.commit(db, &manager, &browser, &reviewed_send).await;
+    let unchanged = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if stale_send.is_ok()
+        || unchanged.status != bilibi_supply_chain_purchasing::OrderStatus::Approved
+    {
+        return Err("stale send changed the amended order".into());
     }
     println!(
         "H7 replay: {:?}",
@@ -332,7 +356,11 @@ pub(super) async fn run(
             .approve_order(db, admin, 1, draft.id, "Reapproved")
             .await?,
     )?;
-    saved(purchasing.send_order(db, &manager, 1, draft.id).await?)?;
+    let send = send_order(db).await?;
+    let sent = plans.submit(db, &manager, &browser, &send).await?;
+    if sent["result"]["record"]["status"] != "sent" {
+        return Err(format!("reviewed send did not mark the order sent: {sent}").into());
+    }
     let ops = [operation(2, "3.5000", "Sent order header")];
     let _review = preview(db, &plans, &browser, &ops).await?;
     println!(

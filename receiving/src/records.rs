@@ -184,6 +184,20 @@ pub(crate) async fn settings(
     }
 }
 
+pub(crate) async fn settings_version(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+) -> Result<Option<i64>> {
+    client.query_opt(
+        "SELECT id FROM supply_chain_receiving_settings WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",
+        &[&tenant, &company],
+    )
+    .await?
+    .map(|row| row.try_get(0).map_err(Into::into))
+    .transpose()
+}
+
 pub(crate) async fn summaries(
     c: &(impl GenericClient + Sync),
     tenant: i64,

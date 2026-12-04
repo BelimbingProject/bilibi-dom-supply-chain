@@ -169,7 +169,9 @@ async fn preview_decision(
     }
     .map_err(db)?
     .ok_or(bilibi_agent_api::Error::NotFound)?;
-    check_revision(input, &revision(&current))?;
+    if input.get("expected_revision").is_some() {
+        check_revision(input, &revision(&current))?;
+    }
     reviewed["record"] = request_record(current);
     Ok(reviewed)
 }
@@ -214,6 +216,9 @@ async fn decide(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let request_id = id(input, "request_id")?;
+    let expected_revision = input["expected_revision"]
+        .as_str()
+        .ok_or_else(|| bilibi_agent_api::invalid("expected_revision", "is required to commit"))?;
     let reason = bilibi_agent_api::text_field(input, "reason");
     company_write!(
         tx,
@@ -224,7 +229,7 @@ async fn decide(
             let current = requests::get(tx.sql(), scope.tenant(), company_id, request_id)
                 .await?
                 .ok_or(bilibi_database::Error::NotFound)?;
-            if input["expected_revision"].as_str() != Some(revision(&current).as_str()) {
+            if expected_revision != revision(&current) {
                 return Err(bilibi_database::Error::Conflict);
             }
             requests::decide(tx, scope, company_id, request_id, to, &reason).await
@@ -313,5 +318,10 @@ pub(crate) fn reason_schema() -> Value {
 }
 
 pub(crate) fn decision_schema() -> Value {
-    super::support::decision_schema(reason_schema())
+    let mut schema = reason_schema();
+    schema["properties"]["expected_revision"] = json!({
+        "type": "string",
+        "description": "Copy the revision from the decision preview. Required to commit."
+    });
+    schema
 }

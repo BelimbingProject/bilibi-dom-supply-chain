@@ -99,18 +99,21 @@ async fn history(db: &Db, code: &str, name: &str) -> Result<(String, Value, Stri
     object.remove("id");
     object.insert("code".into(), json!(""));
     object.insert("name".into(), json!(""));
-    let wrote = db
+    Ok((event, new_values, trace))
+}
+
+async fn actions(db: &Db, trace: &str) -> Result<Vec<String>> {
+    Ok(db
         .get()
         .await?
         .query(
-            "SELECT event FROM base_audit_actions WHERE tenant_id=1 AND trace_id=$1 AND event=$2",
-            &[&trace, &KEY],
+            "SELECT event FROM base_audit_actions WHERE tenant_id=1 AND trace_id=$1 ORDER BY id",
+            &[&trace],
         )
-        .await?;
-    if wrote.is_empty() {
-        return Err(format!("{code} has no {KEY} action in its history").into());
-    }
-    Ok((event, new_values, trace))
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
@@ -193,17 +196,45 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     {
         return Err(format!("envelopes {browser} {committed}").into());
     }
-    let (browser_event, browser_history, _) = history(db, "PARITY-BROWSER", BROWSER_NAME).await?;
+    let (browser_event, browser_history, browser_trace) =
+        history(db, "PARITY-BROWSER", BROWSER_NAME).await?;
     let (agent_event, agent_history, trace) = history(db, "PARITY-AGENT", AGENT_NAME).await?;
     if browser_event != agent_event || browser_history != agent_history {
         return Err(format!("history differed: {browser_history} {agent_history}").into());
     }
-    let setting_audit = db.get().await?.query_one(
-        "SELECT m.trace_id FROM base_audit_mutations m JOIN base_audit_actions a ON a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id WHERE m.tenant_id=1 AND m.trace_id=$1 AND m.auditable_type='supply_chain.receiving.setting' AND m.new_values->>'over_receipt_tolerance_percent'='7.625' AND a.event=$2",
-        &[&trace, &CONFIGURE],
+    if actions(db, &browser_trace).await? != [KEY] {
+        return Err("browser create did not record the supplier operation".into());
+    }
+    let mutations = db.get().await?.query(
+        "SELECT auditable_type, event, new_values FROM base_audit_mutations WHERE tenant_id=1 AND trace_id=$1 ORDER BY id",
+        &[&trace],
     ).await?;
-    if setting_audit.get::<_, String>(0) != trace {
-        return Err("tolerance history did not use the mixed plan's trace".into());
+    let action_events = actions(db, &trace).await?;
+    let actual = mutations
+        .iter()
+        .zip(&action_events)
+        .map(|(mutation, action)| {
+            let kind: String = mutation.get(0);
+            let event: String = mutation.get(1);
+            let values: Value = mutation.get(2);
+            (kind, event, values, action)
+        })
+        .collect::<Vec<_>>();
+    if mutations.len() != 2
+        || action_events.len() != 2
+        || actual[0].0 != "supply_chain.purchasing.supplier"
+        || actual[0].1 != "created"
+        || actual[0].2["code"] != "PARITY-AGENT"
+        || actual[0].3.as_str() != KEY
+        || actual[1].0 != "supply_chain.receiving.setting"
+        || actual[1].1 != "created"
+        || actual[1].2["over_receipt_tolerance_percent"] != "7.625"
+        || actual[1].3.as_str() != CONFIGURE
+    {
+        return Err(format!(
+            "mixed plan audit did not pair each mutation with its action: {actual:?}"
+        )
+        .into());
     }
     let listed = registry
         .read(

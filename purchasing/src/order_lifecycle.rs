@@ -10,8 +10,8 @@ use crate::orders::{
 };
 use crate::validate::{reason, Checks, BLANK};
 use crate::{
-    authorize, requests, FieldError, NewOrder, NewOrderLine, Order, OrderChanges, OrderStatus,
-    Outcome, Refusal, RequestStatus, APPROVE_ORDERS,
+    requests, FieldError, NewOrder, NewOrderLine, Order, OrderChanges, OrderStatus, Outcome,
+    Refusal, RequestStatus, APPROVE_ORDERS,
 };
 use bilibi_database::{Change, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -329,6 +329,18 @@ pub(crate) async fn cancel(
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
+    refuse!(check_cancellation(tx.sql(), scope, company_id, &order).await?);
+    let reason = refuse!(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])));
+    let to = OrderStatus::Cancelled;
+    transition(tx, scope, company_id, order, to, Stamps::Cancelled, reason).await
+}
+
+pub(crate) async fn check_cancellation(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    company_id: i64,
+    order: &Order,
+) -> Result<std::result::Result<(), Refusal>> {
     let open = [
         OrderStatus::Draft,
         OrderStatus::Submitted,
@@ -336,20 +348,20 @@ pub(crate) async fn cancel(
         OrderStatus::Sent,
         OrderStatus::PartiallyReceived,
     ];
-    refuse!(require_status(&order, &open, "cancelled"));
+    if let Err(reason) = require_status(order, &open, "cancelled") {
+        return Ok(Err(reason));
+    }
     if order
         .lines
         .iter()
         .any(|line| line.received_quantity > rust_decimal::Decimal::ZERO)
     {
-        return Ok(Outcome::Refused(Refusal::GoodsReceived));
+        return Ok(Err(Refusal::GoodsReceived));
     }
     let never_approved = matches!(order.status, OrderStatus::Draft | OrderStatus::Submitted)
         && order.amendment_count == 0;
     if !never_approved {
-        authorize(tx.sql(), scope, company_id, APPROVE_ORDERS).await?;
+        bilibi_company::authorize_work_target(client, scope, company_id, APPROVE_ORDERS).await?;
     }
-    let reason = refuse!(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])));
-    let to = OrderStatus::Cancelled;
-    transition(tx, scope, company_id, order, to, Stamps::Cancelled, reason).await
+    Ok(Ok(()))
 }

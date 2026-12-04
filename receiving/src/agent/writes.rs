@@ -33,7 +33,7 @@ fn receipt_record(receipt: Receipt) -> Value {
 
 fn received_on(input: &Value) -> Option<String> {
     match input.get("received_on") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(_) => Some(bilibi_agent_api::text_field(input, "received_on")),
     }
 }
@@ -147,7 +147,18 @@ async fn commit_create(
     )
 }
 
-pub(crate) fn post_revision(receipt: &Receipt, order: &Order) -> String {
+pub(crate) async fn post_revision(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    receipt: &Receipt,
+    order: &Order,
+) -> bilibi_database::Result<String> {
+    let settings_version = if lifecycle::accepted(receipt).next().is_some() {
+        records::settings_version(sql, tenant, company).await?
+    } else {
+        None
+    };
     let quantities = order
         .lines
         .iter()
@@ -166,11 +177,33 @@ pub(crate) fn post_revision(receipt: &Receipt, order: &Order) -> String {
         order.amendment_count,
         order.updated_at,
         quantities,
+        settings_version,
     ]);
-    Sha256::digest(facts.to_string())
+    Ok(Sha256::digest(facts.to_string())
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .collect())
+}
+
+async fn receipt_for_order_change(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    receipt_id: i64,
+) -> bilibi_database::Result<Receipt> {
+    let receipt = records::get(sql, scope.tenant(), company, receipt_id, false)
+        .await?
+        .ok_or(bilibi_database::Error::NotFound)?;
+    if lifecycle::accepted(&receipt).next().is_some() {
+        bilibi_company::authorize_work_target(
+            sql,
+            scope,
+            company,
+            bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+        )
+        .await?;
+    }
+    Ok(receipt)
 }
 
 async fn post_facts(
@@ -180,16 +213,15 @@ async fn post_facts(
     receipt_id: i64,
     input: &Value,
 ) -> bilibi_database::Result<Value> {
-    let receipt = records::get(sql, scope.tenant(), company, receipt_id, false)
-        .await?
-        .ok_or(bilibi_database::Error::NotFound)?;
+    let receipt = receipt_for_order_change(sql, scope, company, receipt_id).await?;
     let order = service()
         .map_err(|_| bilibi_database::Error::Internal)?
         .purchasing
         .get_order_on(sql, scope, company, receipt.order_id)
         .await?
         .ok_or(bilibi_database::Error::NotFound)?;
-    if input["expected_revision"].as_str() != Some(post_revision(&receipt, &order).as_str()) {
+    let revision = post_revision(sql, scope.tenant(), company, &receipt, &order).await?;
+    if input["expected_revision"].as_str() != Some(revision.as_str()) {
         return Err(bilibi_database::Error::Conflict);
     }
     Ok(json!({
@@ -291,7 +323,7 @@ async fn preview_reverse(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    review_record(
+    let reviewed = review_record(
         client,
         scope,
         input,
@@ -299,7 +331,22 @@ async fn preview_reverse(
         "Reverse a goods receipt",
         "receipt_id",
     )
-    .await
+    .await?;
+    let company = id(input, "company_id")?;
+    let receipt = id(input, "receipt_id")?;
+    if let Some(tx) = client.transaction() {
+        receipt_for_order_change(tx, scope, company, receipt).await
+    } else {
+        receipt_for_order_change(
+            client.sql_client().await.map_err(db)?,
+            scope,
+            company,
+            receipt,
+        )
+        .await
+    }
+    .map_err(db)?;
+    Ok(reviewed)
 }
 
 async fn commit_reverse(

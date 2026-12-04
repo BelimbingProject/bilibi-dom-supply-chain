@@ -44,19 +44,12 @@ pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-fn refusal(refusal: Refusal) -> Error {
+fn refusal(scope: &Scope, refusal: Refusal) -> Error {
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        return support::refusal(scope, refusal);
+    }
     match refusal {
-        Refusal::Invalid(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for error in errors {
-                let field = error.line.map_or_else(
-                    || error.field.to_owned(),
-                    |line| format!("lines.{}.{}", line - 1, error.field),
-                );
-                fields.entry(field).or_default().push(error.message);
-            }
-            Error::InvalidInput(fields)
-        }
+        Refusal::Invalid(_) => support::refusal(scope, refusal),
         Refusal::OrderNotFound => Error::NotFound,
         other => Error::InvalidInput(BTreeMap::from([(
             if matches!(other, Refusal::NoLines) {
@@ -149,7 +142,7 @@ impl Purchasing {
             &amendment(input)?,
         )
         .await?
-        .map_err(refusal)?;
+        .map_err(|reason| refusal(scope, reason))?;
         let replacement: Vec<_> = prepared.lines.iter().enumerate().map(|(index, line)| json!({
             "line_number":index + 1, "description":line.description,
             "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
@@ -225,7 +218,7 @@ impl WriteHandler for Amend {
             })?;
             match outcome {
                 Outcome::Saved(order) => Ok(json!({"record": record(&order)}).into()),
-                Outcome::Refused(reason) => Err(refusal(reason)),
+                Outcome::Refused(reason) => Err(refusal(scope, reason)),
                 Outcome::CompanyArchived => Err(archived()),
             }
         })

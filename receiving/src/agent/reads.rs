@@ -113,7 +113,15 @@ async fn receipt_detail(
             .await
         {
             Ok(Some(order)) => {
-                value["posting_revision"] = json!(super::writes::post_revision(&receipt, &order))
+                value["posting_revision"] = json!(super::writes::post_revision(
+                    client,
+                    scope.tenant(),
+                    company,
+                    &receipt,
+                    &order
+                )
+                .await
+                .map_err(db)?)
             }
             Ok(None)
             | Err(bilibi_database::Error::Forbidden | bilibi_database::Error::NotFound) => {}

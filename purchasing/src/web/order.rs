@@ -333,16 +333,17 @@ impl OrderPage {
                 if !action.permitted(self.can_manage, self.can_approve) {
                     self.flash.error(DENIED);
                 } else if text(payload, "type") == "transition" {
-                    let revision = if matches!(action, Action::Approve | Action::Return) {
-                        let Some(order) = &self.order else {
-                            self.flash
-                                .error("That purchase order is no longer available.");
-                            return Ok(true);
+                    let revision =
+                        if matches!(action, Action::Approve | Action::Return | Action::Send) {
+                            let Some(order) = &self.order else {
+                                self.flash
+                                    .error("That purchase order is no longer available.");
+                                return Ok(true);
+                            };
+                            Some(crate::agent_operations::orders::revision(order))
+                        } else {
+                            None
                         };
-                        Some(crate::agent_operations::orders::revision(order))
-                    } else {
-                        None
-                    };
                     self.pending = Some(Pending {
                         action,
                         revision,

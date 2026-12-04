@@ -36,14 +36,15 @@ fn status_text(input: &Value) -> bilibi_agent_api::Result<Option<&str>> {
 }
 
 fn request_json(request: &Request) -> Value {
-    let mut value = requests::to_json(request);
-    value["revision"] = json!(super::requests::revision(request));
-    value["lines"] = json!(request
-        .lines
-        .iter()
-        .map(|line| requests::line_json(request.id, line))
-        .collect::<Vec<_>>());
-    value
+    json!({
+        "id": request.id,
+        "request_number": request.request_number,
+        "title": request.title,
+        "line_count": request.lines.len(),
+        "needed_on": request.needed_on,
+        "status": request.status.as_str(),
+        "decision_reason": request.decision_reason,
+    })
 }
 
 fn order_json(order: &Order) -> Value {

@@ -66,7 +66,10 @@ pub(crate) fn archived() -> AgentError {
     )]))
 }
 
-pub(crate) fn refusal(refusal: Refusal) -> AgentError {
+pub(crate) fn refusal(scope: &Scope, refusal: Refusal) -> AgentError {
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        return bilibi_agent_api::invalid("record", refusal.text());
+    }
     match refusal {
         Refusal::Invalid(errors) if errors.is_empty() => {
             AgentError::InvalidInput(std::collections::BTreeMap::from([(
@@ -96,12 +99,13 @@ pub(crate) fn refusal(refusal: Refusal) -> AgentError {
 }
 
 pub(crate) fn saved<T>(
+    scope: &Scope,
     outcome: Result<Outcome<T>>,
     record: impl FnOnce(T) -> Value,
 ) -> AgentResult<Output> {
     match outcome.map_err(db)? {
         Outcome::Saved(value) => Ok(json!({"record": record(value)}).into()),
-        Outcome::Refused(reason) => Err(refusal(reason)),
+        Outcome::Refused(reason) => Err(refusal(scope, reason)),
         Outcome::CompanyArchived => Err(archived()),
     }
 }
@@ -173,7 +177,7 @@ macro_rules! company_write {
         {
             return Err(super::support::archived());
         }
-        super::support::saved($body.await, $record)
+        super::support::saved($scope, $body.await, $record)
     }};
 }
 pub(crate) use company_write;

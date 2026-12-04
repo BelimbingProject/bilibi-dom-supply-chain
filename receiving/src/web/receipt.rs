@@ -267,7 +267,16 @@ impl ReceiptPage {
                                 }
                                 Err(error) => return Err(error),
                             };
-                            Some(crate::agent::post_revision(receipt, &order))
+                            Some(
+                                crate::agent::post_revision(
+                                    &**db.get().await?,
+                                    scope.tenant(),
+                                    company_id(scope),
+                                    receipt,
+                                    &order,
+                                )
+                                .await?,
+                            )
                         } else {
                             None
                         };
