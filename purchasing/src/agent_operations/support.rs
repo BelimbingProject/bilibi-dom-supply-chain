@@ -94,7 +94,10 @@ pub(crate) fn archived() -> AgentError {
 }
 
 pub(crate) fn refusal(scope: &Scope, refusal: Refusal) -> AgentError {
-    if scope.channel() == bilibi_tenancy::Channel::Web {
+    // An invalid record stays a field map on the web channel too, so the
+    // page can show each message under its field. Every other web refusal
+    // is still one sentence.
+    if scope.channel() == bilibi_tenancy::Channel::Web && !matches!(refusal, Refusal::Invalid(_)) {
         return bilibi_agent_api::invalid("record", refusal.text());
     }
     match refusal {

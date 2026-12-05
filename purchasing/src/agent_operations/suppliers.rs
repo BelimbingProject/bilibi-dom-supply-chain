@@ -84,7 +84,15 @@ async fn commit_supplier_create(
         scope,
         company_id,
         CONFIGURE,
-        suppliers::create(tx, scope.tenant(), company_id, &supplier),
+        suppliers::create(
+            tx,
+            scope,
+            super::parties()?,
+            super::events()?,
+            scope.tenant(),
+            company_id,
+            &supplier,
+        ),
         |supplier| supplier_record(&supplier)
     )
 }

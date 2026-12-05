@@ -23,6 +23,7 @@ mod order_events;
 mod order_lifecycle;
 mod order_types;
 mod orders;
+mod party_sync;
 mod port;
 mod prices;
 mod requests;
@@ -182,6 +183,9 @@ pub struct Supplier {
     pub postcode: Option<String>,
     pub country_iso: Option<String>,
     pub admin1_code: Option<String>,
+    /// Core party this supplier is, when the row was linked. `company` or `person`.
+    pub party_kind: Option<String>,
+    pub party_id: Option<i64>,
     pub active: bool,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
@@ -457,10 +461,19 @@ macro_rules! order_write {
 pub struct Purchasing {
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,
+    parties: Arc<bilibi_tenancy::PartyProofs>,
 }
 impl Purchasing {
-    pub(crate) fn new(mutations: Arc<MutationBoundary>, events: Arc<Events>) -> Self {
-        Self { mutations, events }
+    pub(crate) fn new(
+        mutations: Arc<MutationBoundary>,
+        events: Arc<Events>,
+        parties: Arc<bilibi_tenancy::PartyProofs>,
+    ) -> Self {
+        Self {
+            mutations,
+            events,
+            parties,
+        }
     }
 
     /// The company's suppliers ordered by code; `active_only` keeps the active
@@ -475,6 +488,18 @@ impl Purchasing {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         suppliers::list(&**client, scope.tenant(), company_id, active_only).await
+    }
+
+    /// Vendor relationships that are not purchasing rows yet.
+    pub(crate) async fn list_shared_parties(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<suppliers::SharedParty>> {
+        let client = db.get().await?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        suppliers::shared_parties(&**client, scope.tenant(), company_id).await
     }
 
     /// Adds a supplier: `code` (unique in the company, fixed for good), `name`,
@@ -493,7 +518,15 @@ impl Purchasing {
             company_id,
             CONFIGURE,
             "supply_chain.purchasing.supplier.create",
-            |tx| suppliers::create(&mut tx, scope.tenant(), company_id, supplier)
+            |tx| suppliers::create(
+                &mut tx,
+                scope,
+                &self.parties,
+                &self.events,
+                scope.tenant(),
+                company_id,
+                supplier
+            )
         )
     }
 

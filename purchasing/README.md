@@ -107,10 +107,20 @@ A supplier is a party the company buys from: a `code` unique in the company
 and fixed for good (at most 50 characters), a `name` (at most 200), and
 optional contact and address facts (`contact_name`, `email`, `phone`,
 `address_line1` to `address_line3`, `locality`, `postcode`, `country_iso`,
-`admin1_code`) shaped like Core Address so a later shared party record is a
-copy, not a translation. `country_iso` is stored upper-cased and must be two
-letters; `email` must have one `@` with no whitespace. A supplier is
-deactivated, never deleted.
+`admin1_code`). `country_iso` is stored upper-cased and must be two letters.
+`code` is letters, digits, `.`, `_` or `-`, and starts with a letter or digit.
+`email`, when set, has one `@`, no whitespace, a dot in the domain and a
+letter-only final label. A supplier is deactivated, never deleted.
+
+Creating a supplier creates the Core company in the same mutation (the
+supplier code is the company code), assigns the vendor relationship from the
+working company to that organisation, stores `party_kind` and `party_id`, and
+records `supply_chain/purchasing.supplier_registered` (version 1). The list
+also includes current vendor-relationship targets that have no purchasing row
+yet. A `finance/payables.vendor_registered` event inserts the purchasing row
+when one is missing. The create needs `admin.company.view`,
+`admin.company.create` and `admin.company.update` as well as
+`supply-chain.purchasing.configuration.manage`.
 
 A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to

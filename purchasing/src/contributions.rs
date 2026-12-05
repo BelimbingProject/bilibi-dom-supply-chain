@@ -59,7 +59,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "core/company"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "core/company", "core/party"],
         migrations: &[
 
 
@@ -73,17 +73,20 @@ inventory::submit! {
             ),
         ("supply-chain-purchasing-003-rule-revision", include_str!("../migrations/003-rule-revision.sql")),
         ("supply-chain-purchasing-004-agreements-returns-fields", include_str!("../migrations/004-agreements-returns-fields.sql")),
+        ("supply-chain-purchasing-005-supplier-party", include_str!("../migrations/005-supplier-party.sql")),
 ],
         services: &[
             Service {
                 id: SERVICE,
                 factory: |services| {
                     let events = services.get::<Events>(bilibi_events::SERVICE)?;
-                    crate::agent_operations::bind(events.clone())?;
+                    let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
+                    crate::agent_operations::bind(events.clone(), parties.clone())?;
                     crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
                     Ok(Arc::new(Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,
+                        parties,
                     )))
                 },
             },
@@ -94,6 +97,7 @@ inventory::submit! {
                     let purchasing = Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         services.get::<Events>(bilibi_events::SERVICE)?,
+                        services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
                         crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?),
@@ -139,6 +143,9 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(EVENTS, crate::order_events::STATUS_CHANGED, provenance!(), &EventType { version: 1 })
+}
+inventory::submit! {
+    Contribution::new(EVENTS, crate::party_sync::SUPPLIER_REGISTERED, provenance!(), &EventType { version: 1 })
 }
 
 /// The registry service ID of the module's pages.

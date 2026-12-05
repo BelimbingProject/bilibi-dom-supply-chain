@@ -29,6 +29,76 @@ impl Wrote {
     }
 }
 
+/// Like [`submit`], but a field refusal stays a field map so the page can
+/// show each message under its field. A refusal that is not a field stays
+/// under `record`.
+pub(crate) async fn submit_fields(
+    db: &mut Db,
+    core: &Core,
+    scope: &Scope,
+    credential: &str,
+    event: &str,
+    contract: &'static str,
+    input: Value,
+) -> Result<std::result::Result<Wrote, BTreeMap<String, Vec<String>>>> {
+    match core
+        .contracts
+        .submit(
+            db,
+            &Call {
+                scope,
+                credential,
+                service: PAGES,
+                event,
+                contract,
+            },
+            input,
+        )
+        .await
+    {
+        Ok(value) => {
+            let result = &value["result"];
+            if result["record"].is_object() {
+                Ok(Ok(Wrote(result["record"].clone())))
+            } else if result["outcome"] == "saved" {
+                Ok(Err(BTreeMap::from([(
+                    "record".into(),
+                    vec!["Saved. The record is unavailable.".into()],
+                )])))
+            } else {
+                Err(Error::Internal)
+            }
+        }
+        Err(error) => field_map(error),
+    }
+}
+
+fn field_map(
+    error: bilibi_agent_api::Error,
+) -> Result<std::result::Result<Wrote, BTreeMap<String, Vec<String>>>> {
+    use bilibi_agent_api::Error as AgentError;
+    match error {
+        AgentError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
+            Err(error)
+        }
+        AgentError::InvalidInput(fields) => Ok(Err(fields)),
+        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
+            Ok(Err(one("record", PERMISSION)))
+        }
+        AgentError::NotFound | AgentError::Backend(Error::NotFound) => {
+            Ok(Err(one("record", MISSING)))
+        }
+        AgentError::Backend(Error::Conflict) => Ok(Err(one("record", CHANGED))),
+        AgentError::Backend(Error::Refused(text)) => Ok(Err(one("record", text))),
+        AgentError::PlanRejected(response) => Ok(Err(one("record", plan_text(&response)))),
+        _ => Err(Error::Internal),
+    }
+}
+
+fn one(field: &str, message: impl Into<String>) -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([(field.into(), vec![message.into()])])
+}
+
 pub(crate) async fn submit(
     db: &mut Db,
     core: &Core,

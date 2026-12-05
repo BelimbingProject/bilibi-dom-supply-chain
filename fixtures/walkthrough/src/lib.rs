@@ -42,8 +42,8 @@ use bilibi_ports::{PortError, Ports};
 use bilibi_supply_chain_purchasing::{
     NewOrder, NewOrderLine, NewRequest, NewRequestLine, NewSupplier, NewTaxCode, Order,
     OrderAmendment, OrderChanges, OrderFromRequest, OrderQuery, Outcome, Purchasing, ReceiptLine,
-    Request, RequestChanges, RequestQuery, Supplier, SupplierChanges, TaxCode, TaxCodeChanges,
-    SERVICE,
+    Refusal, Request, RequestChanges, RequestQuery, Supplier, SupplierChanges, TaxCode,
+    TaxCodeChanges, SERVICE,
 };
 use bilibi_tenancy::{Authentication, Scope};
 use rust_decimal::Decimal;
@@ -462,6 +462,56 @@ pub async fn run(url: &str) -> Result<()> {
                 .create_supplier(db, &manager, COMPANY, &new)
                 .await,
         );
+    }
+    let linked = client
+        .query_one(
+            "SELECT s.party_id, (SELECT count(*) FROM company_relationships r \
+             JOIN company_relationship_roles role ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
+             WHERE r.tenant_id = s.tenant_id AND r.source_organisation_id = s.company_id \
+               AND r.target_organisation_id = s.party_id AND r.unlinked_at IS NULL) \
+             FROM supply_chain_purchasing_suppliers s \
+             WHERE s.company_id = $1 AND s.code = 'KEDAI-BESI'",
+            &[&COMPANY],
+        )
+        .await?;
+    let party_id: Option<i64> = linked.get(0);
+    let links: i64 = linked.get(1);
+    println!("supplier KEDAI-BESI party {party_id:?} vendor relationships {links}");
+    if party_id.is_none() || links < 1 {
+        return Err(Error::Refused("supplier was not linked as a vendor".into()));
+    }
+    match purchasing
+        .create_supplier(
+            db,
+            &manager,
+            COMPANY,
+            &NewSupplier {
+                code: "sup 001!".into(),
+                name: "Maju".into(),
+                email: "accounts@maju".into(),
+                ..NewSupplier::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Refused(Refusal::Invalid(errors)) => {
+            let code = errors
+                .iter()
+                .any(|error| error.field == "code" && error.message.contains("invalid format"));
+            let email = errors
+                .iter()
+                .any(|error| error.field == "email" && error.message.contains("invalid format"));
+            println!(
+                "manager adds supplier sup 001! with accounts@maju: code={code} email={email}"
+            );
+            if !code || !email {
+                return Err(Error::Refused("supplier code or email was accepted".into()));
+            }
+        }
+        other => {
+            println!("manager adds supplier sup 001! with accounts@maju: {other:?}");
+            return Err(Error::Refused("supplier code or email was accepted".into()));
+        }
     }
     for new in tax_codes() {
         show(
