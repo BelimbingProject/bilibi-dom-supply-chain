@@ -266,7 +266,7 @@ async fn link_company(
         .await?
         .filter(|role| !role.retired())
     else {
-        // TODO(maintainer): a missing vendor role has no sentence of its own.
+        // TODO(copy): a missing vendor role has no sentence of its own.
         return Ok(Err(vec![FieldError::new("record", INVALID)]));
     };
     let target = bilibi_party::PartyId::Organisation(organisation);

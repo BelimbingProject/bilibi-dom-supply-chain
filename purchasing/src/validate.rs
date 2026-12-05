@@ -44,7 +44,7 @@ pub(crate) fn optional_text(field: &'static str, value: &str, max: usize) -> Che
 
 /// An email with one `@`, no whitespace, and a domain that contains a dot
 /// and a letter-only ending.
-/// TODO(maintainer): a value such as `accounts@maju` used to pass the older
+/// TODO(copy): a value such as `accounts@maju` used to pass the older
 /// one-`@` rule. The field still shows the existing "has invalid format".
 pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Option<String>> {
     let Some(value) = optional_text(field, value, max)? else {
@@ -73,7 +73,7 @@ pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Optio
 
 /// A code of letters, digits, dots, hyphens and underscores, starting with a
 /// letter or digit.
-/// TODO(maintainer): the field shows the existing "has invalid format".
+/// TODO(copy): the field shows the existing "has invalid format".
 pub(crate) fn code(field: &'static str, value: &str, max: usize) -> Check<String> {
     let value = required_text(field, value, max)?;
     let mut chars = value.chars();
