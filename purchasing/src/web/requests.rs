@@ -23,8 +23,8 @@ use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, RowMode,
-    SortDir, Tab, Tabs,
+    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
+    Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -191,13 +191,8 @@ impl Requests {
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         self.can_approve = granted.contains(APPROVE_REQUESTS);
         self.can_order = granted.contains(MANAGE_ORDERS);
-        self.definitions = if self.can_manage {
-            crate::custom::definitions(db, scope, crate::custom::REQUEST).await?
-        } else {
-            Vec::new()
-        };
-        self.custom_controls =
-            crate::custom::controls(db, scope, "request", &self.form, &self.definitions).await?;
+        (self.definitions, self.custom_controls) =
+            crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -583,19 +578,8 @@ impl Requests {
                 first: &request.title,
                 second: request.decision_reason.as_deref().filter(|_| !compact),
             })?;
-            let href = super::request::address(request.id);
             let mut row = FlexRow::new(request.id.to_string())
-                .slot(
-                    "number",
-                    render(&RecordLink {
-                        workspace: self.framed,
-                        kind: crate::MODULE,
-                        record_id: &request.id.to_string(),
-                        href: &href,
-                        class: "text-link hover:underline",
-                        body: Html::text(&format!("PR {}", request.request_number)),
-                    })?,
-                )
+                .slot("number", super::request::number_link(self.framed, request)?)
                 .slot("title", title)
                 .slot("lines", Html::text(&request.lines.len().to_string()))
                 .slot(

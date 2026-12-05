@@ -10,7 +10,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
-    ListSpec, ListState,
+    ListSpec, ListState, RecordLink,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -180,6 +180,19 @@ impl RequestPage {
 
 pub(super) fn address(id: i64) -> String {
     format!("{REQUESTS_PATH}/{id}")
+}
+
+pub(super) fn number_link(framed: bool, request: &Request) -> Result<Html> {
+    let href = address(request.id);
+    let id = request.id.to_string();
+    render(&RecordLink {
+        workspace: framed,
+        kind: crate::MODULE,
+        record_id: &id,
+        href: &href,
+        class: "text-link hover:underline",
+        body: Html::text(&format!("PR {}", request.request_number)),
+    })
 }
 
 /// A status as a person reads it.

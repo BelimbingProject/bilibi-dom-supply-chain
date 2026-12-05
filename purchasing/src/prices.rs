@@ -360,7 +360,7 @@ pub(crate) async fn create(
                     .query_one(
                         &format!(
                             "INSERT INTO supply_chain_purchasing_price_agreements(tenant_id,company_id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on,effective_until,active,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9::text::date,$10,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                             VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9::text::date,$10,now(),now()) RETURNING {COLUMNS}"
                         ),
                         &[
                             &tenant, &company_id, &valid.supplier_id, &valid.external_item_ref, &valid.currency_code,
@@ -450,7 +450,7 @@ pub(crate) async fn update(
                     .query_one(
                         &format!(
                             "UPDATE supply_chain_purchasing_price_agreements \
-                             SET min_quantity=$3,unit_price=$4,effective_on=$5::text::date,effective_until=$6::text::date,active=$7,updated_at=now() AT TIME ZONE 'UTC' \
+                             SET min_quantity=$3,unit_price=$4,effective_on=$5::text::date,effective_until=$6::text::date,active=$7,updated_at=now() \
                              WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                         ),
                         &[

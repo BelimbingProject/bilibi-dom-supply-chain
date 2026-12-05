@@ -1177,7 +1177,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         tolerance_percent: Decimal,
     ) -> Result<Outcome<Order>> {
-        if !receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
@@ -1205,7 +1205,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         reason: &str,
     ) -> Result<Outcome<Order>> {
-        if !receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
@@ -1274,32 +1274,5 @@ pub(crate) async fn finish<T>(tx: MutationTransaction<'_>, outcome: &Outcome<T>)
     match outcome {
         Outcome::Saved(_) => tx.commit().await,
         Outcome::Refused(_) | Outcome::CompanyArchived => tx.rollback().await,
-    }
-}
-
-/// A sibling's transaction must attribute the same tenant, user and
-/// impersonator as the scope used for the business rows and authorization.
-async fn receipt_transaction(
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-) -> Result<bool> {
-    let expected = scope.mutation_context("receipt");
-    let context = tx.context();
-    let principal = |p: &bilibi_database::Principal| (p.kind.clone(), p.id.clone());
-    if context.tenant != expected.tenant
-        || principal(&context.actor) != principal(&expected.actor)
-        || context.impersonator.as_ref().map(principal)
-            != expected.impersonator.as_ref().map(principal)
-    {
-        return Err(Error::Forbidden);
-    }
-    authorize(tx.sql(), scope, company_id, RECEIVE_ORDERS).await?;
-    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
-        Ok(_) => Ok(true),
-        Err(WriteError::Archived) => Ok(false),
-        Err(WriteError::NotFound) => Err(Error::NotFound),
-        Err(WriteError::Access(error)) => Err(error),
-        Err(_) => Err(Error::Internal),
     }
 }

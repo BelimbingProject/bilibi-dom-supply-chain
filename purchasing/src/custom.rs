@@ -195,6 +195,22 @@ pub(crate) async fn controls(
     Ok(controls)
 }
 
+/// Request-field controls when the account can manage requests, otherwise none.
+pub(crate) async fn request_form(
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    can_manage: bool,
+    posted: &HashMap<String, String>,
+) -> Result<(Vec<Definition>, Vec<bilibi_ui::Field>)> {
+    let definitions = if can_manage {
+        definitions(db, scope, REQUEST).await?
+    } else {
+        Vec::new()
+    };
+    let controls = controls(db, scope, "request", posted, &definitions).await?;
+    Ok((definitions, controls))
+}
+
 /// The patch a form posted for the active fields. Empty text clears a key.
 pub(crate) fn patch(
     posted: &HashMap<String, String>,

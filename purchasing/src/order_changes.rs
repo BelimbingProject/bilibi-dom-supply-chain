@@ -10,9 +10,11 @@ use crate::orders::{
 };
 use crate::validate::{reason, Checks};
 use crate::{
-    FieldError, Order, OrderAmendment, OrderLine, OrderStatus, Outcome, ReceiptLine, Refusal,
+    authorize, FieldError, Order, OrderAmendment, OrderLine, OrderStatus, Outcome, ReceiptLine,
+    Refusal, RECEIVE_ORDERS,
 };
-use bilibi_database::{Change, MutationTransaction, Result};
+use bilibi_company::WriteError;
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -392,4 +394,31 @@ pub(crate) async fn reverse_receipt(
     })
     .await?;
     saved(tx, tenant, company_id, order_id).await
+}
+
+/// A sibling's transaction must attribute the same tenant, user and
+/// impersonator as the scope used for the business rows and authorization.
+pub(crate) async fn receipt_transaction(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<bool> {
+    let expected = scope.mutation_context("receipt");
+    let context = tx.context();
+    let principal = |p: &bilibi_database::Principal| (p.kind.clone(), p.id.clone());
+    if context.tenant != expected.tenant
+        || principal(&context.actor) != principal(&expected.actor)
+        || context.impersonator.as_ref().map(principal)
+            != expected.impersonator.as_ref().map(principal)
+    {
+        return Err(Error::Forbidden);
+    }
+    authorize(tx.sql(), scope, company_id, RECEIVE_ORDERS).await?;
+    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
+        Ok(_) => Ok(true),
+        Err(WriteError::Archived) => Ok(false),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
+    }
 }

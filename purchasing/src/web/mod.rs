@@ -9,6 +9,7 @@ mod calls;
 mod lists;
 mod order;
 mod order_amend;
+mod order_confirm;
 mod orders;
 mod prices;
 mod request;

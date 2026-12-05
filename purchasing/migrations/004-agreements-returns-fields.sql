@@ -20,7 +20,7 @@ CREATE TABLE supply_chain_purchasing_price_agreements (
   currency_code varchar(3) NOT NULL, min_quantity numeric(20, 4) NOT NULL,
   unit_price numeric(20, 4) NOT NULL, effective_on date NOT NULL, effective_until date,
   active boolean NOT NULL DEFAULT true,
-  inserted_at timestamp(0) NOT NULL, updated_at timestamp(0) NOT NULL,
+  inserted_at timestamptz(0) NOT NULL, updated_at timestamptz(0) NOT NULL,
   CONSTRAINT supply_chain_purchasing_price_agreements_id_company_unique UNIQUE (id, company_id),
   CONSTRAINT supply_chain_purchasing_price_agreements_supplier_fkey
     FOREIGN KEY (supplier_id, company_id)
@@ -64,9 +64,9 @@ CREATE TABLE supply_chain_purchasing_returns (
   return_number bigint NOT NULL, order_id bigint NOT NULL,
   status varchar(20) NOT NULL DEFAULT 'draft', reason varchar(500),
   created_by_user_id bigint NOT NULL, created_by_impersonator_id bigint,
-  submitted_by_user_id bigint, submitted_at timestamp(6),
-  posted_by_user_id bigint, posted_at timestamp(6), cancelled_at timestamp(6),
-  inserted_at timestamp(0) NOT NULL, updated_at timestamp(0) NOT NULL,
+  submitted_by_user_id bigint, submitted_at timestamptz(6),
+  posted_by_user_id bigint, posted_at timestamptz(6), cancelled_at timestamptz(6),
+  inserted_at timestamptz(0) NOT NULL, updated_at timestamptz(0) NOT NULL,
   CONSTRAINT supply_chain_purchasing_returns_id_company_unique UNIQUE (id, company_id),
   CONSTRAINT supply_chain_purchasing_returns_company_number_unique
     UNIQUE (company_id, return_number),
@@ -113,7 +113,7 @@ CREATE TABLE supply_chain_purchasing_return_events (
   id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, company_id bigint NOT NULL,
   return_id bigint NOT NULL, from_status varchar(20), to_status varchar(20) NOT NULL,
   actor_user_id bigint NOT NULL, actor_impersonator_id bigint, reason varchar(500),
-  occurred_at timestamp(6) NOT NULL,
+  occurred_at timestamptz(6) NOT NULL,
   CONSTRAINT supply_chain_purchasing_return_events_return_fkey
     FOREIGN KEY (return_id, company_id)
     REFERENCES supply_chain_purchasing_returns (id, company_id) ON DELETE RESTRICT
@@ -131,9 +131,15 @@ CREATE TRIGGER supply_chain_purchasing_returns_number
   BEFORE INSERT ON supply_chain_purchasing_returns
   FOR EACH ROW EXECUTE FUNCTION supply_chain_purchasing_number_return();
 
+CREATE FUNCTION supply_chain_purchasing_stamp_return_event() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.occurred_at := clock_timestamp();
+  RETURN NEW;
+END $$;
 CREATE TRIGGER supply_chain_purchasing_return_events_stamp
   BEFORE INSERT ON supply_chain_purchasing_return_events
-  FOR EACH ROW EXECUTE FUNCTION supply_chain_purchasing_stamp_event();
+  FOR EACH ROW EXECUTE FUNCTION supply_chain_purchasing_stamp_return_event();
 
 CREATE FUNCTION supply_chain_purchasing_return_header_rules() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -205,7 +211,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM supply_chain_purchasing_return_events
     WHERE return_id = NEW.id AND from_status IS NOT DISTINCT FROM previous
-      AND to_status = NEW.status AND occurred_at >= now() AT TIME ZONE 'UTC'
+      AND to_status = NEW.status AND occurred_at >= now()
   ) THEN
     RAISE EXCEPTION 'purchase return % became % without a history row', NEW.id, NEW.status
       USING ERRCODE = 'check_violation';

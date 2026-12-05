@@ -46,7 +46,7 @@ pub(crate) async fn create(
                     .query_one(
                         &format!(
                             "INSERT INTO supply_chain_purchasing_returns(tenant_id,company_id,order_id,reason,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5,$6,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                             VALUES($1,$2,$3,$4,$5,$6,now(),now()) RETURNING {COLUMNS}"
                         ),
                         &[&tenant, &company_id, &order_id, &why, &actor.0, &actor.1],
                     )
@@ -109,7 +109,7 @@ pub(crate) async fn update(
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_returns SET reason=$3,updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_returns SET reason=$3,updated_at=now() \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
                     &[&company_id, &current.id, &why],
@@ -184,7 +184,7 @@ async fn transition(
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_returns SET status=$3{sql_set},updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_returns SET status=$3{sql_set},updated_at=now() \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
                     &[&company_id, &current.id, &to_status, &actor.0],
@@ -230,7 +230,7 @@ pub(crate) async fn submit(
         return_id,
         ReturnStatus::Draft,
         ReturnStatus::Submitted,
-        ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC'",
+        ",submitted_by_user_id=$4,submitted_at=clock_timestamp()",
     )
     .await
 }
@@ -261,7 +261,7 @@ pub(crate) async fn cancel(
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_returns SET status='cancelled',cancelled_at=clock_timestamp() AT TIME ZONE 'UTC',updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_returns SET status='cancelled',cancelled_at=clock_timestamp(),updated_at=now() \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
                     &[&company_id, &current.id],
@@ -353,7 +353,7 @@ pub(crate) async fn post(
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_returns SET status='posted',posted_by_user_id=$3,posted_at=clock_timestamp() AT TIME ZONE 'UTC',updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_returns SET status='posted',posted_by_user_id=$3,posted_at=clock_timestamp(),updated_at=now() \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
                     &[&company_id, &current.id, &actor.0],
