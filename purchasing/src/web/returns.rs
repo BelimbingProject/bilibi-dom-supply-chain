@@ -2,23 +2,22 @@
 //! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
 //! cancel run at once. Posting needs someone other than the submitter.
 use super::lists::{columns, sort, table};
-use super::{Core, Flash, can, company_id, id, or_empty, render, text};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
 use crate::{
-    APPROVE_ORDERS, GoodsReturn, MANAGE_ORDERS, Order, OrderStatus, ReturnQuery, ReturnStatus,
+    GoodsReturn, Order, OrderStatus, ReturnQuery, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Fact, Facts, Field,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir,
-    StatusKind,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, BackLink, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Fact, Facts,
+    Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink,
+    SortDir, StatusKind,
 };
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},

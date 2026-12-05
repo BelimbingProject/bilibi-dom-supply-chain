@@ -43,7 +43,11 @@ pub(super) fn sort<T>(
     let descending = list.sort_dir == Some(SortDir::Desc);
     rows.sort_by(|a, b| {
         let order = compare(a, b, column);
-        if descending { order.reverse() } else { order }
+        if descending {
+            order.reverse()
+        } else {
+            order
+        }
     });
 }
 

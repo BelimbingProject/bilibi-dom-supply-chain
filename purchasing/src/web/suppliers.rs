@@ -7,18 +7,17 @@
 //!
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
-use super::lists::{TwoLineCell, columns, sort, table};
-use super::{Core, Flash, can, company_id, id, or_empty, render};
-use crate::{CONFIGURE, Supplier, TaxCode};
+use super::lists::{columns, sort, table, TwoLineCell};
+use super::{can, company_id, id, or_empty, render, Core, Flash};
+use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns,
-    ListSpec, ListState, RowMode, SortDir,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
+    ListColumns, ListSpec, ListState, RowMode, SortDir,
 };
 use serde_json::Value;
 use std::{
@@ -520,7 +519,11 @@ impl LiveState<Scope, Error> for Suppliers {
 }
 
 fn state(active: bool) -> &'static str {
-    if active { "active" } else { "inactive" }
+    if active {
+        "active"
+    } else {
+        "inactive"
+    }
 }
 
 fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {

@@ -1,19 +1,18 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{columns, sort, table};
-use super::{Core, Flash, can, company_id, id, or_empty, render, text};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    MANAGE_ORDERS, NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode,
+    NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Badge, BadgeKind, Choice, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
-    InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind, Tab, Tabs,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, Badge, BadgeKind, Choice, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow,
+    Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind, Tab, Tabs,
 };
 use serde_json::Value;
 use std::{
@@ -173,10 +172,15 @@ impl Orders {
         let p = &self.core.purchasing;
         let company = company_id(scope);
         self.orders = or_empty(
-            p.list_orders(db, scope, company, OrderQuery {
-                status: OrderStatus::parse(self.tab()),
-                ..OrderQuery::default()
-            })
+            p.list_orders(
+                db,
+                scope,
+                company,
+                OrderQuery {
+                    status: OrderStatus::parse(self.tab()),
+                    ..OrderQuery::default()
+                },
+            )
             .await,
         )?;
         self.suppliers = if self.can_manage {
@@ -335,12 +339,16 @@ impl Orders {
                 .map(|name| {
                     let control = Field::named(line_name(row, name))
                         .id(format!("order_lines_{row}_{name}"))
-                        .aria_label(format!("Line {} {}", row + 1, match name {
-                            "unit_price" => "unit price",
-                            "tax_code_id" => "tax code",
-                            "external_item_ref" => "item reference",
-                            other => other,
-                        }))
+                        .aria_label(format!(
+                            "Line {} {}",
+                            row + 1,
+                            match name {
+                                "unit_price" => "unit price",
+                                "tax_code_id" => "tax code",
+                                "external_item_ref" => "item reference",
+                                other => other,
+                            }
+                        ))
                         .value(value(&line_name(row, name)));
                     match name {
                         "quantity" => control.attr("inputmode", "decimal").wrapper_class("w-24"),

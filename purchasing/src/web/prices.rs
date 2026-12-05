@@ -3,19 +3,18 @@
 //! `supply-chain.purchasing.view`. Adding and the active switch need
 //! `supply-chain.purchasing.configuration.manage`, read again on every write.
 use super::lists::{columns, sort, table};
-use super::{Core, Flash, can, company_id, id, or_empty, render, text};
-use crate::{CONFIGURE, PriceAgreement, Supplier};
+use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use crate::{PriceAgreement, Supplier, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec,
-    ListState, SortDir, Toggle,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns,
+    ListSpec, ListState, SortDir, Toggle,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},

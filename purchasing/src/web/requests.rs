@@ -8,25 +8,25 @@
 //! shared operation checks it once more. Submitting, deciding and cancelling
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
-use super::lists::{TwoLineCell, columns, sort, table};
-use super::{Core, Flash, capabilities, company_id, id, or_empty, render, text};
+use super::lists::{columns, sort, table, TwoLineCell};
+use super::{capabilities, company_id, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    APPROVE_REQUESTS, MANAGE_ORDERS, MANAGE_REQUESTS, NewRequest, NewRequestLine, OrderFromRequest,
-    Request, RequestQuery, RequestStatus, Supplier,
+    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
+    APPROVE_REQUESTS, MANAGE_ORDERS, MANAGE_REQUESTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter, FlashMap,
-    FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
+    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
+    Tabs,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
