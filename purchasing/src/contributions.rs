@@ -59,7 +59,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/tenancy", "base/ui", "core/company"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "core/company"],
         migrations: &[
 
 
@@ -72,6 +72,7 @@ inventory::submit! {
                 include_str!("../migrations/002-requests-orders.sql"),
             ),
         ("supply-chain-purchasing-003-rule-revision", include_str!("../migrations/003-rule-revision.sql")),
+        ("supply-chain-purchasing-004-agreements-returns-fields", include_str!("../migrations/004-agreements-returns-fields.sql")),
 ],
         services: &[
             Service {
@@ -79,6 +80,7 @@ inventory::submit! {
                 factory: |services| {
                     let events = services.get::<Events>(bilibi_events::SERVICE)?;
                     crate::agent_operations::bind(events.clone())?;
+                    crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
                     Ok(Arc::new(Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,
@@ -88,6 +90,7 @@ inventory::submit! {
             Service {
                 id: PAGES,
                 factory: |services| {
+                    crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
                     let purchasing = Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         services.get::<Events>(bilibi_events::SERVICE)?,
@@ -144,6 +147,8 @@ pub(crate) const PAGES: &str = "supply_chain/purchasing.pages";
 pub(crate) const SUPPLIERS_PATH: &str = "/supply-chain/suppliers";
 pub(crate) const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 pub(crate) const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
+pub(crate) const PRICES_PATH: &str = "/supply-chain/price-agreements";
+pub(crate) const RETURNS_PATH: &str = "/supply-chain/purchase-returns";
 
 // Each write-shaped event names the operation the page and AI Connect share.
 // Grid, dialog and column events write nothing, so they are not listed.
@@ -170,6 +175,12 @@ inventory::submit! {
             ("save_order", crate::agent_operations::orders::CREATE),
             ("amend_review", crate::agent_operations::AMEND),
             ("amend_commit", crate::agent_operations::AMEND),
+            ("save_agreement", crate::agent_contracts::PRICE_SAVE),
+            ("toggle_agreement", crate::agent_contracts::PRICE_SAVE),
+            ("save_return", crate::agent_contracts::RETURN_SAVE),
+            ("submit_return", crate::agent_contracts::RETURN_SUBMIT),
+            ("post_return", crate::agent_contracts::RETURN_POST),
+            ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
         pending: Pending::None,
     })
@@ -221,6 +232,30 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "supply_chain/purchasing",
+    MenuItem::page(
+        "supply_chain.price_agreements",
+        "Price agreements",
+        PRICES_PATH
+    )
+    .company_scoped()
+    .under("supply_chain")
+    .requires(Requirement::Capability(VIEW))
+    .order(25)
+);
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
+    MenuItem::page(
+        "supply_chain.purchase_returns",
+        "Purchase returns",
+        RETURNS_PATH
+    )
+    .company_scoped()
+    .under("supply_chain")
+    .requires(Requirement::Capability(VIEW))
+    .order(27)
+);
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
     MenuItem::page("supply_chain.suppliers", "Suppliers", SUPPLIERS_PATH)
         .company_scoped()
         .under("supply_chain")
@@ -237,6 +272,30 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.order", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: "/supply-chain/purchase-orders/{id}", service: PAGES, operation: "order",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.request", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: "/supply-chain/purchase-requests/{id}", service: PAGES, operation: "request",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.prices", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: PRICES_PATH, service: PAGES, operation: "prices",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.returns", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: RETURNS_PATH, service: PAGES, operation: "returns",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.return", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: "/supply-chain/purchase-returns/{id}", service: PAGES, operation: "return",
         access: Access::Capability(VIEW), framed: true,
     })
 }

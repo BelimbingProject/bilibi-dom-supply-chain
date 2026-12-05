@@ -6,7 +6,7 @@ pub(crate) mod orders;
 mod reads;
 pub(crate) mod requests;
 pub(crate) mod suppliers;
-mod support;
+pub(super) mod support;
 
 use crate::{
     order_changes, orders as order_rows, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing,
@@ -43,13 +43,26 @@ pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-fn refusal(scope: &Scope, refusal: Refusal) -> Error {
-    if scope.channel() == bilibi_tenancy::Channel::Web {
-        return support::refusal(scope, refusal);
-    }
+/// Field errors for agent callers. Web-channel amendments use
+/// [`scoped_refusal`] so the page receives one sentence.
+pub(crate) fn refusal(refusal: Refusal) -> Error {
     match refusal {
-        Refusal::Invalid(_) => support::refusal(scope, refusal),
-        Refusal::OrderNotFound => Error::NotFound,
+        Refusal::Invalid(errors) => {
+            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for error in errors {
+                let field = error.line.map_or_else(
+                    || error.field.to_owned(),
+                    |line| format!("lines.{}.{}", line - 1, error.field),
+                );
+                fields.entry(field).or_default().push(error.message);
+            }
+            Error::InvalidInput(fields)
+        }
+        Refusal::OrderNotFound | Refusal::ReturnNotFound => Error::NotFound,
+        Refusal::OwnReturn => Error::InvalidInput(BTreeMap::from([(
+            "return_id".into(),
+            vec!["You submitted this return, so someone else posts it.".into()],
+        )])),
         other => Error::InvalidInput(BTreeMap::from([(
             if matches!(other, Refusal::NoLines) {
                 "lines"
@@ -61,13 +74,21 @@ fn refusal(scope: &Scope, refusal: Refusal) -> Error {
         )])),
     }
 }
-fn archived() -> Error {
+
+fn scoped_refusal(scope: &Scope, reason: Refusal) -> Error {
+    if scope.channel() == bilibi_tenancy::Channel::Web || matches!(reason, Refusal::Invalid(_)) {
+        support::refusal(scope, reason)
+    } else {
+        refusal(reason)
+    }
+}
+pub(crate) fn archived() -> Error {
     Error::InvalidInput(BTreeMap::from([(
         "company_id".into(),
         vec!["This company is archived; nothing in it can change.".into()],
     )]))
 }
-fn integer(input: &Value, field: &str) -> bilibi_agent_api::Result<i64> {
+pub(crate) fn integer(input: &Value, field: &str) -> bilibi_agent_api::Result<i64> {
     input[field]
         .as_i64()
         .ok_or(bilibi_database::Error::Invalid.into())
@@ -141,7 +162,7 @@ impl Purchasing {
             &amendment(input)?,
         )
         .await?
-        .map_err(|reason| refusal(scope, reason))?;
+        .map_err(|reason| scoped_refusal(scope, reason))?;
         let replacement: Vec<_> = prepared.lines.iter().enumerate().map(|(index, line)| json!({
             "line_number":index + 1, "description":line.description,
             "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
@@ -217,7 +238,7 @@ impl WriteHandler for Amend {
             })?;
             match outcome {
                 Outcome::Saved(order) => Ok(json!({"record": record(&order)}).into()),
-                Outcome::Refused(reason) => Err(refusal(scope, reason)),
+                Outcome::Refused(reason) => Err(scoped_refusal(scope, reason)),
                 Outcome::CompanyArchived => Err(archived()),
             }
         })

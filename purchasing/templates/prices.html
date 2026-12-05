@@ -1,0 +1,22 @@
+{#- Supplier price agreements. The table is a FlexTable from src/web/prices.rs. -#}
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "feedback.html" as feedback -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="purchasing-price-agreements") %}
+{% call ui::header(subtitle="The unit price a supplier charges for an item, from a date and a minimum quantity. A blank purchase order line uses the matching price.") %}Price agreements{% endcall %}
+{%- if can_configure %}
+{% call ui::card(id="price-agreement-editor", title="New price agreement", class="mt-5") %}
+<form id="price-agreement-form" data-event="save_agreement" class="p-4">
+<div class="grid gap-x-4 sm:grid-cols-2">
+{%- for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
+</div>
+{% call forms::input(field=active) %}{% endcall %}
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Add price agreement{% endcall %}
+</form>
+{% endcall %}
+{%- endif %}
+{% call ui::card(id="price-agreements", inner_class="p-0", class="mt-5") %}{{ agreements }}{% endcall %}
+{% endcall %}
+</div>

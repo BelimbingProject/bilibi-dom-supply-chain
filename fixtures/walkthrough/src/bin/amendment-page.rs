@@ -114,6 +114,7 @@ async fn approved(
                         tax_code_id: Some(tax),
                     })
                     .collect(),
+                ..NewOrder::default()
             },
         )
         .await?,

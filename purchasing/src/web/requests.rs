@@ -22,9 +22,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field,
-    Filter, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir,
-    Tab, Tabs,
+    params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
+    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
+    Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -93,6 +93,7 @@ struct View<'a> {
     can_manage: bool,
     header_fields: Vec<Field>,
     justification: Field,
+    custom: Vec<Field>,
     lines: Vec<[Field; 4]>,
     tabs: Html,
     requests: Html,
@@ -116,6 +117,7 @@ struct Actions {
 
 pub(super) struct Requests {
     core: Arc<Core>,
+    framed: bool,
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
@@ -124,6 +126,8 @@ pub(super) struct Requests {
     can_order: bool,
     /// The draft form's header values and its line rows, as last posted.
     form: HashMap<String, String>,
+    definitions: Vec<bilibi_custom_fields::Definition>,
+    custom_controls: Vec<Field>,
     requests: Vec<Request>,
     suppliers: Vec<Supplier>,
     pending: Option<Pending>,
@@ -136,7 +140,11 @@ fn parse(query: &HashMap<String, String>) -> Result<ListState> {
 }
 
 impl Requests {
-    pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+    pub(super) fn new(
+        core: Arc<Core>,
+        query: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
         let columns = ListColumns::mount(
             "requests-table",
             columns(
@@ -153,6 +161,7 @@ impl Requests {
         .map_err(|_| Error::Internal)?;
         Ok(Self {
             core,
+            framed,
             list: parse(query)?,
             columns,
             rows_changed: true,
@@ -160,6 +169,8 @@ impl Requests {
             can_approve: false,
             can_order: false,
             form: HashMap::new(),
+            definitions: Vec::new(),
+            custom_controls: Vec::new(),
             requests: Vec::new(),
             suppliers: Vec::new(),
             pending: None,
@@ -180,6 +191,8 @@ impl Requests {
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         self.can_approve = granted.contains(APPROVE_REQUESTS);
         self.can_order = granted.contains(MANAGE_ORDERS);
+        (self.definitions, self.custom_controls) =
+            crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -337,7 +350,7 @@ impl Requests {
                 let value = value.as_str()?;
                 Some((key.clone(), value.to_owned()))
             })
-            .take(64)
+            .take(160)
             .collect();
         let value = |key: &str| form.get(key).cloned().unwrap_or_default();
         // Rows without a description are ignored, as the form says.
@@ -355,6 +368,7 @@ impl Requests {
             justification: value("request[justification]"),
             needed_on: value("request[needed_on]"),
             lines,
+            custom_fields: crate::custom::patch(&form, "request", &self.definitions),
         };
         match super::calls::submit(
             db,
@@ -495,6 +509,7 @@ impl Requests {
             can_manage: self.can_manage,
             header_fields,
             justification,
+            custom: self.custom_controls.clone(),
             lines,
             tabs: self.tabs()?,
             requests: self.table()?,
@@ -526,7 +541,7 @@ impl Requests {
                 let label = if *tab == "all" {
                     "All".to_owned()
                 } else {
-                    status_label(tab)
+                    super::request::status_label(tab)
                 };
                 Tab {
                     id,
@@ -564,7 +579,7 @@ impl Requests {
                 second: request.decision_reason.as_deref().filter(|_| !compact),
             })?;
             let mut row = FlexRow::new(request.id.to_string())
-                .slot("number", Html::text(&request.request_number.to_string()))
+                .slot("number", super::request::number_link(self.framed, request)?)
                 .slot("title", title)
                 .slot("lines", Html::text(&request.lines.len().to_string()))
                 .slot(
@@ -574,8 +589,8 @@ impl Requests {
                 .slot(
                     "status",
                     render(&Badge::status(
-                        status_kind(request.status),
-                        &status_label(request.status.as_str()),
+                        super::request::status_kind(request.status),
+                        &super::request::status_label(request.status.as_str()),
                     ))?,
                 );
             row.actions = self.actions(request)?;
@@ -585,7 +600,10 @@ impl Requests {
         let reason = if self.tab() == "all" {
             "Requests you create appear here.".to_owned()
         } else {
-            format!("No request is {}.", status_label(self.tab()).to_lowercase())
+            format!(
+                "No request is {}.",
+                super::request::status_label(self.tab()).to_lowercase()
+            )
         };
         table(
             "requests-table",
@@ -776,24 +794,4 @@ impl LiveState<Scope, Error> for Requests {
 
 fn line_name(row: usize, field: &str) -> String {
     format!("request[lines][{row}][{field}]")
-}
-
-/// A status as a person reads it (Bilimbi `Forms.status_label/1`).
-fn status_label(status: &str) -> String {
-    let words = status.replace('_', " ");
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// The badge a status renders with (Bilimbi `Forms.status_kind/1`).
-fn status_kind(status: RequestStatus) -> BadgeKind {
-    match status {
-        RequestStatus::Draft => BadgeKind::Neutral,
-        RequestStatus::Submitted => BadgeKind::Warning,
-        RequestStatus::Approved => BadgeKind::Success,
-        RequestStatus::Rejected | RequestStatus::Cancelled => BadgeKind::Danger,
-    }
 }

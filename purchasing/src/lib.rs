@@ -1,7 +1,5 @@
-//! Purchasing (`supply_chain/purchasing`): a company's suppliers and tax
-//! codes, its purchase requests, and its purchase orders with their
-//! amendments and the goods received against them, and the Suppliers and
-//! Purchase requests pages.
+//! Purchasing (`supply_chain/purchasing`). The module contract, including
+//! price agreements, purchase returns and custom fields, is `README.md`.
 //!
 //! This is the module's one facade. Other modules read and write through
 //! [`Purchasing`], resolved from the registry as [`SERVICE`]; the schema, SQL
@@ -15,8 +13,10 @@
 //! company's writable lock inside its audited mutation transaction, so an
 //! archived company is [`Outcome::CompanyArchived`] and one company's
 //! purchasing writes run one at a time. See `README.md`.
+mod agent_contracts;
 mod agent_operations;
 mod contributions;
+mod custom;
 mod follow_up;
 mod order_changes;
 mod order_events;
@@ -24,7 +24,9 @@ mod order_lifecycle;
 mod order_types;
 mod orders;
 mod port;
+mod prices;
 mod requests;
+mod returns;
 mod suppliers;
 mod tax_codes;
 mod validate;
@@ -37,6 +39,10 @@ pub use contributions::{
 pub use order_types::{
     Amendment, NewOrder, NewOrderLine, Order, OrderAmendment, OrderChanges, OrderEvent,
     OrderFromRequest, OrderLine, OrderLineFacts, OrderQuery, OrderStatus, ReceiptLine,
+};
+pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
+pub use returns::{
+    GoodsReturn, GoodsReturnLine, NewGoodsReturn, ReturnLineInput, ReturnQuery, ReturnStatus,
 };
 
 use bilibi_company::WriteError;
@@ -97,6 +103,9 @@ pub enum Refusal {
     OwnRequest,
     /// The approver is the person who submitted (or amended) the order.
     OwnOrder,
+    /// The poster is the person who submitted the return.
+    OwnReturn,
+    ReturnNotFound,
 }
 impl Refusal {
     /// The reader-facing sentence, as Bilimbi's `Web.Refusals.text/1` words it.
@@ -131,6 +140,8 @@ impl Refusal {
             Self::NoLines => "Add at least one line first.".into(),
             Self::OwnRequest => "You submitted this request, so someone else decides it.".into(),
             Self::OwnOrder => "You submitted this order, so someone else approves it.".into(),
+            Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
+            Self::ReturnNotFound => "That purchase return is no longer available.".into(),
         }
     }
 }
@@ -325,6 +336,8 @@ pub struct Request {
     pub decided_by_user_id: Option<i64>,
     pub decided_at: Option<SystemTime>,
     pub decision_reason: Option<String>,
+    /// Tenant-defined values for record type `purchase_request`.
+    pub custom_fields: serde_json::Map<String, serde_json::Value>,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
     pub lines: Vec<RequestLine>,
@@ -365,6 +378,8 @@ pub struct NewRequest {
     pub justification: String,
     pub needed_on: String,
     pub lines: Vec<NewRequestLine>,
+    /// A patch of tenant-defined values. Empty keeps nothing on create.
+    pub custom_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A request line as a form submits it; `quantity` is the text typed.
@@ -384,6 +399,8 @@ pub struct RequestChanges {
     pub justification: Option<String>,
     pub needed_on: Option<String>,
     pub lines: Option<Vec<NewRequestLine>>,
+    /// A patch of tenant-defined values. Empty keeps the stored object.
+    pub custom_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Which requests [`Purchasing::list_requests`] returns: one status or all,
@@ -1160,7 +1177,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         tolerance_percent: Decimal,
     ) -> Result<Outcome<Order>> {
-        if !receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
@@ -1188,7 +1205,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         reason: &str,
     ) -> Result<Outcome<Order>> {
-        if !receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
@@ -1201,7 +1218,7 @@ impl Purchasing {
     /// Bilimbi `write/4`: the capability for the target company, then the
     /// company row locked for writing inside the mutation transaction. `None`
     /// is an archived company, already rolled back.
-    async fn begin<'c>(
+    pub(crate) async fn begin<'c>(
         &self,
         client: &'c mut Client,
         scope: &Scope,
@@ -1253,36 +1270,9 @@ async fn order_line(
     orders::line_facts(client, scope.tenant(), company_id, line_id).await
 }
 
-async fn finish<T>(tx: MutationTransaction<'_>, outcome: &Outcome<T>) -> Result<()> {
+pub(crate) async fn finish<T>(tx: MutationTransaction<'_>, outcome: &Outcome<T>) -> Result<()> {
     match outcome {
         Outcome::Saved(_) => tx.commit().await,
         Outcome::Refused(_) | Outcome::CompanyArchived => tx.rollback().await,
-    }
-}
-
-/// A sibling's transaction must attribute the same tenant, user and
-/// impersonator as the scope used for the business rows and authorization.
-async fn receipt_transaction(
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-) -> Result<bool> {
-    let expected = scope.mutation_context("receipt");
-    let context = tx.context();
-    let principal = |p: &bilibi_database::Principal| (p.kind.clone(), p.id.clone());
-    if context.tenant != expected.tenant
-        || principal(&context.actor) != principal(&expected.actor)
-        || context.impersonator.as_ref().map(principal)
-            != expected.impersonator.as_ref().map(principal)
-    {
-        return Err(Error::Forbidden);
-    }
-    authorize(tx.sql(), scope, company_id, RECEIVE_ORDERS).await?;
-    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
-        Ok(_) => Ok(true),
-        Err(WriteError::Archived) => Ok(false),
-        Err(WriteError::NotFound) => Err(Error::NotFound),
-        Err(WriteError::Access(error)) => Err(error),
-        Err(_) => Err(Error::Internal),
     }
 }

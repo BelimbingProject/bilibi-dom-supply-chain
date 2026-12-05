@@ -10,9 +10,11 @@ use crate::orders::{
 };
 use crate::validate::{reason, Checks};
 use crate::{
-    FieldError, Order, OrderAmendment, OrderLine, OrderStatus, Outcome, ReceiptLine, Refusal,
+    authorize, FieldError, Order, OrderAmendment, OrderLine, OrderStatus, Outcome, ReceiptLine,
+    Refusal, RECEIVE_ORDERS,
 };
-use bilibi_database::{Change, MutationTransaction, Result};
+use bilibi_company::WriteError;
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -65,7 +67,14 @@ pub(crate) async fn prepare_amendment(
         input.notes.as_deref(),
         input.expected_on.as_deref(),
     );
-    let lines = validate_lines(client, tenant, company_id, &mut checks, &input.lines).await?;
+    let ask = (current.supplier_id > 0 && current.currency_code.len() == 3).then_some(
+        crate::prices::PriceAsk {
+            supplier_id: current.supplier_id,
+            currency_code: &current.currency_code,
+            on: header.expected_on.as_deref(),
+        },
+    );
+    let lines = validate_lines(client, tenant, company_id, &mut checks, &input.lines, ask).await?;
     Ok(checks
         .finish()
         .map_err(Refusal::Invalid)
@@ -126,6 +135,7 @@ pub(crate) async fn amend(
                     "amended_by_user_id": actor.0, "amended_by_impersonator_id": actor.1,
                 }),
             }];
+            let fields = serde_json::Value::Object(current.custom_fields.clone());
             let header = update_header(
                 sql,
                 company_id,
@@ -134,6 +144,7 @@ pub(crate) async fn amend(
                 &current.currency_code,
                 &amendable,
                 amendment_number,
+                &fields,
                 &mut changes,
             )
             .await?;
@@ -383,4 +394,31 @@ pub(crate) async fn reverse_receipt(
     })
     .await?;
     saved(tx, tenant, company_id, order_id).await
+}
+
+/// A sibling's transaction must attribute the same tenant, user and
+/// impersonator as the scope used for the business rows and authorization.
+pub(crate) async fn receipt_transaction(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<bool> {
+    let expected = scope.mutation_context("receipt");
+    let context = tx.context();
+    let principal = |p: &bilibi_database::Principal| (p.kind.clone(), p.id.clone());
+    if context.tenant != expected.tenant
+        || principal(&context.actor) != principal(&expected.actor)
+        || context.impersonator.as_ref().map(principal)
+            != expected.impersonator.as_ref().map(principal)
+    {
+        return Err(Error::Forbidden);
+    }
+    authorize(tx.sql(), scope, company_id, RECEIVE_ORDERS).await?;
+    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
+        Ok(_) => Ok(true),
+        Err(WriteError::Archived) => Ok(false),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
+    }
 }

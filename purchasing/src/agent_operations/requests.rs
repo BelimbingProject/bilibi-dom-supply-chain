@@ -11,7 +11,7 @@ use crate::{
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.request.create";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.request.submit";
@@ -37,6 +37,7 @@ fn request_record(request: Request) -> Value {
         "title": request.title,
         "justification": request.justification,
         "needed_on": request.needed_on,
+        "custom_fields": request.custom_fields,
         "lines": request.lines.iter().map(line_record).collect::<Vec<_>>(),
     })
 }
@@ -63,12 +64,20 @@ fn lines(input: &Value) -> Vec<NewRequestLine> {
         .collect()
 }
 
+fn custom_fields(input: &Value) -> Map<String, Value> {
+    match &input["custom_fields"] {
+        Value::Object(fields) => fields.clone(),
+        _ => Map::new(),
+    }
+}
+
 fn new_request(input: &Value) -> NewRequest {
     NewRequest {
         title: bilibi_agent_api::text_field(input, "title"),
         justification: bilibi_agent_api::text_field(input, "justification"),
         needed_on: bilibi_agent_api::text_field(input, "needed_on"),
         lines: lines(input),
+        custom_fields: custom_fields(input),
     }
 }
 
@@ -298,6 +307,7 @@ pub(crate) fn create_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","title"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "title": text_prop(), "justification": text_prop(), "needed_on": text_prop(),
+        "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_request. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()}
     }})
 }

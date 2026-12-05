@@ -11,9 +11,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact,
-    Facts, Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode,
-    SortDir,
+    params, BackLink, Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field,
+    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
@@ -21,7 +20,7 @@ use std::{collections::HashMap, sync::Arc, time::SystemTime};
 const DENIED: &str = "You do not have permission to change purchase orders.";
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
-enum Action {
+pub(super) enum Action {
     Submit,
     Approve,
     Return,
@@ -188,6 +187,7 @@ pub(super) struct OrderPage {
     history: Grid,
     amendments: Grid,
     display: DisplayContext,
+    custom_line: String,
 }
 impl OrderPage {
     pub(super) fn new(
@@ -248,6 +248,7 @@ impl OrderPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
+            custom_line: String::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -284,6 +285,7 @@ impl OrderPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
             self.history.columns.load(&o.events, |e| e.id.to_string());
@@ -293,6 +295,10 @@ impl OrderPage {
         } else {
             self.pending = None;
             self.amendment = None;
+        }
+        if let Some(fields) = &fields {
+            self.custom_line =
+                crate::custom::labelled(db, scope, crate::custom::ORDER, fields).await?;
         }
         Ok(())
     }
@@ -484,6 +490,14 @@ impl OrderPage {
         {
             add("order-close", "Close", Action::Close, "Closing reason")?;
         }
+        let returning = self.can_manage
+            && matches!(
+                o.status,
+                OrderStatus::PartiallyReceived | OrderStatus::Closed
+            );
+        if returning {
+            buttons.push(super::returns::return_goods_button(o.id)?);
+        }
         let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
         if self.can_manage && !final_status {
             add(
@@ -508,59 +522,6 @@ impl OrderPage {
                 Format::DateTime,
                 Precision::Second,
             ),
-        })
-    }
-    fn dialog(&self, o: &Order) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let subject = format!("Purchase order {}", o.order_number);
-        let (consequence, detail, confirm, working) = match pending.action {
-            Action::Submit => (
-                format!("{subject} will be submitted for approval."),
-                "Its supplier, currency and lines are fixed from then on unless an approver returns it.",
-                "Submit",
-                "Submitting…",
-            ),
-            Action::Approve => (
-                format!("{subject} will be approved."),
-                "From then on it changes only through a recorded amendment. This cannot be undone.",
-                "Approve",
-                "Approving…",
-            ),
-            Action::Return => (
-                format!("{subject} will go back to draft."),
-                "The submitter sees your reason and may resubmit it.",
-                "Return",
-                "Returning…",
-            ),
-            Action::Send => (
-                format!("{subject} will be marked as sent to {}.", supplier(o)),
-                "Receipts can be recorded against it from then on. This cannot be undone.",
-                "Mark sent",
-                "Marking…",
-            ),
-            Action::Close => (
-                format!("{subject} will be closed."),
-                "No further receipt can be recorded against it. This cannot be undone.",
-                "Close",
-                "Closing…",
-            ),
-            Action::Cancel => (
-                format!("{subject} will be cancelled."),
-                "It keeps its number, lines and history. This cannot be undone.",
-                "Cancel order",
-                "Cancelling…",
-            ),
-        };
-        render(&ConfirmDialog {
-            id: "order-confirm",
-            consequence: &consequence,
-            detail,
-            confirm,
-            working,
-            confirm_event: "confirm",
-            cancel_event: "dismiss",
         })
     }
     pub(super) fn render(&self) -> Result<String> {
@@ -625,6 +586,7 @@ impl OrderPage {
                     ("Total", money(o.total)),
                     ("Amendments", o.amendment_count.to_string()),
                     ("Notes", o.notes.clone().unwrap_or("—".into())),
+                    ("Custom fields", self.custom_line.clone()),
                 ]
                 .into_iter()
                 .map(|(title, value)| Fact {
@@ -764,7 +726,10 @@ impl OrderPage {
                     EmptyState::missing("No amendments", "Recorded amendments appear here."),
                 )?;
             }
-            view.dialog = self.dialog(o)?;
+            view.dialog = match self.pending.as_ref() {
+                Some(pending) => super::order_confirm::dialog(o, pending.action)?,
+                None => Html::EMPTY,
+            };
         }
         view.render().map_err(|_| Error::Internal)
     }

@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
-const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at";
+const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields";
 const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit";
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
@@ -39,6 +39,7 @@ fn from_row(row: &Row) -> Result<Request> {
         decided_by_user_id: row.try_get(10)?,
         decided_at: row.try_get(11)?,
         decision_reason: row.try_get(12)?,
+        custom_fields: crate::custom::object(row.try_get(15)?)?,
         inserted_at: row.try_get(13)?,
         updated_at: row.try_get(14)?,
         lines: Vec::new(),
@@ -81,6 +82,7 @@ pub(crate) fn to_json(request: &Request) -> Value {
         "submitted_by_user_id": request.submitted_by_user_id,
         "decided_by_user_id": request.decided_by_user_id,
         "decision_reason": request.decision_reason,
+        "custom_fields": request.custom_fields,
     })
 }
 
@@ -379,6 +381,23 @@ pub(crate) async fn create(
     let justification = checks.take(justification(&input.justification));
     let needed_on = checks.take(date("needed_on", &input.needed_on));
     let valid_lines = validate_lines(&mut checks, &input.lines);
+    let stored = match crate::custom::store(
+        tx,
+        scope,
+        crate::custom::REQUEST,
+        &input.custom_fields,
+        &serde_json::Map::new(),
+    )
+    .await?
+    {
+        Ok(stored) => stored,
+        Err(errors) => {
+            for error in errors {
+                checks.take(Err::<(), _>(error));
+            }
+            serde_json::Value::Object(serde_json::Map::new())
+        }
+    };
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
@@ -391,10 +410,10 @@ pub(crate) async fn create(
                 let row = sql
                     .query_one(
                         &format!(
-                            "INSERT INTO supply_chain_purchasing_requests(tenant_id,company_id,title,justification,needed_on,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5::text::date,$6,$7,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                            "INSERT INTO supply_chain_purchasing_requests(tenant_id,company_id,title,justification,needed_on,created_by_user_id,created_by_impersonator_id,custom_fields,inserted_at,updated_at) \
+                             VALUES($1,$2,$3,$4,$5::text::date,$6,$7,$8,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
                         ),
-                        &[&tenant, &company_id, &title, &justification, &needed_on, &actor.0, &actor.1],
+                        &[&tenant, &company_id, &title, &justification, &needed_on, &actor.0, &actor.1, &stored],
                     )
                     .await?;
                 let mut request = from_row(&row)?;
@@ -449,6 +468,23 @@ pub(crate) async fn update(
         .lines
         .as_ref()
         .map(|lines| validate_lines(&mut checks, lines));
+    let stored = match crate::custom::store(
+        tx,
+        scope,
+        crate::custom::REQUEST,
+        &input.custom_fields,
+        &current.custom_fields,
+    )
+    .await?
+    {
+        Ok(stored) => stored,
+        Err(errors) => {
+            for error in errors {
+                checks.take(Err::<(), _>(error));
+            }
+            serde_json::Value::Object(current.custom_fields.clone())
+        }
+    };
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
@@ -458,10 +494,10 @@ pub(crate) async fn update(
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_requests SET title=$3,justification=$4,needed_on=$5::text::date,updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_requests SET title=$3,justification=$4,needed_on=$5::text::date,custom_fields=$6,updated_at=now() AT TIME ZONE 'UTC' \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
-                    &[&company_id, &current.id, &next.title, &next.justification, &next.needed_on],
+                    &[&company_id, &current.id, &next.title, &next.justification, &next.needed_on, &stored],
                 )
                 .await?;
             let updated = from_row(&row)?;

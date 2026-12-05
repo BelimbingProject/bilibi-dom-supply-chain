@@ -37,6 +37,7 @@ async fn insert(
     company_id: i64,
     input: &NewOrder,
     request_id: Option<i64>,
+    current_fields: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Outcome<Order>> {
     let tenant = scope.tenant();
     if let Some(supplier_id) = input.supplier_id {
@@ -56,8 +57,30 @@ async fn insert(
         Some(&input.notes),
         Some(&input.expected_on),
     );
+    let ask = (supplier_id > 0 && currency_code.len() == 3).then_some(crate::prices::PriceAsk {
+        supplier_id,
+        currency_code: &currency_code,
+        on: amendable.expected_on.as_deref(),
+    });
     let valid_lines =
-        validate_lines(tx.sql(), tenant, company_id, &mut checks, &input.lines).await?;
+        validate_lines(tx.sql(), tenant, company_id, &mut checks, &input.lines, ask).await?;
+    let stored = match crate::custom::store(
+        tx,
+        scope,
+        crate::custom::ORDER,
+        &input.custom_fields,
+        current_fields,
+    )
+    .await?
+    {
+        Ok(stored) => stored,
+        Err(errors) => {
+            for error in errors {
+                checks.take(Err::<(), _>(error));
+            }
+            serde_json::Value::Object(current_fields.clone())
+        }
+    };
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
@@ -74,6 +97,7 @@ async fn insert(
                     &currency_code,
                     &amendable,
                     actor,
+                    &stored,
                 )
                 .await?;
                 let mut changes = Vec::new();
@@ -111,7 +135,7 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewOrder,
 ) -> Result<Outcome<Order>> {
-    insert(tx, scope, company_id, input, None).await
+    insert(tx, scope, company_id, input, None, &serde_json::Map::new()).await
 }
 
 /// An approved request ordered, perhaps more than once (from two suppliers,
@@ -152,8 +176,18 @@ pub(crate) async fn create_from_request(
         notes: input.notes.clone(),
         expected_on: input.expected_on.clone(),
         lines,
+        custom_fields: serde_json::Map::new(),
     };
-    insert(tx, scope, company_id, &order, Some(request.id)).await
+    // A request's custom fields belong to that record type. The new order starts empty.
+    insert(
+        tx,
+        scope,
+        company_id,
+        &order,
+        Some(request.id),
+        &serde_json::Map::new(),
+    )
+    .await
 }
 
 pub(crate) async fn update(
@@ -181,11 +215,33 @@ pub(crate) async fn update(
         input.notes.as_deref(),
         input.expected_on.as_deref(),
     );
+    let ask = (supplier_id > 0 && currency_code.len() == 3).then_some(crate::prices::PriceAsk {
+        supplier_id,
+        currency_code: &currency_code,
+        on: amendable.expected_on.as_deref(),
+    });
     let valid_lines = match &input.lines {
         Some(lines) => {
-            Some(validate_lines(tx.sql(), tenant, company_id, &mut checks, lines).await?)
+            Some(validate_lines(tx.sql(), tenant, company_id, &mut checks, lines, ask).await?)
         }
         None => None,
+    };
+    let stored = match crate::custom::store(
+        tx,
+        scope,
+        crate::custom::ORDER,
+        &input.custom_fields,
+        &current.custom_fields,
+    )
+    .await?
+    {
+        Ok(stored) => stored,
+        Err(errors) => {
+            for error in errors {
+                checks.take(Err::<(), _>(error));
+            }
+            serde_json::Value::Object(current.custom_fields.clone())
+        }
     };
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
@@ -201,6 +257,7 @@ pub(crate) async fn update(
                 &currency_code,
                 &amendable,
                 current.amendment_count,
+                &stored,
                 &mut changes,
             )
             .await?;
