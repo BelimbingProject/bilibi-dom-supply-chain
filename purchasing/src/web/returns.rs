@@ -295,6 +295,7 @@ impl Returns {
         });
         let order_field = Field::in_form("return", "order_id")
             .label("Purchase order")
+            .required()
             .value(value("return[order_id]"))
             .hint(match &self.order {
                 Some(order)
@@ -312,6 +313,7 @@ impl Returns {
             order_field,
             Field::in_form("return", "reason")
                 .label("Reason")
+                .required()
                 .kind(InputKind::Textarea)
                 .value(value("return[reason]"))
                 .hint("Why these goods are going back."),

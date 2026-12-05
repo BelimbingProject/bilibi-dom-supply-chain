@@ -285,6 +285,7 @@ impl Prices {
         };
         let fields = vec![
             field("supplier_id", "Supplier")
+                .required()
                 .kind(InputKind::Select)
                 .prompt("Choose a supplier")
                 .options(
@@ -298,17 +299,22 @@ impl Prices {
                 )
                 .hint("The supplier this price belongs to."),
             field("external_item_ref", "Item reference")
+                .required()
                 .hint("The same reference a purchase order line uses."),
             field("currency_code", "Currency")
+                .required()
                 .attr("maxlength", "3")
                 .hint("Three letters, the same as the purchase order."),
             field("min_quantity", "Minimum quantity")
+                .required()
                 .attr("inputmode", "decimal")
                 .hint("The price applies when the ordered quantity is at least this. Use 0 for any quantity."),
             field("unit_price", "Unit price")
+                .required()
                 .attr("inputmode", "decimal")
                 .hint("The price for one unit."),
             field("effective_on", "Effective from")
+                .required()
                 .kind(InputKind::Date)
                 .hint("The first day this price can fill a blank order line."),
             field("effective_until", "Effective until")

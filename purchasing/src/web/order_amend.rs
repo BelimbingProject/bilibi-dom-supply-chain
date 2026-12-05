@@ -258,18 +258,20 @@ impl Editor {
             ]
             .into_iter()
             .map(|(key, label, max)| {
-                render(
-                    &Field::named(key)
-                        .id(format!("amend-{key}"))
-                        .label(label)
-                        .kind(if key == "expected_on" {
-                            InputKind::Date
-                        } else {
-                            InputKind::Text
-                        })
-                        .value(self.input[key].as_str().unwrap_or_default())
-                        .attr("maxlength", &max.to_string()),
-                )
+                let mut field = Field::named(key)
+                    .id(format!("amend-{key}"))
+                    .label(label)
+                    .kind(if key == "expected_on" {
+                        InputKind::Date
+                    } else {
+                        InputKind::Text
+                    })
+                    .value(self.input[key].as_str().unwrap_or_default())
+                    .attr("maxlength", &max.to_string());
+                if key == "reason" {
+                    field = field.required();
+                }
+                render(&field)
             })
             .collect::<Result<Vec<_>>>()?;
             let lines = self.input["lines"]
@@ -289,6 +291,11 @@ impl Editor {
                                 } else {
                                     display(&line[*key])
                                 });
+                            let field = if matches!(*key, "description" | "quantity" | "unit") {
+                                field.required()
+                            } else {
+                                field
+                            };
                             let field = if *key == "tax_code_id" {
                                 field.kind(InputKind::Select).prompt("None").options(
                                     self.taxes

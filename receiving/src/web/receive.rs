@@ -297,6 +297,7 @@ impl Receive {
             picker,
             order: self.order.as_ref(),
             received_on: field("received_on", "Received on")
+                .required()
                 .kind(InputKind::Date)
                 .value(value("received_on").unwrap_or_else(today)),
             supplier_reference: field("supplier_reference", "Delivery note")

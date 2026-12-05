@@ -306,6 +306,7 @@ impl Orders {
                 .value(value(&format!("order[{name}]")))
         };
         let mut supplier_field = field("supplier_id", "Supplier")
+            .required()
             .kind(InputKind::Select)
             .prompt("Choose a supplier")
             .options(
@@ -321,6 +322,7 @@ impl Orders {
         let fields = vec![
             supplier_field,
             field("currency_code", "Currency")
+                .required()
                 .attr("maxlength", "3")
                 .hint("Three letters, fixed once the order leaves draft."),
             field("reference", "Supplier reference"),
