@@ -9,6 +9,7 @@
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::{can, company_id, id, or_empty, render, Core, Flash};
+use crate::suppliers::SharedParty;
 use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -89,8 +90,10 @@ pub(super) struct Suppliers {
     supplier_open: bool,
     tax_open: bool,
     supplier_form: HashMap<String, String>,
+    supplier_errors: BTreeMap<String, Vec<String>>,
     tax_code_form: HashMap<String, String>,
     suppliers: Vec<Supplier>,
+    shared: Vec<SharedParty>,
     tax_codes: Vec<TaxCode>,
     supplier_list: ListState,
     tax_code_list: ListState,
@@ -141,8 +144,10 @@ impl Suppliers {
             supplier_open: false,
             tax_open: false,
             supplier_form: HashMap::new(),
+            supplier_errors: BTreeMap::new(),
             tax_code_form: HashMap::new(),
             suppliers: Vec::new(),
+            shared: Vec::new(),
             tax_codes: Vec::new(),
             supplier_list: parse(query, &SUPPLIERS)?,
             tax_code_list: parse(query, &TAX_CODES)?,
@@ -167,6 +172,7 @@ impl Suppliers {
         let company = company_id(scope);
         let purchasing = &self.core.purchasing;
         self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
+        self.shared = or_empty(purchasing.list_shared_parties(db, scope, company).await)?;
         self.tax_codes = or_empty(purchasing.list_tax_codes(db, scope, company, false).await)?;
         self.supplier_columns
             .load(&self.suppliers, |supplier| supplier.id.to_string());
@@ -275,7 +281,12 @@ impl Suppliers {
         match kind {
             "save_supplier" => {
                 let form = form_values(payload, "supplier", &SUPPLIER_FIELDS);
-                match run!(
+                match super::calls::submit_fields(
+                    db,
+                    &self.core,
+                    scope,
+                    credential,
+                    kind,
                     crate::agent_operations::suppliers::CREATE,
                     super::calls::fields(company, &form),
                 )
@@ -283,14 +294,19 @@ impl Suppliers {
                 {
                     Ok(saved) => {
                         self.supplier_form.clear();
+                        self.supplier_errors.clear();
                         self.supplier_open = false;
+                        self.rows_changed = true;
                         self.flash
                             .success(format!("Supplier {} added.", saved.text("code")?));
                     }
-                    Err(message) => {
+                    Err(fields) => {
                         self.supplier_form = form;
                         self.supplier_open = true;
-                        self.flash.error(message);
+                        if let Some(messages) = fields.get("record") {
+                            self.flash.error(messages.join(" "));
+                        }
+                        self.supplier_errors = fields;
                     }
                 }
             }
@@ -363,7 +379,7 @@ impl Suppliers {
     }
 
     pub(super) fn render(&self) -> Result<String> {
-        let supplier_fields = supplier_fields(&self.supplier_form);
+        let supplier_fields = supplier_fields(&self.supplier_form, &self.supplier_errors);
         let tax_code_fields = tax_code_fields(&self.tax_code_form);
         let actions = if self.can_configure {
             let mut actions =
@@ -429,6 +445,34 @@ impl Suppliers {
                 )?;
             }
             rows.push(row);
+        }
+        let search = self.supplier_list.search.to_lowercase();
+        for party in &self.shared {
+            if !search.is_empty()
+                && !party.code.to_lowercase().contains(&search)
+                && !party.name.to_lowercase().contains(&search)
+            {
+                continue;
+            }
+            let href = if party.kind == "person" {
+                format!("/contacts/{}", party.id)
+            } else {
+                format!("/companies/{}", party.id)
+            };
+            let link = render(&PartyLink {
+                kind: &party.kind,
+                id: party.id,
+                href: &href,
+                name: &party.name,
+            })?;
+            rows.push(
+                FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
+                    .slot("code", Html::text(&party.code))
+                    .slot("name", link)
+                    .slot("contact", Html::text("—"))
+                    .slot("location", Html::text("—"))
+                    .slot("state", Html::text("—")),
+            );
         }
         let reason = if self.can_configure {
             "Add the first supplier above."
@@ -518,6 +562,18 @@ impl LiveState<Scope, Error> for Suppliers {
     }
 }
 
+#[derive(Template)]
+#[template(
+    source = r#"<a id="supplier-shared-{{ kind }}-{{ id }}" href="{{ href }}" class="text-link underline">{{ name }}</a>"#,
+    ext = "html"
+)]
+struct PartyLink<'a> {
+    kind: &'a str,
+    id: i64,
+    href: &'a str,
+    name: &'a str,
+}
+
 fn state(active: bool) -> &'static str {
     if active {
         "active"
@@ -539,14 +595,20 @@ fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {
     })
 }
 
-fn supplier_fields(form: &HashMap<String, String>) -> Vec<Field> {
+fn supplier_fields(
+    form: &HashMap<String, String>,
+    errors: &BTreeMap<String, Vec<String>>,
+) -> Vec<Field> {
     SUPPLIER_FIELDS
         .iter()
         .map(|key| {
-            let field =
+            let mut field =
                 Field::in_form("supplier", key).value(form.get(*key).cloned().unwrap_or_default());
+            if let Some(messages) = errors.get(*key) {
+                field = field.errors(messages.clone());
+            }
             match *key {
-                "code" => field.label("Code").hint("Fixed once saved.").required(),
+                "code" => field.label("Code").required().hint("Fixed once saved."),
                 "name" => field.label("Name").required(),
                 "contact_name" => field.label("Contact name"),
                 "email" => field.label("Email").kind(InputKind::Email),
