@@ -3,7 +3,7 @@
 //! overlapping ranges for that break from being saved. A blank order-line
 //! price looks the agreement up; a typed price is kept as given.
 use crate::orders::currency_code;
-use crate::validate::{date, decimal, required_text, Checks, BLANK, INVALID};
+use crate::validate::{date, decimal, optional_text, required_text, Checks, BLANK, INVALID};
 use crate::{
     authorize, finish, FieldError, Outcome, Purchasing, Refusal, CONFIGURE, DEFAULT_LIMIT,
     MAX_LIMIT, VIEW,
@@ -244,9 +244,26 @@ pub(crate) async fn get(
         .transpose()
 }
 
+fn order_quantity(quantity: Decimal) -> std::result::Result<(), FieldError> {
+    if quantity.round_dp(4) != quantity {
+        return Err(FieldError::new(
+            "quantity",
+            "has more than 4 decimal places",
+        ));
+    }
+    if quantity <= Decimal::ZERO {
+        return Err(FieldError::new("quantity", "must be greater than 0"));
+    }
+    if quantity >= Decimal::from(10_000_000_000_000_000_i64) {
+        return Err(FieldError::new("quantity", "must be less than 1E+16"));
+    }
+    Ok(())
+}
+
 /// The active agreement with the greatest minimum quantity at or below
 /// `quantity`, then the latest effective date. None when nothing matches.
-/// An `on` that is not a real calendar day is a field error.
+/// Currency, the item reference, the quantity and `on` are judged as an order
+/// line judges them; a value that fails is a field error.
 pub(crate) async fn quote(
     client: &dyn bilibi_agent_api::OperationClient,
     tenant: i64,
@@ -262,6 +279,20 @@ pub(crate) async fn quote(
         },
         None => None,
     };
+    let currency = match currency_code(ask.currency_code) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    let item = match optional_text("external_item_ref", item, 100) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Err(error) = order_quantity(quantity) {
+        return Ok(Err(error));
+    }
+    let Some(item) = item else {
+        return Ok(Ok(None));
+    };
     let Some(row) = client
         .query_opt(
             "SELECT id, unit_price FROM supply_chain_purchasing_price_agreements \
@@ -275,7 +306,7 @@ pub(crate) async fn quote(
                 &tenant,
                 &company_id,
                 &ask.supplier_id,
-                &ask.currency_code,
+                &currency,
                 &item,
                 &on,
                 &quantity,
@@ -496,7 +527,8 @@ impl Purchasing {
     }
 
     /// The unit price a purchase order line would take when its price is left blank.
-    /// A date that is not a real calendar day is a field error.
+    /// Currency, the item reference, the quantity and the date are judged as an
+    /// order line judges them. A value that fails is a field error.
     pub async fn quote_price(
         &self,
         db: &Db,

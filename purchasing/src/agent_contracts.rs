@@ -135,9 +135,9 @@ impl ReadHandler for PriceLookup {
         Box::pin(async move {
             let company_id = integer(input, "company_id")?;
             bilibi_company::authorize_work_target(client, scope, company_id, VIEW).await?;
-            let quantity = input["quantity"].as_str().unwrap_or("").trim();
-            let quantity = rust_decimal::Decimal::from_str_exact(quantity)
-                .map_err(|_| bilibi_database::Error::Invalid)?;
+            let quantity =
+                crate::validate::quantity("quantity", input["quantity"].as_str().unwrap_or(""))
+                    .map_err(|error| bilibi_agent_api::invalid(error.field, error.message))?;
             let quote = prices::quote(
                 client,
                 scope.tenant(),

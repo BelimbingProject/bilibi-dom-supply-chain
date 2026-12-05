@@ -499,8 +499,7 @@ impl OrderPage {
         if returning {
             buttons.push(super::returns::return_goods_button(o.id)?);
         }
-        let final_status = o.status == OrderStatus::Cancelled
-            || (o.status == OrderStatus::Closed && !self.can_manage);
+        let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
         if self.can_manage && !final_status {
             add(
                 "order-cancel",

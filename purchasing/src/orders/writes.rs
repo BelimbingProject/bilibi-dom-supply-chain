@@ -91,10 +91,12 @@ pub(crate) async fn validate_lines(
             number,
             optional_text("external_item_ref", &line.external_item_ref, 100),
         );
-        let line_quantity = checks.take_line(number, quantity("quantity", &line.quantity));
+        let parsed_quantity = quantity("quantity", &line.quantity);
+        let quantity_ok = parsed_quantity.is_ok();
+        let line_quantity = checks.take_line(number, parsed_quantity);
         let (price, agreement) = if line.unit_price.trim().is_empty() {
             match (ask, external_item_ref.as_deref()) {
-                (Some(ask), Some(item)) => {
+                (Some(ask), Some(item)) if quantity_ok => {
                     match crate::prices::quote(client, tenant, company_id, ask, item, line_quantity)
                         .await?
                     {
@@ -109,6 +111,7 @@ pub(crate) async fn validate_lines(
                         Err(error) => (checks.take_line(number, Err(error)), None),
                     }
                 }
+                (Some(_), Some(_)) => (Decimal::ZERO, None),
                 _ => (
                     checks.take_line(
                         number,

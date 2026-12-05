@@ -724,7 +724,7 @@ pub(super) async fn run(
     check(
         matches!(
             r.get_receipt(db, manager, 2, posted.id).await,
-            Ok(None) | Err(Error::Forbidden)
+            Err(Error::Forbidden)
         ),
         "sibling company cannot read another company's receipt",
     )?;
@@ -879,15 +879,11 @@ pub(super) async fn run(
         .archive_company(db, admin, 62, Some("Receiving read-only proof"))
         .await
         .map_err(|_| Error::Internal)?;
-    let write = r.configure(db, admin, 62, "1").await;
-    let read = r.get_settings(db, admin, 62).await;
     check(
-        matches!(write, Ok(Outcome::CompanyArchived) | Err(Error::Forbidden))
-            && match &read {
-                Ok(settings) => settings.occurred_at.is_none(),
-                Err(Error::Forbidden) => matches!(write, Err(Error::Forbidden)),
-                Err(_) => false,
-            },
+        matches!(
+            r.configure(db, admin, 62, "1").await?,
+            Outcome::CompanyArchived
+        ) && r.get_settings(db, admin, 62).await?.occurred_at.is_none(),
         "archived company refuses writes but preserves reads",
     )?;
     println!("S5 Receiving walkthrough completed: lifecycle, tolerance, concurrency, permissions, atomic rollback, retention, summaries, cursor and outbox verified.");
