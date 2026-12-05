@@ -491,6 +491,7 @@ impl Requests {
         let header_fields = vec![
             Field::in_form("request", "title")
                 .label("Title")
+                .required()
                 .value(value("request[title]")),
             Field::in_form("request", "needed_on")
                 .label("Needed by")
@@ -649,13 +650,17 @@ impl Requests {
                 .kind(InputKind::Hidden)
                 .value(value)
         };
-        let reason = |form: &str, label: &str| {
-            Field::named("reason")
+        let reason = |form: &str, label: &str, required: bool| {
+            let mut field = Field::named("reason")
                 .id(format!("{form}-{id}-reason"))
                 .aria_label(label)
                 .placeholder("Reason")
                 .attr("maxlength", "500")
-                .wrapper_class("w-40")
+                .wrapper_class("w-40");
+            if required {
+                field = field.required();
+            }
+            field
         };
         let submit = if self.can_manage && status == Draft {
             let value = id.to_string();
@@ -676,7 +681,7 @@ impl Requests {
                 vec![
                     hidden(form, "request_id", id.to_string()),
                     hidden(form, "decision", decision.to_owned()),
-                    reason(form, "Reason"),
+                    reason(form, "Reason", decision == "reject"),
                 ]
             } else {
                 Vec::new()
@@ -689,6 +694,7 @@ impl Requests {
                 hidden("order-from", "request_id", id.to_string()),
                 Field::named("supplier_id")
                     .id(format!("order-from-{id}-supplier"))
+                    .required()
                     .kind(InputKind::Select)
                     .aria_label("Supplier")
                     .prompt("Supplier…")
@@ -701,6 +707,7 @@ impl Requests {
                     .wrapper_class("w-40"),
                 Field::named("currency_code")
                     .id(format!("order-from-{id}-currency"))
+                    .required()
                     .aria_label("Currency")
                     .placeholder("Currency")
                     .attr("maxlength", "3")
@@ -712,7 +719,7 @@ impl Requests {
         let cancel = if self.can_manage && matches!(status, Draft | Submitted | Approved) {
             vec![
                 hidden("cancel", "request_id", id.to_string()),
-                reason("cancel", "Cancellation reason"),
+                reason("cancel", "Cancellation reason", true),
             ]
         } else {
             Vec::new()

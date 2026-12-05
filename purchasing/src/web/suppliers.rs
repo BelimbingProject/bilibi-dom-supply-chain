@@ -546,8 +546,8 @@ fn supplier_fields(form: &HashMap<String, String>) -> Vec<Field> {
             let field =
                 Field::in_form("supplier", key).value(form.get(*key).cloned().unwrap_or_default());
             match *key {
-                "code" => field.label("Code").hint("Fixed once saved."),
-                "name" => field.label("Name"),
+                "code" => field.label("Code").hint("Fixed once saved.").required(),
+                "name" => field.label("Name").required(),
                 "contact_name" => field.label("Contact name"),
                 "email" => field.label("Email").kind(InputKind::Email),
                 "phone" => field.label("Phone"),
@@ -572,10 +572,11 @@ fn tax_code_fields(form: &HashMap<String, String>) -> Vec<Field> {
             let field =
                 Field::in_form("tax_code", key).value(form.get(*key).cloned().unwrap_or_default());
             match *key {
-                "code" => field.label("Code").hint("Fixed once saved."),
-                "name" => field.label("Name"),
+                "code" => field.label("Code").hint("Fixed once saved.").required(),
+                "name" => field.label("Name").required(),
                 _ => field
                     .label("Rate (%)")
+                    .required()
                     .attr("inputmode", "decimal")
                     .hint("A line keeps the rate it was priced with."),
             }

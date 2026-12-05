@@ -461,6 +461,7 @@ impl ReceiptPage {
                     .id(format!("{id}-reason"))
                     .aria_label(reason_label)
                     .placeholder("Reason")
+                    .required()
                     .attr("maxlength", "500")
                     .wrapper_class("w-48"),
                 button: render(&Button {

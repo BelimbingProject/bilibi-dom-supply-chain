@@ -451,12 +451,19 @@ impl OrderPage {
                         .id(format!("{id}-action"))
                         .kind(InputKind::Hidden)
                         .value(action.key()),
-                    reason: Field::named("reason")
-                        .id(format!("{id}-reason"))
-                        .aria_label(reason_label)
-                        .placeholder("Reason")
-                        .attr("maxlength", "500")
-                        .wrapper_class("w-48"),
+                    reason: {
+                        let field = Field::named("reason")
+                            .id(format!("{id}-reason"))
+                            .aria_label(reason_label)
+                            .placeholder("Reason")
+                            .attr("maxlength", "500")
+                            .wrapper_class("w-48");
+                        if matches!(action, Action::Approve) {
+                            field
+                        } else {
+                            field.required()
+                        }
+                    },
                     button: render(&Button {
                         button_type: "submit",
                         variant: match action {

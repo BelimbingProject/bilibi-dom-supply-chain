@@ -332,6 +332,7 @@ impl Receipts {
             set_by: self.settings.as_ref().and_then(|s| s.set_by_user_id),
             percent: Field::in_form("settings", "over_receipt_tolerance_percent")
                 .label("Tolerance %")
+                .required()
                 .value(&self.percent)
                 .attr("inputmode", "decimal")
                 .hint("0 to 100, up to four decimal places. Each change is kept as history."),
