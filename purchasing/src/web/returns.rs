@@ -48,7 +48,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 #[template(path = "returns.html")]
 struct ListView<'a> {
     flash: FlashMap<'a>,
-    can_manage: bool,
+    actions: Html,
+    creating: bool,
     fields: Vec<Field>,
     lines: Vec<[Field; 2]>,
     returns: Html,
@@ -77,6 +78,7 @@ pub(super) struct Returns {
     core: Arc<Core>,
     framed: bool,
     can_manage: bool,
+    creating: bool,
     form: HashMap<String, String>,
     order: Option<Order>,
     returns: Vec<GoodsReturn>,
@@ -101,6 +103,7 @@ impl Returns {
             core,
             framed,
             can_manage: false,
+            creating: false,
             form,
             order: None,
             returns: Vec::new(),
@@ -174,6 +177,16 @@ impl Returns {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
+            "open_return" | "close_return" => {
+                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.rows_changed = false;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash.error(DENIED);
+                } else {
+                    self.creating = text(payload, "type") == "open_return";
+                }
+            }
             "save_return" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
@@ -240,12 +253,14 @@ impl Returns {
             Ok(saved) => {
                 let id = saved.number("id")?;
                 let number = saved.number("return_number")?;
+                self.creating = false;
                 self.redirect = Some((
                     format!("{PATH}/{id}"),
                     format!("Return {number} saved as a draft."),
                 ));
             }
             Err(message) => {
+                self.creating = true;
                 if !self.form.contains_key("return[order_id]") {
                     if let Some(order) = order_kept {
                         self.form.insert("return[order_id]".into(), order);
@@ -379,9 +394,15 @@ impl Returns {
                 "Return goods from a partially received or closed purchase order.",
             ),
         )?;
+        let actions = if self.can_manage {
+            super::lists::create_action("open-return", "purchase return", "open_return")?
+        } else {
+            Html::EMPTY
+        };
         ListView {
             flash: self.flash.map(),
-            can_manage: self.can_manage,
+            actions,
+            creating: self.creating,
             fields,
             lines,
             returns,

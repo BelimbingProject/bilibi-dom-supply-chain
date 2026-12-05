@@ -6,12 +6,13 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
 {%- import "feedback.html" as feedback -%}
+{%- import "dialog.html" as dialog -%}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-requests") %}
-{% call ui::header(subtitle="What the company needs to buy, before a purchase order is raised.") %}Purchase requests{% endcall %}
-{%- if can_manage %}
-{% call ui::card(id="request-editor", title="New purchase request", class="mt-5") %}
+{% call ui::header(subtitle="What the company needs to buy, before a purchase order is raised.", actions=actions) %}Purchase requests{% endcall %}
+{%- if creating %}
+{% call dialog::modal(id="request-editor", title="New purchase request", cancel_event="close_request", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="request-form" data-event="save_request" class="p-4">
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in header_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
@@ -29,7 +30,10 @@
 </table>
 </div>
 <p class="mb-3 mt-1 text-xs text-ink-muted">Rows without a description are ignored.</p>
+<div class="flex items-center gap-4 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
+{% call ui::button(button_type="button", event="close_request") %}Cancel{% endcall %}
+</div>
 </form>
 {% endcall %}
 {%- endif %}

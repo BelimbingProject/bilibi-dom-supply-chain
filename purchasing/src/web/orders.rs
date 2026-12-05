@@ -87,7 +87,8 @@ pub(super) fn address(id: i64) -> String {
 #[template(path = "orders.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    can_manage: bool,
+    actions: Html,
+    creating: bool,
     fields: Vec<Field>,
     notes: Field,
     custom: Vec<Field>,
@@ -101,6 +102,7 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    creating: bool,
     framed: bool,
     form: HashMap<String, String>,
     definitions: Vec<bilibi_custom_fields::Definition>,
@@ -137,6 +139,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
+            creating: false,
             framed,
             form: HashMap::new(),
             definitions: Vec::new(),
@@ -214,6 +217,17 @@ impl Orders {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
+            "open_order" | "close_order" => {
+                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.rows_changed = false;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash
+                        .error("You do not have permission to draft purchase orders.");
+                } else {
+                    self.creating = text(payload, "type") == "open_order";
+                }
+            }
             "save_order" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
@@ -265,6 +279,7 @@ impl Orders {
                 .await?
                 {
                     Ok(saved) => {
+                        self.creating = false;
                         self.redirect = Some((
                             address(saved.number("id")?),
                             format!(
@@ -273,7 +288,10 @@ impl Orders {
                             ),
                         ))
                     }
-                    Err(message) => self.flash.error(message),
+                    Err(message) => {
+                        self.creating = true;
+                        self.flash.error(message);
+                    }
                 }
             }
             _ => return Err(Error::Invalid),
@@ -441,9 +459,15 @@ impl Orders {
                 },
             ),
         )?;
+        let actions = if self.can_manage {
+            super::lists::create_action("open-order", "purchase order", "open_order")?
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
-            can_manage: self.can_manage,
+            actions,
+            creating: self.creating,
             fields,
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             custom: self.custom_controls.clone(),

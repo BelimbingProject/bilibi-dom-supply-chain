@@ -90,7 +90,8 @@ struct Pending {
 #[template(path = "requests.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    can_manage: bool,
+    actions: Html,
+    creating: bool,
     header_fields: Vec<Field>,
     justification: Field,
     custom: Vec<Field>,
@@ -122,6 +123,7 @@ pub(super) struct Requests {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    creating: bool,
     can_approve: bool,
     can_order: bool,
     /// The draft form's header values and its line rows, as last posted.
@@ -166,6 +168,7 @@ impl Requests {
             columns,
             rows_changed: true,
             can_manage: false,
+            creating: false,
             can_approve: false,
             can_order: false,
             form: HashMap::new(),
@@ -239,6 +242,17 @@ impl Requests {
             "clear-flash" => {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "open_request" | "close_request" => {
+                let granted = capabilities(db, &self.core, scope).await?;
+                self.can_manage = granted.contains(MANAGE_REQUESTS);
+                self.rows_changed = false;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash.error(DENIED);
+                } else {
+                    self.creating = kind == "open_request";
+                }
             }
             "dismiss" => {
                 self.rows_changed = false;
@@ -383,6 +397,7 @@ impl Requests {
         {
             Ok(saved) => {
                 self.form.clear();
+                self.creating = false;
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
                     saved.number("request_number")?
@@ -390,6 +405,7 @@ impl Requests {
             }
             Err(message) => {
                 self.form = form;
+                self.creating = true;
                 self.flash.error(message);
             }
         }
@@ -504,9 +520,15 @@ impl Requests {
                 })
             })
             .collect();
+        let actions = if self.can_manage {
+            super::lists::create_action("open-request", "purchase request", "open_request")?
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
-            can_manage: self.can_manage,
+            actions,
+            creating: self.creating,
             header_fields,
             justification,
             custom: self.custom_controls.clone(),

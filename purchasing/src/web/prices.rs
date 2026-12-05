@@ -46,7 +46,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 #[template(path = "prices.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    can_configure: bool,
+    actions: Html,
+    creating: bool,
     fields: Vec<Field>,
     active: Field,
     agreements: Html,
@@ -55,6 +56,7 @@ struct View<'a> {
 pub(super) struct Prices {
     core: Arc<Core>,
     can_configure: bool,
+    creating: bool,
     form: HashMap<String, String>,
     agreements: Vec<PriceAgreement>,
     suppliers: Vec<Supplier>,
@@ -69,6 +71,7 @@ impl Prices {
         Ok(Self {
             core,
             can_configure: false,
+            creating: false,
             form: HashMap::new(),
             agreements: Vec::new(),
             suppliers: Vec::new(),
@@ -144,6 +147,16 @@ impl Prices {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
+            "open_agreement" | "close_agreement" => {
+                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                self.rows_changed = false;
+                if !self.can_configure {
+                    self.creating = false;
+                    self.flash.error(DENIED);
+                } else {
+                    self.creating = text(payload, "type") == "open_agreement";
+                }
+            }
             "save_agreement" | "toggle_agreement" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if !self.can_configure {
@@ -204,10 +217,14 @@ impl Prices {
             Ok(saved) => {
                 let item = saved.text("external_item_ref")?.to_owned();
                 self.form.clear();
+                self.creating = false;
                 self.flash
                     .success(format!("Price agreement for {item} saved."));
             }
-            Err(message) => self.flash.error(message),
+            Err(message) => {
+                self.creating = true;
+                self.flash.error(message);
+            }
         }
         Ok(())
     }
@@ -367,9 +384,15 @@ impl Prices {
                 "Add the unit price a supplier charges for an item.",
             ),
         )?;
+        let actions = if self.can_configure {
+            super::lists::create_action("open-agreement", "price agreement", "open_agreement")?
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
-            can_configure: self.can_configure,
+            actions,
+            creating: self.creating,
             fields,
             active,
             agreements,
