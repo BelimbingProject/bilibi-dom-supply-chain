@@ -53,6 +53,8 @@ impl OrderStatus {
 #[derive(Clone, Debug)]
 pub struct Order {
     pub id: i64,
+    /// The company that owns the order. Always positive on a stored order.
+    pub company_id: i64,
     pub order_number: i64,
     pub status: OrderStatus,
     pub purchase_request_id: Option<i64>,

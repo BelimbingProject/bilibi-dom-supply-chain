@@ -41,6 +41,8 @@ impl ReceiptKind {
 #[derive(Clone, Debug)]
 pub struct Receipt {
     pub id: i64,
+    /// The company that owns the receipt. Always positive on a stored receipt.
+    pub company_id: i64,
     pub receipt_number: i64,
     pub kind: ReceiptKind,
     pub status: ReceiptStatus,

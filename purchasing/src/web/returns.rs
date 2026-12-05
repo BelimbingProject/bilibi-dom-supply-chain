@@ -130,7 +130,7 @@ impl Returns {
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
         self.returns = or_empty(
             purchasing
@@ -218,8 +218,9 @@ impl Returns {
                 }))
             })
             .collect();
+        let company = company_id(scope)?;
         let mut body = json!({
-            "company_id": company_id(scope),
+            "company_id": company,
             "reason": value("return[reason]"),
             "lines": lines,
         });
@@ -453,7 +454,7 @@ impl ReturnPage {
         self.goods = self
             .core
             .purchasing
-            .get_return(db, scope, company_id(scope), self.id)
+            .get_return(db, scope, company_id(scope)?, self.id)
             .await?;
         Ok(())
     }
@@ -480,6 +481,7 @@ impl ReturnPage {
             "post_return" => "Return posted. Received quantities now exclude these goods.",
             _ => "Return cancelled.",
         };
+        let company = company_id(scope)?;
         match super::calls::submit(
             db,
             &self.core,
@@ -487,7 +489,7 @@ impl ReturnPage {
             credential,
             kind,
             contract,
-            json!({ "company_id": company_id(scope), "return_id": self.id }),
+            json!({ "company_id": company, "return_id": self.id }),
         )
         .await?
         {

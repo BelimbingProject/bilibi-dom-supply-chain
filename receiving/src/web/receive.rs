@@ -78,7 +78,7 @@ impl Receive {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
         let p = &self.core.purchasing;
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         // Sent and partially received orders, newest first, as the facade
         // lists one status at a time; an unreadable list is empty.
         let mut orders = vec![];
@@ -153,7 +153,7 @@ impl Receive {
                     credential,
                     "save_receipt",
                     crate::agent::CREATE,
-                    super::calls::receipt(company_id(scope), &input),
+                    super::calls::receipt(company_id(scope)?, &input),
                 )
                 .await?
                 {

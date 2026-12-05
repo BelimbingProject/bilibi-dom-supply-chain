@@ -103,6 +103,36 @@ impl Receiving {
         records::list(&**c, scope.tenant(), company_id, query).await
     }
 
+    /// Receipts in each allowed company. A missing desk is not company 0.
+    /// The role is proved in that company, without a current desk.
+    pub async fn list_receipts_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        query: ReceiptQuery,
+    ) -> Result<Vec<Receipt>> {
+        if companies.iter().any(|company| *company < 1) {
+            return Err(Error::NotFound);
+        }
+        limit(query.limit)?;
+        if query.order_id.is_some_and(|id| id < 1) {
+            return Err(Error::Invalid);
+        }
+        let c = db.get().await?;
+        for company in companies {
+            let grants =
+                bilibi_authz::effective_grants_in_company(&**c, scope, Some(*company)).await?;
+            if !grants.allowed.contains(VIEW) {
+                return Err(Error::NotFound);
+            }
+        }
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        records::list_in(&**c, scope.tenant(), companies, query).await
+    }
+
     pub async fn get_receipt(
         &self,
         db: &Db,
@@ -306,6 +336,9 @@ pub(crate) async fn authorize(
     company_id: i64,
     cap: &str,
 ) -> Result<()> {
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
     bilibi_company::authorize_work_target(c, scope, company_id, cap)
         .await
         .map(|_| ())

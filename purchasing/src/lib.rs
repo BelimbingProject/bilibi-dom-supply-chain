@@ -808,6 +808,36 @@ impl Purchasing {
         orders::list(&**client, scope.tenant(), company_id, query).await
     }
 
+    /// Purchase orders in each allowed company. A missing desk is not company 0:
+    /// an empty `companies` returns no rows, and any id below 1 is not found.
+    /// The role is proved with grants in that company, without a current desk.
+    pub async fn list_orders_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        query: OrderQuery,
+    ) -> Result<Vec<Order>> {
+        if !(1..=MAX_LIMIT).contains(&query.limit) || query.supplier_id.is_some_and(|id| id < 1) {
+            return Err(Error::Invalid);
+        }
+        if companies.iter().any(|company| *company < 1) {
+            return Err(Error::NotFound);
+        }
+        let client = db.get().await?;
+        for company in companies {
+            let grants =
+                bilibi_authz::effective_grants_in_company(&**client, scope, Some(*company)).await?;
+            if !grants.allowed.contains(VIEW) {
+                return Err(Error::NotFound);
+            }
+        }
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        orders::list_in(&**client, scope.tenant(), companies, query).await
+    }
+
     /// One purchase order: its header and supplier, current lines with
     /// totals, status history and amendments (oldest first), each amendment
     /// with the lines it added and the IDs of those it superseded. Capability
@@ -1253,6 +1283,9 @@ pub(crate) async fn authorize(
     company_id: i64,
     capability: &str,
 ) -> Result<()> {
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
     bilibi_company::authorize_work_target(client, scope, company_id, capability)
         .await
         .map(|_| ())

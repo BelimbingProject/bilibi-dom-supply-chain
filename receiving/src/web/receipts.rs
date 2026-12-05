@@ -1,7 +1,7 @@
 //! Goods receipts list and over-receipt tolerance form (Bilimbi
 //! `Receiving.Web.ReceiptsLive`).
 use super::lists::{columns, sort, Table, TwoLineCell};
-use super::{badge, capabilities, company_id, label, or_empty, render, text, Core, Flash};
+use super::{badge, capabilities, label, or_empty, render, text, Core, Flash};
 use crate::contributions::{RECEIPTS_PATH, RECEIVE_PATH};
 use crate::{Receipt, ReceiptQuery, ReceiptStatus, Settings, CONFIGURE, MANAGE_RECEIPTS};
 use askama::Template;
@@ -10,8 +10,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow,
-    Html, ListColumns, ListSpec, ListState, RecordLink, RowMode, SortDir, Tab, Tabs,
+    params, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Field, Filter,
+    FilterToolbar, FlashMap, FlexRow, Html, ListColumns, ListSpec, ListState, RecordLink, RowMode,
+    SortDir, Tab, Tabs, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -57,6 +58,7 @@ struct View<'a> {
     tolerance: String,
     set_by: Option<i64>,
     percent: Field,
+    company_filter: Html,
     tabs: Html,
     receipts: Html,
 }
@@ -72,6 +74,8 @@ pub(super) struct Receipts {
     percent: String,
     settings: Option<Settings>,
     receipts: Vec<Receipt>,
+    companies: Vec<super::CompanyName>,
+    company_query: Option<String>,
     flash: Flash,
 }
 impl Receipts {
@@ -87,6 +91,7 @@ impl Receipts {
                 "receipts-table",
                 columns(
                     &[
+                        ("company", "Company"),
                         ("number", "Number"),
                         ("kind", "Kind"),
                         ("order", "Order"),
@@ -105,6 +110,8 @@ impl Receipts {
             percent: String::new(),
             settings: None,
             receipts: vec![],
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
             flash: Flash::default(),
         })
     }
@@ -126,19 +133,33 @@ impl Receipts {
             return Ok(());
         }
         let r = &self.core.receiving;
-        let company = company_id(scope);
+        self.companies = super::allowed_companies(db, scope, crate::contributions::VIEW).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            scope.current_company().map(|id| id.get()),
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
         if self.settings.is_none() {
-            self.settings = match r.get_settings(db, scope, company).await {
-                Ok(settings) => Some(settings),
-                Err(Error::Forbidden | Error::NotFound) => None,
-                Err(e) => return Err(e),
-            };
+            if let Some(company) = selected.filter(|id| *id > 0) {
+                self.settings = match r.get_settings(db, scope, company).await {
+                    Ok(settings) => Some(settings),
+                    Err(Error::Forbidden | Error::NotFound) => None,
+                    Err(e) => return Err(e),
+                };
+            }
         }
         self.receipts = or_empty(
-            r.list_receipts(
+            r.list_receipts_in(
                 db,
                 scope,
-                company,
+                &listed,
                 ReceiptQuery {
                     status: ReceiptStatus::parse(self.tab()),
                     ..ReceiptQuery::default()
@@ -170,6 +191,14 @@ impl Receipts {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                self.list.apply_filters(&posted);
+            }
             "save_settings" => {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
@@ -178,6 +207,14 @@ impl Receipts {
                     return Ok(());
                 }
                 let percent = text(payload, "settings[over_receipt_tolerance_percent]").to_owned();
+                let Some(company) = self
+                    .company_query
+                    .as_deref()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id))
+                else {
+                    return Ok(());
+                };
                 match super::calls::submit(
                     db,
                     &self.core,
@@ -185,7 +222,7 @@ impl Receipts {
                     credential,
                     "save_settings",
                     crate::agent::CONFIGURE_KEY,
-                    super::calls::tolerance(company_id(scope), &percent),
+                    super::calls::tolerance(company, &percent),
                 )
                 .await?
                 {
@@ -254,7 +291,15 @@ impl Receipts {
         })?;
         let compact = self.columns.mode() == RowMode::Compact;
         let mut receipts: Vec<_> = self.receipts.iter().collect();
+        let company_name = |receipt: &Receipt| {
+            self.companies
+                .iter()
+                .find(|company| company.id == receipt.company_id)
+                .map(|company| company.name.as_str())
+                .unwrap_or("")
+        };
         sort(&mut receipts, &self.list, |a, b, c| match c {
+            "company" => company_name(a).cmp(company_name(b)),
             "kind" => a.kind.as_str().cmp(b.kind.as_str()),
             "order" => a.order_number.cmp(&b.order_number),
             "received" => a.received_on.cmp(&b.received_on),
@@ -274,6 +319,7 @@ impl Receipts {
                     .map(|n| format!("reversed by GR {n}"))
                     .filter(|_| !compact);
                 Ok(FlexRow::new(r.id.to_string())
+                    .slot("company", Html::text(company_name(r)))
                     .slot(
                         "number",
                         render(&RecordLink {
@@ -322,8 +368,26 @@ impl Receipts {
                 },
             ),
         )?;
+        let mut company_choices = vec![Choice::new("All", "")];
+        company_choices.extend(
+            self.companies
+                .iter()
+                .filter(|company| company.id > 0)
+                .map(|company| Choice::new(&company.name, company.id.to_string())),
+        );
+        let company_filter = render(&FilterToolbar::new(
+            "receipt-company-filter",
+            vec![ToolbarControl::select(
+                "receipt-company",
+                "company",
+                "Company",
+                self.company_query.as_deref().unwrap_or(""),
+                company_choices,
+            )],
+        ))?;
         View {
             flash: self.flash.map(),
+            company_filter,
             actions,
             can_configure: self.can_configure,
             tolerance: self.settings.as_ref().map_or("—".into(), |s| {
@@ -348,16 +412,23 @@ impl LiveState<Scope, Error> for Receipts {
             self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(q) => self.list = parse(q)?,
+                LiveInput::Params(q) => {
+                    self.company_query = q.get("company").cloned();
+                    self.list = parse(q)?;
+                }
                 LiveInput::Event(p) => {
                     self.event(request.db, request.scope, request.credential, p)
                         .await?
                 }
             }
             self.load(request.db, request.scope).await?;
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.receipts.len(),
                 ..LiveBody::default()
             })
