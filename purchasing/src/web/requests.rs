@@ -199,7 +199,7 @@ impl Requests {
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
         let query = RequestQuery {
             status: RequestStatus::parse(self.tab()),
@@ -391,7 +391,7 @@ impl Requests {
             credential,
             "save_request",
             crate::agent_operations::requests::CREATE,
-            super::calls::request(company_id(scope), &request),
+            super::calls::request(company_id(scope)?, &request),
         )
         .await?
         {
@@ -436,7 +436,7 @@ impl Requests {
             credential,
             "create_order",
             crate::agent_operations::orders::CREATE_FROM_REQUEST,
-            super::calls::from_request(company_id(scope), request_id, &order),
+            super::calls::from_request(company_id(scope)?, request_id, &order),
         )
         .await?
         {
@@ -463,7 +463,7 @@ impl Requests {
         credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let id = pending.request_id;
         let (contract, reason, message) = match pending.action {
             Action::Submit => (SUBMIT, None, "Request submitted for approval."),

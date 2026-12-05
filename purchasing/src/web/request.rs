@@ -50,7 +50,7 @@ impl RequestPage {
         self.request = self
             .core
             .purchasing
-            .get_request(db, scope, company_id(scope), self.id)
+            .get_request(db, scope, company_id(scope)?, self.id)
             .await?;
         let fields = self
             .request

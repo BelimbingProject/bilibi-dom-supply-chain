@@ -278,7 +278,7 @@ impl OrderPage {
         self.order = match self
             .core
             .purchasing
-            .get_order(db, scope, company_id(scope), self.id)
+            .get_order(db, scope, company_id(scope)?, self.id)
             .await
         {
             Ok(o) => o,
@@ -373,7 +373,7 @@ impl OrderPage {
         credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let id = self.id;
         let (contract, reason, message) = match pending.action {
             Action::Submit => (
@@ -771,12 +771,12 @@ impl LiveState<Scope, Error> for OrderPage {
                                 .list_tax_codes(
                                     request.db,
                                     request.scope,
-                                    company_id(request.scope),
+                                    company_id(request.scope)?,
                                     false,
                                 )
                                 .await?;
                             self.amendment = Some(super::order_amend::Editor::new(
-                                company_id(request.scope),
+                                company_id(request.scope)?,
                                 o,
                                 taxes,
                             ));

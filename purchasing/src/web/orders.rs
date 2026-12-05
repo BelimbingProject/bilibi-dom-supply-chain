@@ -1,6 +1,6 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode, MANAGE_ORDERS,
@@ -11,8 +11,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, Choice, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow,
-    Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind, Tab, Tabs,
+    params, Badge, BadgeKind, Choice, ColumnsOutcome, EmptyState, Field, Filter, FilterToolbar,
+    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir,
+    StatusKind, Tab, Tabs, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -93,6 +94,7 @@ struct View<'a> {
     notes: Field,
     custom: Vec<Field>,
     lines: Vec<[Field; 6]>,
+    company_filter: Html,
     tabs: Html,
     orders: Html,
 }
@@ -108,6 +110,10 @@ pub(super) struct Orders {
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Field>,
     orders: Vec<Order>,
+    companies: Vec<super::CompanyName>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company. Never stores company 0.
+    company_query: Option<String>,
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
     flash: Flash,
@@ -126,6 +132,7 @@ impl Orders {
                 "orders-table",
                 columns(
                     &[
+                        ("company", "Company"),
                         ("number", "Number"),
                         ("supplier", "Supplier"),
                         ("lines", "Lines"),
@@ -145,6 +152,8 @@ impl Orders {
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             orders: vec![],
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
             suppliers: vec![],
             taxes: vec![],
             flash: Flash::default(),
@@ -170,12 +179,25 @@ impl Orders {
             return Ok(());
         }
         let p = &self.core.purchasing;
-        let company = company_id(scope);
+        self.companies = super::allowed_companies(db, scope, crate::VIEW).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
+        let current = scope.current_company().map(|id| id.get());
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            current,
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
         self.orders = or_empty(
-            p.list_orders(
+            p.list_orders_in(
                 db,
                 scope,
-                company,
+                &listed,
                 OrderQuery {
                     status: OrderStatus::parse(self.tab()),
                     ..OrderQuery::default()
@@ -183,15 +205,21 @@ impl Orders {
             )
             .await,
         )?;
-        self.suppliers = if self.can_manage {
-            or_empty(p.list_suppliers(db, scope, company, true).await)?
+        if self.can_manage {
+            if let Some(company) = selected.filter(|id| *id > 0) {
+                if !self.form.contains_key("order[company_id]") {
+                    self.form
+                        .insert("order[company_id]".into(), company.to_string());
+                }
+                self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
+                self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
+            } else {
+                self.suppliers.clear();
+                self.taxes.clear();
+            }
         } else {
-            vec![]
-        };
-        self.taxes = if self.can_manage {
-            or_empty(p.list_tax_codes(db, scope, company, true).await)?
-        } else {
-            vec![]
+            self.suppliers.clear();
+            self.taxes.clear();
         };
         self.columns.load(&self.orders, |o| o.id.to_string());
         Ok(())
@@ -227,6 +255,14 @@ impl Orders {
                 } else {
                     self.creating = text(payload, "type") == "open_order";
                 }
+            }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                self.list.apply_filters(&posted);
             }
             "save_order" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
@@ -267,6 +303,14 @@ impl Orders {
                     lines,
                     custom_fields: crate::custom::patch(&self.form, "order", &self.definitions),
                 };
+                let company = self
+                    .form
+                    .get("order[company_id]")
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id));
+                let Some(company) = company else {
+                    return Ok(());
+                };
                 match super::calls::submit(
                     db,
                     &self.core,
@@ -274,7 +318,7 @@ impl Orders {
                     credential,
                     "save_order",
                     crate::agent_operations::orders::CREATE,
-                    super::calls::order(company_id(scope), &input),
+                    super::calls::order(company, &input),
                 )
                 .await?
                 {
@@ -305,6 +349,15 @@ impl Orders {
                 .label(title)
                 .value(value(&format!("order[{name}]")))
         };
+        let company_field = field("company_id", "Company")
+            .kind(InputKind::Select)
+            .options(
+                self.companies
+                    .iter()
+                    .filter(|company| company.id > 0)
+                    .map(|company| Choice::new(&company.name, company.id.to_string()))
+                    .collect(),
+            );
         let mut supplier_field = field("supplier_id", "Supplier")
             .required()
             .kind(InputKind::Select)
@@ -320,6 +373,7 @@ impl Orders {
                 supplier_field.hint("No active supplier yet; add one under Suppliers.");
         }
         let fields = vec![
+            company_field,
             supplier_field,
             field("currency_code", "Currency")
                 .required()
@@ -405,7 +459,15 @@ impl Orders {
                 .collect(),
         })?;
         let mut orders: Vec<_> = self.orders.iter().collect();
+        let company_name = |order: &Order| {
+            self.companies
+                .iter()
+                .find(|company| company.id == order.company_id)
+                .map(|company| company.name.as_str())
+                .unwrap_or("")
+        };
         sort(&mut orders, &self.list, |a, b, c| match c {
+            "company" => company_name(a).cmp(company_name(b)),
             "supplier" => supplier(a).cmp(supplier(b)),
             "lines" => a.lines.len().cmp(&b.lines.len()),
             "total" => a.total.cmp(&b.total),
@@ -417,6 +479,7 @@ impl Orders {
             .into_iter()
             .map(|o| {
                 Ok(FlexRow::new(o.id.to_string())
+                    .slot("company", Html::text(company_name(o)))
                     .slot(
                         "number",
                         render(&RecordLink {
@@ -466,6 +529,23 @@ impl Orders {
         } else {
             Html::EMPTY
         };
+        let mut company_choices = vec![Choice::new("All companies", "")];
+        company_choices.extend(
+            self.companies
+                .iter()
+                .filter(|company| company.id > 0)
+                .map(|company| Choice::new(&company.name, company.id.to_string())),
+        );
+        let company_filter = render(&FilterToolbar::new(
+            "order-company-filter",
+            vec![ToolbarControl::select(
+                "order-company",
+                "company",
+                "Company",
+                self.company_query.as_deref().unwrap_or(""),
+                company_choices,
+            )],
+        ))?;
         View {
             flash: self.flash.map(),
             actions,
@@ -474,6 +554,7 @@ impl Orders {
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             custom: self.custom_controls.clone(),
             lines,
+            company_filter,
             tabs,
             orders,
         }
@@ -487,7 +568,10 @@ impl LiveState<Scope, Error> for Orders {
             self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(q) => self.list = parse(q)?,
+                LiveInput::Params(q) => {
+                    self.company_query = q.get("company").cloned();
+                    self.list = parse(q)?;
+                }
                 LiveInput::Event(p) => {
                     self.event(request.db, request.scope, request.credential, p)
                         .await?
@@ -500,9 +584,13 @@ impl LiveState<Scope, Error> for Orders {
                 .map_or((None, None), |(path, message)| {
                     (Some(path), Some((StatusKind::Success, message)))
                 });
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.orders.len(),
                 redirect,
                 flash,

@@ -199,7 +199,7 @@ impl ReceiptPage {
         self.receipt = match self
             .core
             .receiving
-            .get_receipt(db, scope, company_id(scope), self.id)
+            .get_receipt(db, scope, company_id(scope)?, self.id)
             .await
         {
             Ok(r) => r,
@@ -253,7 +253,7 @@ impl ReceiptPage {
                             let order = match self
                                 .core
                                 .purchasing
-                                .get_order(db, scope, company_id(scope), receipt.order_id)
+                                .get_order(db, scope, company_id(scope)?, receipt.order_id)
                                 .await
                             {
                                 Ok(Some(order)) => order,
@@ -271,7 +271,7 @@ impl ReceiptPage {
                                 crate::agent::post_revision(
                                     &**db.get().await?,
                                     scope.tenant(),
-                                    company_id(scope),
+                                    company_id(scope)?,
                                     receipt,
                                     &order,
                                 )
@@ -304,7 +304,7 @@ impl ReceiptPage {
         credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let id = self.id;
         let (contract, mut input) = match pending.action {
             Action::Post => (crate::agent::POST, super::calls::action(company, id, None)),

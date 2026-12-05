@@ -63,6 +63,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
+            if self.title(request.operation).is_none() {
+                return Err(Error::NotFound);
+            }
             let mut title = None;
             let html = match request.operation {
                 "receipts" => {
@@ -113,11 +116,14 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-/// The company the pages work in: the signed-in account's own (Bilimbi
-/// `current_scope.user["company_id"]`). An account with none names no
-/// company, which the facade answers as not found.
-fn company_id(scope: &Scope) -> i64 {
-    scope.current_company().map_or(0, |id| id.get())
+/// The session's current company. A missing desk is not company 0: that id
+/// fails company proof as invalid input and the page becomes a 400.
+fn company_id(scope: &Scope) -> Result<i64> {
+    scope
+        .current_company()
+        .map(|id| id.get())
+        .filter(|id| *id > 0)
+        .ok_or(Error::NotFound)
 }
 
 /// The capabilities the scope holds now (Bilimbi `Authz.can/2`), read again
@@ -205,4 +211,75 @@ fn badge(status: crate::ReceiptStatus) -> Result<Html> {
 /// A receipt's own page.
 fn address(id: i64) -> String {
     format!("{}/{id}", crate::contributions::RECEIPTS_PATH)
+}
+
+pub(super) struct CompanyName {
+    pub id: i64,
+    pub name: String,
+}
+
+/// Live companies where `scope` holds `key`. Ids are positive.
+pub(super) async fn allowed_companies(
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    key: &str,
+) -> Result<Vec<CompanyName>> {
+    let client = db.get().await?;
+    let rows = client
+        .query(
+            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
+            &[&scope.tenant()],
+        )
+        .await?;
+    let mut companies = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        if id < 1 {
+            continue;
+        }
+        let grants = bilibi_authz::effective_grants_in_company(&**client, scope, Some(id)).await?;
+        if grants.allowed.contains(key) {
+            companies.push(CompanyName {
+                id,
+                name: row.get(1),
+            });
+        }
+    }
+    Ok(companies)
+}
+
+/// Which company the list is narrowed to. Never returns 0.
+pub(super) fn pick_company(
+    query_has_company: bool,
+    raw: &str,
+    current: Option<i64>,
+    allowed: &[i64],
+) -> Option<i64> {
+    let allowed_id = |id: i64| id > 0 && allowed.contains(&id);
+    if query_has_company {
+        raw.parse().ok().filter(|id| allowed_id(*id))
+    } else {
+        current.filter(|id| allowed_id(*id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_company;
+
+    #[test]
+    fn no_desk_and_no_param_lists_every_allowed_company() {
+        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
+    }
+
+    #[test]
+    fn an_explicit_empty_company_lists_every_company_even_with_a_desk() {
+        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
+    }
+
+    #[test]
+    fn company_zero_is_not_a_filter() {
+        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
+        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
+    }
 }
