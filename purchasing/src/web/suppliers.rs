@@ -7,17 +7,18 @@
 //!
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
-use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, company_id, id, or_empty, render, Core, Flash};
-use crate::{Supplier, TaxCode, CONFIGURE};
+use super::lists::{TwoLineCell, columns, sort, table};
+use super::{Core, Flash, can, company_id, id, or_empty, render};
+use crate::{CONFIGURE, Supplier, TaxCode};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind, ListColumns,
+    ListSpec, ListState, RowMode, SortDir,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
-    ListColumns, ListSpec, ListState, RowMode, SortDir,
+    params,
 };
 use serde_json::Value;
 use std::{
@@ -74,7 +75,9 @@ static TAX_CODES: LazyLock<Arc<ListSpec>> =
 #[template(path = "suppliers.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    can_configure: bool,
+    actions: Html,
+    supplier_open: bool,
+    tax_open: bool,
     supplier_fields: Vec<Field>,
     tax_code_fields: Vec<Field>,
     suppliers: Html,
@@ -84,6 +87,8 @@ struct View<'a> {
 pub(super) struct Suppliers {
     core: Arc<Core>,
     can_configure: bool,
+    supplier_open: bool,
+    tax_open: bool,
     supplier_form: HashMap<String, String>,
     tax_code_form: HashMap<String, String>,
     suppliers: Vec<Supplier>,
@@ -134,6 +139,8 @@ impl Suppliers {
         Ok(Self {
             core,
             can_configure: false,
+            supplier_open: false,
+            tax_open: false,
             supplier_form: HashMap::new(),
             tax_code_form: HashMap::new(),
             suppliers: Vec::new(),
@@ -199,6 +206,29 @@ impl Suppliers {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
                 self.rows_changed = false;
             }
+            "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code" => {
+                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                self.rows_changed = false;
+                if !self.can_configure {
+                    self.supplier_open = false;
+                    self.tax_open = false;
+                    self.flash.error(DENIED);
+                } else {
+                    match kind {
+                        "open_supplier" => {
+                            self.supplier_open = true;
+                            self.tax_open = false;
+                        }
+                        "close_supplier" => self.supplier_open = false,
+                        "open_tax_code" => {
+                            self.tax_open = true;
+                            self.supplier_open = false;
+                        }
+                        "close_tax_code" => self.tax_open = false,
+                        _ => {}
+                    }
+                }
+            }
             "save_supplier" | "toggle_supplier" | "save_tax_code" | "toggle_tax_code" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if self.can_configure {
@@ -254,11 +284,13 @@ impl Suppliers {
                 {
                     Ok(saved) => {
                         self.supplier_form.clear();
+                        self.supplier_open = false;
                         self.flash
                             .success(format!("Supplier {} added.", saved.text("code")?));
                     }
                     Err(message) => {
                         self.supplier_form = form;
+                        self.supplier_open = true;
                         self.flash.error(message);
                     }
                 }
@@ -273,11 +305,13 @@ impl Suppliers {
                 {
                     Ok(saved) => {
                         self.tax_code_form.clear();
+                        self.tax_open = false;
                         self.flash
                             .success(format!("Tax code {} added.", saved.text("code")?));
                     }
                     Err(message) => {
                         self.tax_code_form = form;
+                        self.tax_open = true;
                         self.flash.error(message);
                     }
                 }
@@ -332,9 +366,23 @@ impl Suppliers {
     pub(super) fn render(&self) -> Result<String> {
         let supplier_fields = supplier_fields(&self.supplier_form);
         let tax_code_fields = tax_code_fields(&self.tax_code_form);
+        let actions = if self.can_configure {
+            let mut actions =
+                super::lists::create_action("open-supplier", "supplier", "open_supplier")?;
+            actions.push(&super::lists::create_action(
+                "open-tax-code",
+                "tax code",
+                "open_tax_code",
+            )?);
+            actions
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
-            can_configure: self.can_configure,
+            actions,
+            supplier_open: self.supplier_open,
+            tax_open: self.tax_open,
             supplier_fields,
             tax_code_fields,
             suppliers: self.suppliers_table()?,
@@ -472,11 +520,7 @@ impl LiveState<Scope, Error> for Suppliers {
 }
 
 fn state(active: bool) -> &'static str {
-    if active {
-        "active"
-    } else {
-        "inactive"
-    }
+    if active { "active" } else { "inactive" }
 }
 
 fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {

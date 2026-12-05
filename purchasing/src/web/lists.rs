@@ -43,11 +43,7 @@ pub(super) fn sort<T>(
     let descending = list.sort_dir == Some(SortDir::Desc);
     rows.sort_by(|a, b| {
         let order = compare(a, b, column);
-        if descending {
-            order.reverse()
-        } else {
-            order
-        }
+        if descending { order.reverse() } else { order }
     });
 }
 
@@ -71,8 +67,25 @@ pub(super) fn table(
     table.caption = caption;
     table.framed = false;
     table.actions = actions;
+    // The first named column is the phone card's name, then the status chip,
+    // then one key field. Other lists keep the shared default.
+    if matches!(id, "suppliers-table" | "tax-codes-table") {
+        table.phone_columns = vec!["name", "state", "code"];
+    }
     if none {
         table.empty = Some(TableEmpty::State(empty));
     }
     render(&table)
+}
+
+/// The header "+ noun" button that opens a create dialog.
+pub(super) fn create_action(id: &str, noun: &str, event: &str) -> Result<Html> {
+    render(&bilibi_ui::CreateButton {
+        noun,
+        href: "",
+        id,
+        class: "",
+        event,
+        button_type: "button",
+    })
 }

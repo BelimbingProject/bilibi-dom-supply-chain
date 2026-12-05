@@ -8,25 +8,25 @@
 //! shared operation checks it once more. Submitting, deciding and cancelling
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
-use super::lists::{columns, sort, table, TwoLineCell};
-use super::{capabilities, company_id, id, or_empty, render, text, Core, Flash};
+use super::lists::{TwoLineCell, columns, sort, table};
+use super::{Core, Flash, capabilities, company_id, id, or_empty, render, text};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
-    APPROVE_REQUESTS, MANAGE_ORDERS, MANAGE_REQUESTS,
+    APPROVE_REQUESTS, MANAGE_ORDERS, MANAGE_REQUESTS, NewRequest, NewRequestLine, OrderFromRequest,
+    Request, RequestQuery, RequestStatus, Supplier,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter, FlashMap,
+    FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
-    Tabs,
+    params,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -90,7 +90,8 @@ struct Pending {
 #[template(path = "requests.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    can_manage: bool,
+    actions: Html,
+    creating: bool,
     header_fields: Vec<Field>,
     justification: Field,
     custom: Vec<Field>,
@@ -122,6 +123,7 @@ pub(super) struct Requests {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    creating: bool,
     can_approve: bool,
     can_order: bool,
     /// The draft form's header values and its line rows, as last posted.
@@ -166,6 +168,7 @@ impl Requests {
             columns,
             rows_changed: true,
             can_manage: false,
+            creating: false,
             can_approve: false,
             can_order: false,
             form: HashMap::new(),
@@ -239,6 +242,17 @@ impl Requests {
             "clear-flash" => {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "open_request" | "close_request" => {
+                let granted = capabilities(db, &self.core, scope).await?;
+                self.can_manage = granted.contains(MANAGE_REQUESTS);
+                self.rows_changed = false;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash.error(DENIED);
+                } else {
+                    self.creating = kind == "open_request";
+                }
             }
             "dismiss" => {
                 self.rows_changed = false;
@@ -383,6 +397,7 @@ impl Requests {
         {
             Ok(saved) => {
                 self.form.clear();
+                self.creating = false;
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
                     saved.number("request_number")?
@@ -390,6 +405,7 @@ impl Requests {
             }
             Err(message) => {
                 self.form = form;
+                self.creating = true;
                 self.flash.error(message);
             }
         }
@@ -504,9 +520,15 @@ impl Requests {
                 })
             })
             .collect();
+        let actions = if self.can_manage {
+            super::lists::create_action("open-request", "purchase request", "open_request")?
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
-            can_manage: self.can_manage,
+            actions,
+            creating: self.creating,
             header_fields,
             justification,
             custom: self.custom_controls.clone(),
