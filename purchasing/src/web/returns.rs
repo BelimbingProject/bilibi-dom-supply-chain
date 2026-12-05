@@ -327,7 +327,7 @@ impl Returns {
             .collect();
         let mut returns: Vec<_> = self.returns.iter().collect();
         sort(&mut returns, &self.list, |a, b, column| match column {
-            "order" => a.order_id.cmp(&b.order_id),
+            "order" => a.order_number.cmp(&b.order_number),
             "status" => a.status.as_str().cmp(b.status.as_str()),
             "reason" => a.reason.cmp(&b.reason),
             "lines" => a.lines.len().cmp(&b.lines.len()),
@@ -358,7 +358,7 @@ impl Returns {
                             record_id: &goods.order_id.to_string(),
                             href: &order_href,
                             class: "text-link hover:underline",
-                            body: Html::text(&format!("Order {}", goods.order_id)),
+                            body: Html::text(&format!("PO {}", goods.order_number)),
                         })?,
                     )
                     .slot("status", Html::text(label(goods.status)))
@@ -540,7 +540,7 @@ impl ReturnPage {
                         record_id: &goods.order_id.to_string(),
                         href: &order_href,
                         class: "text-link hover:underline",
-                        body: Html::text(&format!("Purchase order {}", goods.order_id)),
+                        body: Html::text(&format!("Purchase order {}", goods.order_number)),
                     })?,
                     ..Fact::default()
                 },

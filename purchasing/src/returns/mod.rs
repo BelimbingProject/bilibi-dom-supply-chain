@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at";
+const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id)";
 const LINE_COLUMNS: &str = "id,order_line_id,description,quantity,unit_price";
 
 /// Where a purchase return is in its life.
@@ -44,6 +44,7 @@ pub struct GoodsReturn {
     pub id: i64,
     pub return_number: i64,
     pub order_id: i64,
+    pub order_number: i64,
     pub status: ReturnStatus,
     pub reason: Option<String>,
     pub created_by_user_id: i64,
@@ -112,6 +113,7 @@ fn from_row(row: &Row) -> Result<GoodsReturn> {
         id: row.try_get(0)?,
         return_number: row.try_get(1)?,
         order_id: row.try_get(2)?,
+        order_number: row.try_get(14)?,
         status: status(row.try_get(3)?)?,
         reason: row.try_get(4)?,
         created_by_user_id: row.try_get(5)?,
