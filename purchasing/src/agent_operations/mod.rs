@@ -31,10 +31,23 @@ use std::{
 pub(crate) const AMEND: &str = "supply_chain.purchasing.order.amend";
 
 static EVENTS: OnceLock<Arc<Events>> = OnceLock::new();
-pub(crate) fn bind(events: Arc<Events>) -> bilibi_module_registry::Result<()> {
+static PARTIES: OnceLock<Arc<bilibi_tenancy::PartyProofs>> = OnceLock::new();
+pub(crate) fn bind(
+    events: Arc<Events>,
+    parties: Arc<bilibi_tenancy::PartyProofs>,
+) -> bilibi_module_registry::Result<()> {
     EVENTS.set(events).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate purchasing agent binding".into())
+    })?;
+    PARTIES.set(parties).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate purchasing party binding".into())
     })
+}
+
+pub(crate) fn parties() -> bilibi_agent_api::Result<&'static Arc<bilibi_tenancy::PartyProofs>> {
+    PARTIES
+        .get()
+        .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
 pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
@@ -44,7 +57,8 @@ pub(crate) fn events() -> bilibi_agent_api::Result<&'static Arc<Events>> {
 }
 
 /// Field errors for agent callers. Web-channel amendments use
-/// [`scoped_refusal`] so the page receives one sentence.
+/// [`scoped_refusal`]: an invalid record stays a field map, and every other
+/// web refusal is one sentence.
 pub(crate) fn refusal(refusal: Refusal) -> Error {
     match refusal {
         Refusal::Invalid(errors) => {

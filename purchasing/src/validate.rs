@@ -42,23 +42,45 @@ pub(crate) fn optional_text(field: &'static str, value: &str, max: usize) -> Che
     Ok(Some(value.to_owned()))
 }
 
-/// Bilimbi's email rule, `^[^\s@]+@[^\s@]+$`: one `@` with something on each
-/// side and no whitespace.
+/// An email with one `@`, no whitespace, and a domain that contains a dot
+/// and a letter-only ending.
+/// TODO(maintainer): a value such as `accounts@maju` used to pass the older
+/// one-`@` rule. The field still shows the existing "has invalid format".
 pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Option<String>> {
     let Some(value) = optional_text(field, value, max)? else {
         return Ok(None);
     };
     let well_formed = match value.split_once('@') {
-        Some((local, domain)) => {
-            !local.is_empty()
-                && !domain.is_empty()
-                && !domain.contains('@')
-                && !value.chars().any(char::is_whitespace)
-        }
+        Some((local, domain)) => match domain.rsplit_once('.') {
+            Some((name, tld)) => {
+                !local.is_empty()
+                    && !name.is_empty()
+                    && !tld.is_empty()
+                    && tld.chars().all(|c| c.is_ascii_alphabetic())
+                    && !domain.contains('@')
+                    && !value.chars().any(char::is_whitespace)
+            }
+            None => false,
+        },
         None => false,
     };
     if well_formed {
         Ok(Some(value))
+    } else {
+        Err(FieldError::new(field, INVALID_FORMAT))
+    }
+}
+
+/// A code of letters, digits, dots, hyphens and underscores, starting with a
+/// letter or digit.
+/// TODO(maintainer): the field shows the existing "has invalid format".
+pub(crate) fn code(field: &'static str, value: &str, max: usize) -> Check<String> {
+    let value = required_text(field, value, max)?;
+    let mut chars = value.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(value)
     } else {
         Err(FieldError::new(field, INVALID_FORMAT))
     }

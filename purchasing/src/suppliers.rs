@@ -2,13 +2,15 @@
 //! address fields follow Core Address's shape (lines, locality, postcode,
 //! country ISO code, first-level division code) so a later move to a shared
 //! party record is a copy, not a translation. Private to the facade.
-use crate::validate::{country_iso, email, optional_text, required_text, Checks, TAKEN};
+use crate::validate::{
+    code, country_iso, email, optional_text, required_text, Checks, INVALID, TAKEN,
+};
 use crate::{FieldError, NewSupplier, Outcome, Refusal, Supplier, SupplierChanges};
 use bilibi_database::{Change, MutationTransaction, Result};
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at";
+const COLUMNS: &str = "id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at,party_kind,party_id";
 
 fn from_row(row: &Row) -> Result<Supplier> {
     Ok(Supplier {
@@ -28,6 +30,8 @@ fn from_row(row: &Row) -> Result<Supplier> {
         active: row.try_get(13)?,
         inserted_at: row.try_get(14)?,
         updated_at: row.try_get(15)?,
+        party_kind: row.try_get(16)?,
+        party_id: row.try_get(17)?,
     })
 }
 
@@ -40,6 +44,7 @@ fn to_json(supplier: &Supplier) -> Value {
         "address_line3": supplier.address_line3, "locality": supplier.locality,
         "postcode": supplier.postcode, "country_iso": supplier.country_iso,
         "admin1_code": supplier.admin1_code, "active": supplier.active,
+        "party_kind": supplier.party_kind, "party_id": supplier.party_id,
     })
 }
 
@@ -116,7 +121,7 @@ struct Valid {
 fn validate(input: &NewSupplier) -> std::result::Result<Valid, Vec<FieldError>> {
     let mut checks = Checks::default();
     let valid = Valid {
-        code: checks.take(required_text("code", &input.code, 50)),
+        code: checks.take(code("code", &input.code, 50)),
         name: checks.take(required_text("name", &input.name, 200)),
         contact_name: checks.take(optional_text("contact_name", &input.contact_name, 200)),
         email: checks.take(email("email", &input.email, 255)),
@@ -150,6 +155,9 @@ async fn code_taken(
 
 pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    events: &bilibi_events::Events,
     tenant: i64,
     company_id: i64,
     input: &NewSupplier,
@@ -164,20 +172,25 @@ pub(crate) async fn create(
         )])));
     }
     let active = input.active;
+    let organisation = match link_company(tx, scope, parties, company_id, &valid).await? {
+        Ok(id) => id,
+        Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
+    };
+    let party_kind = "company".to_owned();
     let created = tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
                     .query_one(
                         &format!(
-                            "INSERT INTO supply_chain_purchasing_suppliers(tenant_id,company_id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                            "INSERT INTO supply_chain_purchasing_suppliers(tenant_id,company_id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,party_kind,party_id,inserted_at,updated_at) \
+                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
                         ),
                         &[
                             &tenant, &company_id, &valid.code, &valid.name, &valid.contact_name,
                             &valid.email, &valid.phone, &valid.address_line1, &valid.address_line2,
                             &valid.address_line3, &valid.locality, &valid.postcode, &valid.country_iso,
-                            &valid.admin1_code, &active,
+                            &valid.admin1_code, &active, &party_kind, &organisation,
                         ],
                     )
                     .await?;
@@ -192,7 +205,175 @@ pub(crate) async fn create(
             })
         })
         .await?;
+    let subject = format!("supplier:{}", created.id);
+    let key = format!(
+        "{}:{}:{}",
+        crate::party_sync::SUPPLIER_REGISTERED,
+        company_id,
+        created.id
+    );
+    events
+        .record(
+            tx,
+            bilibi_events::NewEvent {
+                name: crate::party_sync::SUPPLIER_REGISTERED,
+                subject: &subject,
+                key: &key,
+                payload: json!({
+                    "company_id": company_id,
+                    "supplier_id": created.id,
+                    "party_kind": created.party_kind,
+                    "party_id": created.party_id,
+                    "code": created.code,
+                    "name": created.name,
+                }),
+            },
+        )
+        .await?;
     Ok(Outcome::Saved(created))
+}
+
+/// The buying company's vendor relationship points at a new organisation that
+/// carries this supplier's name and code. Finance reads that same relationship.
+async fn link_company(
+    tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    company_id: i64,
+    valid: &Valid,
+) -> Result<std::result::Result<i64, Vec<FieldError>>> {
+    let created = match bilibi_company::create(
+        tx,
+        scope,
+        &bilibi_company::NewCompany {
+            name: valid.name.clone(),
+            code: Some(valid.code.clone()),
+            email: valid.email.clone(),
+            phone: valid.phone.clone(),
+            status: Some("active".into()),
+            ..bilibi_company::NewCompany::default()
+        },
+    )
+    .await?
+    {
+        bilibi_company::CreateOutcome::Created(company) => company,
+        bilibi_company::CreateOutcome::Refused(errors) => return Ok(Err(company_errors(errors))),
+    };
+    let organisation = created.organisation_id()?;
+    let source = bilibi_party_ids::OrganisationId::new(company_id)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let Some(role) = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor")
+        .await?
+        .filter(|role| !role.retired())
+    else {
+        // TODO(maintainer): a missing vendor role has no sentence of its own.
+        return Ok(Err(vec![FieldError::new("record", INVALID)]));
+    };
+    let target = bilibi_party::PartyId::Organisation(organisation);
+    if bilibi_company::current_relationship(tx.sql(), scope, source, target, role.id)
+        .await?
+        .is_none()
+    {
+        let input = bilibi_party::RelationshipInput {
+            source_organisation_id: source,
+            target,
+            role_id: role.id,
+            dates: bilibi_party::EffectiveDates::new(None, None)
+                .map_err(|_| bilibi_database::Error::Invalid)?,
+        };
+        match bilibi_company::assign_relationship(tx, scope, parties, &input).await {
+            Ok(bilibi_company::TypeOutcome::Saved(_)) => {}
+            Ok(bilibi_company::TypeOutcome::Refused(errors)) => {
+                return Ok(Err(company_errors(errors)))
+            }
+            Err(bilibi_company::WriteError::Access(bilibi_database::Error::Forbidden)) => {
+                return Err(bilibi_database::Error::Forbidden)
+            }
+            Err(bilibi_company::WriteError::Invalid(errors)) => {
+                return Ok(Err(company_errors(errors)))
+            }
+            Err(bilibi_company::WriteError::Access(error)) => return Err(error),
+            Err(_) => return Err(bilibi_database::Error::Internal),
+        }
+    }
+    Ok(Ok(created.id))
+}
+
+fn company_errors(errors: Vec<bilibi_company::FieldError>) -> Vec<FieldError> {
+    errors
+        .into_iter()
+        .map(|error| {
+            let field = match error.field.as_ref() {
+                "name" => "name",
+                "code" => "code",
+                "email" => "email",
+                "phone" => "phone",
+                _ => "record",
+            };
+            FieldError::new(field, error.message)
+        })
+        .collect()
+}
+
+/// A vendor relationship whose organisation is not yet a purchasing supplier.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedParty {
+    pub kind: String,
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+}
+
+pub(crate) async fn shared_parties(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+) -> Result<Vec<SharedParty>> {
+    let rows = client
+        .query(
+            "SELECT 'company', c.id, c.code, c.name \
+             FROM company_relationships r \
+             JOIN company_relationship_roles role \
+               ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
+             JOIN companies c \
+               ON c.tenant_id = r.tenant_id AND c.id = r.target_organisation_id AND c.deleted_at IS NULL \
+             WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
+               AND r.target_organisation_id IS NOT NULL \
+               AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE) \
+               AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
+                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+                   AND s.party_kind = 'company' AND s.party_id = c.id) \
+             UNION ALL \
+             SELECT 'person', p.id, '', p.name \
+             FROM company_relationships r \
+             JOIN company_relationship_roles role \
+               ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
+             JOIN persons p \
+               ON p.tenant_id = r.tenant_id AND p.id = r.target_person_id AND p.retired_at IS NULL \
+             WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
+               AND r.target_person_id IS NOT NULL \
+               AND (r.effective_from IS NULL OR r.effective_from <= CURRENT_DATE) \
+               AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
+                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+                   AND s.party_kind = 'person' AND s.party_id = p.id) \
+             ORDER BY 3, 4",
+            &[&tenant, &company_id],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(SharedParty {
+                kind: row.try_get(0)?,
+                id: row.try_get(1)?,
+                code: row.try_get(2)?,
+                name: row.try_get(3)?,
+            })
+        })
+        .collect()
 }
 
 /// `update_changeset/2`: the given fields over the stored ones, checked by
