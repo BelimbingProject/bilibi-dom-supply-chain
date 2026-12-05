@@ -1,7 +1,8 @@
 //! Supplier price agreements: one effective-dated unit price for a supplier,
-//! item reference, currency and minimum quantity. The company lock keeps
-//! overlapping ranges for that break from being saved. A blank order-line
-//! price looks the agreement up; a typed price is kept as given.
+//! item reference, currency and minimum quantity. The company lock keeps two
+//! active agreements for that break from overlapping. An inactive agreement
+//! does not block a replacement. A blank order-line price looks an active
+//! agreement up; a typed price is kept as given.
 use crate::orders::currency_code;
 use crate::validate::{date, decimal, optional_text, required_text, Checks, BLANK, INVALID};
 use crate::{

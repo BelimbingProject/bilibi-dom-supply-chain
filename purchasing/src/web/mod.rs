@@ -1,7 +1,5 @@
-//! The Purchasing pages (Bilimbi `Purchasing.Web`): Suppliers
-//! (`SuppliersLive`), Purchase requests (`RequestsLive`), Purchase orders
-//! (`OrdersLive`) and order detail (`OrderLive`), live pages over
-//! the [`Purchasing`] facade and shared writes. Each page reads the signed-in
+//! The Purchasing pages. Paths, the menu and what each page offers are in
+//! `README.md` under Pages and menu. Each page reads the signed-in
 //! account's company from its sealed scope, checks the capability of every
 //! write-shaped event again before acting, and the operation checks it once
 //! more inside the write. A refusal or a lost grant is a flash, never a

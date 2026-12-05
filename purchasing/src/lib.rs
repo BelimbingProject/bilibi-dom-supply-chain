@@ -1,7 +1,5 @@
-//! Purchasing (`supply_chain/purchasing`): a company's suppliers and tax
-//! codes, its purchase requests, and its purchase orders with their
-//! amendments and the goods received against them, and the Suppliers and
-//! Purchase requests pages.
+//! Purchasing (`supply_chain/purchasing`). The module contract, including
+//! price agreements, purchase returns and custom fields, is `README.md`.
 //!
 //! This is the module's one facade. Other modules read and write through
 //! [`Purchasing`], resolved from the registry as [`SERVICE`]; the schema, SQL

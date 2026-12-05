@@ -1,10 +1,10 @@
 # Purchasing
 
 Module ID: `supply_chain/purchasing`, crate `bilibi-supply-chain-purchasing`.
-A company's suppliers and tax codes, its purchase requests with lines,
-approval and an audited status history, and its purchase orders with
-approval, amendments and the goods received against them, and the Suppliers
-and Purchase requests, Purchase orders and order detail pages. Other Supply Chain modules read and write
+A company's suppliers and tax codes, its purchase requests and purchase
+orders (approval, amendments, goods received and purchase returns), its
+supplier price agreements, and opt-in custom fields on requests and orders.
+Pages are [below](#pages-and-menu). Other Supply Chain modules read and write
 through this module's facade; none of them reads its tables. This README is the
 owner contract; the Bilimbi source it ports is
 [`purchasing/docs/README.md`](https://github.com/BelimbingProject/b-dom-supply-chain/blob/main/purchasing/docs/README.md).
@@ -27,8 +27,8 @@ records; the schema is private.
 | `update_tax_code` | `supply-chain.purchasing.configuration.manage` | Changes the given `name`, `rate` or `active` flag (`TaxCodeChanges`) |
 | `list_requests` | `supply-chain.purchasing.view` | Requests with their lines, newest number first; `RequestQuery` takes a status and a `limit` (1 to 500, default 100; outside is `Error::Invalid`) |
 | `get_request` | `supply-chain.purchasing.view` | One request with its lines and history (oldest first), or `None` |
-| `create_request` | `supply-chain.purchasing.requests.manage` | A draft: `title`, optional `justification` and `needed_on`, and lines |
-| `update_request` | `supply-chain.purchasing.requests.manage` | Changes a draft's given fields (`RequestChanges`); `lines`, when given, replaces every line |
+| `create_request` | `supply-chain.purchasing.requests.manage` | A draft: `title`, optional `justification` and `needed_on`, lines, and an optional `custom_fields` patch for `purchase_request` |
+| `update_request` | `supply-chain.purchasing.requests.manage` | Changes a draft's given fields (`RequestChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_request` | `supply-chain.purchasing.requests.manage` | Draft to submitted; needs a line |
 | `approve_request` | `supply-chain.purchasing.requests.approve` | Submitted to approved, optional reason; not by its submitter |
 | `reject_request` | `supply-chain.purchasing.requests.approve` | Submitted to rejected, reason required; not by its submitter |
@@ -37,9 +37,9 @@ records; the schema is private.
 | `get_order` | `supply-chain.purchasing.view` | One order with supplier, current lines, totals, history and amendments, or `None` |
 | `find_order_by_number` | `supply-chain.purchasing.view` | The order with that number in the company, as `get_order` returns it |
 | `get_order_line` | `supply-chain.purchasing.view` | One current or superseded line with its order's ID, number, status, supplier and currency (`OrderLineFacts`), or `None` |
-| `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `expected_on`, and lines |
-| `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request; without `lines` its lines are copied at a unit price of zero |
-| `update_order` | `supply-chain.purchasing.orders.manage` | Changes a draft's given fields (`OrderChanges`); `lines`, when given, replaces every line |
+| `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `expected_on`, lines, and an optional `custom_fields` patch for `purchase_order`. A blank line price is filled from an active agreement |
+| `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request; without `lines` its lines are copied at a unit price of zero. The order's `custom_fields` start empty |
+| `update_order` | `supply-chain.purchasing.orders.manage` | Changes a draft's given fields (`OrderChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_order` | `supply-chain.purchasing.orders.manage` | Draft to submitted; needs a line and an active supplier |
 | `approve_order` | `supply-chain.purchasing.orders.approve` | Submitted to approved, optional reason; not by its submitter |
 | `return_order` | `supply-chain.purchasing.orders.approve` | Submitted back to draft, reason required; not for an amended order |
@@ -49,6 +49,18 @@ records; the schema is private.
 | `amend_order` | `supply-chain.purchasing.orders.manage` | An approved or sent order's amendment: reason, replacement lines, header facts |
 | `record_receipt` | `supply-chain.purchasing.orders.receive` | Goods received against current lines, within a stated tolerance |
 | `reverse_receipt` | `supply-chain.purchasing.orders.receive` | Goods taken back from current lines, reason required |
+| `list_price_agreements` | `supply-chain.purchasing.view` | Agreements, optionally for one supplier, newest effective date first within a supplier, item, currency and minimum quantity. `limit` 0 uses 100; any other value is clamped to 1 to 500 |
+| `get_price_agreement` | `supply-chain.purchasing.view` | One agreement, or `None` |
+| `quote_price` | `supply-chain.purchasing.view` | The unit price a blank order line would store, or `None`. Currency, the item reference, quantity and `on` are judged as on an order line; a bad value is a field error, not `Outcome::Refused`. `on` absent means today (UTC) |
+| `create_price_agreement` | `supply-chain.purchasing.configuration.manage` | Adds an agreement for an active supplier. An active overlap of supplier, item, currency, minimum quantity and dates is refused. An inactive agreement does not block that break |
+| `update_price_agreement` | `supply-chain.purchasing.configuration.manage` | Changes the given minimum quantity, unit price, dates or `active` flag. Supplier, item and currency stay. A missing agreement is an invalid `price_agreement_id`. The same overlap rule as create |
+| `list_returns` | `supply-chain.purchasing.view` | Returns with their lines, newest number first. `ReturnQuery` takes a status, an `order_id` and a `limit` (clamped to 1 to 500; the default query uses 100) |
+| `get_return` | `supply-chain.purchasing.view` | One return with its lines, or `None` |
+| `create_return` | `supply-chain.purchasing.orders.manage` | A draft against current lines of a partially received or closed order. Reason required |
+| `update_return` | `supply-chain.purchasing.orders.manage` | Replaces a draft's reason and lines |
+| `submit_return` | `supply-chain.purchasing.orders.manage` | Draft to submitted |
+| `cancel_return` | `supply-chain.purchasing.orders.manage` | Draft or submitted to cancelled. A posted return stays posted |
+| `post_return` | `supply-chain.purchasing.orders.approve` | Submitted to posted, not by its submitter. Reduces received quantity. A closed order becomes partially received and that status change is published; a return that leaves the status unchanged publishes no order fact |
 
 A write answers `Outcome::Saved(record)`, `Outcome::Refused(refusal)` or
 `Outcome::CompanyArchived`. `Refusal` is every reason short of
@@ -57,8 +69,8 @@ Bilimbi's words: "can't be blank", "has already been taken", "has invalid
 format", "has more than 4 decimal places", "is invalid"; a line's field
 carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
-`InvalidTransition { status, target }`, `NoLines`, `OwnRequest` and
-`OwnOrder`. `Refusal::text()` is Bilimbi's reader-facing sentence for
+`InvalidTransition { status, target }`, `NoLines`, `OwnRequest`,
+`OwnOrder`, `OwnReturn` and `ReturnNotFound`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.
@@ -116,6 +128,10 @@ optional `justification` (1000) and `needed_on` date (`YYYY-MM-DD`), and
 lines, each a `description` (500), an optional `external_item_ref` (100),
 a `quantity` above zero with up to four decimal places, and a `unit` (20).
 The database numbers each company's requests 1, 2, 3, ... without gaps.
+Optional `custom_fields` is a patch for record type `purchase_request`.
+An empty patch stores nothing on create and keeps the stored object on
+update. A null value clears one key. Unknown keys are refused. Definitions
+stay in `base/custom_fields`.
 
 | From | To | Function | Who |
 | --- | --- | --- | --- |
@@ -140,7 +156,18 @@ currencies are its data, never a list here), with an optional `reference`
 (500), an optional `external_item_ref` (100), a `quantity` above zero, a
 `unit` (20) and a `unit_price` from zero, both under 10^16 with up to four
 decimal places, and optionally a `tax_code_id` naming an active tax code,
-whose rate the line snapshots. A line's total (quantity times unit price)
+whose rate the line snapshots. A blank `unit_price` on create, update or
+amendment is filled from the active agreement for that supplier, item
+reference, currency and date whose minimum quantity is the greatest one at
+or below the line quantity, then the latest effective date. Lookup
+trims the currency, requires three letters and compares it upper-case, and
+trims the item reference, so `myr` matches a stored `MYR` and a padded item
+reference matches the stored one. A typed
+price, including zero, is kept and records no agreement. No match is
+refused as a blank price. Optional `custom_fields` is a patch for record type
+`purchase_order`, with the same empty-patch, null-clears-one-key and
+unknown-key rules as a request. An order made from a request starts with
+an empty object; the request's values are not copied. A line's total (quantity times unit price)
 must stay under 10^20 ("makes the line total too large"), so an order's
 totals always fit the decimal type they are computed in. The database
 numbers each company's orders 1, 2, 3, ... without gaps, and records the
@@ -158,6 +185,7 @@ request an order was made from; a request may be ordered more than once.
 | sent | partially received or closed | `record_receipt` | orders.receive |
 | partially received | closed | `record_receipt`, `close_order` (reason) | orders.receive, orders.manage |
 | partially received, closed | partially received | `reverse_receipt` (reason) | orders.receive |
+| closed | partially received | `post_return` | orders.approve, not the return's submitter |
 | draft, submitted, approved, sent, partially received | cancelled | `cancel_order` (reason; nothing received) | orders.manage, plus orders.approve once ever approved |
 
 - **History.** Every creation and transition appends an `OrderEvent` (actor,
@@ -183,6 +211,12 @@ request an order was made from; a request may be ordered more than once.
   ("exceeds what was received"), and takes a closed order back to partially
   received with the reason in its history. The goods receipt itself is
   Receiving's record.
+- **Returns.** `post_return` subtracts a submitted return from current
+  received quantities. Other draft and submitted returns on the same line
+  count toward "is more than the received quantity still available to
+  return". A closed order becomes partially received. A partially received
+  order stays partially received, and that post publishes no order fact.
+  The person who submitted the return cannot post it (`OwnReturn`).
 - **Totals.** A line's `line_total` is quantity times unit price and its
   `tax_amount` that total times the rate over 100, unrounded; an order's
   `subtotal`, `tax_total` and `total` sum its current lines.
@@ -199,9 +233,9 @@ Migration `supply-chain-purchasing-002-requests-orders` creates the
 `supply_chain_purchasing_`) at the end state of Bilimbi's two migrations:
 the database numbers requests, orders and amendments without gaps; a
 request or order changes only by an allowed status transition once it
-leaves draft, and its lines are then frozen (an order's change only by an
-amendment or a receipt, and a received quantity may exceed the ordered
-one); history rows and amendments are append-only; and a deferred
+leaves draft, and its lines are then frozen (an order's lines then change
+only by an amendment, a receipt or a posted purchase return, and a received
+quantity may exceed the ordered one); history rows and amendments are append-only; and a deferred
 constraint trigger refuses a commit that created, transitioned or amended a
 request or order without its history or amendment row.
 PostgreSQL enforces the rules the facade checks, so no other writer can
@@ -210,7 +244,15 @@ change to a row's company or code; rates are checked between 0 and 100 and
 country codes against `^[A-Z]{2}$`. The two trigger functions
 (`supply_chain_purchasing_refuse_change`, `_keep_identity`) are shared by
 every later Purchasing table. Each later schema change is a new numbered
-migration; an applied file is never edited.
+migration; an applied file is never edited. Migration
+`supply-chain-purchasing-004-agreements-returns-fields` adds supplier price
+agreements, purchase returns (header, lines and history) and `custom_fields`
+on requests and orders, plus `price_agreement_id` on an order line.
+Agreements and returns are not deleted. An agreement keeps its supplier,
+item and currency. A return keeps its company, number, order and creator,
+and its lines change only while it is a draft. Whether two agreements
+overlap is the facade check on `create_price_agreement` and
+`update_price_agreement`, under the company lock, not a table constraint.
 
 ## Seams
 
@@ -252,7 +294,7 @@ Purchasing declares three Base event types. Each facade write records its events
 | `supply_chain/purchasing.order_approved` | Each successful approval, including fresh approval after an amendment |
 | `supply_chain/purchasing.order_amended` | Every amendment, including header-only changes: even identical replacement lines have new identities |
 
-Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipt quantity changes that keep the status publish nothing here; Receiving publishes its own per-line goods facts. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal.
+Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipt quantity changes that keep the status publish nothing here; Receiving publishes its own per-line goods facts. A posted purchase return publishes `order_status_changed` only when it reopens a closed order. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal.
 
 All three use version **1** and subject **`order:<order_id>`**. The Base envelope carries tenant, publisher, event name/version, idempotency key and recording time. The payload is:
 
@@ -296,7 +338,7 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 
 `supply_chain.purchasing.order.amend` requires `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. Describe the operation and read guide `supply_chain.purchasing.order` before constructing a plan. Direct operation calls never write.
 
-Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref` and `tax_code_id`. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
+Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
 
 Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, existing line identities, and whether approval and sending will be cleared. Only approved and sent orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes resubmit the order under the amender and require another person to approve it; header-only changes preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
 
@@ -358,11 +400,11 @@ current record before trying again. See the
   live transport posts a form without the button that submitted it.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
-- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price uses the supplier price agreement for that item, currency, date and quantity. Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
-- **Price agreements**: one list of effective-dated unit prices. The form asks for supplier, item reference, currency, minimum quantity, unit price and the dates it applies. The active switch turns a price off without deleting it. Writing needs `supply-chain.purchasing.configuration.manage`.
-- **Purchase returns**: one list and one return page. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
+- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
+- **Price agreements**: one list of effective-dated unit prices. The form asks for supplier, item reference, currency, minimum quantity, unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new agreement for the same supplier, item, currency, minimum quantity and dates. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
+- **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list and one return page. The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
 - **Purchase request**: the record search and the request number open. It shows the title, status, lines and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
-- **Purchase order** (Bilimbi `OrderLive`): header and facts, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following.
+- **Purchase order** (Bilimbi `OrderLive`): header and facts, custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following.
 
 Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 
