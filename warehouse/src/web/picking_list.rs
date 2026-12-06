@@ -12,7 +12,7 @@ use super::picking_forms::{
 use super::picking_view::{
     cancel_action_form, render_detail_tables, render_picking_facts, render_record_actions,
 };
-use super::{capabilities, packing_address, picking_badge, render, text, Core, Flash};
+use super::{capabilities, or_none, packing_address, picking_badge, render, text, Core, Flash};
 use crate::picking_contributions::PICKING_LISTS_PATH;
 use crate::{PackingList, PackingListQuery, PickingList, PickingStatus, PICK, PICKING_MANAGE};
 use askama::Template;
@@ -195,10 +195,12 @@ impl PickingListPage {
             .await?;
 
         self.list = if self.id > 0 {
-            self.core
-                .warehouse
-                .get_picking_list_in_tenant(db, scope, self.id)
-                .await?
+            or_none(
+                self.core
+                    .warehouse
+                    .get_picking_list_in_tenant(db, scope, self.id)
+                    .await,
+            )?
         } else {
             None
         };
@@ -229,6 +231,12 @@ impl PickingListPage {
             self.history_grid
                 .columns
                 .load(&list.events, |e| e.id.to_string());
+        } else {
+            self.packings.clear();
+            self.editing = false;
+            self.picking = false;
+            self.packing = false;
+            self.pending_cancel = None;
         }
         Ok(())
     }

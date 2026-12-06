@@ -184,6 +184,13 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+fn or_none<T>(result: Result<Option<T>>) -> Result<Option<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(None),
+        other => other,
+    }
+}
+
 #[derive(Default)]
 struct Flash(Option<(StatusKind, String)>);
 

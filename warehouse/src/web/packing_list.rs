@@ -5,7 +5,7 @@ use super::calls;
 use super::lists::Grid;
 use super::picking_forms::build_packing_header_fields;
 use super::picking_view::{cancel_action_form, render_packing_tables, render_record_actions};
-use super::{capabilities, packing_badge, picking_address, render, text, Core, Flash};
+use super::{capabilities, or_none, packing_badge, picking_address, render, text, Core, Flash};
 use crate::picking_contributions::{PACKING_LISTS_PATH, PICKING_LIST_RECORD_KIND};
 use crate::{PackingList, PACK, PICKING_MANAGE};
 use askama::Template;
@@ -153,10 +153,12 @@ impl PackingListPage {
             .await?;
 
         self.packing = if self.id > 0 {
-            self.core
-                .warehouse
-                .get_packing_list_in_tenant(db, scope, self.id)
-                .await?
+            or_none(
+                self.core
+                    .warehouse
+                    .get_packing_list_in_tenant(db, scope, self.id)
+                    .await,
+            )?
         } else {
             None
         };
@@ -175,6 +177,9 @@ impl PackingListPage {
             self.history_grid
                 .columns
                 .load(&pk.events, |e| e.id.to_string());
+        } else {
+            self.editing = false;
+            self.dialog = PendingDialog::None;
         }
         Ok(())
     }
