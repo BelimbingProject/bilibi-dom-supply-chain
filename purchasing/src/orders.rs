@@ -7,7 +7,8 @@
 //! amendment row (migration 002). Private to the facade.
 use crate::{
     suppliers, AllocationMethod, Amendment, Order, OrderCharge, OrderEvent, OrderLine,
-    OrderLineFacts, OrderQuery, OrderStatus, Outcome, Refusal, Supplier,
+    OrderLineFacts, OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus, Outcome,
+    Refusal, Supplier,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -508,6 +509,44 @@ pub(crate) async fn find_by_number(
     order_number: i64,
 ) -> Result<Option<Order>> {
     full(client, tenant, company_id, "order_number", order_number).await
+}
+
+/// The order's status and current lines' received quantities in the company.
+pub(crate) async fn receipt_state(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    order_id: i64,
+) -> Result<Option<OrderReceiptState>> {
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
+    let Some(row) = client
+        .query_opt(
+            "SELECT status FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&tenant, &company_id, &order_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let status = status(row.try_get(0)?)?;
+    let lines = client
+        .query(
+            "SELECT id,received_quantity FROM supply_chain_purchasing_order_lines \
+             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND superseded_by_amendment_id IS NULL ORDER BY line_number",
+            &[&tenant, &company_id, &order_id],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(OrderLineReceived {
+                id: row.try_get(0)?,
+                received_quantity: row.try_get(1)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(OrderReceiptState { status, lines }))
 }
 
 /// One current or superseded line of an order of the company, with its

@@ -278,6 +278,22 @@ pub struct ReceiptLine {
     pub quantity: Decimal,
 }
 
+/// One current order line's received quantity, for checking a receipt reversal
+/// without reading full order details.
+#[derive(Clone, Copy, Debug)]
+pub struct OrderLineReceived {
+    pub id: i64,
+    pub received_quantity: Decimal,
+}
+
+/// An order's status and current lines' received quantities, for checking a
+/// receipt reversal under [`crate::RECEIVE_ORDERS`].
+#[derive(Clone, Debug)]
+pub struct OrderReceiptState {
+    pub status: OrderStatus,
+    pub lines: Vec<OrderLineReceived>,
+}
+
 /// Which orders [`crate::Purchasing::list_orders`] returns: one status or all,
 /// one supplier or all, and at most `limit` (1 to [`crate::MAX_LIMIT`],
 /// default [`DEFAULT_LIMIT`]).

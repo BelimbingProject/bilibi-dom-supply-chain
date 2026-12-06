@@ -276,7 +276,9 @@ overlap is the facade check on `create_price_agreement` and
   Bilimbi does, and calls the facade's `record_receipt_in`/`reverse_receipt_in`
   under `supply-chain.purchasing.orders.receive` in its own posting
   transaction. `get_order_on` reads on that transaction under Purchasing
-  `view`. The write methods verify that the transaction's tenant, actor and
+  `view`, and `order_receipt_state_on` reads order status and current lines'
+  received quantities under `supply-chain.purchasing.orders.receive` for
+  reversal previews. The write methods verify that the transaction's tenant, actor and
   impersonator match the sealed scope, reauthorize and lock the writable
   company. They never commit: the caller rolls back on every refusal/error.
   The pool-owning `record_receipt`/`reverse_receipt` wrappers remain available.

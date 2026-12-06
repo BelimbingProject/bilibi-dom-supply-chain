@@ -43,8 +43,8 @@ pub use contributions::{
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOrder, NewOrderCharge, NewOrderLine, Order, OrderAmendment,
-    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts, OrderQuery,
-    OrderStatus, ReceiptLine,
+    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts,
+    OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus, ReceiptLine,
 };
 pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
 pub use request_approval::{
@@ -1001,6 +1001,20 @@ impl Purchasing {
     ) -> Result<Option<Order>> {
         authorize(client, scope, company_id, VIEW).await?;
         orders::get(client, scope.tenant(), company_id, order_id).await
+    }
+
+    /// The order's status and current lines' received quantities in the
+    /// company, for checking a receipt reversal without [`VIEW`]. Capability
+    /// [`RECEIVE_ORDERS`].
+    pub async fn order_receipt_state_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        order_id: i64,
+    ) -> Result<Option<OrderReceiptState>> {
+        authorize(client, scope, company_id, RECEIVE_ORDERS).await?;
+        orders::receipt_state(client, scope.tenant(), company_id, order_id).await
     }
 
     /// The order with this `order_number` in the company, as

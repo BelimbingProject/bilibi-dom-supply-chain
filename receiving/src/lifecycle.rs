@@ -488,16 +488,9 @@ pub(crate) async fn prepare_reverse(
     }
     let accepted: Vec<_> = accepted(&original).collect();
     if !accepted.is_empty() {
-        crate::authorize(
-            client,
-            scope,
-            company,
-            bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
-        )
-        .await?;
         let Some(order) = service
             .purchasing
-            .get_order_on(client, scope, company, original.order_id)
+            .order_receipt_state_on(client, scope, company, original.order_id)
             .await?
         else {
             return Ok(Err(Refusal::Purchasing(PurchaseRefusal::OrderNotFound)));

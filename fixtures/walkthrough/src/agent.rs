@@ -71,6 +71,177 @@ async fn state(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
+fn receiving_saved<T>(outcome: bilibi_supply_chain_receiving::Outcome<T>) -> Result<T> {
+    match outcome {
+        bilibi_supply_chain_receiving::Outcome::Saved(record) => Ok(record),
+        bilibi_supply_chain_receiving::Outcome::Refused(reason) => {
+            Err(format!("expected saved receipt, got {}", reason.text()).into())
+        }
+        bilibi_supply_chain_receiving::Outcome::CompanyArchived => Err("company archived".into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_only_reversal(
+    db: &mut Db,
+    services: &Services,
+    purchasing: &Purchasing,
+    admin: &Scope,
+    plans: &Plans,
+    grants: &Grants,
+    browser: &Browser<'_>,
+    manager: &Scope,
+    supplier_id: i64,
+) -> Result<()> {
+    let receiving = services
+        .get::<bilibi_supply_chain_receiving::Receiving>(bilibi_supply_chain_receiving::SERVICE)?;
+    let order = saved(
+        purchasing
+            .create_order(
+                db,
+                manager,
+                1,
+                &NewOrder {
+                    supplier_id: Some(supplier_id),
+                    currency_code: "MYR".into(),
+                    reference: "H7 receive-only reversal".into(),
+                    lines: vec![NewOrderLine {
+                        description: "Seal".into(),
+                        quantity: "10".into(),
+                        unit: "pcs".into(),
+                        unit_price: "4".into(),
+                        ..NewOrderLine::default()
+                    }],
+                    ..NewOrder::default()
+                },
+            )
+            .await?,
+    )?;
+    saved(purchasing.submit_order(db, manager, 1, order.id).await?)?;
+    saved(
+        purchasing
+            .approve_order(db, admin, 1, order.id, "Approved for receipt")
+            .await?,
+    )?;
+    let order = saved(purchasing.send_order(db, manager, 1, order.id).await?)?;
+    let receipt = receiving_saved(
+        receiving
+            .create_receipt(
+                db,
+                manager,
+                1,
+                &bilibi_supply_chain_receiving::NewReceipt {
+                    order_id: order.id,
+                    lines: vec![bilibi_supply_chain_receiving::NewReceiptLine {
+                        order_line_id: order.lines[0].id,
+                        received_quantity: "4".into(),
+                        ..bilibi_supply_chain_receiving::NewReceiptLine::default()
+                    }],
+                    ..bilibi_supply_chain_receiving::NewReceipt::default()
+                },
+            )
+            .await?,
+    )?;
+    let posted = receiving_saved(receiving.post_receipt(db, manager, 1, receipt.id).await?)?;
+    let denied: Vec<&str> = bilibi_supply_chain_purchasing::CAPABILITIES
+        .into_iter()
+        .filter(|cap| *cap != bilibi_supply_chain_purchasing::RECEIVE_ORDERS)
+        .chain(
+            bilibi_supply_chain_receiving::CAPABILITIES
+                .into_iter()
+                .filter(|cap| {
+                    *cap != bilibi_supply_chain_receiving::VIEW
+                        && *cap != bilibi_supply_chain_receiving::POST_RECEIPTS
+                }),
+        )
+        .collect();
+    for cap in &denied {
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                cap,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+    }
+    let outcome: Result<()> = async {
+        if !matches!(
+            purchasing.get_order(db, manager, 1, order.id).await,
+            Err(bilibi_database::Error::Forbidden)
+        ) {
+            return Err("receive-only actor still held purchasing.view".into());
+        }
+        let ops = [PlannedOperation {
+            key: "supply_chain.receiving.receipt.reverse".into(),
+            input: json!({
+                "company_id": 1,
+                "receipt_id": posted.id,
+                "reason": "Receive-only reversal"
+            }),
+        }];
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+        let no_receive_preview = preview(db, plans, browser, &ops).await?;
+        let no_receive_commit = plans.commit(db, manager, browser, &ops).await;
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+                None,
+            )
+            .await?;
+        if no_receive_preview["valid"] != false || no_receive_commit.is_ok() {
+            return Err("reversal without purchasing.orders.receive was not refused".into());
+        }
+        let rev_preview = preview(db, plans, browser, &ops).await?;
+        if rev_preview["valid"] != true {
+            return Err(format!("receive-only reversal preview failed: {rev_preview}").into());
+        }
+        let committed = plans.commit(db, manager, browser, &ops).await?;
+        let record = &committed["results"][0]["result"]["result"]["record"];
+        let reversal_id = record["id"].as_i64().ok_or("missing reversal receipt id")?;
+        if record["kind"] != "reversal"
+            || record["status"] != "posted"
+            || record["order_id"] != order.id
+        {
+            return Err(format!("unexpected reversal record: {record}").into());
+        }
+        let original = receiving
+            .get_receipt(db, manager, 1, posted.id)
+            .await?
+            .ok_or("posted receipt missing after reversal")?;
+        if original.reversed_by_receipt_id != Some(reversal_id) {
+            return Err("posted receipt missing reversal link".into());
+        }
+        let updated_order = purchasing
+            .get_order(db, admin, 1, order.id)
+            .await?
+            .ok_or("order missing after reversal")?;
+        if updated_order.lines[0].received_quantity != rust_decimal::Decimal::ZERO {
+            return Err("receive-only reversal did not take back order received quantity".into());
+        }
+        Ok(())
+    }
+    .await;
+    for cap in &denied {
+        grants
+            .set_direct(db, admin, manager.user(), cap, None)
+            .await?;
+    }
+    outcome
+}
+
 pub(super) async fn run(
     db: &mut Db,
     services: &Services,
@@ -471,6 +642,18 @@ pub(super) async fn run(
         return Err("stale cancel revision was accepted".into());
     }
     state(db, draft.id).await?;
+    receive_only_reversal(
+        db,
+        services,
+        purchasing,
+        admin,
+        &plans,
+        &grants,
+        &browser,
+        &manager,
+        supplier.id,
+    )
+    .await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");
     Ok(())
