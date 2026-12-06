@@ -197,6 +197,27 @@ async fn commit_submit(
     )
 }
 
+async fn current_request(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    request: i64,
+) -> Result<Request> {
+    if let Some(tx) = client.transaction() {
+        requests::get(tx, scope.tenant(), company, request).await
+    } else {
+        requests::get(
+            client.sql_client().await.map_err(db)?,
+            scope.tenant(),
+            company,
+            request,
+        )
+        .await
+    }
+    .map_err(db)?
+    .ok_or(bilibi_agent_api::Error::NotFound)
+}
+
 async fn preview_decision(
     client: &dyn OperationClient,
     scope: &Scope,
@@ -215,16 +236,10 @@ async fn preview_decision(
     .await?;
     let company = id(input, "company_id")?;
     let request = id(input, "request_id")?;
-    let reason = bilibi_agent_api::text_field(input, "reason");
-    let prepared = if let Some(tx) = client.transaction() {
-        requests::prepare_decide(tx, scope, company, request, to, &reason, false).await
-    } else {
-        let sql = client.sql_client().await.map_err(db)?;
-        requests::prepare_decide(sql, scope, company, request, to, &reason, false).await
-    }
-    .map_err(db)?;
-    let (current, _) = sql_refusal(scope, prepared)?;
+    let current = current_request(client, scope, company, request).await?;
     check_revision(input, &revision(&current))?;
+    let reason = bilibi_agent_api::text_field(input, "reason");
+    sql_refusal(scope, requests::check_decide(scope, &current, to, &reason))?;
     reviewed["record"] = request_record(current);
     Ok(reviewed)
 }

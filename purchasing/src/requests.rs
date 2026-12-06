@@ -940,33 +940,21 @@ pub(crate) async fn apply_workflow_outcome(
     Ok(())
 }
 
-pub(crate) async fn prepare_decide(
-    client: &(impl GenericClient + Sync),
+pub(crate) fn check_decide(
     scope: &Scope,
-    company_id: i64,
-    request_id: i64,
+    request: &Request,
     to: RequestStatus,
     reason_text: &str,
-    lock: bool,
-) -> Result<std::result::Result<(Request, Option<String>), Refusal>> {
-    let request = match load_request(client, scope.tenant(), company_id, request_id, lock).await? {
-        Ok(request) => request,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    if let Err(refusal) = require_status(&request, &[RequestStatus::Submitted], to.as_str()) {
-        return Ok(Err(refusal));
-    }
+) -> std::result::Result<Option<String>, Refusal> {
+    require_status(request, &[RequestStatus::Submitted], to.as_str())?;
     if request.approval_request_id.is_some() {
-        return Ok(Err(Refusal::ManagedByWorkflow));
+        return Err(Refusal::ManagedByWorkflow);
     }
     if request.submitted_by_user_id == Some(scope.user()) {
-        return Ok(Err(Refusal::OwnRequest));
+        return Err(Refusal::OwnRequest);
     }
-    let reason = match reason(reason_text, to == RequestStatus::Rejected) {
-        Ok(reason) => reason,
-        Err(error) => return Ok(Err(Refusal::Invalid(vec![error]))),
-    };
-    Ok(Ok((request, reason)))
+    reason(reason_text, to == RequestStatus::Rejected)
+        .map_err(|error| Refusal::Invalid(vec![error]))
 }
 
 /// Approves or rejects a submitted request: someone other than its
@@ -979,18 +967,12 @@ pub(crate) async fn decide(
     to: RequestStatus,
     reason_text: &str,
 ) -> Result<Outcome<Request>> {
-    let (request, reason) = match prepare_decide(
-        tx.sql(),
-        scope,
-        company_id,
-        request_id,
-        to,
-        reason_text,
-        true,
-    )
-    .await?
-    {
-        Ok(pair) => pair,
+    let request = match locked(tx, scope, company_id, request_id).await? {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let reason = match check_decide(scope, &request, to, reason_text) {
+        Ok(reason) => reason,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
     transition(tx, scope, company_id, request, to, reason).await
