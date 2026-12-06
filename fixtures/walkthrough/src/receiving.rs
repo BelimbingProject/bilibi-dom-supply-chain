@@ -163,6 +163,19 @@ pub(super) async fn run(
         ),
         "Receiving read requires its own grant",
     )?;
+    let previous_receipt = r
+        .list_receipts(db, manager, COMPANY, ReceiptQuery::default())
+        .await?
+        .into_iter()
+        .map(|item| item.receipt_number)
+        .max()
+        .unwrap_or(0);
+    let prior_posting = r
+        .list_postings(db, manager, COMPANY, PostingQuery::default())
+        .await?
+        .into_iter()
+        .map(|item| item.posting_id)
+        .max();
     refused(
         r.create_receipt(db, manager, COMPANY, &receipt(&order, "10.0001", "0"))
             .await?,
@@ -210,7 +223,7 @@ pub(super) async fn run(
             .await?,
     )?;
     check(
-        draft.receipt_number == 1
+        draft.receipt_number == previous_receipt + 1
             && draft.lines[0].received_quantity == decimal("3.125")
             && draft.lines[0].rejected_quantity == decimal("2.25")
             && draft.events.len() == 1
@@ -755,8 +768,8 @@ pub(super) async fn run(
             manager,
             COMPANY,
             PostingQuery {
+                after_posting_id: prior_posting,
                 limit: 1,
-                ..PostingQuery::default()
             },
         )
         .await?;
