@@ -12,7 +12,7 @@ use bilibi_currency::{Currencies, Request as ConvertRequest};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
-use rust_decimal::{prelude::ToPrimitive, Decimal, RoundingStrategy};
+use rust_decimal::{Decimal, RoundingStrategy};
 use tokio_postgres::Transaction;
 
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0);
@@ -66,6 +66,20 @@ impl U512 {
                 borrow = 1;
             }
         }
+    }
+
+    fn checked_add(self, rhs: Self) -> Option<Self> {
+        let mut out = [0u64; 8];
+        let mut carry = 0u128;
+        for (i, (&a, &b)) in self.0.iter().zip(rhs.0.iter()).enumerate() {
+            let sum = u128::from(a) + u128::from(b) + carry;
+            out[i] = sum as u64;
+            carry = sum >> 64;
+        }
+        if carry != 0 {
+            return None;
+        }
+        Some(Self(out))
     }
 
     fn checked_mul(self, rhs: Self) -> Option<Self> {
@@ -257,13 +271,12 @@ pub(crate) async fn compute_all(
         .get(sql, scope, target_currency)
         .await?
         .map_or(2u32, |c| c.minor_units);
-    if minor_units > 18 {
+    if minor_units > 4 {
         return Ok(Err(Refusal::Invalid(vec![FieldError::new(
             "currency_code",
             "has unsupported minor units",
         )])));
     }
-    let step = Decimal::new(1, minor_units);
 
     let mut results = Vec::with_capacity(charges.len());
     for (charge_idx, charge) in charges.iter().enumerate() {
@@ -284,8 +297,10 @@ pub(crate) async fn compute_all(
             Err(refusal) => return Ok(Err(refusal)),
         };
 
-        let total_to_allocate = conv.amount;
-        if total_to_allocate < Decimal::ZERO || total_to_allocate.round_dp(4) >= AMOUNT_LIMIT {
+        let total_to_allocate = conv
+            .amount
+            .round_dp_with_strategy(minor_units, RoundingStrategy::MidpointAwayFromZero);
+        if total_to_allocate < Decimal::ZERO || total_to_allocate >= AMOUNT_LIMIT {
             return Ok(Err(overflow_error(
                 charge_line,
                 "makes the allocated amount too large",
@@ -293,7 +308,6 @@ pub(crate) async fn compute_all(
         }
 
         let mut bases: Vec<(&EligibleLine, Decimal, Decimal)> = Vec::with_capacity(lines.len());
-        let mut total_basis = Decimal::ZERO;
         for line in lines {
             let basis = match charge.allocation_method {
                 AllocationMethod::Quantity => line.received_quantity,
@@ -342,7 +356,8 @@ pub(crate) async fn compute_all(
                 }
             };
             if basis > Decimal::ZERO {
-                let basis_value = basis.round_dp(6);
+                let basis_value =
+                    basis.round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero);
                 if basis_value >= BASIS_LIMIT {
                     return Ok(Err(overflow_error(
                         charge_line,
@@ -350,79 +365,64 @@ pub(crate) async fn compute_all(
                     )));
                 }
                 if basis_value > Decimal::ZERO {
-                    total_basis = match total_basis.checked_add(basis) {
-                        Some(sum) => sum,
-                        None => {
-                            return Ok(Err(overflow_error(
-                                charge_line,
-                                "produces a total allocation basis that is too large",
-                            )));
-                        }
-                    };
                     bases.push((line, basis, basis_value));
                 }
             }
         }
-        if total_basis <= Decimal::ZERO || bases.is_empty() {
+        if bases.is_empty() {
             return Ok(Err(Refusal::ZeroAllocationBasis(
                 charge.allocation_method.as_str(),
             )));
         }
 
         let norm_total = total_to_allocate.normalize();
-        let norm_sum = total_basis.normalize();
+        let m_total = u128::try_from(norm_total.mantissa()).map_err(|_| Error::Internal)?;
+        let scale_diff = minor_units
+            .checked_sub(norm_total.scale())
+            .ok_or(Error::Internal)?;
+        let total_minor = m_total
+            .checked_mul(10u128.pow(scale_diff))
+            .ok_or(Error::Internal)?;
+
         let norm_bases: Vec<Decimal> = bases.iter().map(|(_, b, _)| b.normalize()).collect();
         let max_basis_scale = norm_bases.iter().map(Decimal::scale).max().unwrap_or(0);
-
-        let m_total = u128::try_from(norm_total.mantissa()).map_err(|_| Error::Internal)?;
-        let m_sum = u128::try_from(norm_sum.mantissa()).map_err(|_| Error::Internal)?;
-        let scale_num = minor_units + norm_sum.scale();
-        let scale_den = norm_total.scale() + max_basis_scale;
-        let den = U512::from_u128(m_sum)
-            .checked_mul(U512::pow10(scale_den).ok_or(Error::Internal)?)
-            .ok_or(Error::Internal)?;
-        let mul_num = U512::from_u128(m_total)
-            .checked_mul(U512::pow10(scale_num).ok_or(Error::Internal)?)
-            .ok_or(Error::Internal)?;
-
-        let mut allocated: Vec<ComputedLineAllocation> = Vec::with_capacity(bases.len());
-        let mut remainders: Vec<U512> = Vec::with_capacity(bases.len());
-        let mut sum_allocated = Decimal::ZERO;
-
-        for ((line, _, basis_value), norm_b) in bases.iter().zip(norm_bases.iter()) {
+        let mut scaled_bases: Vec<U512> = Vec::with_capacity(bases.len());
+        let mut den_sum = U512::ZERO;
+        for norm_b in &norm_bases {
             let m_b = u128::try_from(norm_b.mantissa()).map_err(|_| Error::Internal)?;
             let scaled_b = U512::from_u128(m_b)
                 .checked_mul(U512::pow10(max_basis_scale - norm_b.scale()).ok_or(Error::Internal)?)
                 .ok_or(Error::Internal)?;
-            let num = mul_num.checked_mul(scaled_b).ok_or(Error::Internal)?;
-            let (q, rem) = U512::div_rem(num, den);
-            let q_i128 =
-                i128::try_from(q.to_u128().ok_or(Error::Internal)?).map_err(|_| Error::Internal)?;
-            let floored = Decimal::try_from_i128_with_scale(q_i128, minor_units)
-                .map_err(|_| Error::Internal)?;
-            sum_allocated = sum_allocated.checked_add(floored).ok_or(Error::Internal)?;
-            remainders.push(rem);
-            allocated.push(ComputedLineAllocation {
-                receipt_id: line.receipt_id,
-                receipt_line_id: line.receipt_line_id,
-                order_id: line.order_id,
-                order_line_id: line.order_line_id,
-                basis_value: *basis_value,
-                allocated_amount: floored,
-                unit_cost_delta: Decimal::ZERO,
-            });
+            den_sum = match den_sum.checked_add(scaled_b) {
+                Some(sum) => sum,
+                None => {
+                    return Ok(Err(overflow_error(
+                        charge_line,
+                        "produces a total allocation basis that is too large",
+                    )));
+                }
+            };
+            scaled_bases.push(scaled_b);
         }
 
-        let remainder = total_to_allocate
-            .checked_sub(sum_allocated)
-            .ok_or(Error::Internal)?;
-        if remainder > Decimal::ZERO {
-            let extra_steps = (remainder / step)
-                .round_dp_with_strategy(0, RoundingStrategy::ToZero)
-                .to_usize()
-                .unwrap_or(0)
-                .min(allocated.len());
-            let mut order: Vec<usize> = (0..allocated.len()).collect();
+        let mul_num = U512::from_u128(total_minor);
+        let mut q_vals: Vec<u128> = Vec::with_capacity(bases.len());
+        let mut remainders: Vec<U512> = Vec::with_capacity(bases.len());
+        let mut sum_q = 0u128;
+
+        for scaled_b in &scaled_bases {
+            let num = mul_num.checked_mul(*scaled_b).ok_or(Error::Internal)?;
+            let (q, rem) = U512::div_rem(num, den_sum);
+            let q_u128 = q.to_u128().ok_or(Error::Internal)?;
+            sum_q = sum_q.checked_add(q_u128).ok_or(Error::Internal)?;
+            q_vals.push(q_u128);
+            remainders.push(rem);
+        }
+
+        let extra_steps = usize::try_from(total_minor.checked_sub(sum_q).ok_or(Error::Internal)?)
+            .map_err(|_| Error::Internal)?;
+        if extra_steps > 0 {
+            let mut order: Vec<usize> = (0..bases.len()).collect();
             order.sort_by(|&a, &b| {
                 remainders[b]
                     .cmp(&remainders[a])
@@ -430,39 +430,22 @@ pub(crate) async fn compute_all(
                     .then_with(|| bases[a].0.receipt_line_id.cmp(&bases[b].0.receipt_line_id))
             });
             for &idx in order.iter().take(extra_steps) {
-                allocated[idx].allocated_amount = allocated[idx]
-                    .allocated_amount
-                    .checked_add(step)
-                    .ok_or(Error::Internal)?;
-                sum_allocated = sum_allocated.checked_add(step).ok_or(Error::Internal)?;
-            }
-            let leftover = total_to_allocate
-                .checked_sub(sum_allocated)
-                .ok_or(Error::Internal)?;
-            if leftover > Decimal::ZERO {
-                if let Some((largest_idx, _)) =
-                    bases.iter().enumerate().max_by(|(ia, a), (ib, b)| {
-                        a.1.cmp(&b.1)
-                            .then_with(|| b.0.receipt_line_id.cmp(&a.0.receipt_line_id))
-                            .then_with(|| ib.cmp(ia))
-                    })
-                {
-                    allocated[largest_idx].allocated_amount = allocated[largest_idx]
-                        .allocated_amount
-                        .checked_add(leftover)
-                        .ok_or(Error::Internal)?;
-                }
+                q_vals[idx] = q_vals[idx].checked_add(1).ok_or(Error::Internal)?;
             }
         }
 
-        for (item, (line, _, _)) in allocated.iter_mut().zip(bases.iter()) {
-            if item.allocated_amount.round_dp(4) >= AMOUNT_LIMIT {
+        let mut allocated: Vec<ComputedLineAllocation> = Vec::with_capacity(bases.len());
+        for ((line, _, basis_value), q_u128) in bases.iter().zip(q_vals) {
+            let q_i128 = i128::try_from(q_u128).map_err(|_| Error::Internal)?;
+            let allocated_amount = Decimal::try_from_i128_with_scale(q_i128, minor_units)
+                .map_err(|_| Error::Internal)?;
+            if allocated_amount >= AMOUNT_LIMIT {
                 return Ok(Err(overflow_error(
                     charge_line,
                     "makes the allocated amount too large",
                 )));
             }
-            let Some(raw_delta) = item.allocated_amount.checked_div(line.received_quantity) else {
+            let Some(raw_delta) = allocated_amount.checked_div(line.received_quantity) else {
                 return Ok(Err(overflow_error(
                     charge_line,
                     "produces a unit cost delta that is too large",
@@ -475,7 +458,15 @@ pub(crate) async fn compute_all(
                     "produces a unit cost delta that is too large",
                 )));
             }
-            item.unit_cost_delta = delta;
+            allocated.push(ComputedLineAllocation {
+                receipt_id: line.receipt_id,
+                receipt_line_id: line.receipt_line_id,
+                order_id: line.order_id,
+                order_line_id: line.order_line_id,
+                basis_value: *basis_value,
+                allocated_amount,
+                unit_cost_delta: delta,
+            });
         }
 
         results.push(ComputedCharge {

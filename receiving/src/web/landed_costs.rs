@@ -32,8 +32,11 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: BTreeMap::from([
             ("number".into(), SortDir::Desc),
+            ("kind".into(), SortDir::Asc),
             ("effective_on".into(), SortDir::Desc),
             ("currency".into(), SortDir::Asc),
+            ("charges".into(), SortDir::Desc),
+            ("total".into(), SortDir::Desc),
             ("status".into(), SortDir::Asc),
         ]),
         default_sort: Some("number".into()),
@@ -434,8 +437,15 @@ impl LandedCosts {
     fn table(&self) -> Result<Html> {
         let mut items: Vec<&LandedCost> = self.items.iter().collect();
         sort(&mut items, &self.list, |a, b, c| match c {
+            "kind" => a.kind.as_str().cmp(b.kind.as_str()),
             "effective_on" => a.effective_on.cmp(&b.effective_on),
             "currency" => a.currency_code.cmp(&b.currency_code),
+            "charges" => a.charges.len().cmp(&b.charges.len()),
+            "total" => {
+                let ta = (a.status == LandedCostStatus::Posted).then(|| a.total_allocated());
+                let tb = (b.status == LandedCostStatus::Posted).then(|| b.total_allocated());
+                ta.cmp(&tb)
+            }
             "status" => a.status.as_str().cmp(b.status.as_str()),
             _ => a.landed_cost_number.cmp(&b.landed_cost_number),
         });
