@@ -5,7 +5,6 @@ use crate::picking_types::{
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
-use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
@@ -433,13 +432,29 @@ pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
 ) -> Result<Vec<ConfirmedSalesOrder>> {
     let rows = client
         .query(
-            "SELECT id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
-             status,customer_kind,customer_id,customer_code,part_count,parts_received,\
-             confirmed_at,cancelled_at \
-             FROM supply_chain_warehouse_sales_orders \
-             WHERE tenant_id=$1 AND company_id = ANY($2) \
-               AND ($3::boolean = false OR status='confirmed') \
-             ORDER BY id DESC LIMIT $4",
+            "SELECT o.id,o.company_id,o.sales_order_id,o.sales_order_number,o.sales_order_revision,\
+             o.status,o.customer_kind,o.customer_id,o.customer_code,o.part_count,o.parts_received,\
+             o.confirmed_at,o.cancelled_at \
+             FROM supply_chain_warehouse_sales_orders o \
+             WHERE o.tenant_id=$1 AND o.company_id = ANY($2) \
+               AND ($3::boolean = false OR (\
+                 o.status='confirmed' \
+                 AND EXISTS (\
+                   SELECT 1 FROM supply_chain_warehouse_sales_order_lines l \
+                   WHERE l.tenant_id=o.tenant_id AND l.warehouse_sales_order_id=o.id \
+                     AND l.ordered_quantity > COALESCE((\
+                       SELECT sum(pl.requested_quantity - pl.short_quantity) \
+                       FROM supply_chain_warehouse_picking_list_lines pl \
+                       JOIN supply_chain_warehouse_picking_lists p \
+                         ON p.id=pl.picking_list_id AND p.company_id=pl.company_id \
+                       WHERE p.tenant_id=l.tenant_id AND p.company_id=l.company_id \
+                         AND p.sales_order_id=l.sales_order_id \
+                         AND p.status <> 'cancelled' \
+                         AND pl.source_order_line_number=l.line_number\
+                     ), 0)\
+                 )\
+               )) \
+             ORDER BY o.id DESC LIMIT $4",
             &[&tenant, &companies, &query.open_only, &query.limit],
         )
         .await?;
@@ -448,11 +463,6 @@ pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
         orders.push(sales_order_row(&row)?);
     }
     load_sales_order_lines(client, tenant, &mut orders).await?;
-    if query.open_only {
-        orders.retain(|o| {
-            o.status == "confirmed" && o.lines.iter().any(|l| l.open_quantity() > Decimal::ZERO)
-        });
-    }
     Ok(orders)
 }
 

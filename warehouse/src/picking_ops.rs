@@ -8,7 +8,7 @@ use crate::picking_types::{
 use crate::picking_validate::{self, ValidPickingLine};
 use crate::validate::{self, Checks};
 use crate::{Outcome, Refusal, Warehouse};
-use bilibi_database::{Error, MutationTransaction, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -64,6 +64,55 @@ fn check_sales_order_allocation(
         }
     }
     Ok(())
+}
+
+async fn insert_picking_lines(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    picking_list_id: i64,
+    lines: &[ValidPickingLine],
+) -> Result<Vec<Change>> {
+    let mut changes = Vec::with_capacity(lines.len());
+    for line in lines {
+        let lrow = sql
+            .query_one(
+                "INSERT INTO supply_chain_warehouse_picking_list_lines \
+                 (tenant_id,company_id,picking_list_id,line_number,source_order_line_number,\
+                  product_id,item_ref,description,unit,bin_code,pick_sequence,requested_quantity) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
+                &[
+                    &tenant,
+                    &company,
+                    &picking_list_id,
+                    &line.line_number,
+                    &line.source_order_line_number,
+                    &line.product_id,
+                    &line.item_ref,
+                    &line.description,
+                    &line.unit,
+                    &line.bin_code,
+                    &line.pick_sequence,
+                    &line.requested_quantity,
+                ],
+            )
+            .await?;
+        let lid: i64 = lrow.try_get(0)?;
+        changes.push(change(
+            "picking_list_line",
+            lid,
+            json!({}),
+            json!({
+                "picking_list_id": picking_list_id,
+                "line_number": line.line_number,
+                "item_ref": line.item_ref,
+                "bin_code": line.bin_code,
+                "pick_sequence": line.pick_sequence,
+                "requested_quantity": line.requested_quantity.to_string(),
+            }),
+        ));
+    }
+    Ok(changes)
 }
 
 pub(crate) async fn read_default_picking_location<C: GenericClient + Sync>(
@@ -260,44 +309,9 @@ pub(crate) async fn create(
                     json!({}),
                     header_json(&list),
                 )];
-                for line in &valid_lines {
-                    let lrow = sql
-                        .query_one(
-                            "INSERT INTO supply_chain_warehouse_picking_list_lines \
-                             (tenant_id,company_id,picking_list_id,line_number,source_order_line_number,\
-                              product_id,item_ref,description,unit,bin_code,pick_sequence,requested_quantity) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
-                            &[
-                                &tenant,
-                                &company,
-                                &list.id,
-                                &line.line_number,
-                                &line.source_order_line_number,
-                                &line.product_id,
-                                &line.item_ref,
-                                &line.description,
-                                &line.unit,
-                                &line.bin_code,
-                                &line.pick_sequence,
-                                &line.requested_quantity,
-                            ],
-                        )
-                        .await?;
-                    let lid: i64 = lrow.try_get(0)?;
-                    changes.push(change(
-                        "picking_list_line",
-                        lid,
-                        json!({}),
-                        json!({
-                            "picking_list_id": list.id,
-                            "line_number": line.line_number,
-                            "item_ref": line.item_ref,
-                            "bin_code": line.bin_code,
-                            "pick_sequence": line.pick_sequence,
-                            "requested_quantity": line.requested_quantity.to_string(),
-                        }),
-                    ));
-                }
+                changes.extend(
+                    insert_picking_lines(sql, tenant, company, list.id, &valid_lines).await?,
+                );
                 changes.push(
                     picking_records::insert_event(
                         sql,
@@ -385,7 +399,14 @@ pub(crate) async fn update(
                          rule_revision = rule_revision + 1, updated_at=now() \
                          WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {HEADER}"
                     ),
-                    &[&tenant, &company, &id, &warehouse_location_code, &reference, &notes],
+                    &[
+                        &tenant,
+                        &company,
+                        &id,
+                        &warehouse_location_code,
+                        &reference,
+                        &notes,
+                    ],
                 )
                 .await?;
             let updated = picking_records::header(&row)?;
@@ -397,7 +418,12 @@ pub(crate) async fn update(
             )];
             if let Some(lines) = new_lines {
                 for old in &old_snapshot.lines {
-                    changes.push(change("picking_list_line", old.id, line_json(old), json!({})));
+                    changes.push(change(
+                        "picking_list_line",
+                        old.id,
+                        line_json(old),
+                        json!({}),
+                    ));
                 }
                 sql.execute(
                     "DELETE FROM supply_chain_warehouse_picking_list_lines \
@@ -405,44 +431,7 @@ pub(crate) async fn update(
                     &[&tenant, &company, &id],
                 )
                 .await?;
-                for line in &lines {
-                    let lrow = sql
-                        .query_one(
-                            "INSERT INTO supply_chain_warehouse_picking_list_lines \
-                             (tenant_id,company_id,picking_list_id,line_number,source_order_line_number,\
-                              product_id,item_ref,description,unit,bin_code,pick_sequence,requested_quantity) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
-                            &[
-                                &tenant,
-                                &company,
-                                &id,
-                                &line.line_number,
-                                &line.source_order_line_number,
-                                &line.product_id,
-                                &line.item_ref,
-                                &line.description,
-                                &line.unit,
-                                &line.bin_code,
-                                &line.pick_sequence,
-                                &line.requested_quantity,
-                            ],
-                        )
-                        .await?;
-                    let lid: i64 = lrow.try_get(0)?;
-                    changes.push(change(
-                        "picking_list_line",
-                        lid,
-                        json!({}),
-                        json!({
-                            "picking_list_id": id,
-                            "line_number": line.line_number,
-                            "item_ref": line.item_ref,
-                            "bin_code": line.bin_code,
-                            "pick_sequence": line.pick_sequence,
-                            "requested_quantity": line.requested_quantity.to_string(),
-                        }),
-                    ));
-                }
+                changes.extend(insert_picking_lines(sql, tenant, company, id, &lines).await?);
             }
             Ok(((), changes))
         })

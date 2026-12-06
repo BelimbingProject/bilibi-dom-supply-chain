@@ -555,3 +555,27 @@ pub(super) fn create_packing_payload(
         "packages": packages,
     })
 }
+
+pub(super) fn build_packing_header_fields(
+    form_name: &str,
+    prefix: &str,
+    values: &HashMap<String, String>,
+) -> (Vec<Field>, Field) {
+    let val = |k: &str| values.get(k).cloned().unwrap_or_default();
+    let fields = vec![
+        Field::in_form(form_name, "ship_to")
+            .id(format!("{prefix}-ship-to"))
+            .label("Ship-to address")
+            .value(val("ship_to")),
+        Field::in_form(form_name, "reference")
+            .id(format!("{prefix}-reference"))
+            .label("Reference")
+            .value(val("reference")),
+    ];
+    let notes = Field::in_form(form_name, "notes")
+        .id(format!("{prefix}-notes"))
+        .label("Notes")
+        .kind(InputKind::Textarea)
+        .value(val("notes"));
+    (fields, notes)
+}

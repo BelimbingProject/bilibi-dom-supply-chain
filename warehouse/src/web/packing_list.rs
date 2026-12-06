@@ -3,46 +3,25 @@
 //! confirmation, cancel dialog and Print packing list PDF link.
 use super::calls;
 use super::lists::Grid;
-use super::{capabilities, label, packing_badge, picking_address, render, text, Core, Flash};
+use super::picking_forms::build_packing_header_fields;
+use super::picking_view::{cancel_action_form, render_packing_tables, render_record_actions};
+use super::{capabilities, packing_badge, picking_address, render, text, Core, Flash};
 use crate::picking_contributions::{PACKING_LISTS_PATH, PICKING_LIST_RECORD_KIND};
-use crate::{PackingList, PackingPackage, PACK, PICKING_MANAGE};
+use crate::{PackingList, PACK, PICKING_MANAGE};
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
+use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Button, ButtonVariant, Cluster, ConfirmDialog, EmptyState, Fact, Facts,
-    Field, FlashMap, FlexRow, Html, InputKind, RecordLink,
+    Field, FlashMap, Html, RecordLink,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{collections::HashMap, sync::Arc};
 
 const DENIED_MANAGE: &str = "You do not have permission to edit or cancel packing lists.";
 const DENIED_PACK: &str = "You do not have permission to complete packing lists.";
-
-#[derive(Template)]
-#[template(path = "instant.html")]
-struct Instant {
-    id: String,
-    value: Rendered,
-}
-
-#[derive(Template)]
-#[template(path = "record_actions.html")]
-struct Actions {
-    buttons: Vec<Html>,
-    forms: Vec<ActionForm>,
-    final_note: Option<String>,
-    forbidden_note: Option<&'static str>,
-}
-
-struct ActionForm {
-    id: &'static str,
-    action: Field,
-    reason: Field,
-    button: Html,
-}
 
 #[derive(Template)]
 #[template(path = "packing_list.html")]
@@ -151,10 +130,15 @@ impl PackingListPage {
         }
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let caps = capabilities(db, scope).await?;
         self.can_manage = caps.contains(PICKING_MANAGE);
         self.can_pack = caps.contains(PACK);
+        Ok(())
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.grants(db, scope).await?;
         let client = db.get().await?;
         let locale = self
             .core
@@ -193,14 +177,6 @@ impl PackingListPage {
                 .load(&pk.events, |e| e.id.to_string());
         }
         Ok(())
-    }
-
-    fn instant(&self, id: impl Into<String>, at: SystemTime) -> Result<Html> {
-        let ts = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
-        render(&Instant {
-            id: id.into(),
-            value: self.display.render(ts, Format::DateTime, Precision::Second),
-        })
     }
 
     pub(super) fn render(&self) -> Result<String> {
@@ -327,123 +303,32 @@ impl PackingListPage {
             })?);
         }
         if self.can_manage && packing.status.can_cancel() {
-            forms.push(ActionForm {
-                id: "packing-cancel-form",
-                action: Field::named("action")
-                    .kind(InputKind::Hidden)
-                    .value("cancel"),
-                reason: Field::named("reason")
-                    .id("packing-cancel-reason")
-                    .label("Cancel reason")
-                    .required()
-                    .wrapper_class("mb-0"),
-                button: render(&Button {
-                    id: "cancel-packing-btn",
-                    button_type: "submit",
-                    variant: ButtonVariant::Danger,
-                    body: Html::text("Cancel packing list"),
-                    ..Button::default()
-                })?,
-            });
+            forms.push(cancel_action_form(
+                "packing-cancel-form",
+                "packing-cancel-reason",
+                "cancel-packing-btn",
+                "Cancel packing list",
+            )?);
         }
-        let final_note = packing.status.is_terminal().then(|| {
-            format!(
-                "This packing list is {} and takes no further action.",
-                label(packing.status.as_str()).to_lowercase()
-            )
-        });
-        let forbidden_note =
-            (!packing.status.is_terminal() && buttons.is_empty() && forms.is_empty())
-                .then_some("You do not have permission to change packing lists.");
-        let actions = render(&Actions {
+        let actions = render_record_actions(
             buttons,
             forms,
-            final_note,
-            forbidden_note,
-        })?;
-
-        let pkg_rows: Vec<FlexRow> = packing
-            .packages
-            .iter()
-            .map(|p| {
-                FlexRow::new(p.id.to_string())
-                    .slot("number", Html::text(&p.package_number.to_string()))
-                    .slot("type", Html::text(&p.package_type))
-                    .slot("weights", Html::text(&format_weights(p)))
-                    .slot("dimensions", Html::text(&format_dimensions(p)))
-                    .slot("items", Html::text(&p.lines.len().to_string()))
-                    .slot("notes", Html::text(p.notes.as_deref().unwrap_or("—")))
-            })
-            .collect();
-        let packages_table = self.packages_grid.table(
-            "Packages",
-            pkg_rows,
-            EmptyState::missing("No packages", "This packing list has no packages."),
+            packing.status.is_terminal(),
+            packing.status.as_str(),
+            "packing list",
+            "You do not have permission to change packing lists.",
         )?;
 
-        let mut item_rows = Vec::new();
-        for pkg in &packing.packages {
-            for line in &pkg.lines {
-                let item = match line.description.as_deref() {
-                    Some(d) if !d.is_empty() => format!("{} — {d}", line.item_ref),
-                    _ => line.item_ref.clone(),
-                };
-                item_rows.push(
-                    FlexRow::new(line.id.to_string())
-                        .slot("pkg", Html::text(&pkg.package_number.to_string()))
-                        .slot("item", Html::text(&item))
-                        .slot("lot", Html::text(line.lot_code.as_deref().unwrap_or("—")))
-                        .slot("qty", Html::text(&line.quantity.to_string()))
-                        .slot("unit", Html::text(&line.unit)),
-                );
-            }
-        }
-        let items_table = self.items_grid.table(
-            "Packed items",
-            item_rows,
-            EmptyState::missing("No packed items", "Packed lot items appear here."),
+        let (packages_table, items_table, history_table) = render_packing_tables(
+            &self.display,
+            packing,
+            &self.packages_grid,
+            &self.items_grid,
+            &self.history_grid,
         )?;
 
-        let hist_rows = packing
-            .events
-            .iter()
-            .map(|e| {
-                let transition = match e.from_status {
-                    Some(from) => {
-                        format!("{} → {}", label(from.as_str()), label(e.to_status.as_str()))
-                    }
-                    None => label(e.to_status.as_str()),
-                };
-                Ok(FlexRow::new(e.id.to_string())
-                    .slot(
-                        "when",
-                        self.instant(format!("packing-event-{}", e.id), e.occurred_at)?,
-                    )
-                    .slot("move", Html::text(&transition))
-                    .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let history_table = self.history_grid.table(
-            "History",
-            hist_rows,
-            EmptyState::missing("No history", "Status changes appear here."),
-        )?;
-
-        let edit_fields = vec![
-            Field::in_form("edit", "ship_to")
-                .id("packing-edit-ship-to")
-                .label("Ship-to address")
-                .value(self.edit_form.get("ship_to").cloned().unwrap_or_default()),
-            Field::in_form("edit", "reference")
-                .id("packing-edit-reference")
-                .label("Reference")
-                .value(self.edit_form.get("reference").cloned().unwrap_or_default()),
-        ];
-        let edit_notes = Field::in_form("edit", "notes")
-            .id("packing-edit-notes")
-            .label("Notes")
-            .kind(InputKind::Textarea)
-            .value(self.edit_form.get("notes").cloned().unwrap_or_default());
+        let (edit_fields, edit_notes) =
+            build_packing_header_fields("edit", "packing-edit", &self.edit_form);
 
         let dialog = match &self.dialog {
             PendingDialog::None => Html::EMPTY,
@@ -507,6 +392,9 @@ impl PackingListPage {
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
+            "packages_grid" => self.packages_grid.event(payload)?,
+            "items_grid" => self.items_grid.event(payload)?,
+            "history_grid" => self.history_grid.event(payload)?,
             "clear-flash" | "dismiss_flash" => {
                 self.flash.clear(
                     payload
@@ -517,6 +405,7 @@ impl PackingListPage {
             }
             "dismiss" => self.dialog = PendingDialog::None,
             "open_edit" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(pk) = &self.packing {
@@ -543,6 +432,7 @@ impl PackingListPage {
                 }
             }
             "update_packing_list" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(pk) = self.packing.clone() {
@@ -583,6 +473,7 @@ impl PackingListPage {
                 }
             }
             "open_complete" => {
+                self.grants(db, scope).await?;
                 if !self.can_pack {
                     self.flash.error(DENIED_PACK);
                 } else if let Some(pk) = &self.packing {
@@ -590,6 +481,7 @@ impl PackingListPage {
                 }
             }
             "transition" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(pk) = &self.packing {
@@ -602,6 +494,7 @@ impl PackingListPage {
                 }
             }
             "confirm_complete_packing" => {
+                self.grants(db, scope).await?;
                 if !self.can_pack {
                     self.flash.error(DENIED_PACK);
                 } else if let (Some(pk), PendingDialog::Complete(rev)) =
@@ -630,6 +523,7 @@ impl PackingListPage {
                 }
             }
             "confirm_cancel_packing" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let (Some(pk), PendingDialog::Cancel(reason, rev)) =
@@ -664,47 +558,30 @@ impl PackingListPage {
     }
 }
 
-fn format_weights(pkg: &PackingPackage) -> String {
-    let Some(unit) = pkg.weight_unit.as_deref() else {
-        return "—".into();
-    };
-    match (pkg.gross_weight, pkg.net_weight) {
-        (Some(g), Some(n)) => format!("{g} / {n} {unit}"),
-        (Some(g), None) => format!("{g} gross {unit}"),
-        (None, Some(n)) => format!("{n} net {unit}"),
-        (None, None) => "—".into(),
-    }
-}
-
-fn format_dimensions(pkg: &PackingPackage) -> String {
-    let Some(unit) = pkg.dimension_unit.as_deref() else {
-        return "—".into();
-    };
-    let parts: Vec<String> = [pkg.length, pkg.width, pkg.height]
-        .into_iter()
-        .flatten()
-        .map(|d| d.to_string())
-        .collect();
-    if parts.is_empty() {
-        "—".into()
-    } else {
-        format!("{} {unit}", parts.join(" × "))
-    }
-}
-
 impl LiveState<Scope, Error> for PackingListPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => {}
+                LiveInput::Refresh => {}
+                LiveInput::Params(values) => {
+                    self.packages_grid.params(values)?;
+                    self.items_grid.params(values)?;
+                    self.history_grid.params(values)?;
+                }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
                         .await?;
                 }
             }
             self.load(request.db, request.scope).await?;
+            let html = self.render()?;
+            let mut query = self.packages_grid.list.to_params();
+            query.extend(self.items_grid.list.to_params());
+            query.extend(self.history_grid.list.to_params());
             Ok(LiveBody {
-                html: self.render()?,
+                html,
+                query,
+                rows: self.packing.as_ref().map_or(0, |p| p.packages.len()),
                 ..LiveBody::default()
             })
         })

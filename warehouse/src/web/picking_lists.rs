@@ -7,7 +7,9 @@ use super::picking_forms::{
     build_pick_line_rows, build_picking_header_fields, picking_lines_json, read_picking_draft_form,
     DraftPickLine, DraftPickLineRow,
 };
-use super::picking_view::{render_picking_lists_table, render_sales_orders_table};
+use super::picking_view::{
+    parse_picking_lists_state, render_picking_lists_table, render_sales_orders_table,
+};
 use super::{
     allowed_companies, capabilities, company_choices, or_empty, pick_company, picking_address,
     render, text, CompanyName, Core, Flash,
@@ -21,73 +23,16 @@ use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    list_state::{ParamNames, FILTERS_FORM},
+    list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, Choice, Cluster, ColumnsOutcome, Field, Filter, FilterToolbar,
-    FlashMap, Html, ListColumns, ListSpec, ListState, SortDir, StatusKind, Tab, Tabs,
-    ToolbarControl,
+    params, Button, ButtonVariant, Choice, Cluster, ColumnsOutcome, Field, FilterToolbar, FlashMap,
+    Html, ListColumns, ListState, StatusKind, Tab, Tabs, ToolbarControl,
 };
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, LazyLock},
-};
+use std::{collections::HashMap, sync::Arc};
 
 const DENIED_CREATE: &str = "You do not have permission to create picking lists.";
 const DENIED_CONFIG: &str = "You do not have permission to configure warehouse settings.";
-const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-
-static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
-        sortable: BTreeMap::from([
-            ("company".into(), SortDir::Asc),
-            ("number".into(), SortDir::Desc),
-            ("warehouse".into(), SortDir::Asc),
-            ("sales_order".into(), SortDir::Asc),
-            ("lines".into(), SortDir::Desc),
-            ("progress".into(), SortDir::Desc),
-            ("status".into(), SortDir::Asc),
-            ("order".into(), SortDir::Desc),
-            ("customer".into(), SortDir::Asc),
-            ("open_qty".into(), SortDir::Desc),
-        ]),
-        default_sort: Some("number".into()),
-        page_sizes: PAGE_SIZES.to_vec(),
-        default_page_size: 25,
-        page_size_param: "per_page".into(),
-        filters: BTreeMap::from([
-            ("tab".into(), Filter::one_of(&["lists", "orders"], "lists")),
-            (
-                "status".into(),
-                Filter::one_of(
-                    &[
-                        "all",
-                        "draft",
-                        "in_progress",
-                        "picked",
-                        "packed",
-                        "cancelled",
-                    ],
-                    "all",
-                ),
-            ),
-        ]),
-        omit_blank: vec!["search".into()],
-        omit_defaults: true,
-        param_names: ParamNames {
-            sort_by: "sort".into(),
-            sort_dir: "dir".into(),
-            ..ParamNames::default()
-        },
-        ..ListSpec::default()
-    }
-    .shared()
-    .expect("picking lists spec")
-});
-
-fn parse(query: &HashMap<String, String>) -> Result<ListState> {
-    ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)
-}
 
 #[derive(Template)]
 #[template(path = "picking_lists.html")]
@@ -141,7 +86,7 @@ impl PickingLists {
     ) -> Result<Self> {
         Ok(Self {
             core,
-            list: parse(query)?,
+            list: parse_picking_lists_state(query)?,
             list_columns: ListColumns::mount(
                 "warehouse-picking-lists-table",
                 columns(
@@ -209,10 +154,28 @@ impl PickingLists {
         self.companies.iter().filter(|c| !c.archived).collect()
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    fn default_writable_company(&self) -> Option<i64> {
+        if let Some(selected) = self
+            .company_query
+            .as_deref()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0 && self.companies.iter().any(|c| c.id == *id && !c.archived))
+        {
+            return Some(selected);
+        }
+        let writable = self.writable_companies();
+        writable.first().map(|c| c.id)
+    }
+
+    async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let caps = capabilities(db, scope).await?;
         self.can_manage = caps.contains(PICKING_MANAGE);
         self.can_configure = caps.contains(CONFIGURE);
+        Ok(())
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.grants(db, scope).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -265,12 +228,17 @@ impl PickingLists {
             self.list_columns
                 .load(&self.picking_lists, |p| p.id.to_string());
         }
-        if self.create_company.is_none() {
-            self.create_company =
-                selected.or_else(|| self.companies.iter().find(|c| !c.archived).map(|c| c.id));
+        if self
+            .create_company
+            .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
+        {
+            self.create_company = self.default_writable_company();
         }
-        if self.settings_company.is_none() {
-            self.settings_company = self.create_company;
+        if self
+            .settings_company
+            .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
+        {
+            self.settings_company = self.default_writable_company();
         }
         Ok(())
     }
@@ -498,10 +466,17 @@ impl PickingLists {
                 }
             }
             "open_picking" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_CREATE);
                 } else {
                     self.creating = true;
+                    if self
+                        .create_company
+                        .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
+                    {
+                        self.create_company = self.default_writable_company();
+                    }
                     self.create_form.clear();
                     if let Some(cid) = self.create_company {
                         if let Ok(Some(loc)) = self
@@ -541,6 +516,7 @@ impl PickingLists {
                 self.rows_changed = false;
             }
             "save_picking_list" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_CREATE);
                 } else {
@@ -551,7 +527,10 @@ impl PickingLists {
                         &mut self.create_lines,
                         Some(&mut self.create_company),
                     );
-                    let Some(company_id) = self.create_company else {
+                    let Some(company_id) = self
+                        .create_company
+                        .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))
+                    else {
                         self.flash.error("Select a company first.");
                         return Ok(());
                     };
@@ -586,6 +565,7 @@ impl PickingLists {
                 }
             }
             "create_from_sales_order" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_CREATE);
                 } else {
@@ -639,10 +619,17 @@ impl PickingLists {
                 }
             }
             "open_settings" => {
+                self.grants(db, scope).await?;
                 if !self.can_configure {
                     self.flash.error(DENIED_CONFIG);
                 } else {
                     self.configuring = true;
+                    if self
+                        .settings_company
+                        .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
+                    {
+                        self.settings_company = self.default_writable_company();
+                    }
                     if let Some(cid) = self.settings_company {
                         self.settings_location = self
                             .core
@@ -672,6 +659,7 @@ impl PickingLists {
                 self.rows_changed = false;
             }
             "save_picking_settings" => {
+                self.grants(db, scope).await?;
                 if !self.can_configure {
                     self.flash.error(DENIED_CONFIG);
                 } else {
@@ -689,7 +677,10 @@ impl PickingLists {
                             self.settings_location = v.clone();
                         }
                     }
-                    let Some(cid) = self.settings_company else {
+                    let Some(cid) = self
+                        .settings_company
+                        .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))
+                    else {
                         self.flash.error("Select a company first.");
                         return Ok(());
                     };
@@ -729,7 +720,7 @@ impl LiveState<Scope, Error> for PickingLists {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.list = parse(values)?;
+                    self.list = parse_picking_lists_state(values)?;
                     if let Some(company) = values.get("company") {
                         self.company_query = Some(company.clone());
                     }

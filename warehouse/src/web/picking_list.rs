@@ -4,13 +4,15 @@
 use super::calls;
 use super::lists::Grid;
 use super::picking_forms::{
-    build_confirm_pick_rows, build_pack_rows, build_pick_line_rows, build_picking_header_fields,
-    confirm_pick_payload, create_packing_payload, picking_lines_json, read_confirm_pick_form,
-    read_pack_form, read_picking_draft_form, ConfirmPickRowView, DraftConfirmPickRow, DraftPackRow,
-    DraftPickLine, DraftPickLineRow, PackRowView,
+    build_confirm_pick_rows, build_pack_rows, build_packing_header_fields, build_pick_line_rows,
+    build_picking_header_fields, confirm_pick_payload, create_packing_payload, picking_lines_json,
+    read_confirm_pick_form, read_pack_form, read_picking_draft_form, ConfirmPickRowView,
+    DraftConfirmPickRow, DraftPackRow, DraftPickLine, DraftPickLineRow, PackRowView,
 };
-use super::picking_view::{render_detail_tables, render_picking_facts};
-use super::{capabilities, label, packing_address, picking_badge, render, text, Core, Flash};
+use super::picking_view::{
+    cancel_action_form, render_detail_tables, render_picking_facts, render_record_actions,
+};
+use super::{capabilities, packing_address, picking_badge, render, text, Core, Flash};
 use crate::picking_contributions::PICKING_LISTS_PATH;
 use crate::{PackingList, PackingListQuery, PickingList, PickingStatus, PICK, PICKING_MANAGE};
 use askama::Template;
@@ -20,7 +22,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Button, ButtonVariant, ConfirmDialog, EmptyState, Field, FlashMap, Html,
-    InputKind, StatusKind,
+    StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -28,22 +30,6 @@ use std::{collections::HashMap, sync::Arc};
 
 const DENIED_MANAGE: &str = "You do not have permission to edit or cancel picking lists.";
 const DENIED_PICK: &str = "You do not have permission to confirm picks.";
-
-#[derive(Template)]
-#[template(path = "record_actions.html")]
-struct Actions {
-    buttons: Vec<Html>,
-    forms: Vec<ActionForm>,
-    final_note: Option<String>,
-    forbidden_note: Option<&'static str>,
-}
-
-struct ActionForm {
-    id: &'static str,
-    action: Field,
-    reason: Field,
-    button: Html,
-}
 
 #[derive(Template)]
 #[template(path = "picking_list.html")]
@@ -186,10 +172,15 @@ impl PickingListPage {
         }
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let caps = capabilities(db, scope).await?;
         self.can_manage = caps.contains(PICKING_MANAGE);
         self.can_pick = caps.contains(PICK);
+        Ok(())
+    }
+
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.grants(db, scope).await?;
         let client = db.get().await?;
         let locale = self
             .core
@@ -328,39 +319,21 @@ impl PickingListPage {
             })?);
         }
         if self.can_manage && list.status.can_cancel() {
-            forms.push(ActionForm {
-                id: "picking-cancel-form",
-                action: Field::named("action")
-                    .kind(InputKind::Hidden)
-                    .value("cancel"),
-                reason: Field::named("reason")
-                    .id("picking-cancel-reason")
-                    .label("Cancel reason")
-                    .required()
-                    .wrapper_class("mb-0"),
-                button: render(&Button {
-                    id: "cancel-picking-btn",
-                    button_type: "submit",
-                    variant: ButtonVariant::Danger,
-                    body: Html::text("Cancel picking list"),
-                    ..Button::default()
-                })?,
-            });
+            forms.push(cancel_action_form(
+                "picking-cancel-form",
+                "picking-cancel-reason",
+                "cancel-picking-btn",
+                "Cancel picking list",
+            )?);
         }
-        let final_note = list.status.is_terminal().then(|| {
-            format!(
-                "This picking list is {} and takes no further action.",
-                label(list.status.as_str()).to_lowercase()
-            )
-        });
-        let forbidden_note = (!list.status.is_terminal() && buttons.is_empty() && forms.is_empty())
-            .then_some("You do not have permission to change picking lists.");
-        let actions = render(&Actions {
+        let actions = render_record_actions(
             buttons,
             forms,
-            final_note,
-            forbidden_note,
-        })?;
+            list.status.is_terminal(),
+            list.status.as_str(),
+            "picking list",
+            "You do not have permission to change picking lists.",
+        )?;
 
         let (lines_table, allocations_table, packings_table, history_table) = render_detail_tables(
             &self.display,
@@ -374,21 +347,8 @@ impl PickingListPage {
 
         let (edit_fields, edit_notes) =
             build_picking_header_fields("edit", "pick-edit", &self.edit_form, false);
-        let pack_header_fields = vec![
-            Field::in_form("pack", "ship_to")
-                .id("pack-ship-to")
-                .label("Ship-to address")
-                .value(self.pack_form.get("ship_to").cloned().unwrap_or_default()),
-            Field::in_form("pack", "reference")
-                .id("pack-reference")
-                .label("Reference")
-                .value(self.pack_form.get("reference").cloned().unwrap_or_default()),
-        ];
-        let pack_notes = Field::in_form("pack", "notes")
-            .id("pack-notes")
-            .label("Notes")
-            .kind(InputKind::Textarea)
-            .value(self.pack_form.get("notes").cloned().unwrap_or_default());
+        let (pack_header_fields, pack_notes) =
+            build_packing_header_fields("pack", "pack", &self.pack_form);
 
         let dialog = if self.pending_cancel.is_some() {
             let consequence = format!(
@@ -444,6 +404,10 @@ impl PickingListPage {
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
+            "lines_grid" => self.lines_grid.event(payload)?,
+            "allocs_grid" => self.allocs_grid.event(payload)?,
+            "packings_grid" => self.packings_grid.event(payload)?,
+            "history_grid" => self.history_grid.event(payload)?,
             "clear-flash" | "dismiss_flash" => {
                 self.flash.clear(
                     payload
@@ -454,6 +418,7 @@ impl PickingListPage {
             }
             "dismiss" => self.pending_cancel = None,
             "open_edit" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(list) = &self.list {
@@ -504,6 +469,7 @@ impl PickingListPage {
                 }
             }
             "update_picking_list" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(list) = self.list.clone() {
@@ -543,6 +509,7 @@ impl PickingListPage {
                 }
             }
             "open_pick" => {
+                self.grants(db, scope).await?;
                 if !self.can_pick {
                     self.flash.error(DENIED_PICK);
                 } else if let Some(list) = &self.list {
@@ -590,6 +557,7 @@ impl PickingListPage {
                 }
             }
             "save_pick" => {
+                self.grants(db, scope).await?;
                 if !self.can_pick {
                     self.flash.error(DENIED_PICK);
                 } else if let Some(list) = self.list.clone() {
@@ -620,6 +588,7 @@ impl PickingListPage {
                 }
             }
             "open_pack" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(list) = &self.list {
@@ -675,6 +644,7 @@ impl PickingListPage {
                 }
             }
             "save_packing_list" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(list) = self.list.clone() {
@@ -707,6 +677,7 @@ impl PickingListPage {
                 }
             }
             "transition" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let Some(list) = &self.list {
@@ -719,6 +690,7 @@ impl PickingListPage {
                 }
             }
             "confirm_cancel_picking" => {
+                self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED_MANAGE);
                 } else if let (Some(list), Some((reason, rev))) =
@@ -756,7 +728,13 @@ impl LiveState<Scope, Error> for PickingListPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => {}
+                LiveInput::Refresh => {}
+                LiveInput::Params(values) => {
+                    self.lines_grid.params(values)?;
+                    self.allocs_grid.params(values)?;
+                    self.packings_grid.params(values)?;
+                    self.history_grid.params(values)?;
+                }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
                         .await?;
@@ -770,8 +748,15 @@ impl LiveState<Scope, Error> for PickingListPage {
                 });
             }
             self.load(request.db, request.scope).await?;
+            let html = self.render()?;
+            let mut query = self.lines_grid.list.to_params();
+            query.extend(self.allocs_grid.list.to_params());
+            query.extend(self.packings_grid.list.to_params());
+            query.extend(self.history_grid.list.to_params());
             Ok(LiveBody {
-                html: self.render()?,
+                html,
+                query,
+                rows: self.list.as_ref().map_or(0, |l| l.lines.len()),
                 ..LiveBody::default()
             })
         })
