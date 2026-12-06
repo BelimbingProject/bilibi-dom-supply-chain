@@ -713,6 +713,25 @@ pub(super) async fn run(
                 .all(|e| e.actor_impersonator_id == Some(admin.user())),
         "receipt and history preserve impersonation attribution",
     )?;
+    let imp_audit = c
+        .query_one(
+            "SELECT count(*) FILTER (WHERE actor_id=$2 AND impersonator_id=$3), count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type='supply_chain.receiving.receipt' AND auditable_id=$4",
+            &[&manager.tenant(), &manager.user(), &admin.user(), &imp_posted.id.to_string()],
+        )
+        .await?;
+    let imp_outbox: i64 = c
+        .query_one(
+            "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND publisher='supply_chain/receiving' AND name='supply_chain/receiving.goods_received' AND (payload->>'receipt_id')::bigint=$2",
+            &[&manager.tenant(), &imp_posted.id],
+        )
+        .await?
+        .get(0);
+    check(
+        imp_audit.get::<_, i64>(0) >= 2
+            && imp_audit.get::<_, i64>(0) == imp_audit.get::<_, i64>(1)
+            && imp_outbox == 1,
+        "impersonated receipt post records audit impersonator and outbox event",
+    )?;
 
     check(
         matches!(
@@ -864,6 +883,38 @@ pub(super) async fn run(
         percent.over_receipt_tolerance_percent == decimal("2.5"),
         "exponent tolerance is parsed exactly",
     )?;
+    let imp_accepted_draft = kept(
+        r.create_receipt(db, &impersonated, COMPANY, &receipt(&order, "1", "0"))
+            .await?,
+    )?;
+    let imp_accepted_posted = kept(
+        r.post_receipt(db, &impersonated, COMPANY, imp_accepted_draft.id)
+            .await?,
+    )?;
+    let imp_accepted_reversed = kept(
+        r.reverse_receipt(
+            db,
+            &impersonated,
+            COMPANY,
+            imp_accepted_posted.id,
+            &Reversal {
+                reason: "Impersonated accepted reversal".into(),
+                ..Reversal::default()
+            },
+        )
+        .await?,
+    )?;
+    check(
+        imp_accepted_posted.posted_by_user_id == Some(manager.user())
+            && imp_accepted_posted.posted_by_impersonator_id == Some(admin.user())
+            && imp_accepted_reversed.created_by_impersonator_id == Some(admin.user())
+            && imp_accepted_reversed.posted_by_impersonator_id == Some(admin.user())
+            && imp_accepted_reversed
+                .events
+                .iter()
+                .all(|e| e.actor_impersonator_id == Some(admin.user())),
+        "impersonated accepted post and reversal preserve actor and impersonator attribution",
+    )?;
     let companies = services.get::<bilibi_company::CompanyService>("core/company.companies")?;
     services
         .get::<bilibi_user::UserService>("core/user.accounts")?
@@ -886,6 +937,8 @@ pub(super) async fn run(
         ) && r.get_settings(db, admin, 62).await?.occurred_at.is_none(),
         "archived company refuses writes but preserves reads",
     )?;
-    println!("S5 Receiving walkthrough completed: lifecycle, tolerance, concurrency, permissions, atomic rollback, retention, summaries, cursor and outbox verified.");
+    println!(
+        "S5 Receiving walkthrough completed: lifecycle, tolerance, concurrency, permissions, atomic rollback, retention, summaries, cursor and outbox verified."
+    );
     Ok(())
 }
