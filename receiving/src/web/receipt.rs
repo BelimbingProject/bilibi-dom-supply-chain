@@ -432,7 +432,8 @@ impl ReceiptPage {
             let mut by_curr: std::collections::BTreeMap<&str, rust_decimal::Decimal> =
                 std::collections::BTreeMap::new();
             for s in &self.landed_summaries {
-                *by_curr.entry(s.currency_code.as_str()).or_default() += s.allocated_amount;
+                let entry = by_curr.entry(s.currency_code.as_str()).or_default();
+                *entry = entry.saturating_add(s.allocated_amount);
             }
             let text_val = by_curr
                 .into_iter()

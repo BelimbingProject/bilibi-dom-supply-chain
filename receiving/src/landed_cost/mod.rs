@@ -17,7 +17,10 @@ use crate::{FieldError, Outcome, ReceiptKind, ReceiptStatus, Receiving, Refusal}
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_events::NewEvent;
 use bilibi_tenancy::Scope;
-use records::{charge_json, charge_row, header_json, header_row, insert_event, CHARGE, HEADER};
+use records::{
+    charge_json, charge_row, header_json, header_row, insert_allocation, insert_event,
+    insert_receipt_link, CHARGE, HEADER,
+};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -90,6 +93,41 @@ async fn validate_receipts(
     Ok(Ok(out))
 }
 
+async fn check_supplier(
+    service: &Receiving,
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    supplier_id: Option<i64>,
+    line: Option<usize>,
+    seen: &mut HashMap<i64, bool>,
+) -> Result<std::result::Result<(), FieldError>> {
+    let Some(sid) = supplier_id else {
+        return Ok(Ok(()));
+    };
+    let invalid = || FieldError {
+        field: "supplier_id",
+        line,
+        message: "is not a supplier of this company".into(),
+    };
+    if sid < 1 {
+        return Ok(Err(invalid()));
+    }
+    let exists = match seen.get(&sid).copied() {
+        Some(v) => v,
+        None => {
+            let v = service
+                .purchasing
+                .get_supplier_on(tx.sql(), scope, company, sid)
+                .await?
+                .is_some();
+            seen.insert(sid, v);
+            v
+        }
+    };
+    Ok(if exists { Ok(()) } else { Err(invalid()) })
+}
+
 pub(crate) async fn create(
     service: &Receiving,
     tx: &mut MutationTransaction<'_>,
@@ -109,7 +147,7 @@ pub(crate) async fn create(
     let effective_on = input
         .effective_on
         .as_deref()
-        .map(|d| checks.take(validate::date(d)));
+        .map(|d| checks.take(validate::date("effective_on", d)));
     let currency_code = checks.take(validate_currency("currency_code", &input.currency_code));
     let reference = checks.take(validate::text("reference", &input.reference, 100, false));
     let notes = checks.take(validate::text("notes", &input.notes, 1000, false));
@@ -213,6 +251,38 @@ pub(crate) async fn create(
         }
     }
 
+    let mut supplier_seen = HashMap::new();
+    let mut supplier_checks = Checks::default();
+    if let Err(err) = check_supplier(
+        service,
+        tx,
+        scope,
+        company,
+        input.supplier_id,
+        None,
+        &mut supplier_seen,
+    )
+    .await?
+    {
+        supplier_checks.take(Err::<(), _>(err));
+    }
+    for (idx, c) in valid_charges.iter().enumerate() {
+        if let Err(err) = check_supplier(
+            service,
+            tx,
+            scope,
+            company,
+            c.supplier_id,
+            Some(idx + 1),
+            &mut supplier_seen,
+        )
+        .await?
+        {
+            supplier_checks.take(Err::<(), _>(err));
+        }
+    }
+    refuse!(supplier_checks.finish());
+
     let mut receipt_ids: Vec<i64> = input.receipt_ids.clone();
     receipt_ids.sort_unstable();
     receipt_ids.dedup();
@@ -246,19 +316,9 @@ pub(crate) async fn create(
                 let lc = header_row(&row)?;
                 let mut changes = vec![change("landed_cost", lc.id, json!({}), header_json(&lc))];
                 for rid in &receipt_ids {
-                    let link_id: i64 = sql
-                        .query_one(
-                            "INSERT INTO supply_chain_receiving_landed_cost_receipts(tenant_id,company_id,landed_cost_id,receipt_id) VALUES($1,$2,$3,$4) RETURNING id",
-                            &[&scope_copy.tenant(), &company, &lc.id, rid],
-                        )
-                        .await?
-                        .try_get(0)?;
-                    changes.push(change(
-                        "landed_cost_receipt",
-                        link_id,
-                        json!({}),
-                        json!({"landed_cost_id": lc.id, "receipt_id": rid}),
-                    ));
+                    changes.push(
+                        insert_receipt_link(sql, scope_copy.tenant(), company, lc.id, *rid).await?,
+                    );
                 }
                 for (idx, c) in valid_charges.iter().enumerate() {
                     let line_no = i32::try_from(idx + 1).map_err(|_| Error::Invalid)?;
@@ -376,47 +436,35 @@ pub(crate) async fn post(
                     )
                     .await?;
                 let updated_charge = charge_row(&row)?;
+                let prior_charge = before
+                    .charges
+                    .iter()
+                    .find(|c| c.id == updated_charge.id)
+                    .ok_or(Error::Internal)?;
                 changes.push(change(
                     "landed_cost_charge",
                     updated_charge.id,
-                    json!({}),
+                    charge_json(before.id, prior_charge),
                     charge_json(before.id, &updated_charge),
                 ));
                 for line in &cc.lines {
-                    let aid: i64 = sql
-                        .query_one(
-                            "INSERT INTO supply_chain_receiving_landed_cost_allocations\
-                             (tenant_id,company_id,landed_cost_id,charge_id,receipt_id,receipt_line_id,order_id,order_line_id,basis_value,allocated_amount,unit_cost_delta) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
-                            &[
-                                &scope_copy.tenant(),
-                                &company,
-                                &before.id,
-                                &cc.charge_id,
-                                &line.receipt_id,
-                                &line.receipt_line_id,
-                                &line.order_id,
-                                &line.order_line_id,
-                                &line.basis_value,
-                                &line.allocated_amount,
-                                &line.unit_cost_delta,
-                            ],
+                    changes.push(
+                        insert_allocation(
+                            sql,
+                            scope_copy.tenant(),
+                            company,
+                            before.id,
+                            cc.charge_id,
+                            line.receipt_id,
+                            line.receipt_line_id,
+                            line.order_id,
+                            line.order_line_id,
+                            line.basis_value,
+                            line.allocated_amount,
+                            line.unit_cost_delta,
                         )
-                        .await?
-                        .try_get(0)?;
-                    changes.push(change(
-                        "landed_cost_allocation",
-                        aid,
-                        json!({}),
-                        json!({
-                            "id": aid,
-                            "landed_cost_id": before.id,
-                            "charge_id": cc.charge_id,
-                            "receipt_line_id": line.receipt_line_id,
-                            "allocated_amount": line.allocated_amount.to_string(),
-                            "unit_cost_delta": line.unit_cost_delta.to_string(),
-                        }),
-                    ));
+                        .await?,
+                    );
                 }
             }
             let hrow = sql
@@ -553,7 +601,7 @@ pub(crate) async fn reverse(
     let effective_on = input
         .effective_on
         .as_deref()
-        .map(|d| checks.take(validate::date(d)));
+        .map(|d| checks.take(validate::date("effective_on", d)));
     let notes = checks.take(validate::text("notes", &input.notes, 1000, false));
     refuse!(checks.finish());
 
@@ -595,20 +643,21 @@ pub(crate) async fn reverse(
                 let draft = header_row(&hrow)?;
                 let mut changes = vec![change("landed_cost", draft.id, json!({}), header_json(&draft))];
                 for rid in &orig.receipt_ids {
-                    sql.execute(
-                        "INSERT INTO supply_chain_receiving_landed_cost_receipts(tenant_id,company_id,landed_cost_id,receipt_id) VALUES($1,$2,$3,$4)",
-                        &[&scope_copy.tenant(), &company, &draft.id, rid],
-                    )
-                    .await?;
+                    changes.push(
+                        insert_receipt_link(sql, scope_copy.tenant(), company, draft.id, *rid)
+                            .await?,
+                    );
                 }
                 let mut charge_map = HashMap::new();
                 for c in &orig.charges {
                     let method = c.allocation_method.as_str();
-                    let new_cid: i64 = sql
+                    let crow = sql
                         .query_one(
-                            "INSERT INTO supply_chain_receiving_landed_cost_charges\
-                             (tenant_id,company_id,landed_cost_id,line_number,description,charge_type,supplier_id,reference,currency_code,amount,allocation_method,exchange_rate,rate_date,rate_path,allocated_amount) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::date,$14,$15) RETURNING id",
+                            &format!(
+                                "INSERT INTO supply_chain_receiving_landed_cost_charges AS c\
+                                 (tenant_id,company_id,landed_cost_id,line_number,description,charge_type,supplier_id,reference,currency_code,amount,allocation_method,exchange_rate,rate_date,rate_path,allocated_amount) \
+                                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::date,$14,$15) RETURNING {CHARGE}"
+                            ),
                             &[
                                 &scope_copy.tenant(),
                                 &company,
@@ -627,31 +676,35 @@ pub(crate) async fn reverse(
                                 &c.allocated_amount,
                             ],
                         )
-                        .await?
-                        .try_get(0)?;
-                    charge_map.insert(c.id, new_cid);
+                        .await?;
+                    let saved_charge = charge_row(&crow)?;
+                    charge_map.insert(c.id, saved_charge.id);
+                    changes.push(change(
+                        "landed_cost_charge",
+                        saved_charge.id,
+                        json!({}),
+                        charge_json(draft.id, &saved_charge),
+                    ));
                 }
                 for a in &orig.allocations {
                     let new_cid = *charge_map.get(&a.charge_id).ok_or(Error::Internal)?;
-                    sql.execute(
-                        "INSERT INTO supply_chain_receiving_landed_cost_allocations\
-                         (tenant_id,company_id,landed_cost_id,charge_id,receipt_id,receipt_line_id,order_id,order_line_id,basis_value,allocated_amount,unit_cost_delta) \
-                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                        &[
-                            &scope_copy.tenant(),
-                            &company,
-                            &draft.id,
-                            &new_cid,
-                            &a.receipt_id,
-                            &a.receipt_line_id,
-                            &a.order_id,
-                            &a.order_line_id,
-                            &a.basis_value,
-                            &a.allocated_amount,
-                            &a.unit_cost_delta,
-                        ],
-                    )
-                    .await?;
+                    changes.push(
+                        insert_allocation(
+                            sql,
+                            scope_copy.tenant(),
+                            company,
+                            draft.id,
+                            new_cid,
+                            a.receipt_id,
+                            a.receipt_line_id,
+                            a.order_id,
+                            a.order_line_id,
+                            a.basis_value,
+                            a.allocated_amount,
+                            a.unit_cost_delta,
+                        )
+                        .await?,
+                    );
                 }
                 changes.push(
                     insert_event(sql, &scope_copy, company, &draft, None, reason.as_deref()).await?,
@@ -751,11 +804,11 @@ async fn publish(
         let total_allocated: Decimal = allocs
             .iter()
             .map(|a| a.allocated_amount)
-            .fold(Decimal::ZERO, |a, b| a + b);
+            .fold(Decimal::ZERO, |a, b| a.saturating_add(b));
         let total_delta: Decimal = allocs
             .iter()
             .map(|a| a.unit_cost_delta)
-            .fold(Decimal::ZERO, |a, b| a + b);
+            .fold(Decimal::ZERO, |a, b| a.saturating_add(b));
         let breakdown: Vec<Value> = allocs
             .iter()
             .filter_map(|a| {

@@ -182,6 +182,7 @@ impl Purchasing {
             "line_number":index + 1, "description":line.description,
             "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
             "unit":line.unit, "unit_price":line.unit_price.normalize().to_string(),
+            "unit_weight":line.unit_weight.map(|w| w.normalize().to_string()),
             "tax_code_id":line.tax_code_id, "tax_rate":line.tax_rate.map(|rate| rate.normalize().to_string()),
             "received_quantity":"0",
         })).collect();
@@ -276,6 +277,7 @@ fn schema() -> Value {
                 "quantity":{"type":"string","maxLength":100,"description":"Positive exact decimal, at most four decimal places."},
                 "unit":{"type":"string","maxLength":20},
                 "unit_price":{"type":"string","maxLength":100,"description":"Nonnegative exact decimal, at most four decimal places."},
+                "unit_weight":{"type":"string","maxLength":100,"description":"Optional nonnegative exact decimal, at most four decimal places."},
                 "tax_code_id":{"type":"integer","minimum":1,"description":"Active tax code of this company; omit for no tax."}
             }
         }}
@@ -298,6 +300,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.age
         key: "supply_chain.purchasing.order", title: "Purchase order amendments",
         summary: "Review and commit amendments from the purchase order page or an agent.",
         keywords: &["purchase", "order", "amendment", "approval"], capability: MANAGE_ORDERS,
-        body: "Use supply_chain.purchasing.order.amend only for approved or sent orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether fresh approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price or tax returns the order to submitted, clears approval and sending, and makes the amender the submitter; someone else approves it. Header-only changes preserve approved/sent status.\n\nPreview is not a reservation: order, tax, company or permission changes can require a fresh review. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
+        body: "Use supply_chain.purchasing.order.amend only for approved or sent orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether fresh approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price, weight or tax returns the order to submitted, clears approval and sending, and makes the amender the submitter; someone else approves it. Header-only changes preserve approved/sent status.\n\nPreview is not a reservation: order, tax, company or permission changes can require a fresh review. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
     }],
 }) }

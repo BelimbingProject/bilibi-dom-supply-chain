@@ -42,6 +42,9 @@ CREATE TABLE supply_chain_receiving_landed_costs (
   CONSTRAINT supply_chain_receiving_landed_costs_reverses_fkey
     FOREIGN KEY (reverses_landed_cost_id, company_id)
     REFERENCES supply_chain_receiving_landed_costs (id, company_id) ON DELETE RESTRICT,
+  CONSTRAINT supply_chain_receiving_landed_costs_supplier_fkey
+    FOREIGN KEY (tenant_id, company_id, supplier_id)
+    REFERENCES supply_chain_purchasing_suppliers (tenant_id, company_id, id) ON DELETE RESTRICT,
   CONSTRAINT supply_chain_receiving_landed_costs_number CHECK (landed_cost_number > 0),
   CONSTRAINT supply_chain_receiving_landed_costs_kind CHECK (kind IN ('allocation', 'reversal')),
   CONSTRAINT supply_chain_receiving_landed_costs_status
@@ -110,6 +113,9 @@ CREATE TABLE supply_chain_receiving_landed_cost_charges (
   CONSTRAINT supply_chain_receiving_landed_cost_charges_lc_fkey
     FOREIGN KEY (landed_cost_id, company_id)
     REFERENCES supply_chain_receiving_landed_costs (id, company_id) ON DELETE RESTRICT,
+  CONSTRAINT supply_chain_receiving_landed_cost_charges_supplier_fkey
+    FOREIGN KEY (tenant_id, company_id, supplier_id)
+    REFERENCES supply_chain_purchasing_suppliers (tenant_id, company_id, id) ON DELETE RESTRICT,
   CONSTRAINT supply_chain_receiving_landed_cost_charges_lc_line_unique
     UNIQUE (landed_cost_id, line_number),
   CONSTRAINT supply_chain_receiving_landed_cost_charges_line_number CHECK (line_number > 0),

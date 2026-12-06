@@ -100,8 +100,12 @@ impl Page<Scope, Error> for Pages {
                     page.render()?
                 }
                 "landed_cost" => {
-                    let mut page = landed_cost::LandedCostPage::new(self.0.clone(), request.path);
-                    page.load(request.db, scope).await?;
+                    let mut page = landed_cost::LandedCostPage::new(
+                        self.0.clone(),
+                        request.path,
+                        request.query,
+                    )?;
+                    page.load(request.db, scope, true).await?;
                     title = Some(page.title());
                     page.render()?
                 }
@@ -136,7 +140,8 @@ impl Page<Scope, Error> for Pages {
                 "landed_cost" => Box::new(landed_cost::LandedCostPage::new(
                     self.0.clone(),
                     request.path,
-                )),
+                    request.query,
+                )?),
                 _ => return Ok(None),
             };
             Ok(Some(state))

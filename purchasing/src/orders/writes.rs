@@ -7,6 +7,7 @@ use super::{
 };
 use crate::validate::{
     optional_non_negative, optional_text, quantity, required_text, Checks, INVALID,
+    LINE_TOTAL_LIMIT,
 };
 use crate::{
     suppliers, tax_codes, AllocationMethod, FieldError, NewOrderCharge, NewOrderLine, Order,
@@ -54,9 +55,6 @@ pub(crate) struct ValidLine {
 
 /// numeric(20, 4): sixteen digits before the point.
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0);
-/// The largest line total the facade writes, so an order's totals always fit
-/// the decimal type the reads compute them in.
-const LINE_TOTAL_LIMIT: Decimal = Decimal::from_parts(1_661_992_960, 1_808_227_885, 5, false, 0);
 
 fn unit_price(value: &str) -> std::result::Result<Decimal, FieldError> {
     let price = crate::validate::decimal("unit_price", value, 4)?

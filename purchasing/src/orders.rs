@@ -562,6 +562,10 @@ pub(crate) async fn locked(
         .await?
         .remove(&order.id)
         .unwrap_or_default();
+    order.charges = order_charges(tx.sql(), &[order.id])
+        .await?
+        .remove(&order.id)
+        .unwrap_or_default();
     Ok(Ok(order))
 }
 

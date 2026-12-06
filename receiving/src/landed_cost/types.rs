@@ -73,7 +73,7 @@ impl LandedCost {
         self.charges
             .iter()
             .filter_map(|c| c.allocated_amount)
-            .fold(Decimal::ZERO, |a, b| a + b)
+            .fold(Decimal::ZERO, |a, b| a.saturating_add(b))
     }
 }
 

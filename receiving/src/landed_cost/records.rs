@@ -3,6 +3,7 @@ use super::types::*;
 use crate::records::change;
 use bilibi_database::{Change, Error, Result};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row, Transaction};
@@ -336,6 +337,97 @@ pub(crate) async fn receipt_line_summaries(
             })
         })
         .collect()
+}
+
+pub(crate) fn allocation_json(
+    id: i64,
+    lc_id: i64,
+    charge_id: i64,
+    receipt_line_id: i64,
+    allocated_amount: Decimal,
+    unit_cost_delta: Decimal,
+) -> Value {
+    json!({
+        "id": id,
+        "landed_cost_id": lc_id,
+        "charge_id": charge_id,
+        "receipt_line_id": receipt_line_id,
+        "allocated_amount": allocated_amount.to_string(),
+        "unit_cost_delta": unit_cost_delta.to_string(),
+    })
+}
+
+pub(crate) async fn insert_receipt_link(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    lc_id: i64,
+    receipt_id: i64,
+) -> Result<Change> {
+    let link_id: i64 = sql
+        .query_one(
+            "INSERT INTO supply_chain_receiving_landed_cost_receipts(tenant_id,company_id,landed_cost_id,receipt_id) VALUES($1,$2,$3,$4) RETURNING id",
+            &[&tenant, &company, &lc_id, &receipt_id],
+        )
+        .await?
+        .try_get(0)?;
+    Ok(change(
+        "landed_cost_receipt",
+        link_id,
+        json!({}),
+        json!({"landed_cost_id": lc_id, "receipt_id": receipt_id}),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_allocation(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    lc_id: i64,
+    charge_id: i64,
+    receipt_id: i64,
+    receipt_line_id: i64,
+    order_id: i64,
+    order_line_id: i64,
+    basis_value: Decimal,
+    allocated_amount: Decimal,
+    unit_cost_delta: Decimal,
+) -> Result<Change> {
+    let aid: i64 = sql
+        .query_one(
+            "INSERT INTO supply_chain_receiving_landed_cost_allocations\
+             (tenant_id,company_id,landed_cost_id,charge_id,receipt_id,receipt_line_id,order_id,order_line_id,basis_value,allocated_amount,unit_cost_delta) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
+            &[
+                &tenant,
+                &company,
+                &lc_id,
+                &charge_id,
+                &receipt_id,
+                &receipt_line_id,
+                &order_id,
+                &order_line_id,
+                &basis_value,
+                &allocated_amount,
+                &unit_cost_delta,
+            ],
+        )
+        .await?
+        .try_get(0)?;
+    Ok(change(
+        "landed_cost_allocation",
+        aid,
+        json!({}),
+        allocation_json(
+            aid,
+            lc_id,
+            charge_id,
+            receipt_line_id,
+            allocated_amount,
+            unit_cost_delta,
+        ),
+    ))
 }
 
 pub(crate) async fn insert_event(

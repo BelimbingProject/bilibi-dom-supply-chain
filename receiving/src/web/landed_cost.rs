@@ -1,7 +1,7 @@
 //! `/supply-chain/landed-costs/{id}`: one landed cost with its charges,
 //! per-line allocations, history, and confirmed Post, Cancel and Reverse
 //! actions.
-use super::lists::{columns, Table};
+use super::lists::{sort, Grid};
 use super::{capabilities, company_id, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
 use crate::{LandedCost, LandedCostKind, LandedCostStatus, MANAGE_RECEIPTS, POST_RECEIPTS};
@@ -11,7 +11,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, Button, ButtonVariant, ConfirmDialog, EmptyState, Fact,
-    Facts, Field, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, StatusKind,
+    Facts, Field, FlashMap, FlexRow, Html, InputKind, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -80,11 +80,18 @@ pub(super) struct LandedCostPage {
     pending: Option<Pending>,
     flash: Flash,
     redirect: Option<(String, String)>,
+    charges: Grid,
+    allocations: Grid,
+    history: Grid,
 }
 
 impl LandedCostPage {
-    pub(super) fn new(core: Arc<Core>, path: &HashMap<String, String>) -> Self {
-        Self {
+    pub(super) fn new(
+        core: Arc<Core>,
+        path: &HashMap<String, String>,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
+        Ok(Self {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             item: None,
@@ -93,7 +100,45 @@ impl LandedCostPage {
             pending: None,
             flash: Flash::default(),
             redirect: None,
-        }
+            charges: Grid::new(
+                "lc-charges-table",
+                "lc_charges_grid",
+                "charges",
+                &[
+                    ("line", "#"),
+                    ("description", "Description"),
+                    ("type", "Type"),
+                    ("source", "Charge amount"),
+                    ("rate", "Rate"),
+                    ("allocated", "Allocated"),
+                    ("method", "Method"),
+                ],
+                &["source", "rate", "allocated"],
+                query,
+            )?,
+            allocations: Grid::new(
+                "lc-allocations-table",
+                "lc_allocations_grid",
+                "allocations",
+                &[
+                    ("receipt", "Receipt"),
+                    ("order_line", "Order line"),
+                    ("basis", "Allocation basis"),
+                    ("allocated", "Allocated amount"),
+                    ("delta", "Unit cost delta"),
+                ],
+                &["basis", "allocated", "delta"],
+                query,
+            )?,
+            history: Grid::new(
+                "lc-history-table",
+                "lc_history_grid",
+                "history",
+                &[("from", "From"), ("to", "To"), ("reason", "Reason")],
+                &[],
+                query,
+            )?,
+        })
     }
 
     pub(super) fn title(&self) -> String {
@@ -103,10 +148,13 @@ impl LandedCostPage {
         }
     }
 
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         let granted = capabilities(db, scope).await?;
         self.can_manage = granted.contains(MANAGE_RECEIPTS);
         self.can_post = granted.contains(POST_RECEIPTS);
+        if !rows_changed {
+            return Ok(());
+        }
         self.item = match self
             .core
             .receiving
@@ -117,6 +165,15 @@ impl LandedCostPage {
             Err(Error::Forbidden | Error::NotFound) => None,
             Err(e) => return Err(e),
         };
+        if let Some(lc) = &self.item {
+            self.charges.columns.load(&lc.charges, |c| c.id.to_string());
+            self.allocations
+                .columns
+                .load(&lc.allocations, |a| a.id.to_string());
+            self.history.columns.load(&lc.events, |e| e.id.to_string());
+        } else {
+            self.pending = None;
+        }
         Ok(())
     }
 
@@ -302,29 +359,21 @@ impl LandedCostPage {
             items: fact_items,
         })?;
 
-        let list_spec = ListSpec::default().shared().expect("detail list spec");
-        let empty_list =
-            ListState::parse(&HashMap::new(), list_spec).map_err(|_| Error::Internal)?;
-
-        let charge_cols = ListColumns::mount(
-            "lc-charges-table",
-            columns(
-                &[
-                    ("line", "#"),
-                    ("description", "Description"),
-                    ("type", "Type"),
-                    ("source", "Charge amount"),
-                    ("rate", "Rate"),
-                    ("allocated", "Allocated"),
-                    ("method", "Method"),
-                ],
-                &["source", "rate", "allocated"],
-            ),
-        )
-        .map_err(|_| Error::Internal)?;
-        let charge_rows = lc
-            .charges
-            .iter()
+        let mut charge_items: Vec<_> = lc.charges.iter().collect();
+        sort(&mut charge_items, &self.charges.list, |a, b, c| match c {
+            "description" => a.description.cmp(&b.description),
+            "type" => a.charge_type.cmp(&b.charge_type),
+            "source" => a.amount.cmp(&b.amount),
+            "rate" => a.exchange_rate.cmp(&b.exchange_rate),
+            "allocated" => a.allocated_amount.cmp(&b.allocated_amount),
+            "method" => a
+                .allocation_method
+                .as_str()
+                .cmp(b.allocation_method.as_str()),
+            _ => a.line_number.cmp(&b.line_number),
+        });
+        let charge_rows = charge_items
+            .into_iter()
             .map(|c| {
                 FlexRow::new(c.id.to_string())
                     .slot("line", Html::text(&c.line_number.to_string()))
@@ -353,14 +402,8 @@ impl LandedCostPage {
                     .slot("method", Html::text(&label(c.allocation_method.as_str())))
             })
             .collect();
-        let charges = Table {
-            id: "lc-charges-table",
-            caption: "Charges",
-            event: "lc_charges_grid",
-            columns: &charge_cols,
-            list: &empty_list,
-        }
-        .render(
+        let charges = self.charges.table(
+            "Charges",
             charge_rows,
             EmptyState::missing("No charges", "Add at least one charge."),
         )?;
@@ -368,23 +411,23 @@ impl LandedCostPage {
         let allocations = if lc.allocations.is_empty() {
             Html::EMPTY
         } else {
-            let alloc_cols = ListColumns::mount(
-                "lc-allocations-table",
-                columns(
-                    &[
-                        ("receipt", "Receipt"),
-                        ("order_line", "Order line"),
-                        ("basis", "Allocation basis"),
-                        ("allocated", "Allocated amount"),
-                        ("delta", "Unit cost delta"),
-                    ],
-                    &["basis", "allocated", "delta"],
-                ),
-            )
-            .map_err(|_| Error::Internal)?;
-            let alloc_rows = lc
-                .allocations
-                .iter()
+            let mut alloc_items: Vec<_> = lc.allocations.iter().collect();
+            sort(
+                &mut alloc_items,
+                &self.allocations.list,
+                |a, b, c| match c {
+                    "order_line" => a.order_line_id.cmp(&b.order_line_id),
+                    "basis" => a.basis_value.cmp(&b.basis_value),
+                    "allocated" => a.allocated_amount.cmp(&b.allocated_amount),
+                    "delta" => a.unit_cost_delta.cmp(&b.unit_cost_delta),
+                    _ => a
+                        .receipt_id
+                        .cmp(&b.receipt_id)
+                        .then_with(|| a.id.cmp(&b.id)),
+                },
+            );
+            let alloc_rows = alloc_items
+                .into_iter()
                 .map(|a| {
                     let href = format!("{RECEIPTS_PATH}/{}", a.receipt_id);
                     let link = render(&Button {
@@ -406,14 +449,8 @@ impl LandedCostPage {
                         ))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Table {
-                id: "lc-allocations-table",
-                caption: "Line allocations",
-                event: "lc_allocations_grid",
-                columns: &alloc_cols,
-                list: &empty_list,
-            }
-            .render(
+            self.allocations.table(
+                "Line allocations",
                 alloc_rows,
                 EmptyState::missing(
                     "No allocations",
@@ -422,14 +459,18 @@ impl LandedCostPage {
             )?
         };
 
-        let hist_cols = ListColumns::mount(
-            "lc-history-table",
-            columns(&[("from", "From"), ("to", "To"), ("reason", "Reason")], &[]),
-        )
-        .map_err(|_| Error::Internal)?;
-        let hist_rows = lc
-            .events
-            .iter()
+        let mut hist_items: Vec<_> = lc.events.iter().collect();
+        sort(&mut hist_items, &self.history.list, |a, b, c| match c {
+            "to" => a.to_status.as_str().cmp(b.to_status.as_str()),
+            "reason" => a.reason.cmp(&b.reason),
+            _ => a
+                .from_status
+                .map(LandedCostStatus::as_str)
+                .cmp(&b.from_status.map(LandedCostStatus::as_str))
+                .then_with(|| a.id.cmp(&b.id)),
+        });
+        let hist_rows = hist_items
+            .into_iter()
             .map(|e| {
                 FlexRow::new(e.id.to_string())
                     .slot(
@@ -444,14 +485,8 @@ impl LandedCostPage {
                     .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—")))
             })
             .collect();
-        let history = Table {
-            id: "lc-history-table",
-            caption: "History",
-            event: "lc_history_grid",
-            columns: &hist_cols,
-            list: &empty_list,
-        }
-        .render(
+        let history = self.history.table(
+            "History",
             hist_rows,
             EmptyState::missing("No history", "Events appear as the landed cost changes."),
         )?;
@@ -592,10 +627,24 @@ impl LandedCostPage {
 impl LiveState<Scope, Error> for LandedCostPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            if let LiveInput::Event(payload) = request.input {
-                match text(payload, "type") {
-                    "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
-                    "dismiss_confirm" => self.pending = None,
+            let rows_changed = match request.input {
+                LiveInput::Refresh => true,
+                LiveInput::Params(q) => {
+                    self.charges.params(q)?;
+                    self.allocations.params(q)?;
+                    self.history.params(q)?;
+                    self.pending = None;
+                    true
+                }
+                LiveInput::Event(payload) => match text(payload, "type") {
+                    "clear-flash" => {
+                        self.flash.clear(payload.get("key").and_then(Value::as_str));
+                        false
+                    }
+                    "dismiss_confirm" => {
+                        self.pending = None;
+                        false
+                    }
                     "transition" => {
                         let Some(action) = Action::parse(text(payload, "action")) else {
                             return Err(Error::Invalid);
@@ -612,17 +661,30 @@ impl LiveState<Scope, Error> for LandedCostPage {
                                 reason: text(payload, "reason").to_owned(),
                             });
                         }
+                        true
                     }
                     "confirm_landed_cost" => {
                         if let Some(pending) = self.pending.take() {
                             self.run(request.db, request.scope, request.credential, pending)
                                 .await?;
                         }
+                        true
                     }
-                    "lc_charges_grid" | "lc_allocations_grid" | "lc_history_grid" => {}
+                    "lc_charges_grid" => {
+                        self.charges.event(payload)?;
+                        false
+                    }
+                    "lc_allocations_grid" => {
+                        self.allocations.event(payload)?;
+                        false
+                    }
+                    "lc_history_grid" => {
+                        self.history.event(payload)?;
+                        false
+                    }
                     _ => return Err(Error::Invalid),
-                }
-            }
+                },
+            };
             if let Some((path, message)) = self.redirect.take() {
                 return Ok(LiveBody {
                     redirect: Some(path),
@@ -630,9 +692,13 @@ impl LiveState<Scope, Error> for LandedCostPage {
                     ..LiveBody::default()
                 });
             }
-            self.load(request.db, request.scope).await?;
+            self.load(request.db, request.scope, rows_changed).await?;
+            let mut query = self.charges.list.to_params();
+            query.extend(self.allocations.list.to_params());
+            query.extend(self.history.list.to_params());
             Ok(LiveBody {
                 html: self.render()?,
+                query,
                 ..LiveBody::default()
             })
         })

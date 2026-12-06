@@ -85,11 +85,11 @@ pub(crate) fn tolerance(value: &str) -> Check<Decimal> {
 }
 
 /// Validate bytes before slicing: non-ASCII input must refuse, not panic.
-pub(crate) fn date(value: &str) -> Check<String> {
+pub(crate) fn date(field: &'static str, value: &str) -> Check<String> {
     let value = value.trim();
-    let invalid = || FieldError::new("received_on", "is invalid");
+    let invalid = || FieldError::new(field, "is invalid");
     if value.is_empty() {
-        return Err(FieldError::new("received_on", "can't be blank"));
+        return Err(FieldError::new(field, "can't be blank"));
     }
     let b = value.as_bytes();
     if b.len() != 10

@@ -6,7 +6,7 @@
 //! draft (migration 002). Private to the facade.
 use crate::validate::{
     date, optional_currency, optional_non_negative, optional_text, quantity, reason, required_text,
-    Checks,
+    Checks, LINE_TOTAL_LIMIT,
 };
 use crate::{
     FieldError, NewRequest, NewRequestLine, Outcome, Refusal, Request, RequestChanges,
@@ -321,6 +321,25 @@ fn validate_lines(checks: &mut Checks, lines: &[NewRequestLine]) -> Vec<ValidLin
         .enumerate()
         .map(|(index, line)| {
             let number = index + 1;
+            let qty = checks.take_line(number, quantity("quantity", &line.quantity));
+            let estimated_unit_price = checks.take_line(
+                number,
+                optional_non_negative("estimated_unit_price", &line.estimated_unit_price),
+            );
+            if let Some(price) = estimated_unit_price {
+                if qty
+                    .checked_mul(price)
+                    .is_none_or(|line_total| line_total >= LINE_TOTAL_LIMIT)
+                {
+                    checks.take_line(
+                        number,
+                        Err::<(), _>(FieldError::new(
+                            "estimated_unit_price",
+                            "makes the line total too large",
+                        )),
+                    );
+                }
+            }
             ValidLine {
                 description: checks
                     .take_line(number, required_text("description", &line.description, 500)),
@@ -328,12 +347,9 @@ fn validate_lines(checks: &mut Checks, lines: &[NewRequestLine]) -> Vec<ValidLin
                     number,
                     optional_text("external_item_ref", &line.external_item_ref, 100),
                 ),
-                quantity: checks.take_line(number, quantity("quantity", &line.quantity)),
+                quantity: qty,
                 unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
-                estimated_unit_price: checks.take_line(
-                    number,
-                    optional_non_negative("estimated_unit_price", &line.estimated_unit_price),
-                ),
+                estimated_unit_price,
             }
         })
         .collect()

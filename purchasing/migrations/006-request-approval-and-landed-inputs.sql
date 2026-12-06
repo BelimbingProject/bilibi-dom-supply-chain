@@ -66,6 +66,10 @@ BEGIN
 END
 $$;
 
+ALTER TABLE supply_chain_purchasing_suppliers
+  ADD CONSTRAINT supply_chain_purchasing_suppliers_tenant_company_id_unique
+    UNIQUE (tenant_id, company_id, id);
+
 ALTER TABLE supply_chain_purchasing_order_lines
   ADD COLUMN unit_weight numeric(20, 4),
   ADD CONSTRAINT supply_chain_purchasing_order_lines_unit_weight

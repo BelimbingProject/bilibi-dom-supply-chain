@@ -8,6 +8,8 @@ pub(crate) const BLANK: &str = "can't be blank";
 pub(crate) const TAKEN: &str = "has already been taken";
 pub(crate) const INVALID: &str = "is invalid";
 pub(crate) const INVALID_FORMAT: &str = "has invalid format";
+pub(crate) const LINE_TOTAL_LIMIT: Decimal =
+    Decimal::from_parts(1_661_992_960, 1_808_227_885, 5, false, 0);
 
 type Check<T> = std::result::Result<T, FieldError>;
 

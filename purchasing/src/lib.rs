@@ -373,8 +373,11 @@ impl Request {
     pub fn estimated_total(&self) -> Decimal {
         self.lines
             .iter()
-            .filter_map(|line| line.estimated_unit_price.map(|p| line.quantity * p))
-            .fold(Decimal::ZERO, |acc, v| acc + v)
+            .filter_map(|line| line.estimated_unit_price.map(|p| (line.quantity, p)))
+            .try_fold(Decimal::ZERO, |acc, (qty, price)| {
+                qty.checked_mul(price).and_then(|v| acc.checked_add(v))
+            })
+            .unwrap_or(Decimal::MAX)
     }
 }
 
@@ -575,8 +578,24 @@ impl Purchasing {
         supplier_id: i64,
     ) -> Result<Option<Supplier>> {
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        suppliers::get(&**client, scope.tenant(), company_id, supplier_id).await
+        self.get_supplier_on(&**client, scope, company_id, supplier_id)
+            .await
+    }
+
+    /// The same authorized supplier read on the caller's client, including its
+    /// uncommitted writes. Receiving uses this inside its company lock.
+    pub async fn get_supplier_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        supplier_id: i64,
+    ) -> Result<Option<Supplier>> {
+        authorize(client, scope, company_id, VIEW).await?;
+        if supplier_id < 1 {
+            return Ok(None);
+        }
+        suppliers::get(client, scope.tenant(), company_id, supplier_id).await
     }
 
     /// Changes a supplier's details or `active` flag; its code never changes.

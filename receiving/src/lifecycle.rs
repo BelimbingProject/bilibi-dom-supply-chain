@@ -88,7 +88,7 @@ impl Header {
     ) -> std::result::Result<Self, Refusal> {
         let mut checks = Checks::default();
         let valid = Self {
-            received_on: date.map(|d| checks.take(validate::date(d))),
+            received_on: date.map(|d| checks.take(validate::date("received_on", d))),
             supplier_reference: checks.take(validate::text(
                 "supplier_reference",
                 reference,
