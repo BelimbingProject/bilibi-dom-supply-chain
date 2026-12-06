@@ -18,6 +18,7 @@ bilibi-events.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-party-ids.workspace = true
 bilibi-supply-chain-purchasing = { path = "../purchasing" }
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true

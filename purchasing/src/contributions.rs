@@ -114,9 +114,9 @@ inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/purchasing.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["supply-chain"],
         verbs: &["approve", "receive"],
-        capabilities: &[C::tenant(crate::follow_up::MANAGE),
-            C::tenant(VIEW), C::tenant(CONFIGURE), C::tenant(MANAGE_REQUESTS), C::tenant(APPROVE_REQUESTS),
-            C::tenant(MANAGE_ORDERS), C::tenant(APPROVE_ORDERS), C::tenant(RECEIVE_ORDERS),
+        capabilities: &[C::company(crate::follow_up::MANAGE),
+            C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
+            C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
         ],
         roles: &[RoleDefinition {
             code: "tenant_owner",
@@ -232,7 +232,6 @@ bilibi_menu::contribute!(
         "Purchase orders",
         "/supply-chain/purchase-orders"
     )
-    .company_scoped()
     .under("supply_chain")
     .requires(Requirement::Capability(VIEW))
     .order(20)
@@ -271,13 +270,13 @@ bilibi_menu::contribute!(
 );
 
 inventory::submit! {
-    Contribution::new(ROUTES, "supply_chain/purchasing.orders", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    Contribution::new(ROUTES, "supply_chain/purchasing.orders", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: ORDERS_PATH, service: PAGES, operation: "orders",
         access: Access::Capability(VIEW), framed: true,
     })
 }
 inventory::submit! {
-    Contribution::new(ROUTES, "supply_chain/purchasing.order", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    Contribution::new(ROUTES, "supply_chain/purchasing.order", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: "/supply-chain/purchase-orders/{id}", service: PAGES, operation: "order",
         access: Access::Capability(VIEW), framed: true,
     })

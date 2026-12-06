@@ -103,8 +103,10 @@ impl Receiving {
         records::list(&**c, scope.tenant(), company_id, query).await
     }
 
-    /// Receipts in each allowed company. A missing desk is not company 0.
-    /// The role is proved in that company, without a current desk.
+    /// Receipts in each company of `companies`. An empty slice returns no
+    /// rows. Company 0 is not found. Every id must be a live company of the
+    /// tenant where the actor holds [`VIEW`]; one that is not is
+    /// `Error::NotFound`. A current company is not required.
     pub async fn list_receipts_in(
         &self,
         db: &Db,
@@ -112,25 +114,36 @@ impl Receiving {
         companies: &[i64],
         query: ReceiptQuery,
     ) -> Result<Vec<Receipt>> {
-        if companies.iter().any(|company| *company < 1) {
-            return Err(Error::NotFound);
-        }
         limit(query.limit)?;
         if query.order_id.is_some_and(|id| id < 1) {
             return Err(Error::Invalid);
         }
-        let c = db.get().await?;
-        for company in companies {
-            let grants =
-                bilibi_authz::effective_grants_in_company(&**c, scope, Some(*company)).await?;
-            if !grants.allowed.contains(VIEW) {
-                return Err(Error::NotFound);
-            }
-        }
         if companies.is_empty() {
             return Ok(Vec::new());
         }
+        let c = db.get().await?;
+        self.purchasing
+            .prove_listed(&**c, scope, companies, VIEW)
+            .await?;
         records::list_in(&**c, scope.tenant(), companies, query).await
+    }
+
+    /// One receipt in the tenant, authorized against the company that owns it.
+    pub async fn get_receipt_in_tenant(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        receipt_id: i64,
+    ) -> Result<Option<Receipt>> {
+        if receipt_id < 1 {
+            return Err(Error::NotFound);
+        }
+        let c = db.get().await?;
+        let Some(company) = records::company_of(&**c, scope.tenant(), receipt_id).await? else {
+            return Ok(None);
+        };
+        authorize(&**c, scope, company, VIEW).await?;
+        records::get(&**c, scope.tenant(), company, receipt_id, true).await
     }
 
     pub async fn get_receipt(
@@ -330,8 +343,11 @@ impl Receiving {
     }
 }
 
+/// The capability in `company_id`, audited, and proof through Core Company's
+/// directory that the company is live in the tenant. A current company is
+/// not required.
 pub(crate) async fn authorize(
-    c: &(impl GenericClient + Sync),
+    c: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,
     company_id: i64,
     cap: &str,
@@ -339,9 +355,15 @@ pub(crate) async fn authorize(
     if company_id < 1 {
         return Err(Error::NotFound);
     }
-    bilibi_company::authorize_work_target(c, scope, company_id, cap)
-        .await
-        .map(|_| ())
+    let id = bilibi_party_ids::OrganisationId::new(company_id).map_err(|_| Error::NotFound)?;
+    let named = {
+        use bilibi_tenancy::OrganisationDirectory;
+        bilibi_company::Directory.named(c, scope, &[id]).await?
+    };
+    if named.is_empty() {
+        return Err(Error::NotFound);
+    }
+    bilibi_authz::authorize_company_proof(c, scope, company_id, cap).await
 }
 fn limit(value: i64) -> Result<()> {
     if (1..=MAX_LIMIT).contains(&value) {

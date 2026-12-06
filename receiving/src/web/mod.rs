@@ -116,8 +116,8 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-/// The session's current company. A missing desk is not company 0: that id
-/// fails company proof as invalid input and the page becomes a 400.
+/// The session's current company. A missing current company is not company 0:
+/// that id fails company proof as invalid input and the page becomes a 400.
 fn company_id(scope: &Scope) -> Result<i64> {
     scope
         .current_company()
@@ -213,39 +213,66 @@ fn address(id: i64) -> String {
     format!("{}/{id}", crate::contributions::RECEIPTS_PATH)
 }
 
+#[derive(Clone)]
 pub(super) struct CompanyName {
     pub id: i64,
     pub name: String,
+    pub archived: bool,
 }
 
-/// Live companies where `scope` holds `key`. Ids are positive.
+/// Live companies of the tenant where `scope` holds `key`, named by Core
+/// Company's directory. Ids are positive.
 pub(super) async fn allowed_companies(
+    purchasing: &bilibi_supply_chain_purchasing::Purchasing,
     db: &bilibi_database::Db,
     scope: &Scope,
     key: &str,
 ) -> Result<Vec<CompanyName>> {
     let client = db.get().await?;
-    let rows = client
-        .query(
-            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
-            &[&scope.tenant()],
-        )
-        .await?;
-    let mut companies = Vec::new();
-    for row in rows {
-        let id: i64 = row.get(0);
-        if id < 1 {
-            continue;
-        }
-        let grants = bilibi_authz::effective_grants_in_company(&**client, scope, Some(id)).await?;
-        if grants.allowed.contains(key) {
-            companies.push(CompanyName {
+    let named = purchasing.companies_holding(&**client, scope, key).await?;
+    Ok(named
+        .into_iter()
+        .filter_map(|company| {
+            let id = company.id.get();
+            (id > 0).then_some(CompanyName {
                 id,
-                name: row.get(1),
-            });
+                name: company.name,
+                archived: company.archived,
+            })
+        })
+        .collect())
+}
+
+/// At most one picker page of companies whose name contains `search`.
+pub(super) fn company_choices(
+    companies: &[CompanyName],
+    search: &str,
+    picked: Option<i64>,
+    writable: bool,
+) -> Vec<bilibi_ui::Choice> {
+    let needle = search.trim().to_lowercase();
+    let matches = |company: &CompanyName| {
+        company.id > 0
+            && (!writable || !company.archived)
+            && (needle.is_empty() || company.name.to_lowercase().contains(&needle))
+    };
+    let mut hits: Vec<&CompanyName> = companies
+        .iter()
+        .filter(|company| matches(company))
+        .take(bilibi_tenancy::OrganisationSearch::HITS)
+        .collect();
+    if let Some(id) = picked.filter(|id| *id > 0) {
+        if !hits.iter().any(|company| company.id == id) {
+            if let Some(company) = companies.iter().find(|company| {
+                company.id == id && company.id > 0 && (!writable || !company.archived)
+            }) {
+                hits.insert(0, company);
+            }
         }
     }
-    Ok(companies)
+    hits.into_iter()
+        .map(|company| bilibi_ui::Choice::new(&company.name, company.id.to_string()))
+        .collect()
 }
 
 /// Which company the list is narrowed to. Never returns 0.
@@ -268,12 +295,12 @@ mod tests {
     use super::pick_company;
 
     #[test]
-    fn no_desk_and_no_param_lists_every_allowed_company() {
+    fn no_current_company_and_no_param_lists_every_allowed_company() {
         assert_eq!(pick_company(false, "", None, &[3, 4]), None);
     }
 
     #[test]
-    fn an_explicit_empty_company_lists_every_company_even_with_a_desk() {
+    fn an_explicit_empty_company_lists_every_company_even_with_a_current_company() {
         assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
     }
 

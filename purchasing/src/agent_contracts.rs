@@ -134,7 +134,7 @@ impl ReadHandler for PriceLookup {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = integer(input, "company_id")?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW).await?;
+            crate::authorize(client, scope, company_id, VIEW).await?;
             let quantity =
                 crate::validate::quantity("quantity", input["quantity"].as_str().unwrap_or(""))
                     .map_err(|error| bilibi_agent_api::invalid(error.field, error.message))?;

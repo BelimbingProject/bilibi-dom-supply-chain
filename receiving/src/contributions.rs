@@ -57,7 +57,7 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/receiving.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["supply-chain"], verbs: &["post-receipt"],
-        capabilities: &[C::tenant(VIEW), C::tenant(CONFIGURE), C::tenant(MANAGE_RECEIPTS), C::tenant(POST_RECEIPTS)],
+        capabilities: &[C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_RECEIPTS), C::company(POST_RECEIPTS)],
         roles: &[RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner",
             description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES,
@@ -90,7 +90,7 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    Contribution::new(ROUTES, "supply_chain/receiving.receipts", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    Contribution::new(ROUTES, "supply_chain/receiving.receipts", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: RECEIPTS_PATH, service: PAGES, operation: "receipts",
         access: Access::Capability(VIEW), framed: true,
     })
@@ -102,7 +102,7 @@ inventory::submit! {
     })
 }
 inventory::submit! {
-    Contribution::new(ROUTES, "supply_chain/receiving.receipt", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    Contribution::new(ROUTES, "supply_chain/receiving.receipt", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: "/supply-chain/receipts/{id}", service: PAGES, operation: "receipt",
         access: Access::Capability(VIEW), framed: true,
     })
@@ -112,7 +112,6 @@ inventory::submit! {
 bilibi_menu::contribute!(
     "supply_chain/receiving",
     MenuItem::page("supply_chain.receipts", "Goods receipts", RECEIPTS_PATH)
-        .company_scoped()
         .under("supply_chain")
         .requires(Requirement::Capability(VIEW))
         .order(25)

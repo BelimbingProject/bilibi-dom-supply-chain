@@ -149,8 +149,9 @@ pub(crate) async fn list(
     load(c, tenant, company, &rows, false).await
 }
 
-/// Receipts in every positive `companies` id. An empty slice reads nothing.
-/// Company 0 is never queried. Lines are loaded per company.
+/// Receipts in every positive `companies` id, newest `inserted_at` first,
+/// then highest id. An empty slice reads nothing. Company 0 is never queried.
+/// Lines are loaded from the header rows already fetched.
 pub(crate) async fn list_in(
     c: &(impl GenericClient + Sync),
     tenant: i64,
@@ -163,22 +164,39 @@ pub(crate) async fn list_in(
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
-    let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0 AND ($3::text IS NULL OR r.status=$3) AND ($4::bigint IS NULL OR r.order_id=$4) ORDER BY r.receipt_number DESC LIMIT $5"), &[&tenant, &companies, &query.status.map(ReceiptStatus::as_str), &query.order_id, &query.limit]).await?;
-    let headers = rows.iter().map(header).collect::<Result<Vec<_>>>()?;
-    let mut grouped: HashMap<i64, Vec<i64>> = HashMap::new();
-    for receipt in &headers {
-        grouped
-            .entry(receipt.company_id)
-            .or_default()
-            .push(receipt.id);
+    let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0 AND ($3::text IS NULL OR r.status=$3) AND ($4::bigint IS NULL OR r.order_id=$4) ORDER BY r.inserted_at DESC, r.id DESC LIMIT $5"), &[&tenant, &companies, &query.status.map(ReceiptStatus::as_str), &query.order_id, &query.limit]).await?;
+    let mut order = Vec::new();
+    let mut grouped: HashMap<i64, Vec<Row>> = HashMap::new();
+    for row in rows {
+        let receipt = header(&row)?;
+        order.push(receipt.id);
+        grouped.entry(receipt.company_id).or_default().push(row);
     }
-    let mut listed = Vec::new();
-    for (company, ids) in grouped {
-        let group = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id = ANY($3)"), &[&tenant, &company, &ids]).await?;
-        listed.extend(load(c, tenant, company, &group, false).await?);
+    let mut by_id = HashMap::new();
+    for (company, group) in grouped {
+        for receipt in load(c, tenant, company, &group, false).await? {
+            by_id.insert(receipt.id, receipt);
+        }
     }
-    listed.sort_by_key(|receipt| std::cmp::Reverse(receipt.receipt_number));
-    Ok(listed)
+    Ok(order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect())
+}
+
+/// The company that owns `receipt_id` in this tenant, or `None` when it is
+/// not here. Company 0 is never returned.
+pub(crate) async fn company_of(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    receipt_id: i64,
+) -> Result<Option<i64>> {
+    Ok(c.query_opt(
+        "SELECT company_id FROM supply_chain_receiving_receipts WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+        &[&tenant, &receipt_id],
+    )
+    .await?
+    .map(|row| row.get(0)))
 }
 pub(crate) async fn postings(
     c: &(impl GenericClient + Sync),

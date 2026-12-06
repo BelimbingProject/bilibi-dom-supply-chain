@@ -270,8 +270,8 @@ pub(crate) async fn list(
     Ok(orders)
 }
 
-/// Orders in every positive `companies` id, newest number first. An empty
-/// slice reads nothing. Company 0 is never queried.
+/// Orders in every positive `companies` id, newest `inserted_at` first, then
+/// highest id. An empty slice reads nothing. Company 0 is never queried.
 pub(crate) async fn list_in(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -291,7 +291,7 @@ pub(crate) async fn list_in(
                 "SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
                  WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
                  AND ($3::text IS NULL OR status=$3) \
-                 AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY order_number DESC LIMIT $5"
+                 AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY inserted_at DESC, id DESC LIMIT $5"
             ),
             &[
                 &tenant,
@@ -314,8 +314,24 @@ pub(crate) async fn list_in(
         complete(client, tenant, company, &mut group).await?;
         listed.extend(group);
     }
-    listed.sort_by_key(|order| std::cmp::Reverse(order.order_number));
+    listed.sort_by_key(|order| std::cmp::Reverse((order.inserted_at, order.id)));
     Ok(listed)
+}
+
+/// The company that owns `order_id` in this tenant, or `None` when the order
+/// is not here. Company 0 is never returned.
+pub(crate) async fn company_of(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    order_id: i64,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+            &[&tenant, &order_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 /// The header only, `FOR UPDATE` when `lock`: a write reads its order

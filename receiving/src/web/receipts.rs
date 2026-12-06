@@ -25,6 +25,7 @@ const DENIED: &str = "You do not have permission to configure receiving.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: BTreeMap::from([
+            ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
             ("kind".into(), SortDir::Asc),
             ("order".into(), SortDir::Desc),
@@ -76,6 +77,10 @@ pub(super) struct Receipts {
     receipts: Vec<Receipt>,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
+    company_search: String,
+    /// The company whose tolerance is loaded. `None` is every company, and
+    /// the tolerance form stays hidden.
+    settings_for: Option<i64>,
     flash: Flash,
 }
 impl Receipts {
@@ -112,6 +117,8 @@ impl Receipts {
             receipts: vec![],
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
+            company_search: String::new(),
+            settings_for: None,
             flash: Flash::default(),
         })
     }
@@ -133,7 +140,9 @@ impl Receipts {
             return Ok(());
         }
         let r = &self.core.receiving;
-        self.companies = super::allowed_companies(db, scope, crate::contributions::VIEW).await?;
+        self.companies =
+            super::allowed_companies(&self.core.purchasing, db, scope, crate::contributions::VIEW)
+                .await?;
         let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
         let selected = super::pick_company(
             self.company_query.is_some(),
@@ -146,14 +155,16 @@ impl Receipts {
             Some(id) => vec![id],
             None => allowed,
         };
-        if self.settings.is_none() {
-            if let Some(company) = selected.filter(|id| *id > 0) {
-                self.settings = match r.get_settings(db, scope, company).await {
+        if self.settings_for != selected {
+            self.settings_for = selected;
+            self.settings = match selected.filter(|id| *id > 0) {
+                Some(company) => match r.get_settings(db, scope, company).await {
                     Ok(settings) => Some(settings),
                     Err(Error::Forbidden | Error::NotFound) => None,
                     Err(e) => return Err(e),
-                };
-            }
+                },
+                None => None,
+            };
         }
         self.receipts = or_empty(
             r.list_receipts_in(
@@ -197,6 +208,9 @@ impl Receipts {
                 if let Some(value) = posted.get("company") {
                     self.company_query = Some(value.clone());
                 }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
                 self.list.apply_filters(&posted);
             }
             "save_settings" => {
@@ -213,6 +227,9 @@ impl Receipts {
                     .and_then(|value| value.parse::<i64>().ok())
                     .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id))
                 else {
+                    // TODO(copy): no existing sentence for a tolerance with no single company.
+                    self.flash
+                        .error("Choose one company before saving the over-receipt tolerance.");
                     return Ok(());
                 };
                 match super::calls::submit(
@@ -264,10 +281,11 @@ impl Receipts {
         let hrefs: Vec<_> = TABS
             .iter()
             .map(|t| {
-                params::address(
-                    RECEIPTS_PATH,
-                    &HashMap::from([("status".into(), (*t).into())]),
-                )
+                let mut query = HashMap::from([("status".into(), (*t).into())]);
+                if let Some(company) = &self.company_query {
+                    query.insert("company".into(), company.clone());
+                }
+                params::address(RECEIPTS_PATH, &query)
             })
             .collect();
         let ids: Vec<_> = TABS.iter().map(|t| format!("receipt-tab-{t}")).collect();
@@ -368,28 +386,35 @@ impl Receipts {
                 },
             ),
         )?;
-        let mut company_choices = vec![Choice::new("All", "")];
-        company_choices.extend(
-            self.companies
-                .iter()
-                .filter(|company| company.id > 0)
-                .map(|company| Choice::new(&company.name, company.id.to_string())),
-        );
+        let selected = self.company_query.as_deref().unwrap_or("");
+        let picked = self
+            .companies
+            .iter()
+            .find(|company| company.id.to_string() == selected)
+            .map(|company| Choice::new(&company.name, selected))
+            .unwrap_or_else(|| Choice::new("All companies", ""));
         let company_filter = render(&FilterToolbar::new(
             "receipt-company-filter",
-            vec![ToolbarControl::select(
+            vec![ToolbarControl::combobox(
                 "receipt-company",
                 "company",
                 "Company",
-                self.company_query.as_deref().unwrap_or(""),
-                company_choices,
+                &picked,
+                "",
+                &self.company_search,
+                super::company_choices(
+                    &self.companies,
+                    &self.company_search,
+                    picked.value.parse().ok(),
+                    false,
+                ),
             )],
         ))?;
         View {
             flash: self.flash.map(),
             company_filter,
             actions,
-            can_configure: self.can_configure,
+            can_configure: self.can_configure && self.settings_for.is_some(),
             tolerance: self.settings.as_ref().map_or("—".into(), |s| {
                 s.over_receipt_tolerance_percent.to_string()
             }),

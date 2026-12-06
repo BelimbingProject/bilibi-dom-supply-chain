@@ -56,7 +56,7 @@ impl ReadHandler for ReceiptList {
                         .ok_or_else(|| bilibi_agent_api::invalid("status", "is invalid"))?,
                 ),
             };
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let query = ReceiptQuery {
@@ -144,7 +144,7 @@ impl ReadHandler for ReceiptRead {
         Box::pin(async move {
             let company = id(input, "company_id")?;
             let receipt = id(input, "receipt_id")?;
-            bilibi_company::authorize_work_target(client, scope, company, VIEW)
+            crate::authorize(client, scope, company, VIEW)
                 .await
                 .map_err(db)?;
             let record = if let Some(tx) = client.transaction() {
@@ -182,10 +182,10 @@ impl ReadHandler for SettingsRead {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = id(input, "company_id")?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
-            bilibi_company::authorize_work_target(client, scope, company_id, CONFIGURE)
+            crate::authorize(client, scope, company_id, CONFIGURE)
                 .await
                 .map_err(db)?;
             let settings = if let Some(tx) = client.transaction() {
