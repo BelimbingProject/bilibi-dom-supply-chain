@@ -31,6 +31,7 @@ bilibi-ports.workspace = true
 bilibi-session.workspace = true
 bilibi-supply-chain-purchasing = { path = "../../purchasing" }
 bilibi-supply-chain-receiving = { path = "../../receiving" }
+bilibi-supply-chain-warehouse = { path = "../../warehouse" }
 bilibi-tenancy.workspace = true
 bilibi-user.workspace = true
 bilibi-workflow.workspace = true
