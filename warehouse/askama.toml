@@ -1,0 +1,3 @@
+# The warehouse pages compose the shared Base UI macros from the mounted Platform checkout.
+[general]
+dirs = ["templates", "../../../base/ui/templates"]

@@ -32,6 +32,7 @@ mod scm_pr2;
 pub use rules_source::prepare_rules;
 
 mod receiving_pages;
+mod warehouse;
 
 use bilibi_authz::{
     grants::Grants,
@@ -388,7 +389,15 @@ async fn refused(client: &tokio_postgres::Client, step: &str, sql: &str, id: i64
     }
 }
 
-pub async fn run(url: &str) -> Result<()> {
+struct WalkthroughContext {
+    pool: bilibi_database_pool::Pool,
+    services: Services,
+    manager: Scope,
+    admin: Scope,
+    viewer: Scope,
+}
+
+async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
     bilibi_base::link();
     bilibi_core::link();
     bilibi_domains::link();
@@ -432,12 +441,10 @@ pub async fn run(url: &str) -> Result<()> {
             .set_enforced(false);
     }
     // Reconciliation creates each tenant's contributed system roles, among
-    // them Tenant Owner with the seven Purchasing capabilities.
+    // them Tenant Owner with all Supply Chain capabilities.
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let purchasing = services.get::<Purchasing>(SERVICE)?;
-    let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
 
     let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
@@ -457,6 +464,41 @@ pub async fn run(url: &str) -> Result<()> {
     let viewer = authentication
         .authenticate(&**client, TENANT, VIEWER, "walkthrough".into())
         .await?;
+    Ok(WalkthroughContext {
+        pool,
+        services,
+        manager,
+        admin,
+        viewer,
+    })
+}
+
+pub async fn run_warehouse(url: &str) -> Result<()> {
+    let ctx = bootstrap(url).await?;
+    let mut unit = ctx.pool.open();
+    warehouse::run(
+        &ctx.services,
+        &mut unit,
+        &ctx.manager,
+        &ctx.admin,
+        &ctx.viewer,
+    )
+    .await
+}
+
+pub async fn run(url: &str) -> Result<()> {
+    let WalkthroughContext {
+        pool,
+        services,
+        manager,
+        admin,
+        viewer,
+    } = bootstrap(url).await?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    let purchasing = services.get::<Purchasing>(SERVICE)?;
+    let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
 
     for new in suppliers() {
         show(
@@ -1634,6 +1676,7 @@ pub async fn run(url: &str) -> Result<()> {
     })?;
     enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
+    warehouse::run(&services, db, &manager, &admin, &viewer).await?;
     println!(
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD

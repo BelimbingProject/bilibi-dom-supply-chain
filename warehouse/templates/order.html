@@ -1,0 +1,116 @@
+{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "feedback.html" as feedback %}{% import "dialog.html" as dialog %}{% import "workspace.html" as workspace %}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="warehouse-transfer-order", variant=bilibi_ui::PageVariant::Detail) %}
+{% if let Some(order) = order %}
+{% call workspace::announce(kind="supply_chain/warehouse.transfer_order", record_id=order.id) %}{% endcall %}
+<div class="space-y-5">
+{% call ui::header(subtitle_html=status_line, actions=back) %}Transfer order {{ order.transfer_number }}{% endcall %}
+{% call ui::card(id="transfer-order-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="transfer-order-details-heading", title="Details") %}{% endcall %}{{ facts|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="transfer-order-actions-heading", title="Actions") %}{% endcall %}{{ actions|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-lines", title="Order lines", inner_class="p-0") %}{{ lines_table|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-shipments", title="Shipments", inner_class="p-0") %}{{ shipments_table|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-receipts", title="Receipts", inner_class="p-0") %}{{ receipts_table|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="transfer-order-history-heading", title="History", count=Some(order.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
+</div>
+{%- if editing %}
+{% call dialog::modal(id="transfer-order-edit-dialog", title="Edit draft transfer order", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+<form id="transfer-order-edit-form" data-event="edit_form" data-submit-event="update_order" data-change class="p-4">
+<div class="grid gap-x-4 sm:grid-cols-2">
+{%- for field in edit_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
+</div>
+{% call forms::input(field=edit_notes) %}{% endcall %}
+<div class="overflow-x-auto">
+<table id="transfer-order-edit-lines" class="w-full text-left text-sm">
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Item ref</th><th class="px-1 py-1">Description</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Quantity</th><th class="px-1 py-1"></th></tr></thead>
+<tbody>
+{%- for row in edit_lines %}
+<tr>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.item_ref) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.description) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.unit) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% if edit_lines.len() > 1 %}{% call ui::button(id="remove-edit-line-{}"|format(row.index), button_type="button", event="remove_edit_line", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
+</tr>
+{%- endfor %}
+</tbody>
+</table>
+</div>
+<div class="mt-2">
+{% call ui::button(id="add-edit-line", button_type="button", event="add_edit_line") %}Add line{% endcall %}
+</div>
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="save-transfer-order-edit", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save draft{% endcall %}
+{% call ui::button(id="cancel-transfer-order-edit", button_type="button", event="close_edit") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{%- if shipping %}
+{% call dialog::modal(id="transfer-ship-dialog", title="Ship transfer goods", cancel_event="close_ship", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Move stock from the source location into the in-transit location. Split a line to record multiple lots.") %}
+<form id="transfer-ship-form" data-event="ship_form" data-submit-event="save_shipment" data-change class="p-4">
+<div class="grid gap-x-4 sm:grid-cols-2">
+{% call forms::input(field=ship_date) %}{% endcall %}
+{% call forms::input(field=ship_carrier) %}{% endcall %}
+</div>
+{% call forms::input(field=ship_notes) %}{% endcall %}
+<div class="overflow-x-auto">
+<table id="transfer-ship-lines" class="w-full text-left text-sm">
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Order line</th><th class="px-1 py-1">Remaining</th><th class="px-1 py-1">Lot code</th><th class="px-1 py-1">Ship quantity</th><th class="px-1 py-1"></th></tr></thead>
+<tbody>
+{%- for row in ship_lines %}
+<tr>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.order_line) %}{% endcall %}</td>
+  <td class="px-1 py-0.5 text-xs text-ink-muted">{{ row.remaining }}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.lot_code) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% if ship_lines.len() > 1 %}{% call ui::button(id="remove-ship-line-{}"|format(row.index), button_type="button", event="remove_ship_line", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
+</tr>
+{%- endfor %}
+</tbody>
+</table>
+</div>
+<div class="mt-2">
+{% call ui::button(id="add-ship-line", button_type="button", event="add_ship_line") %}Add lot split{% endcall %}
+</div>
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="submit-shipment", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Shipping…") %}Post shipment{% endcall %}
+{% call ui::button(id="cancel-shipment", button_type="button", event="close_ship") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{%- if receiving %}
+{% call dialog::modal(id="transfer-receive-dialog", title="Receive transfer goods", cancel_event="close_receive", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Move in-transit stock into the destination location against its shipped lot allocations.") %}
+<form id="transfer-receive-form" data-event="receive_form" data-submit-event="save_receipt" data-change class="p-4">
+{% call forms::input(field=receive_date) %}{% endcall %}
+{% call forms::input(field=receive_notes) %}{% endcall %}
+<div class="overflow-x-auto">
+<table id="transfer-receive-lines" class="w-full text-left text-sm">
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Shipment</th><th class="px-1 py-1">Item</th><th class="px-1 py-1">Lot</th><th class="px-1 py-1">In transit</th><th class="px-1 py-1">Receive quantity</th></tr></thead>
+<tbody>
+{%- for row in receive_lines %}
+<tr>
+  <td class="px-1 py-0.5 text-sm">SHP-{{ row.shipment_number }}</td>
+  <td class="px-1 py-0.5 text-sm">{{ row.item_ref }} ({{ row.unit }})</td>
+  <td class="px-1 py-0.5 text-sm">{{ row.lot_label }}</td>
+  <td class="px-1 py-0.5 text-xs text-ink-muted">{{ row.in_transit }}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
+</tr>
+{%- endfor %}
+</tbody>
+</table>
+</div>
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="submit-receipt", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Receiving…") %}Post receipt{% endcall %}
+{% call ui::button(id="cancel-receipt", button_type="button", event="close_receive") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{% else %}
+<div class="mt-5">{{ missing|safe }}</div>
+{% endif %}
+{{ dialog|safe }}
+{% endcall %}
+</div>

@@ -1,0 +1,6 @@
+<div class="min-w-0">
+  <div>{{ first|safe }}</div>
+  {%- if let Some(text) = second -%}
+  <div class="text-xs text-ink-muted">{{ text }}</div>
+  {%- endif -%}
+</div>
