@@ -103,7 +103,7 @@ pub(crate) async fn get(
 
 /// A supplier as `create_changeset/2` accepts it.
 #[derive(Default)]
-struct Valid {
+pub(crate) struct Valid {
     code: String,
     name: String,
     contact_name: Option<String>,
@@ -153,6 +153,21 @@ async fn code_taken(
         .is_some())
 }
 
+pub(crate) async fn prepare_create(
+    client: &(impl GenericClient + Sync),
+    company_id: i64,
+    input: &NewSupplier,
+) -> Result<std::result::Result<Valid, Refusal>> {
+    let valid = match validate(input) {
+        Ok(valid) => valid,
+        Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
+    };
+    if code_taken(client, company_id, &valid.code).await? {
+        return Ok(Err(Refusal::Invalid(vec![FieldError::new("code", TAKEN)])));
+    }
+    Ok(Ok(valid))
+}
+
 pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
     scope: &bilibi_tenancy::Scope,
@@ -162,15 +177,10 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
-    let valid = match validate(input) {
+    let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
-        Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    if code_taken(tx.sql(), company_id, &valid.code).await? {
-        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
-            "code", TAKEN,
-        )])));
-    }
     let active = input.active;
     let organisation = match link_company(tx, scope, parties, company_id, &valid).await? {
         Ok(id) => id,
@@ -455,6 +465,23 @@ fn apply(
     checks.finish().map(|()| next)
 }
 
+pub(crate) async fn prepare_update(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    supplier_id: i64,
+    changes: &SupplierChanges,
+) -> Result<std::result::Result<(Supplier, Supplier), Refusal>> {
+    let Some(current) = get(client, tenant, company_id, supplier_id).await? else {
+        return Ok(Err(Refusal::SupplierNotFound));
+    };
+    let next = match apply(&current, changes) {
+        Ok(next) => next,
+        Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
+    };
+    Ok(Ok((current, next)))
+}
+
 pub(crate) async fn update(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
@@ -462,13 +489,11 @@ pub(crate) async fn update(
     supplier_id: i64,
     changes: &SupplierChanges,
 ) -> Result<Outcome<Supplier>> {
-    let Some(current) = get(tx.sql(), tenant, company_id, supplier_id).await? else {
-        return Ok(Outcome::Refused(Refusal::SupplierNotFound));
-    };
-    let next = match apply(&current, changes) {
-        Ok(next) => next,
-        Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
-    };
+    let (current, next) =
+        match prepare_update(tx.sql(), tenant, company_id, supplier_id, changes).await? {
+            Ok(pair) => pair,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        };
     let updated = tx
         .mutate(move |sql| {
             Box::pin(async move {

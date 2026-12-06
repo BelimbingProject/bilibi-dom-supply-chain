@@ -4,9 +4,13 @@ use crate::records::{self, change, header_json, HEADER};
 use crate::validate::{self, Checks};
 use crate::*;
 use bilibi_events::NewEvent;
-use bilibi_supply_chain_purchasing::{Order, OrderStatus, Outcome as PurchaseOutcome};
+use bilibi_supply_chain_purchasing::{
+    FieldError as PurchaseFieldError, Order, OrderStatus, Outcome as PurchaseOutcome,
+    Refusal as PurchaseRefusal,
+};
 use rust_decimal::Decimal;
 use serde_json::json;
+use tokio_postgres::GenericClient;
 
 macro_rules! refuse {
     ($result:expr) => {
@@ -39,7 +43,7 @@ pub(crate) async fn configure(
 
 async fn order(
     service: &Receiving,
-    tx: &MutationTransaction<'_>,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     company: i64,
     id: i64,
@@ -47,7 +51,7 @@ async fn order(
     Ok(
         match service
             .purchasing
-            .get_order_on(tx.sql(), scope, company, id)
+            .get_order_on(client, scope, company, id)
             .await?
         {
             None => Err(Refusal::OrderNotFound),
@@ -133,6 +137,33 @@ async fn insert(
         .ok_or(Error::Internal)
 }
 
+pub(crate) async fn prepare_create(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    input: &NewReceipt,
+) -> Result<std::result::Result<(), Refusal>> {
+    let order = match order(service, client, scope, company, input.order_id).await? {
+        Ok(order) => order,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let tolerance = records::settings(client, scope.tenant(), company)
+        .await?
+        .over_receipt_tolerance_percent;
+    if let Err(refusal) = validate::lines(&order, &input.lines, tolerance) {
+        return Ok(Err(refusal));
+    }
+    if let Err(refusal) = Header::checked(
+        input.received_on.as_deref(),
+        &input.supplier_reference,
+        &input.notes,
+    ) {
+        return Ok(Err(refusal));
+    }
+    Ok(Ok(()))
+}
+
 pub(crate) async fn create(
     service: &Receiving,
     tx: &mut MutationTransaction<'_>,
@@ -140,7 +171,7 @@ pub(crate) async fn create(
     company: i64,
     input: &NewReceipt,
 ) -> Result<Outcome<Receipt>> {
-    let order = refuse!(order(service, tx, scope, company, input.order_id).await?);
+    let order = refuse!(order(service, tx.sql(), scope, company, input.order_id).await?);
     let tolerance = records::settings(tx.sql(), scope.tenant(), company)
         .await?
         .over_receipt_tolerance_percent;
@@ -197,7 +228,7 @@ pub(crate) async fn update(
         if inputs.is_empty() {
             return Ok(Outcome::Refused(Refusal::NoLines));
         }
-        let order = refuse!(order(service, tx, scope, company, current.order_id).await?);
+        let order = refuse!(order(service, tx.sql(), scope, company, current.order_id).await?);
         let tolerance = records::settings(tx.sql(), scope.tenant(), company)
             .await?
             .over_receipt_tolerance_percent;
@@ -219,6 +250,25 @@ pub(crate) async fn update(
             .await?
             .ok_or(Error::Internal)?,
     ))
+}
+
+pub(crate) async fn prepare_cancel(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    id: i64,
+    reason: &str,
+) -> Result<std::result::Result<(), Refusal>> {
+    let Some(current) = records::get(client, scope.tenant(), company, id, false).await? else {
+        return Ok(Err(Refusal::ReceiptNotFound));
+    };
+    if let Err(refusal) = draft(&current, "cancelled") {
+        return Ok(Err(refusal));
+    }
+    if let Err(error) = validate::text("reason", reason, 500, true) {
+        return Ok(Err(Refusal::Invalid(vec![error])));
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) async fn cancel(
@@ -269,6 +319,76 @@ fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<(), Refusal
     }
 }
 
+pub(crate) async fn prepare_post(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    id: i64,
+) -> Result<std::result::Result<(), Refusal>> {
+    let Some(current) = records::get(client, scope.tenant(), company, id, false).await? else {
+        return Ok(Err(Refusal::ReceiptNotFound));
+    };
+    if let Err(refusal) = draft(&current, "posted") {
+        return Ok(Err(refusal));
+    }
+    let order = match order(service, client, scope, company, current.order_id).await? {
+        Ok(order) => order,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let mut errors = Vec::new();
+    for (i, l) in current.lines.iter().enumerate() {
+        if !order.lines.iter().any(|s| s.id == l.order_line_id) {
+            errors.push(FieldError {
+                field: "order_line_id",
+                line: Some(i + 1),
+                message: "is not a current line of this order".into(),
+            });
+        }
+    }
+    if !errors.is_empty() {
+        return Ok(Err(Refusal::Invalid(errors)));
+    }
+    let accepted: Vec<_> = accepted(&current).collect();
+    if !accepted.is_empty() {
+        let tolerance = records::settings(client, scope.tenant(), company)
+            .await?
+            .over_receipt_tolerance_percent;
+        let mut qty_errors = Vec::new();
+        for (i, item) in accepted.iter().enumerate() {
+            if let Some(line) = order.lines.iter().find(|line| line.id == item.line_id) {
+                let ceiling = line
+                    .quantity
+                    .saturating_mul(Decimal::ONE_HUNDRED + tolerance)
+                    / Decimal::ONE_HUNDRED;
+                let received = line.received_quantity.checked_add(item.quantity);
+                let message = match received {
+                    None => Some("is invalid"),
+                    Some(value) if value.round_dp(4) != value => {
+                        Some("has more than 4 decimal places")
+                    }
+                    Some(value) if value <= ceiling => None,
+                    Some(_) if ceiling == line.quantity => Some("exceeds the ordered quantity"),
+                    Some(_) => Some("exceeds the ordered quantity and the tolerance"),
+                };
+                if let Some(message) = message {
+                    qty_errors.push(PurchaseFieldError {
+                        field: "received_quantity",
+                        line: Some(i + 1),
+                        message: message.into(),
+                    });
+                }
+            }
+        }
+        if !qty_errors.is_empty() {
+            return Ok(Err(Refusal::Purchasing(PurchaseRefusal::Invalid(
+                qty_errors,
+            ))));
+        }
+    }
+    Ok(Ok(()))
+}
+
 pub(crate) async fn post(
     service: &Receiving,
     tx: &mut MutationTransaction<'_>,
@@ -280,7 +400,7 @@ pub(crate) async fn post(
         .await?
         .ok_or(Refusal::ReceiptNotFound));
     refuse!(draft(&current, "posted"));
-    let order = refuse!(order(service, tx, scope, company, current.order_id).await?);
+    let order = refuse!(order(service, tx.sql(), scope, company, current.order_id).await?);
     let mut refreshed = current.lines.clone();
     let mut errors = Vec::new();
     for (i, l) in refreshed.iter_mut().enumerate() {
@@ -331,6 +451,91 @@ pub(crate) async fn post(
         records::transition(tx, scope, company, current, ReceiptStatus::Posted, None).await?;
     publish(service, tx, company, &posted).await?;
     Ok(Outcome::Saved(posted))
+}
+
+pub(crate) async fn prepare_reverse(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    id: i64,
+    input: &Reversal,
+) -> Result<std::result::Result<(), Refusal>> {
+    let Some(original) = records::get(client, scope.tenant(), company, id, false).await? else {
+        return Ok(Err(Refusal::ReceiptNotFound));
+    };
+    if original.status != ReceiptStatus::Posted {
+        return Ok(Err(Refusal::InvalidTransition {
+            status: original.status.as_str(),
+            target: "reversed",
+        }));
+    }
+    if original.kind == ReceiptKind::Reversal {
+        return Ok(Err(Refusal::ReversalNotReversible));
+    }
+    if original.reversed_by_receipt_id.is_some() {
+        return Ok(Err(Refusal::ReceiptReversed));
+    }
+    if crate::landed_cost::has_active_for_receipt(client, scope.tenant(), company, original.id)
+        .await?
+    {
+        return Ok(Err(Refusal::ReceiptHasLandedCosts));
+    }
+    if let Err(error) = validate::text("reason", &input.reason, 500, true) {
+        return Ok(Err(Refusal::Invalid(vec![error])));
+    }
+    if let Err(refusal) = Header::checked(
+        input.received_on.as_deref(),
+        original.supplier_reference.as_deref().unwrap_or(""),
+        &input.notes,
+    ) {
+        return Ok(Err(refusal));
+    }
+    let accepted: Vec<_> = accepted(&original).collect();
+    if !accepted.is_empty() {
+        let Some(order) = service
+            .purchasing
+            .order_receipt_state_on(client, scope, company, original.order_id)
+            .await?
+        else {
+            return Ok(Err(Refusal::Purchasing(PurchaseRefusal::OrderNotFound)));
+        };
+        if !matches!(
+            order.status,
+            OrderStatus::PartiallyReceived | OrderStatus::Closed
+        ) {
+            return Ok(Err(Refusal::Purchasing(
+                PurchaseRefusal::InvalidTransition {
+                    status: order.status.as_str(),
+                    target: "partially_received",
+                },
+            )));
+        }
+        let mut qty_errors = Vec::new();
+        for (i, item) in accepted.iter().enumerate() {
+            match order.lines.iter().find(|line| line.id == item.line_id) {
+                None => qty_errors.push(PurchaseFieldError {
+                    field: "line_id",
+                    line: Some(i + 1),
+                    message: "is not a current line of this order".into(),
+                }),
+                Some(line) if line.received_quantity < item.quantity => {
+                    qty_errors.push(PurchaseFieldError {
+                        field: "received_quantity",
+                        line: Some(i + 1),
+                        message: "exceeds what was received".into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if !qty_errors.is_empty() {
+            return Ok(Err(Refusal::Purchasing(PurchaseRefusal::Invalid(
+                qty_errors,
+            ))));
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) async fn reverse(

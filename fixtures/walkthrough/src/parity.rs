@@ -77,8 +77,8 @@ async fn count(db: &Db) -> Result<i64> {
         .get(0))
 }
 
-/// Audit of one create, with `id` removed and the code and name blanked so
-/// two doors can be compared.
+/// Audit of one create, with generated row/party IDs removed and the code and
+/// name blanked so two doors can be compared.
 async fn history(db: &Db, code: &str, name: &str) -> Result<(String, Value, String)> {
     let row = db.get().await?.query_one(
         "SELECT event, auditable_type, old_values, new_values, trace_id FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='supply_chain.purchasing.supplier' AND new_values->>'code'=$1",
@@ -94,6 +94,9 @@ async fn history(db: &Db, code: &str, name: &str) -> Result<(String, Value, Stri
     }
     if new_values["name"] != name {
         return Err(format!("{code} history did not retain the submitted name").into());
+    }
+    if new_values["party_id"].as_i64().is_none_or(|id| id <= 0) {
+        return Err(format!("{code} history did not record Core party_id: {new_values}").into());
     }
     let object = new_values.as_object_mut().ok_or("audit new_values")?;
     object.remove("id");
@@ -207,33 +210,40 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
         return Err("browser create did not record the supplier operation".into());
     }
     let mutations = db.get().await?.query(
-        "SELECT auditable_type, event, new_values FROM base_audit_mutations WHERE tenant_id=1 AND trace_id=$1 AND auditable_type LIKE 'supply_chain.%' ORDER BY id",
+        "SELECT auditable_type, event, old_values, new_values FROM base_audit_mutations WHERE tenant_id=1 AND trace_id=$1 AND auditable_type LIKE 'supply_chain.%' ORDER BY id",
         &[&trace],
     ).await?;
     let action_events = actions(db, &trace).await?;
-    let actual = mutations
-        .iter()
-        .zip(&action_events)
-        .map(|(mutation, action)| {
-            let kind: String = mutation.get(0);
-            let event: String = mutation.get(1);
-            let values: Value = mutation.get(2);
-            (kind, event, values, action)
-        })
-        .collect::<Vec<_>>();
-    if mutations.len() != 2
-        || action_events.len() != 2
-        || actual[0].0 != "supply_chain.purchasing.supplier"
-        || actual[0].1 != "created"
-        || actual[0].2["code"] != "PARITY-AGENT"
-        || actual[0].3.as_str() != KEY
-        || actual[1].0 != "supply_chain.receiving.setting"
-        || actual[1].1 != "created"
-        || actual[1].2["over_receipt_tolerance_percent"] != "7.625"
-        || actual[1].3.as_str() != CONFIGURE
-    {
+    if action_events != [KEY, CONFIGURE] {
         return Err(format!(
-            "mixed plan audit did not pair each mutation with its action: {actual:?}"
+            "mixed plan did not record the ordered operation actions: {action_events:?}"
+        )
+        .into());
+    }
+    let sc_mutations: Vec<(String, String, Value, Value)> = mutations
+        .iter()
+        .filter_map(|mutation| {
+            let kind: String = mutation.get(0);
+            kind.starts_with("supply_chain.")
+                .then(|| (kind, mutation.get(1), mutation.get(2), mutation.get(3)))
+        })
+        .collect();
+    let has_supplier_mutation = sc_mutations.iter().any(|(kind, event, old, values)| {
+        kind == "supply_chain.purchasing.supplier"
+            && event == "created"
+            && *old == json!({})
+            && values["code"] == "PARITY-AGENT"
+            && values["name"] == AGENT_NAME
+    });
+    let has_setting_mutation = sc_mutations.iter().any(|(kind, event, old, values)| {
+        kind == "supply_chain.receiving.setting"
+            && event == "created"
+            && *old == json!({})
+            && values["over_receipt_tolerance_percent"] == "7.625"
+    });
+    if sc_mutations.len() != 2 || !has_supplier_mutation || !has_setting_mutation {
+        return Err(format!(
+            "mixed plan audit did not record exact supplier and setting mutations: {sc_mutations:?}"
         )
         .into());
     }
@@ -275,6 +285,128 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
         || count(db).await? != before_extra
     {
         return Err(format!("unknown field result {unknown:?}").into());
+    }
+    let mut bad_supplier = input("PARITY-FLASH", "Parity flash");
+    bad_supplier["email"] = json!("not-an-email");
+    bad_supplier["address_line1"] = json!("a".repeat(260));
+    let flash_err = pages
+        .submit(
+            db,
+            &Call {
+                scope: &manager,
+                credential: &login.token,
+                service: PAGES,
+                event: "save_supplier",
+                contract: KEY,
+            },
+            bad_supplier,
+        )
+        .await;
+    match &flash_err {
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+            let record_msg = fields
+                .get("record")
+                .and_then(|v| v.first())
+                .ok_or("browser supplier refusal missing verbatim record sentence")?;
+            let email_pos = record_msg
+                .find("Email")
+                .ok_or("record sentence missing Email error")?;
+            let addr_pos = record_msg
+                .find("Address line1")
+                .ok_or("record sentence missing Address line1 error")?;
+            if email_pos > addr_pos {
+                return Err(format!("browser flash reordered fields: {record_msg}").into());
+            }
+        }
+        other => return Err(format!("unexpected supplier flash error: {other:?}").into()),
+    }
+    let req_created = plans
+        .submit(
+            db,
+            &agent_scope,
+            &agent,
+            &PlannedOperation {
+                key: "supply_chain.purchasing.request.create".into(),
+                input: json!({
+                    "company_id": 1,
+                    "title": "Parity request",
+                    "justification": "Confidential justification",
+                    "lines": [{"description": "Item A", "quantity": "1", "unit": "ea"}]
+                }),
+            },
+        )
+        .await?;
+    let req_id = req_created["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("missing created request id")?;
+    let req_submitted = plans
+        .submit(
+            db,
+            &agent_scope,
+            &agent,
+            &PlannedOperation {
+                key: "supply_chain.purchasing.request.submit".into(),
+                input: json!({"company_id": 1, "request_id": req_id}),
+            },
+        )
+        .await?;
+    let sub_rec = &req_submitted["result"]["record"];
+    if sub_rec.get("justification").is_some()
+        || sub_rec.get("lines").is_some()
+        || sub_rec.get("submitted_by_user_id").is_some()
+        || sub_rec["revision"].as_str().is_none()
+    {
+        return Err(format!("request.submit disclosed hidden fields: {sub_rec}").into());
+    }
+    let req_list = registry
+        .read(
+            db,
+            &agent_scope,
+            "supply_chain.purchasing.request.list",
+            &json!({"company_id": 1, "status": "submitted"}),
+        )
+        .await?;
+    let req_rev = req_list["result"]["records"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == req_id))
+        .and_then(|r| r["revision"].as_str())
+        .ok_or("request.list missing revision")?
+        .to_owned();
+    let own_approve_preview = plans
+        .preview(
+            db,
+            &agent,
+            &[PlannedOperation {
+                key: "supply_chain.purchasing.request.approve".into(),
+                input: json!({"company_id": 1, "request_id": req_id, "expected_revision": req_rev}),
+            }],
+        )
+        .await?;
+    if own_approve_preview["valid"] != false
+        || own_approve_preview["results"][0].get("preview").is_some()
+    {
+        return Err(format!(
+            "ineligible request decision preview disclosed record: {own_approve_preview}"
+        )
+        .into());
+    }
+    let req_cancelled = plans
+        .submit(
+            db,
+            &agent_scope,
+            &agent,
+            &PlannedOperation {
+                key: "supply_chain.purchasing.request.cancel".into(),
+                input: json!({"company_id": 1, "request_id": req_id, "reason": "Parity cleanup"}),
+            },
+        )
+        .await?;
+    let cancel_rec = &req_cancelled["result"]["record"];
+    if cancel_rec.get("justification").is_some()
+        || cancel_rec.get("lines").is_some()
+        || cancel_rec.get("submitted_by_user_id").is_some()
+    {
+        return Err(format!("request.cancel disclosed hidden fields: {cancel_rec}").into());
     }
     access.revoke(db, &manager, agent.claims.connection).await?;
     accounts.logout(db, &login.token, &login.csrf).await?;

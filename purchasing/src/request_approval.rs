@@ -56,6 +56,20 @@ pub(crate) fn currencies() -> Result<&'static Arc<Currencies>> {
     BOUND.get().map(|b| &b.currencies).ok_or(Error::Internal)
 }
 
+/// Read-only currency usability check for preview and prepare paths; commit
+/// still calls `Currencies::check` on `MutationTransaction` to mark it used.
+pub(crate) async fn check_currency_read(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    code: &str,
+) -> Result<std::result::Result<(), bilibi_currency::Unusable>> {
+    Ok(match currencies()?.get(client, scope, code).await? {
+        None => Err(bilibi_currency::Unusable::Unknown),
+        Some(currency) if currency.withdrawn => Err(bilibi_currency::Unusable::Withdrawn),
+        Some(_) => Ok(()),
+    })
+}
+
 macro_rules! provenance {
     () => {
         Provenance {

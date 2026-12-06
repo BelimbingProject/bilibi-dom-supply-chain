@@ -53,6 +53,22 @@ pub(crate) fn check_revision(input: &Value, revision: &str) -> AgentResult<()> {
     }
 }
 
+pub(crate) fn check_pricing(input: &Value, current: &str) -> AgentResult<()> {
+    if let Some(expected) = input.get("expected_pricing") {
+        if expected.as_str() != Some(current) {
+            return Err(db(Error::Conflict));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn sql_refusal<T>(
+    scope: &Scope,
+    result: std::result::Result<T, Refusal>,
+) -> AgentResult<T> {
+    result.map_err(|reason| refusal(scope, reason))
+}
+
 pub(crate) fn decision_schema(mut schema: Value) -> Value {
     schema["required"]
         .as_array_mut()
@@ -109,7 +125,7 @@ pub(crate) fn refusal(scope: &Scope, refusal: Refusal) -> AgentError {
         }
         Refusal::Invalid(errors) => {
             let mut fields = std::collections::BTreeMap::new();
-            for error in errors {
+            for error in &errors {
                 let field = error.line.map_or_else(
                     || error.field.to_owned(),
                     |line| format!("lines.{}.{}", line - 1, error.field),
@@ -117,7 +133,10 @@ pub(crate) fn refusal(scope: &Scope, refusal: Refusal) -> AgentError {
                 fields
                     .entry(field)
                     .or_insert_with(Vec::new)
-                    .push(error.message);
+                    .push(error.message.clone());
+            }
+            if scope.channel() == bilibi_tenancy::Channel::Web {
+                fields.insert("record".into(), vec![Refusal::Invalid(errors).text()]);
             }
             AgentError::InvalidInput(fields)
         }

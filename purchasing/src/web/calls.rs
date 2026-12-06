@@ -60,11 +60,6 @@ pub(crate) async fn submit_fields(
             let result = &value["result"];
             if result["record"].is_object() {
                 Ok(Ok(Wrote(result["record"].clone())))
-            } else if result["outcome"] == "saved" {
-                Ok(Err(BTreeMap::from([(
-                    "record".into(),
-                    vec!["Saved. The record is unavailable.".into()],
-                )])))
             } else {
                 Err(Error::Internal)
             }
@@ -81,7 +76,12 @@ fn field_map(
         AgentError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
             Err(error)
         }
-        AgentError::InvalidInput(fields) => Ok(Err(fields)),
+        AgentError::InvalidInput(mut fields) => {
+            if fields.len() > 1 {
+                fields.remove("record");
+            }
+            Ok(Err(fields))
+        }
         AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
             Ok(Err(one("record", PERMISSION)))
         }
@@ -90,7 +90,6 @@ fn field_map(
         }
         AgentError::Backend(Error::Conflict) => Ok(Err(one("record", CHANGED))),
         AgentError::Backend(Error::Refused(text)) => Ok(Err(one("record", text))),
-        AgentError::PlanRejected(response) => Ok(Err(one("record", plan_text(&response)))),
         _ => Err(Error::Internal),
     }
 }
@@ -127,8 +126,6 @@ pub(crate) async fn submit(
             let result = &value["result"];
             if result["record"].is_object() {
                 Ok(Ok(Wrote(result["record"].clone())))
-            } else if result["outcome"] == "saved" {
-                Ok(Err("Saved. The record is unavailable.".into()))
             } else {
                 Err(Error::Internal)
             }
@@ -148,16 +145,13 @@ fn flash(error: bilibi_agent_api::Error) -> Result<std::result::Result<Wrote, St
         AgentError::NotFound | AgentError::Backend(Error::NotFound) => Ok(Err(MISSING.into())),
         AgentError::Backend(Error::Conflict) => Ok(Err(CHANGED.into())),
         AgentError::Backend(Error::Refused(text)) => Ok(Err(text)),
-        AgentError::PlanRejected(response) => Ok(Err(plan_text(&response))),
         _ => Err(Error::Internal),
     }
 }
 
 fn fields_text(fields: &BTreeMap<String, Vec<String>>) -> String {
-    if fields.len() == 1 {
-        if let Some(messages) = fields.get("record") {
-            return messages.join(" ");
-        }
+    if let Some(messages) = fields.get("record") {
+        return messages.join(" ");
     }
     if fields.is_empty() {
         return "Check the values entered.".into();
@@ -166,13 +160,9 @@ fn fields_text(fields: &BTreeMap<String, Vec<String>>) -> String {
         .iter()
         .flat_map(|(field, messages)| {
             let label = label(field);
-            messages.iter().map(move |message| {
-                if field == "record" {
-                    message.clone()
-                } else {
-                    format!("{label} {message}.")
-                }
-            })
+            messages
+                .iter()
+                .map(move |message| format!("{label} {message}."))
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -190,32 +180,6 @@ fn label(field: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
-}
-
-fn plan_text(response: &Value) -> String {
-    let error = &response["results"][0]["error"];
-    if let Some(fields) = error["fields"].as_object() {
-        let fields = fields
-            .iter()
-            .map(|(field, messages)| {
-                (
-                    field.clone(),
-                    messages
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect(),
-                )
-            })
-            .collect();
-        return fields_text(&fields);
-    }
-    error["message"]
-        .as_str()
-        .unwrap_or("Check the values entered.")
-        .to_owned()
 }
 
 pub(crate) fn fields(company: i64, form: &HashMap<String, String>) -> Value {

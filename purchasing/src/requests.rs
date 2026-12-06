@@ -282,11 +282,20 @@ pub(crate) async fn locked(
     company_id: i64,
     request_id: i64,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    let Some(mut request) = header(tx.sql(), scope.tenant(), company_id, request_id, true).await?
-    else {
+    load_request(tx.sql(), scope.tenant(), company_id, request_id, true).await
+}
+
+async fn load_request(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    request_id: i64,
+    lock: bool,
+) -> Result<std::result::Result<Request, Refusal>> {
+    let Some(mut request) = header(client, tenant, company_id, request_id, lock).await? else {
         return Ok(Err(Refusal::RequestNotFound));
     };
-    request.lines = lines(tx.sql(), request.id).await?;
+    request.lines = lines(client, request.id).await?;
     Ok(Ok(request))
 }
 
@@ -455,12 +464,22 @@ async fn saved(
         .ok_or(Error::Internal)
 }
 
-pub(crate) async fn create(
-    tx: &mut MutationTransaction<'_>,
+pub(crate) struct PreparedRequest {
+    title: String,
+    justification: Option<String>,
+    needed_on: Option<String>,
+    currency_code: Option<String>,
+    category: Option<String>,
+    lines: Vec<ValidLine>,
+    stored: serde_json::Value,
+}
+
+pub(crate) async fn prepare_create(
+    client: &(impl GenericClient + Sync),
+    lock: Option<&tokio_postgres::Transaction<'_>>,
     scope: &Scope,
-    company_id: i64,
     input: &NewRequest,
-) -> Result<Outcome<Request>> {
+) -> Result<std::result::Result<PreparedRequest, Refusal>> {
     let mut checks = Checks::default();
     let title = checks.take(title(&input.title));
     let justification = checks.take(justification(&input.justification));
@@ -468,8 +487,9 @@ pub(crate) async fn create(
     let currency_code = checks.take(optional_currency("currency_code", &input.currency_code));
     let category = checks.take(optional_text("category", &input.category, 100));
     let valid_lines = validate_lines(&mut checks, &input.lines);
-    let stored = match crate::custom::store(
-        tx,
+    let stored = match crate::custom::check_store(
+        client,
+        lock,
         scope,
         crate::custom::REQUEST,
         &input.custom_fields,
@@ -486,8 +506,47 @@ pub(crate) async fn create(
         }
     };
     if let Err(errors) = checks.finish() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+        return Ok(Err(Refusal::Invalid(errors)));
     }
+    if let Some(code) = &currency_code {
+        if let Err(refusal) =
+            crate::request_approval::check_currency_read(client, scope, code).await?
+        {
+            return Ok(Err(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                refusal.message(),
+            )])));
+        }
+    }
+    Ok(Ok(PreparedRequest {
+        title,
+        justification,
+        needed_on,
+        currency_code,
+        category,
+        lines: valid_lines,
+        stored,
+    }))
+}
+
+pub(crate) async fn create(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    input: &NewRequest,
+) -> Result<Outcome<Request>> {
+    let PreparedRequest {
+        title,
+        justification,
+        needed_on,
+        currency_code,
+        category,
+        lines: valid_lines,
+        stored,
+    } = match prepare_create(tx.sql(), Some(tx.sql()), scope, input).await? {
+        Ok(prepared) => prepared,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
     if let Some(code) = &currency_code {
         if let Err(refusal) = crate::request_approval::currencies()?
             .check(tx, scope, code)
@@ -721,22 +780,37 @@ async fn transition(
     saved(tx, tenant, company_id, request_id).await
 }
 
+pub(crate) async fn prepare_submit(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    request_id: i64,
+    lock: bool,
+) -> Result<std::result::Result<Request, Refusal>> {
+    let request = match load_request(client, tenant, company_id, request_id, lock).await? {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if let Err(refusal) = require_status(&request, &[RequestStatus::Draft], "submitted") {
+        return Ok(Err(refusal));
+    }
+    if request.lines.is_empty() {
+        return Ok(Err(Refusal::NoLines));
+    }
+    Ok(Ok(request))
+}
+
 pub(crate) async fn submit(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     request_id: i64,
 ) -> Result<Outcome<Request>> {
-    let request = match locked(tx, scope, company_id, request_id).await? {
-        Ok(request) => request,
-        Err(refusal) => return Ok(Outcome::Refused(refusal)),
-    };
-    if let Err(refusal) = require_status(&request, &[RequestStatus::Draft], "submitted") {
-        return Ok(Outcome::Refused(refusal));
-    }
-    if request.lines.is_empty() {
-        return Ok(Outcome::Refused(Refusal::NoLines));
-    }
+    let mut request =
+        match prepare_submit(tx.sql(), scope.tenant(), company_id, request_id, true).await? {
+            Ok(request) => request,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        };
     let engine = crate::request_approval::engine()?;
     let has_policy = match engine
         .approval_submission_policy_on(tx.sql(), scope, crate::request_approval::CASE, company_id)
@@ -746,7 +820,6 @@ pub(crate) async fn submit(
         Err(Error::NotFound) => false,
         Err(err) => return Err(err),
     };
-    let mut request = request;
     if has_policy {
         let resolved = crate::request_approval::resolve_currency(
             tx.sql(),
@@ -877,6 +950,23 @@ pub(crate) async fn apply_workflow_outcome(
     Ok(())
 }
 
+pub(crate) fn check_decide(
+    scope: &Scope,
+    request: &Request,
+    to: RequestStatus,
+    reason_text: &str,
+) -> std::result::Result<Option<String>, Refusal> {
+    require_status(request, &[RequestStatus::Submitted], to.as_str())?;
+    if request.approval_request_id.is_some() {
+        return Err(Refusal::ManagedByWorkflow);
+    }
+    if request.submitted_by_user_id == Some(scope.user()) {
+        return Err(Refusal::OwnRequest);
+    }
+    reason(reason_text, to == RequestStatus::Rejected)
+        .map_err(|error| Refusal::Invalid(vec![error]))
+}
+
 /// Approves or rejects a submitted request: someone other than its
 /// submitter decides, and a rejection needs a reason.
 pub(crate) async fn decide(
@@ -891,20 +981,41 @@ pub(crate) async fn decide(
         Ok(request) => request,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    if let Err(refusal) = require_status(&request, &[RequestStatus::Submitted], to.as_str()) {
-        return Ok(Outcome::Refused(refusal));
-    }
-    if request.approval_request_id.is_some() {
-        return Ok(Outcome::Refused(Refusal::ManagedByWorkflow));
-    }
-    if request.submitted_by_user_id == Some(scope.user()) {
-        return Ok(Outcome::Refused(Refusal::OwnRequest));
-    }
-    let reason = match reason(reason_text, to == RequestStatus::Rejected) {
+    let reason = match check_decide(scope, &request, to, reason_text) {
         Ok(reason) => reason,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
     transition(tx, scope, company_id, request, to, reason).await
+}
+
+pub(crate) async fn prepare_cancel(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    request_id: i64,
+    reason_text: &str,
+    lock: bool,
+) -> Result<std::result::Result<(Request, Option<String>), Refusal>> {
+    let request = match load_request(client, tenant, company_id, request_id, lock).await? {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let open = [
+        RequestStatus::Draft,
+        RequestStatus::Submitted,
+        RequestStatus::Approved,
+    ];
+    if let Err(refusal) = require_status(&request, &open, "cancelled") {
+        return Ok(Err(refusal));
+    }
+    if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
+    let reason = match reason(reason_text, true) {
+        Ok(reason) => reason,
+        Err(error) => return Ok(Err(Refusal::Invalid(vec![error]))),
+    };
+    Ok(Ok((request, reason)))
 }
 
 pub(crate) async fn cancel(
@@ -914,24 +1025,18 @@ pub(crate) async fn cancel(
     request_id: i64,
     reason_text: &str,
 ) -> Result<Outcome<Request>> {
-    let request = match locked(tx, scope, company_id, request_id).await? {
-        Ok(request) => request,
+    let (request, reason) = match prepare_cancel(
+        tx.sql(),
+        scope.tenant(),
+        company_id,
+        request_id,
+        reason_text,
+        true,
+    )
+    .await?
+    {
+        Ok(pair) => pair,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
-    };
-    let open = [
-        RequestStatus::Draft,
-        RequestStatus::Submitted,
-        RequestStatus::Approved,
-    ];
-    if let Err(refusal) = require_status(&request, &open, "cancelled") {
-        return Ok(Outcome::Refused(refusal));
-    }
-    if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
-        return Ok(Outcome::Refused(Refusal::ManagedByWorkflow));
-    }
-    let reason = match reason(reason_text, true) {
-        Ok(reason) => reason,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
     };
     transition(
         tx,

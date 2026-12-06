@@ -38,6 +38,7 @@ inventory.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]

@@ -71,6 +71,177 @@ async fn state(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
+fn receiving_saved<T>(outcome: bilibi_supply_chain_receiving::Outcome<T>) -> Result<T> {
+    match outcome {
+        bilibi_supply_chain_receiving::Outcome::Saved(record) => Ok(record),
+        bilibi_supply_chain_receiving::Outcome::Refused(reason) => {
+            Err(format!("expected saved receipt, got {}", reason.text()).into())
+        }
+        bilibi_supply_chain_receiving::Outcome::CompanyArchived => Err("company archived".into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_only_reversal(
+    db: &mut Db,
+    services: &Services,
+    purchasing: &Purchasing,
+    admin: &Scope,
+    plans: &Plans,
+    grants: &Grants,
+    browser: &Browser<'_>,
+    manager: &Scope,
+    supplier_id: i64,
+) -> Result<()> {
+    let receiving = services
+        .get::<bilibi_supply_chain_receiving::Receiving>(bilibi_supply_chain_receiving::SERVICE)?;
+    let order = saved(
+        purchasing
+            .create_order(
+                db,
+                manager,
+                1,
+                &NewOrder {
+                    supplier_id: Some(supplier_id),
+                    currency_code: "MYR".into(),
+                    reference: "H7 receive-only reversal".into(),
+                    lines: vec![NewOrderLine {
+                        description: "Seal".into(),
+                        quantity: "10".into(),
+                        unit: "pcs".into(),
+                        unit_price: "4".into(),
+                        ..NewOrderLine::default()
+                    }],
+                    ..NewOrder::default()
+                },
+            )
+            .await?,
+    )?;
+    saved(purchasing.submit_order(db, manager, 1, order.id).await?)?;
+    saved(
+        purchasing
+            .approve_order(db, admin, 1, order.id, "Approved for receipt")
+            .await?,
+    )?;
+    let order = saved(purchasing.send_order(db, manager, 1, order.id).await?)?;
+    let receipt = receiving_saved(
+        receiving
+            .create_receipt(
+                db,
+                manager,
+                1,
+                &bilibi_supply_chain_receiving::NewReceipt {
+                    order_id: order.id,
+                    lines: vec![bilibi_supply_chain_receiving::NewReceiptLine {
+                        order_line_id: order.lines[0].id,
+                        received_quantity: "4".into(),
+                        ..bilibi_supply_chain_receiving::NewReceiptLine::default()
+                    }],
+                    ..bilibi_supply_chain_receiving::NewReceipt::default()
+                },
+            )
+            .await?,
+    )?;
+    let posted = receiving_saved(receiving.post_receipt(db, manager, 1, receipt.id).await?)?;
+    let denied: Vec<&str> = bilibi_supply_chain_purchasing::CAPABILITIES
+        .into_iter()
+        .filter(|cap| *cap != bilibi_supply_chain_purchasing::RECEIVE_ORDERS)
+        .chain(
+            bilibi_supply_chain_receiving::CAPABILITIES
+                .into_iter()
+                .filter(|cap| {
+                    *cap != bilibi_supply_chain_receiving::VIEW
+                        && *cap != bilibi_supply_chain_receiving::POST_RECEIPTS
+                }),
+        )
+        .collect();
+    for cap in &denied {
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                cap,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+    }
+    let outcome: Result<()> = async {
+        if !matches!(
+            purchasing.get_order(db, manager, 1, order.id).await,
+            Err(bilibi_database::Error::Forbidden)
+        ) {
+            return Err("receive-only actor still held purchasing.view".into());
+        }
+        let ops = [PlannedOperation {
+            key: "supply_chain.receiving.receipt.reverse".into(),
+            input: json!({
+                "company_id": 1,
+                "receipt_id": posted.id,
+                "reason": "Receive-only reversal"
+            }),
+        }];
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+        let no_receive_preview = preview(db, plans, browser, &ops).await?;
+        let no_receive_commit = plans.commit(db, manager, browser, &ops).await;
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager.user(),
+                bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+                None,
+            )
+            .await?;
+        if no_receive_preview["valid"] != false || no_receive_commit.is_ok() {
+            return Err("reversal without purchasing.orders.receive was not refused".into());
+        }
+        let rev_preview = preview(db, plans, browser, &ops).await?;
+        if rev_preview["valid"] != true {
+            return Err(format!("receive-only reversal preview failed: {rev_preview}").into());
+        }
+        let committed = plans.commit(db, manager, browser, &ops).await?;
+        let record = &committed["results"][0]["result"]["result"]["record"];
+        let reversal_id = record["id"].as_i64().ok_or("missing reversal receipt id")?;
+        if record["kind"] != "reversal"
+            || record["status"] != "posted"
+            || record["order_id"] != order.id
+        {
+            return Err(format!("unexpected reversal record: {record}").into());
+        }
+        let original = receiving
+            .get_receipt(db, manager, 1, posted.id)
+            .await?
+            .ok_or("posted receipt missing after reversal")?;
+        if original.reversed_by_receipt_id != Some(reversal_id) {
+            return Err("posted receipt missing reversal link".into());
+        }
+        let updated_order = purchasing
+            .get_order(db, admin, 1, order.id)
+            .await?
+            .ok_or("order missing after reversal")?;
+        if updated_order.lines[0].received_quantity != rust_decimal::Decimal::ZERO {
+            return Err("receive-only reversal did not take back order received quantity".into());
+        }
+        Ok(())
+    }
+    .await;
+    for cap in &denied {
+        grants
+            .set_direct(db, admin, manager.user(), cap, None)
+            .await?;
+    }
+    outcome
+}
+
 pub(super) async fn run(
     db: &mut Db,
     services: &Services,
@@ -277,6 +448,17 @@ pub(super) async fn run(
 
     let ops = [operation(1, "2.5", "New tax review")];
     let old_review = preview(db, &plans, &browser, &ops).await?;
+    let old_pricing = old_review["results"][0]["preview"]["result"]["pricing_revision"]
+        .as_str()
+        .ok_or("missing pricing_revision on amendment preview")?
+        .to_owned();
+    let mut fenced_op = ops[0].clone();
+    fenced_op.input["expected_pricing"] = json!(old_pricing);
+    let fenced_ops = [fenced_op];
+    let fenced_preview = preview(db, &plans, &browser, &fenced_ops).await?;
+    if fenced_preview["valid"] != true {
+        return Err(format!("fenced amendment preview failed: {fenced_preview}").into());
+    }
     saved(
         purchasing
             .update_tax_code(
@@ -295,7 +477,39 @@ pub(super) async fn run(
     if new_review["valid"] != true || old_review["results"] == new_review["results"] {
         return Err("the changed tax rate must change the price in the review".into());
     }
-    println!("H7 the new tax rate changes the reviewed price");
+    let stale_pricing = plans.commit(db, &manager, &browser, &fenced_ops).await;
+    let unchanged_tax = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if stale_pricing.is_ok() || unchanged_tax.amendment_count != 1 {
+        return Err("stale pricing committed amendment after tax rate changed".into());
+    }
+    println!("H7 the new tax rate changes the reviewed price and refuses stale pricing commit");
+    // Also prove order.create pricing fence rejects a tax-rate change between preview and commit.
+    let create_op = PlannedOperation {
+        key: "supply_chain.purchasing.order.create".into(),
+        input: json!({
+            "company_id": 1,
+            "supplier_id": supplier.id,
+            "currency_code": "MYR",
+            "lines": [{
+                "description": "Priced bracket",
+                "quantity": "2",
+                "unit": "pcs",
+                "unit_price": "10",
+                "tax_code_id": tax.id
+            }]
+        }),
+    };
+    let create_review = preview(db, &plans, &browser, std::slice::from_ref(&create_op)).await?;
+    let create_pricing = create_review["results"][0]["preview"]["result"]["pricing_revision"]
+        .as_str()
+        .ok_or("missing pricing_revision on order.create preview")?
+        .to_owned();
+    let mut fenced_create = create_op;
+    fenced_create.input["expected_pricing"] = json!(create_pricing);
+    let fenced_create_ops = [fenced_create];
     saved(
         purchasing
             .update_tax_code(
@@ -310,6 +524,12 @@ pub(super) async fn run(
             )
             .await?,
     )?;
+    let stale_create = plans
+        .commit(db, &manager, &browser, &fenced_create_ops)
+        .await;
+    if stale_create.is_ok() {
+        return Err("order.create committed with stale expected_pricing".into());
+    }
 
     let ops = [operation(1, "2.5", "Permission check")];
     let _review = preview(db, &plans, &browser, &ops).await?;
@@ -368,7 +588,72 @@ pub(super) async fn run(
         "H7 sent header-only commit: {:?}",
         plans.commit(db, &manager, &browser, &ops).await?
     );
+    let detail = registry
+        .read(
+            db,
+            &manager,
+            "supply_chain.purchasing.order.get",
+            &json!({"company_id": 1, "order_id": draft.id}),
+        )
+        .await?;
+    let detail_record = &detail["result"]["record"];
+    if detail_record["id"] != draft.id
+        || detail_record["events"]
+            .as_array()
+            .is_none_or(|e| e.is_empty())
+        || detail_record["amendment_count"] != 3
+        || detail_record["amendments"]
+            .as_array()
+            .is_none_or(|a| a.len() != 3)
+        || detail_record["revision"].as_str().is_none()
+    {
+        return Err(format!("order.get missed history or amendments: {detail}").into());
+    }
+    // Uncommittable preview must fail before commit: tolerance > 100 and stale cancel revision.
+    let bad_tolerance = preview(
+        db,
+        &plans,
+        &browser,
+        &[PlannedOperation {
+            key: "supply_chain.receiving.configure".into(),
+            input: json!({"company_id": 1, "over_receipt_tolerance_percent": "110"}),
+        }],
+    )
+    .await?;
+    if bad_tolerance["valid"] != false {
+        return Err(format!("uncommittable tolerance preview succeeded: {bad_tolerance}").into());
+    }
+    let stale_cancel = [PlannedOperation {
+        key: "supply_chain.purchasing.order.cancel".into(),
+        input: json!({
+            "company_id": 1,
+            "order_id": draft.id,
+            "expected_revision": "stale-revision",
+            "reason": "Stale check"
+        }),
+    }];
+    let stale_cancel_preview = preview(db, &plans, &browser, &stale_cancel).await?;
+    if stale_cancel_preview["valid"] != false
+        || plans
+            .commit(db, &manager, &browser, &stale_cancel)
+            .await
+            .is_ok()
+    {
+        return Err("stale cancel revision was accepted".into());
+    }
     state(db, draft.id).await?;
+    receive_only_reversal(
+        db,
+        services,
+        purchasing,
+        admin,
+        &plans,
+        &grants,
+        &browser,
+        &manager,
+        supplier.id,
+    )
+    .await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");
     Ok(())

@@ -349,7 +349,7 @@ pub(crate) async fn create(
         return Ok(Outcome::Refused(overlap_refusal()));
     }
     if let Err(refusal) =
-        crate::orders::active_supplier(tx, tenant, company_id, valid.supplier_id).await?
+        crate::orders::active_supplier(tx.sql(), tenant, company_id, valid.supplier_id).await?
     {
         return Ok(Outcome::Refused(refusal));
     }

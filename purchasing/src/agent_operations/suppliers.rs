@@ -1,7 +1,7 @@
 //! Reviewed supplier and tax-code operations. The browser forms and AI Connect
 //! both commit through these handlers, which call the private supplier and
 //! tax-code writes on the plan's transaction.
-use super::support::{company_write, id, review};
+use super::support::{company_write, db, id, review, sql_refusal};
 use crate::agent_handler;
 use crate::tax_codes::{self};
 use crate::{
@@ -67,6 +67,16 @@ async fn preview_supplier_create(
     input: &Value,
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Add supplier").await?;
+    let company_id = id(input, "company_id")?;
+    let supplier = new_supplier(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        suppliers::prepare_create(tx, company_id, &supplier).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        suppliers::prepare_create(sql, company_id, &supplier).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, prepared)?;
     review["code"] = json!(bilibi_agent_api::text_field(input, "code"));
     review["name"] = json!(bilibi_agent_api::text_field(input, "name"));
     Ok(review)
@@ -103,8 +113,23 @@ async fn preview_supplier_update(
     input: &Value,
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Change supplier").await?;
-    review["supplier_id"] = json!(id(input, "supplier_id")?);
-    review["active"] = json!(active(input)?);
+    let company_id = id(input, "company_id")?;
+    let supplier_id = id(input, "supplier_id")?;
+    let active = active(input)?;
+    let changes = SupplierChanges {
+        active: Some(active),
+        ..SupplierChanges::default()
+    };
+    let prepared = if let Some(tx) = client.transaction() {
+        suppliers::prepare_update(tx, scope.tenant(), company_id, supplier_id, &changes).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        suppliers::prepare_update(sql, scope.tenant(), company_id, supplier_id, &changes).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, prepared)?;
+    review["supplier_id"] = json!(supplier_id);
+    review["active"] = json!(active);
     Ok(review)
 }
 
@@ -135,6 +160,16 @@ async fn preview_tax_create(
     input: &Value,
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Add tax code").await?;
+    let company_id = id(input, "company_id")?;
+    let tax_code = new_tax_code(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        tax_codes::prepare_create(tx, company_id, &tax_code).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        tax_codes::prepare_create(sql, company_id, &tax_code).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, prepared)?;
     review["code"] = json!(bilibi_agent_api::text_field(input, "code"));
     review["name"] = json!(bilibi_agent_api::text_field(input, "name"));
     review["rate"] = json!(bilibi_agent_api::text_field(input, "rate"));
@@ -164,8 +199,23 @@ async fn preview_tax_update(
     input: &Value,
 ) -> Result<Value> {
     let mut review = review(client, scope, input, CONFIGURE, "Change tax code").await?;
-    review["tax_code_id"] = json!(id(input, "tax_code_id")?);
-    review["active"] = json!(active(input)?);
+    let company_id = id(input, "company_id")?;
+    let tax_code_id = id(input, "tax_code_id")?;
+    let active = active(input)?;
+    let changes = TaxCodeChanges {
+        active: Some(active),
+        ..TaxCodeChanges::default()
+    };
+    let prepared = if let Some(tx) = client.transaction() {
+        tax_codes::prepare_update(tx, scope.tenant(), company_id, tax_code_id, &changes).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        tax_codes::prepare_update(sql, scope.tenant(), company_id, tax_code_id, &changes).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, prepared)?;
+    review["tax_code_id"] = json!(tax_code_id);
+    review["active"] = json!(active);
     Ok(review)
 }
 

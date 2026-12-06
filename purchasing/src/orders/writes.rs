@@ -17,6 +17,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tokio_postgres::types::ToSql;
 
@@ -24,13 +25,13 @@ use tokio_postgres::types::ToSql;
 /// supplier of this company. The company lock serializes this with
 /// deactivation.
 pub(crate) async fn active_supplier(
-    tx: &MutationTransaction<'_>,
+    client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     supplier_id: i64,
 ) -> Result<std::result::Result<(), Refusal>> {
     Ok(
-        match suppliers::get(tx.sql(), tenant, company_id, supplier_id).await? {
+        match suppliers::get(client, tenant, company_id, supplier_id).await? {
             None => Err(Refusal::SupplierNotFound),
             Some(supplier) if !supplier.active => Err(Refusal::SupplierInactive),
             Some(_) => Ok(()),
@@ -51,6 +52,33 @@ pub(crate) struct ValidLine {
     pub(crate) tax_code_id: Option<i64>,
     pub(crate) tax_rate: Option<Decimal>,
     pub(crate) price_agreement_id: Option<i64>,
+}
+
+pub(crate) fn line_totals(line: &ValidLine) -> (Decimal, Decimal) {
+    let line_total = line.quantity.saturating_mul(line.unit_price);
+    let tax_amount = line.tax_rate.map_or(Decimal::ZERO, |rate| {
+        line_total
+            .saturating_mul(rate)
+            .checked_div(Decimal::ONE_HUNDRED)
+            .unwrap_or(Decimal::MAX)
+    });
+    (line_total, tax_amount)
+}
+
+pub(crate) fn pricing_revision(lines: &[ValidLine]) -> String {
+    let facts: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            json!([
+                line.unit_price.normalize().to_string(),
+                line.tax_code_id,
+                line.tax_rate.map(|rate| rate.normalize().to_string()),
+                line.price_agreement_id,
+            ])
+        })
+        .collect();
+    let digest = Sha256::digest(json!(facts).to_string());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// numeric(20, 4): sixteen digits before the point.
@@ -219,7 +247,7 @@ pub(crate) struct ValidCharge {
 }
 
 pub(crate) async fn validate_charges(
-    tx: &mut MutationTransaction<'_>,
+    client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     checks: &mut Checks,
@@ -244,9 +272,8 @@ pub(crate) async fn validate_charges(
         };
         let curr = checks.take_line(number, currency_code(raw_curr));
         if curr.len() == 3 {
-            if let Err(refusal) = crate::request_approval::currencies()?
-                .check(tx, scope, &curr)
-                .await?
+            if let Err(refusal) =
+                crate::request_approval::check_currency_read(client, scope, &curr).await?
             {
                 checks.take_line(
                     number,
@@ -270,7 +297,7 @@ pub(crate) async fn validate_charges(
             }
         };
         if let Some(sid) = charge.supplier_id {
-            if active_supplier(tx, scope.tenant(), company_id, sid)
+            if active_supplier(client, scope.tenant(), company_id, sid)
                 .await?
                 .is_err()
             {
@@ -290,6 +317,24 @@ pub(crate) async fn validate_charges(
         });
     }
     Ok(valid)
+}
+
+pub(crate) async fn mark_charge_currencies(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    charges: &[ValidCharge],
+) -> Result<std::result::Result<(), Refusal>> {
+    let currencies = crate::request_approval::currencies()?;
+    for (index, charge) in charges.iter().enumerate() {
+        if let Err(refusal) = currencies.check(tx, scope, &charge.currency_code).await? {
+            return Ok(Err(Refusal::Invalid(vec![FieldError {
+                field: "currency_code",
+                line: Some(index + 1),
+                message: refusal.message().into(),
+            }])));
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) async fn insert_charges(

@@ -276,7 +276,9 @@ overlap is the facade check on `create_price_agreement` and
   Bilimbi does, and calls the facade's `record_receipt_in`/`reverse_receipt_in`
   under `supply-chain.purchasing.orders.receive` in its own posting
   transaction. `get_order_on` reads on that transaction under Purchasing
-  `view`. The write methods verify that the transaction's tenant, actor and
+  `view`, and `order_receipt_state_on` reads order status and current lines'
+  received quantities under `supply-chain.purchasing.orders.receive` for
+  reversal previews. The write methods verify that the transaction's tenant, actor and
   impersonator match the sealed scope, reauthorize and lock the writable
   company. They never commit: the caller rolls back on every refusal/error.
   The pool-owning `record_receipt`/`reverse_receipt` wrappers remain available.
@@ -353,13 +355,13 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 
 `supply_chain.purchasing.order.amend` requires `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. Describe the operation and read guide `supply_chain.purchasing.order` before constructing a plan. Direct operation calls never write.
 
-Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref`, `unit_weight` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
+Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref`, `unit_weight` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Optional `expected_pricing` takes `pricing_revision` from a prior preview to fence tax rates and agreement prices. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
 
-Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, existing line identities, and whether approval and sending will be cleared. Only approved and sent orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes resubmit the order under the amender and require another person to approve it; header-only changes preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
+Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, matched `price_agreement_id`, `pricing_revision`, existing line identities, and whether approval and sending will be cleared. Only approved and sent orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes resubmit the order under the amender and require another person to approve it; header-only changes preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
 
 Preview and commit authorize through Core Company and take the writable company lock on the plan connection. Commit also locks the order and captures changes through the facade on the plan's transaction. The write resolves current tax rates under the lock. If a rate changes after preview, review the amendment again to see the current totals.
 
-Commit checks `expected_amendment_count` under lock. Two amendments to the same order in one plan cause the second to fail and roll back the whole plan, including audit and code consumption. Use separate reviewed plans. For AI Connect, business refusals use the facade's wording and line errors use zero-based paths such as `lines.0.quantity`. A missing order returns `not_found`. A stale amendment count returns a conflict with reason `record_changed`.
+Commit checks `expected_amendment_count` (and `expected_pricing` when supplied) under lock. Two amendments to the same order in one plan cause the second to fail and roll back the whole plan, including audit and code consumption. Use separate reviewed plans. For AI Connect, business refusals use the facade's wording and line errors use zero-based paths such as `lines.0.quantity`. A missing order returns `not_found`. A stale amendment count or pricing revision returns a conflict with reason `record_changed`.
 
 See the [domain walkthrough](../README.md#walkthrough) for the amendment and shared-operation checks.
 
@@ -386,15 +388,18 @@ write-shaped event, and the operation checks it once more; a
 refusal or a lost grant is a flash with Bilimbi's sentence, never a cleared
 page.
 
-In AI Connect, find the list operations under `supply_chain.purchasing`.
+In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
 They require `supply-chain.purchasing.view`. Purchase requests show the
-summary fields from the browser list. To approve, return, send or close
-an order, use the order list row's `revision` as `expected_revision`.
-For a request approval or rejection, first preview the operation to get
-the request's revision. Include it as `expected_revision` when you run
-the final preview and commit. If the revision is stale, review the
-current record before trying again. See the
-[shared write requirements](../README.md#mount).
+summary fields from the browser list; `request.submit` and `request.cancel`
+return those same summary fields, and `request.approve` and `request.reject`
+require `expected_revision` from `request.list` and preview only eligible
+submitted requests. `order.get` returns a purchase order's lines, totals,
+`revision`, status history (`events`) and `amendments`. To approve, return,
+send, close or cancel an order, use `revision` from `order.list` or
+`order.get` as `expected_revision`. For `order.create` and `order.amend`,
+pass `pricing_revision` from preview as `expected_pricing` to fence tax rates
+and agreement prices. If the revision or pricing is stale, review the current
+record before trying again. See the [shared write requirements](../README.md#mount).
 
 - **Suppliers** (Bilimbi `SuppliersLive`): the suppliers and tax codes, each
   a FlexTable (column settings, row height and compact rows, sort on every

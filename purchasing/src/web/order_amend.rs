@@ -147,8 +147,16 @@ impl Editor {
                     );
                 }
             }
-            "amend_edit" => self.review = None,
+            "amend_edit" => {
+                self.review = None;
+                if let Some(object) = self.input.as_object_mut() {
+                    object.remove("expected_pricing");
+                }
+            }
             "amend_review" if self.review.is_none() => {
+                if let Some(object) = self.input.as_object_mut() {
+                    object.remove("expected_pricing");
+                }
                 self.capture(payload);
                 let action = text(payload, "draft_action");
                 if action == "add" {
@@ -173,10 +181,14 @@ impl Editor {
                             review_columns("amend-before-lines", &preview["before"]["lines"])?;
                         let after_columns =
                             review_columns("amend-after-lines", &preview["after"]["lines"])?;
+                        let mut input = self.input.clone();
+                        if let Some(pricing) = preview["pricing_revision"].as_str() {
+                            input["expected_pricing"] = json!(pricing);
+                        }
                         self.review = Some(Review {
                             before_columns,
                             after_columns,
-                            input: self.input.clone(),
+                            input,
                             response,
                         });
                     }
@@ -421,7 +433,12 @@ fn facts(id: &str, value: &Value, table: Option<(&ListColumns, &str)>) -> Result
     render(&Body { parts })
 }
 fn preview_errors(response: &Value) -> String {
-    let error = &response["results"][0]["error"];
+    let entry = if response.is_array() {
+        &response[0]
+    } else {
+        &response["results"][0]
+    };
+    let error = &entry["error"];
     if let Some(sentence) = error["fields"]["record"][0].as_str() {
         return sentence.to_owned();
     }
@@ -439,20 +456,35 @@ fn preview_errors(response: &Value) -> String {
             .collect::<Vec<_>>()
             .join(" ");
     }
+    match error["reason"].as_str() {
+        Some("record_changed") => {
+            return "This order changed. Cancel and open a new amendment.".into();
+        }
+        Some("missing_capability") => {
+            return "You no longer have permission to amend this order.".into();
+        }
+        _ => {}
+    }
     match error["code"].as_str() {
         Some("record_changed") => "This order changed. Cancel and open a new amendment.".into(),
         Some("missing_capability") => "You no longer have permission to amend this order.".into(),
+        Some("not_found") => "This order is no longer available.".into(),
         _ => "This amendment cannot be reviewed. Cancel and open the order again.".into(),
     }
 }
 fn operation_error(error: OperationError) -> String {
     match error {
-        OperationError::InvalidInput(fields) => fields
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" "),
+        OperationError::InvalidInput(fields) => {
+            if let Some(messages) = fields.get("record") {
+                return messages.join(" ");
+            }
+            fields
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
         OperationError::PlanRejected(response) => preview_errors(&response),
         OperationError::Forbidden | OperationError::Backend(Error::Forbidden) => {
             "You no longer have permission to amend this order.".into()

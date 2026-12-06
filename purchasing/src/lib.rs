@@ -43,8 +43,8 @@ pub use contributions::{
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOrder, NewOrderCharge, NewOrderLine, Order, OrderAmendment,
-    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts, OrderQuery,
-    OrderStatus, ReceiptLine,
+    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts,
+    OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus, ReceiptLine,
 };
 pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
 pub use request_approval::{
@@ -1003,6 +1003,20 @@ impl Purchasing {
         orders::get(client, scope.tenant(), company_id, order_id).await
     }
 
+    /// The order's status and current lines' received quantities in the
+    /// company, for checking a receipt reversal without [`VIEW`]. Capability
+    /// [`RECEIVE_ORDERS`].
+    pub async fn order_receipt_state_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        order_id: i64,
+    ) -> Result<Option<OrderReceiptState>> {
+        authorize(client, scope, company_id, RECEIVE_ORDERS).await?;
+        orders::receipt_state(client, scope.tenant(), company_id, order_id).await
+    }
+
     /// The order with this `order_number` in the company, as
     /// [`Purchasing::get_order`] returns it. Capability [`VIEW`].
     pub async fn find_order_by_number(
@@ -1239,12 +1253,14 @@ impl Purchasing {
             order_id,
             MANAGE_ORDERS,
             "supply_chain.purchasing.order.amend",
-            |tx| order_changes::amend(&mut tx, scope, company_id, order_id, amendment, None)
+            |tx| order_changes::amend(&mut tx, scope, company_id, order_id, amendment, None, None)
         )
     }
 
     /// Agent commits participate in the plan's transaction, never a second one.
-    /// The count fences multiple amendments to the same order in one plan.
+    /// The count fences multiple amendments to the same order in one plan, and
+    /// `expected_pricing` fences changed tax rates or agreement prices.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn amend_order_in(
         events: &Events,
         tx: &mut MutationTransaction<'_>,
@@ -1253,6 +1269,7 @@ impl Purchasing {
         order_id: i64,
         amendment: &OrderAmendment,
         expected_amendment_count: i32,
+        expected_pricing: Option<&str>,
     ) -> Result<Outcome<Order>> {
         if !crate::agent_operations::guard::open(tx, scope, company_id, MANAGE_ORDERS).await? {
             return Ok(Outcome::CompanyArchived);
@@ -1265,6 +1282,7 @@ impl Purchasing {
             order_id,
             amendment,
             Some(expected_amendment_count),
+            expected_pricing,
         )
         .await?;
         order_events::publish(events, tx, company_id, before, &outcome).await?;

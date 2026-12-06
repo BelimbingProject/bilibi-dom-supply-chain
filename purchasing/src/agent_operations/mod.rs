@@ -178,15 +178,19 @@ impl Purchasing {
         )
         .await?
         .map_err(|reason| scoped_refusal(scope, reason))?;
+        let pricing = order_rows::pricing_revision(&prepared.lines);
+        support::check_pricing(input, &pricing)?;
         let replacement: Vec<_> = prepared.lines.iter().enumerate().map(|(index, line)| json!({
             "line_number":index + 1, "description":line.description,
             "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
             "unit":line.unit, "unit_price":line.unit_price.normalize().to_string(),
             "unit_weight":line.unit_weight.map(|w| w.normalize().to_string()),
             "tax_code_id":line.tax_code_id, "tax_rate":line.tax_rate.map(|rate| rate.normalize().to_string()),
+            "price_agreement_id":line.price_agreement_id,
             "received_quantity":"0",
         })).collect();
         let before = record(&current);
+        review["pricing_revision"] = json!(pricing);
         review["reason"] = json!(prepared.reason);
         review["replaces_all_lines"] = json!(true);
         review["reapproval_required"] = json!(prepared.resubmitted);
@@ -243,6 +247,7 @@ impl WriteHandler for Amend {
                 integer(input, "order_id")?,
                 &amendment(input)?,
                 count(input)?,
+                input.get("expected_pricing").and_then(Value::as_str),
             )
             .await
             .map_err(|error| match error {
@@ -266,6 +271,7 @@ fn schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "expected_amendment_count":{"type":"integer","minimum":0,"maximum":2147483646,"description":"Current amendment_count; stale counts are refused."},
+        "expected_pricing":{"type":"string","description":"Optional pricing_revision from a prior preview; when supplied, commit refuses if tax rates or agreement prices changed."},
         "reason":{"type":"string","maxLength":500},
         "reference":{"type":"string","maxLength":100,"description":"Omit to keep; blank clears."},
         "notes":{"type":"string","maxLength":1000,"description":"Omit to keep; blank clears."},
