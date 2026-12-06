@@ -86,17 +86,6 @@ pub(super) fn address(id: i64) -> String {
     format!("{ORDERS_PATH}/{id}")
 }
 #[derive(Template)]
-#[template(
-    source = r#"{% import "forms.html" as forms %}<input type="hidden" id="order-company-value" name="order[company_id]" value="{{ value }}" />{% call forms::combobox(combo=combo, server_search=true, query=query) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct CompanyField<'a> {
-    value: &'a str,
-    query: &'a str,
-    combo: &'a Combobox,
-}
-
-#[derive(Template)]
 #[template(path = "orders.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
@@ -315,6 +304,7 @@ impl Orders {
                 self.capture_order(payload);
                 if previous.as_deref() != self.form.get("order[company_id]").map(String::as_str) {
                     self.form.remove("order[supplier_id]");
+                    self.form.retain(|key, _| !key.contains("[tax_code_id]"));
                 }
             }
             "save_order" => {
@@ -404,21 +394,18 @@ impl Orders {
                 .value(value(&format!("order[{name}]")))
         };
         let company_id = value("order[company_id]");
-        let mut company_combo = Combobox::new("order-company", "order[company_search]")
+        let mut company_combo = Combobox::new("order-company", "order[company_id]")
             .label("Company")
             .value(&company_id)
             .options(super::company_choices(
                 &self.companies,
-                &value("order[company_search]"),
+                "",
                 company_id.parse().ok(),
                 true,
+                false,
             ));
         company_combo.attrs.required = true;
-        let company = render(&CompanyField {
-            value: &company_id,
-            query: &value("order[company_search]"),
-            combo: &company_combo,
-        })?;
+        let company = render(&company_combo)?;
         let mut supplier_field = field("supplier_id", "Supplier")
             .required()
             .kind(InputKind::Select)
@@ -611,6 +598,7 @@ impl Orders {
                     &self.company_search,
                     picked.value.parse().ok(),
                     false,
+                    true,
                 ),
             )],
         ))?;

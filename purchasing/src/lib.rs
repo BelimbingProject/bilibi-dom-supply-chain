@@ -6,10 +6,13 @@
 //! and validation stay private. Every call takes the sealed
 //! [`Scope`] it was handed and an explicit company ID. Reads authorize
 //! [`VIEW`] and writes their own capability for the scope's actor and the
-//! target company at the moment they run (`authorize_company_proof`, then
-//! Core Company's live-company proof). A current company is not required.
-//! A missing grant is `Error::Forbidden` and a company that is not live in
-//! the tenant is `Error::NotFound`. A write then holds the
+//! target company at the moment they run, through
+//! `bilibi_company::authorize_work_target`. A current company is not
+//! required. A staff actor still needs a desk at that company, which also
+//! keeps trading-partner organisations out of operational records. A missing
+//! grant or a company with no desk is `Error::Forbidden`. Company 0 and a
+//! company that is not live in the tenant are `Error::NotFound`. A write
+//! then holds the
 //! company's writable lock inside its audited mutation transaction, so an
 //! archived company is [`Outcome::CompanyArchived`] and one company's
 //! purchasing writes run one at a time. See `README.md`.
@@ -842,9 +845,9 @@ impl Purchasing {
     }
 
     /// Purchase orders in each company of `companies`. An empty slice returns
-    /// no rows. Company 0 is not found. Every id must be a live company of
-    /// the tenant where the actor holds [`VIEW`]; one that is not is
-    /// `Error::NotFound`. A current company is not required.
+    /// no rows. Company 0 is not found. Every id must be a work target where
+    /// the actor holds [`VIEW`]; a missing desk or grant is
+    /// `Error::Forbidden`. A current company is not required.
     pub async fn list_orders_in(
         &self,
         db: &Db,
@@ -859,20 +862,25 @@ impl Purchasing {
             return Ok(Vec::new());
         }
         let client = db.get().await?;
-        prove_companies(&self.parties, &**client, scope, companies, VIEW).await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
         orders::list_in(&**client, scope.tenant(), companies, query).await
     }
 
-    /// Live companies of the tenant where `scope` holds `key`, named by Core
-    /// Company's directory. Trading names come from that directory, never
-    /// from a query of `companies` in this crate.
+    /// Companies where `scope` holds `key`, named by Core Company's directory.
+    /// Staff see the companies they have a desk at. A principal sees every
+    /// live organisation in the tenant. Trading names come from that
+    /// directory, never from a query of `companies` in this crate.
     pub async fn companies_holding(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         key: &str,
     ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
-        let named = self.parties.organisations_in_scope(client, scope).await?;
+        let named = if scope.principal().is_some() {
+            self.parties.organisations_in_scope(client, scope).await?
+        } else {
+            self.parties.reachable_organisations(client, scope).await?
+        };
         let ids: Vec<i64> = named
             .iter()
             .map(|company| company.id.get())
@@ -893,7 +901,7 @@ impl Purchasing {
         companies: &[i64],
         key: &str,
     ) -> Result<()> {
-        prove_companies(&self.parties, client, scope, companies, key).await
+        prove_companies(client, scope, companies, key).await
     }
 
     /// One purchase order in the tenant, authorized against the company that
@@ -1352,10 +1360,10 @@ impl Purchasing {
     }
 }
 
-/// The capability in `company_id`, audited, and proof through Core Company's
-/// directory that the company is live in the tenant. A current company is
-/// not required. Company 0 and a company that is not live here are
-/// `Error::NotFound`.
+/// The capability in `company_id`, audited, plus Core Company's work-target
+/// proof: the company is live in the tenant, and a staff actor has a desk
+/// there. A current company is not required. Company 0 is `Error::NotFound`.
+/// A missing grant or a company with no desk is `Error::Forbidden`.
 pub(crate) async fn authorize(
     client: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,
@@ -1365,48 +1373,23 @@ pub(crate) async fn authorize(
     if company_id < 1 {
         return Err(Error::NotFound);
     }
-    let id = bilibi_party_ids::OrganisationId::new(company_id).map_err(|_| Error::NotFound)?;
-    let named = {
-        use bilibi_tenancy::OrganisationDirectory;
-        bilibi_company::Directory
-            .named(client, scope, &[id])
-            .await?
-    };
-    if named.is_empty() {
-        return Err(Error::NotFound);
-    }
-    bilibi_authz::authorize_company_proof(client, scope, company_id, capability).await
+    bilibi_company::authorize_work_target(client, scope, company_id, capability).await?;
+    Ok(())
 }
 
-/// Every id in `companies` is a live company of the tenant where `scope`
-/// holds `key`. One round trip names them and one checks the capability.
+/// Every id in `companies` is a work target where `scope` holds `key`.
+/// Each id is an audited decision, so a list cannot skip the desk check.
 pub(crate) async fn prove_companies(
-    parties: &bilibi_tenancy::PartyProofs,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
     key: &str,
 ) -> Result<()> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::NotFound);
-    }
     let mut asked: Vec<i64> = companies.to_vec();
     asked.sort_unstable();
     asked.dedup();
-    let ids = asked
-        .iter()
-        .map(|id| bilibi_party_ids::OrganisationId::new(*id).map_err(|_| Error::NotFound))
-        .collect::<Result<Vec<_>>>()?;
-    let named = parties.organisations_named(client, scope, &ids).await?;
-    let mut live: Vec<i64> = named.iter().map(|company| company.id.get()).collect();
-    live.sort_unstable();
-    live.dedup();
-    if live != asked {
-        return Err(Error::NotFound);
-    }
-    let held = bilibi_authz::companies_holding_any(client, scope, &asked, &[key]).await?;
-    if asked.iter().any(|id| !held.contains(id)) {
-        return Err(Error::NotFound);
+    for company in asked {
+        authorize(client, scope, company, key).await?;
     }
     Ok(())
 }

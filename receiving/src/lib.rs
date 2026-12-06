@@ -104,9 +104,9 @@ impl Receiving {
     }
 
     /// Receipts in each company of `companies`. An empty slice returns no
-    /// rows. Company 0 is not found. Every id must be a live company of the
-    /// tenant where the actor holds [`VIEW`]; one that is not is
-    /// `Error::NotFound`. A current company is not required.
+    /// rows. Company 0 is not found. Every id must be a work target where
+    /// the actor holds [`VIEW`]; a missing desk or grant is
+    /// `Error::Forbidden`. A current company is not required.
     pub async fn list_receipts_in(
         &self,
         db: &Db,
@@ -343,9 +343,9 @@ impl Receiving {
     }
 }
 
-/// The capability in `company_id`, audited, and proof through Core Company's
-/// directory that the company is live in the tenant. A current company is
-/// not required.
+/// The capability in `company_id`, audited, plus Core Company's work-target
+/// proof: the company is live in the tenant, and a staff actor has a desk
+/// there. A current company is not required. Company 0 is `Error::NotFound`.
 pub(crate) async fn authorize(
     c: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,
@@ -355,15 +355,8 @@ pub(crate) async fn authorize(
     if company_id < 1 {
         return Err(Error::NotFound);
     }
-    let id = bilibi_party_ids::OrganisationId::new(company_id).map_err(|_| Error::NotFound)?;
-    let named = {
-        use bilibi_tenancy::OrganisationDirectory;
-        bilibi_company::Directory.named(c, scope, &[id]).await?
-    };
-    if named.is_empty() {
-        return Err(Error::NotFound);
-    }
-    bilibi_authz::authorize_company_proof(c, scope, company_id, cap).await
+    bilibi_company::authorize_work_target(c, scope, company_id, cap).await?;
+    Ok(())
 }
 fn limit(value: i64) -> Result<()> {
     if (1..=MAX_LIMIT).contains(&value) {

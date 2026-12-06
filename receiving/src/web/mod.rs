@@ -244,11 +244,14 @@ pub(super) async fn allowed_companies(
 }
 
 /// At most one picker page of companies whose name contains `search`.
+/// `writable` leaves out archived companies. `all` adds All companies, so a
+/// desktop filter can leave a single company.
 pub(super) fn company_choices(
     companies: &[CompanyName],
     search: &str,
     picked: Option<i64>,
     writable: bool,
+    all: bool,
 ) -> Vec<bilibi_ui::Choice> {
     let needle = search.trim().to_lowercase();
     let matches = |company: &CompanyName| {
@@ -270,9 +273,15 @@ pub(super) fn company_choices(
             }
         }
     }
-    hits.into_iter()
-        .map(|company| bilibi_ui::Choice::new(&company.name, company.id.to_string()))
-        .collect()
+    let mut choices = Vec::new();
+    if all && (needle.is_empty() || "all companies".contains(&needle)) {
+        choices.push(bilibi_ui::Choice::new("All companies", ""));
+    }
+    choices.extend(
+        hits.into_iter()
+            .map(|company| bilibi_ui::Choice::new(&company.name, company.id.to_string())),
+    );
+    choices
 }
 
 /// Which company the list is narrowed to. Never returns 0.

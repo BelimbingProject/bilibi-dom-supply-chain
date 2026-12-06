@@ -1,7 +1,8 @@
 //! No current company: purchase orders and goods receipts follow the companies
-//! a role allows, and a missing company is never company 0.
+//! where the actor has a desk. A missing company is never company 0, and a
+//! trading partner or a company with no desk is not a work target.
 use bilibi_database::{Error, Result};
-use bilibi_supply_chain_purchasing::{NewOrder, NewOrderLine, OrderQuery, Outcome};
+use bilibi_supply_chain_purchasing::{NewOrder, NewOrderLine, OrderQuery, Outcome, VIEW};
 use bilibi_supply_chain_receiving::ReceiptQuery;
 
 use crate::{COMPANY, MANAGER, OTHER_COMPANY, TENANT, VIEWER};
@@ -27,37 +28,27 @@ pub async fn run(
         eprintln!("no-company proof: the manager still had a current company");
         return Err(Error::Internal);
     }
+    let party = vendor_party(db).await?;
+    let held = {
+        let client = db.get().await?;
+        purchasing.companies_holding(&**client, &open, VIEW).await?
+    };
+    let held_ids: Vec<i64> = held.iter().map(|company| company.id.get()).collect();
+    if !held_ids.contains(&COMPANY)
+        || held_ids.contains(&OTHER_COMPANY)
+        || held_ids.contains(&party)
+    {
+        eprintln!("no-company proof: companies_holding was {held_ids:?}, vendor {party}");
+        return Err(Error::Internal);
+    }
     let home = supplier(&purchasing, db, &open, COMPANY, "KEDAI-BESI").await?;
-    let other = supplier(&purchasing, db, &open, OTHER_COMPANY, "ELSEWHERE").await?;
     let home_order = saved(
-        "draft in the first company",
+        "draft at the manager's desk",
         purchasing
             .create_order(db, &open, COMPANY, &draft(home, "Proof tape"))
             .await?,
     )?;
-    let other_order = saved(
-        "draft in the second company",
-        purchasing
-            .create_order(db, &open, OTHER_COMPANY, &draft(other, "Proof box"))
-            .await?,
-    )?;
-    let both = purchasing
-        .list_orders_in(
-            db,
-            &open,
-            &[COMPANY, OTHER_COMPANY],
-            OrderQuery {
-                limit: 100,
-                ..OrderQuery::default()
-            },
-        )
-        .await?;
-    let ids: Vec<i64> = both.iter().map(|order| order.id).collect();
-    if !ids.contains(&home_order) || !ids.contains(&other_order) {
-        eprintln!("no-company proof: the cross-company list missed a new order");
-        return Err(Error::Internal);
-    }
-    let only_home = purchasing
+    let listed = purchasing
         .list_orders_in(
             db,
             &open,
@@ -68,19 +59,22 @@ pub async fn run(
             },
         )
         .await?;
-    if only_home.iter().any(|order| order.company_id != COMPANY) {
-        eprintln!("no-company proof: the company filter included another company");
+    if !listed.iter().any(|order| order.id == home_order)
+        || listed.iter().any(|order| order.company_id != COMPANY)
+    {
+        eprintln!("no-company proof: the desk's orders were missing or from another company");
         return Err(Error::Internal);
     }
     let opened = purchasing
-        .get_order_in_tenant(db, &open, other_order)
+        .get_order_in_tenant(db, &open, home_order)
         .await?;
-    if opened.as_ref().map(|order| order.company_id) != Some(OTHER_COMPANY) {
+    if opened.as_ref().map(|order| order.company_id) != Some(COMPANY) {
         eprintln!("no-company proof: opening an order used the missing current company");
         return Err(Error::Internal);
     }
-    expect_not_found(
+    expect(
         "company 0",
+        Error::NotFound,
         purchasing
             .list_orders_in(
                 db,
@@ -93,8 +87,9 @@ pub async fn run(
             )
             .await,
     )?;
-    expect_not_found(
+    expect(
         "unknown company",
+        Error::NotFound,
         purchasing
             .list_orders_in(
                 db,
@@ -107,24 +102,63 @@ pub async fn run(
             )
             .await,
     )?;
-    let deleted: i64 = {
-        let client = db.get().await?;
-        client
-            .query_one(
-                "INSERT INTO companies (tenant_id, name, code, status, deleted_at) \
-                 VALUES ($1, 'Deleted proof company', 'deleted-proof', 'active', now()) RETURNING id",
-                &[&TENANT],
-            )
-            .await?
-            .get(0)
-    };
-    expect_not_found(
+    let deleted =
+        insert_company(db, TENANT, "Deleted proof company", "deleted-proof", true).await?;
+    expect(
         "soft-deleted company",
+        Error::NotFound,
         purchasing
             .list_orders_in(
                 db,
                 &open,
                 &[deleted],
+                OrderQuery {
+                    limit: 10,
+                    ..OrderQuery::default()
+                },
+            )
+            .await,
+    )?;
+    let elsewhere =
+        insert_company(db, 2, "Other tenant company", "other-tenant-proof", false).await?;
+    expect(
+        "other tenant",
+        Error::NotFound,
+        purchasing
+            .list_orders_in(
+                db,
+                &open,
+                &[elsewhere],
+                OrderQuery {
+                    limit: 10,
+                    ..OrderQuery::default()
+                },
+            )
+            .await,
+    )?;
+    expect(
+        "company with no desk",
+        Error::Forbidden,
+        purchasing
+            .list_orders_in(
+                db,
+                &open,
+                &[OTHER_COMPANY],
+                OrderQuery {
+                    limit: 10,
+                    ..OrderQuery::default()
+                },
+            )
+            .await,
+    )?;
+    expect(
+        "trading partner",
+        Error::Forbidden,
+        purchasing
+            .list_orders_in(
+                db,
+                &open,
+                &[party],
                 OrderQuery {
                     limit: 10,
                     ..OrderQuery::default()
@@ -138,13 +172,14 @@ pub async fn run(
             .authenticate_job(&**client, TENANT, VIEWER, None)
             .await?
     };
-    expect_not_found(
+    expect(
         "viewer",
+        Error::Forbidden,
         purchasing
             .list_orders_in(
                 db,
                 &viewer,
-                &[COMPANY, OTHER_COMPANY],
+                &[COMPANY],
                 OrderQuery {
                     limit: 10,
                     ..OrderQuery::default()
@@ -156,18 +191,14 @@ pub async fn run(
         .list_receipts_in(
             db,
             &open,
-            &[COMPANY, OTHER_COMPANY],
+            &[COMPANY],
             ReceiptQuery {
                 limit: 100,
                 ..ReceiptQuery::default()
             },
         )
         .await?;
-    if receipts.is_empty()
-        || receipts
-            .iter()
-            .any(|receipt| receipt.company_id != COMPANY && receipt.company_id != OTHER_COMPANY)
-    {
+    if receipts.is_empty() || receipts.iter().any(|receipt| receipt.company_id != COMPANY) {
         eprintln!("no-company proof: goods receipts were missing or from another company");
         return Err(Error::Internal);
     }
@@ -178,8 +209,58 @@ pub async fn run(
         eprintln!("no-company proof: opening a goods receipt failed");
         return Err(Error::Internal);
     }
-    println!("no current company: listed, filtered, opened, and refused the wrong companies");
+    expect(
+        "receipt at a company with no desk",
+        Error::Forbidden,
+        receiving
+            .list_receipts_in(
+                db,
+                &open,
+                &[OTHER_COMPANY],
+                ReceiptQuery {
+                    limit: 10,
+                    ..ReceiptQuery::default()
+                },
+            )
+            .await,
+    )?;
+    println!("no current company: listed the desk, and refused the other companies");
     Ok(())
+}
+
+async fn vendor_party(db: &mut bilibi_database::Db) -> Result<i64> {
+    let client = db.get().await?;
+    let party: Option<i64> = client
+        .query_one(
+            "SELECT party_id FROM supply_chain_purchasing_suppliers \
+             WHERE company_id = $1 AND code = 'KEDAI-BESI'",
+            &[&COMPANY],
+        )
+        .await?
+        .get(0);
+    party.ok_or_else(|| {
+        eprintln!("no-company proof: KEDAI-BESI has no vendor organisation");
+        Error::Internal
+    })
+}
+
+async fn insert_company(
+    db: &mut bilibi_database::Db,
+    tenant: i64,
+    name: &str,
+    code: &str,
+    deleted: bool,
+) -> Result<i64> {
+    let client = db.get().await?;
+    let deleted_at: Option<std::time::SystemTime> = deleted.then(std::time::SystemTime::now);
+    Ok(client
+        .query_one(
+            "INSERT INTO companies (tenant_id, name, code, status, deleted_at) \
+             VALUES ($1, $2, $3, 'active', $4) RETURNING id",
+            &[&tenant, &name, &code, &deleted_at],
+        )
+        .await?
+        .get(0))
 }
 
 async fn supplier(
@@ -229,9 +310,9 @@ fn saved(step: &str, outcome: Outcome<bilibi_supply_chain_purchasing::Order>) ->
     }
 }
 
-fn expect_not_found<T>(step: &str, result: Result<T>) -> Result<()> {
+fn expect<T>(step: &str, expected: Error, result: Result<T>) -> Result<()> {
     match result {
-        Err(Error::NotFound) => Ok(()),
+        Err(error) if same(&error, &expected) => Ok(()),
         Ok(_) => {
             eprintln!("no-company proof: {step} was allowed");
             Err(Error::Internal)
@@ -241,4 +322,11 @@ fn expect_not_found<T>(step: &str, result: Result<T>) -> Result<()> {
             Err(error)
         }
     }
+}
+
+fn same(error: &Error, expected: &Error) -> bool {
+    matches!(
+        (error, expected),
+        (Error::NotFound, Error::NotFound) | (Error::Forbidden, Error::Forbidden)
+    )
 }

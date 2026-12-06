@@ -407,6 +407,7 @@ impl Receipts {
                     &self.company_search,
                     picked.value.parse().ok(),
                     false,
+                    true,
                 ),
             )],
         ))?;

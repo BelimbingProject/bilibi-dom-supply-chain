@@ -568,7 +568,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        &format!("manager, with tenant-wide reach, adds a supplier to company {OTHER_COMPANY}"),
+        &format!("manager has no desk at company {OTHER_COMPANY}, so a supplier there is refused"),
         purchasing
             .create_supplier(
                 db,
