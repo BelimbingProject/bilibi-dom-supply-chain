@@ -97,6 +97,7 @@ async fn history(db: &Db, code: &str, name: &str) -> Result<(String, Value, Stri
     }
     let object = new_values.as_object_mut().ok_or("audit new_values")?;
     object.remove("id");
+    object.remove("party_id");
     object.insert("code".into(), json!(""));
     object.insert("name".into(), json!(""));
     Ok((event, new_values, trace))
@@ -206,7 +207,7 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
         return Err("browser create did not record the supplier operation".into());
     }
     let mutations = db.get().await?.query(
-        "SELECT auditable_type, event, new_values FROM base_audit_mutations WHERE tenant_id=1 AND trace_id=$1 ORDER BY id",
+        "SELECT auditable_type, event, new_values FROM base_audit_mutations WHERE tenant_id=1 AND trace_id=$1 AND auditable_type LIKE 'supply_chain.%' ORDER BY id",
         &[&trace],
     ).await?;
     let action_events = actions(db, &trace).await?;

@@ -14,7 +14,7 @@ use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
     NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
-    APPROVE_REQUESTS, MANAGE_ORDERS, MANAGE_REQUESTS,
+    APPROVE_REQUESTS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -35,7 +35,13 @@ use std::{
 const DENIED: &str = "You do not have permission to work on purchase requests.";
 /// How many line rows the draft form offers (Bilimbi `Forms.line_rows/0`).
 const LINE_ROWS: usize = 5;
-const LINE_FIELDS: [&str; 4] = ["description", "quantity", "unit", "external_item_ref"];
+const LINE_FIELDS: [&str; 5] = [
+    "description",
+    "quantity",
+    "unit",
+    "estimated_unit_price",
+    "external_item_ref",
+];
 const TABS: [&str; 6] = [
     "all",
     "draft",
@@ -95,7 +101,7 @@ struct View<'a> {
     header_fields: Vec<Field>,
     justification: Field,
     custom: Vec<Field>,
-    lines: Vec<[Field; 4]>,
+    lines: Vec<[Field; 5]>,
     tabs: Html,
     requests: Html,
     dialog: Html,
@@ -123,6 +129,7 @@ pub(super) struct Requests {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    can_configure: bool,
     creating: bool,
     can_approve: bool,
     can_order: bool,
@@ -168,6 +175,7 @@ impl Requests {
             columns,
             rows_changed: true,
             can_manage: false,
+            can_configure: false,
             creating: false,
             can_approve: false,
             can_order: false,
@@ -192,6 +200,7 @@ impl Requests {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, &self.core, scope).await?;
         self.can_manage = granted.contains(MANAGE_REQUESTS);
+        self.can_configure = granted.contains(CONFIGURE);
         self.can_approve = granted.contains(APPROVE_REQUESTS);
         self.can_order = granted.contains(MANAGE_ORDERS);
         (self.definitions, self.custom_controls) =
@@ -374,6 +383,7 @@ impl Requests {
                 external_item_ref: value(&line_name(row, "external_item_ref")),
                 quantity: value(&line_name(row, "quantity")),
                 unit: value(&line_name(row, "unit")),
+                estimated_unit_price: value(&line_name(row, "estimated_unit_price")),
             })
             .filter(|line| !line.description.trim().is_empty())
             .collect();
@@ -381,6 +391,8 @@ impl Requests {
             title: value("request[title]"),
             justification: value("request[justification]"),
             needed_on: value("request[needed_on]"),
+            currency_code: value("request[currency_code]"),
+            category: value("request[category]"),
             lines,
             custom_fields: crate::custom::patch(&form, "request", &self.definitions),
         };
@@ -497,6 +509,14 @@ impl Requests {
                 .label("Needed by")
                 .kind(InputKind::Date)
                 .value(value("request[needed_on]")),
+            Field::in_form("request", "currency_code")
+                .label("Currency")
+                .attr("maxlength", "3")
+                .value(value("request[currency_code]")),
+            Field::in_form("request", "category")
+                .label("Category")
+                .attr("maxlength", "100")
+                .value(value("request[category]")),
         ];
         let justification = Field::in_form("request", "justification")
             .label("Justification")
@@ -507,6 +527,7 @@ impl Requests {
                 LINE_FIELDS.map(|field| {
                     let label = match field {
                         "external_item_ref" => "item reference",
+                        "estimated_unit_price" => "estimated unit price",
                         other => other,
                     };
                     let control = Field::named(line_name(row, field))
@@ -514,18 +535,30 @@ impl Requests {
                         .aria_label(format!("Line {} {label}", row + 1))
                         .value(value(&line_name(row, field)));
                     match field {
-                        "quantity" => control.attr("inputmode", "decimal").wrapper_class("w-24"),
+                        "quantity" | "estimated_unit_price" => {
+                            control.attr("inputmode", "decimal").wrapper_class("w-24")
+                        }
                         "unit" => control.wrapper_class("w-24"),
                         _ => control.wrapper_class("w-full"),
                     }
                 })
             })
             .collect();
-        let actions = if self.can_manage {
-            super::lists::create_action("open-request", "purchase request", "open_request")?
-        } else {
-            Html::EMPTY
-        };
+        let mut actions = Html::EMPTY;
+        if self.can_configure {
+            let btn = render(&Button {
+                id: "request-approval-rules",
+                href: "/workflow/approval-rules",
+                body: Html::text("Approval rules"),
+                ..Button::default()
+            })?;
+            actions.push(&btn);
+        }
+        if self.can_manage {
+            let create =
+                super::lists::create_action("open-request", "purchase request", "open_request")?;
+            actions.push(&create);
+        }
         View {
             flash: self.flash.map(),
             actions,
@@ -662,6 +695,7 @@ impl Requests {
             }
             field
         };
+        let in_workflow = status == Submitted && request.approval_request_id.is_some();
         let submit = if self.can_manage && status == Draft {
             let value = id.to_string();
             render(&Button {
@@ -673,11 +707,18 @@ impl Requests {
                 body: Html::text("Submit"),
                 ..Button::default()
             })?
+        } else if let Some(aid) = request.approval_request_id.filter(|_| status == Submitted) {
+            render(&Button {
+                id: &format!("request-approval-{id}"),
+                href: &format!("/workflow/approvals/{aid}"),
+                body: Html::text("Open approval"),
+                ..Button::default()
+            })?
         } else {
             Html::EMPTY
         };
         let decision = |form: &str, decision: &str| {
-            if self.can_approve && status == Submitted {
+            if self.can_approve && status == Submitted && !in_workflow {
                 vec![
                     hidden(form, "request_id", id.to_string()),
                     hidden(form, "decision", decision.to_owned()),
@@ -716,14 +757,15 @@ impl Requests {
         } else {
             Vec::new()
         };
-        let cancel = if self.can_manage && matches!(status, Draft | Submitted | Approved) {
-            vec![
-                hidden("cancel", "request_id", id.to_string()),
-                reason("cancel", "Cancellation reason", true),
-            ]
-        } else {
-            Vec::new()
-        };
+        let cancel =
+            if self.can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow {
+                vec![
+                    hidden("cancel", "request_id", id.to_string()),
+                    reason("cancel", "Cancellation reason", true),
+                ]
+            } else {
+                Vec::new()
+            };
         if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
             return Ok(Html::EMPTY);
         }

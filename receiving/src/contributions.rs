@@ -35,13 +35,17 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "supply_chain/purchasing"],
-        migrations: &[("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql"))],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
+        migrations: &[
+            ("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql")),
+            ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),
+        ],
         services: &[Service { id: SERVICE, factory: |s| {
             let receiving = Arc::new(Receiving {
                 mutations: s.get::<MutationBoundary>("base/database.mutations")?,
                 purchasing: s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
                 events: s.get::<Events>(bilibi_events::SERVICE)?,
+                currencies: s.get::<bilibi_currency::Currencies>(bilibi_currency::SERVICE)?,
             });
             crate::agent::bind(receiving.clone())?;
             Ok(receiving)
@@ -66,12 +70,15 @@ inventory::submit! {
 }
 inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, RECEIPT_REVERSED, provenance!(), &EventType { version: 1 }) }
+inventory::submit! { Contribution::new(EVENTS, crate::LANDED_COST_POSTED, provenance!(), &EventType { version: 1 }) }
+inventory::submit! { Contribution::new(EVENTS, crate::LANDED_COST_REVERSED, provenance!(), &EventType { version: 1 }) }
 
 /// The registry service ID of the module's pages.
 pub(crate) const PAGES: &str = "supply_chain/receiving.pages";
 /// The page paths, Bilimbi's `priv/web_routes.exs` verbatim.
 pub(crate) const RECEIPTS_PATH: &str = "/supply-chain/receipts";
 pub(crate) const RECEIVE_PATH: &str = "/supply-chain/receive";
+pub(crate) const LANDED_COSTS_PATH: &str = "/supply-chain/landed-costs";
 
 // Each write-shaped event names the operation the page and AI Connect share.
 // Grid, dialog and column events write nothing, so they are not listed.
@@ -84,6 +91,10 @@ inventory::submit! {
             ("confirm", crate::agent::POST),
             ("confirm", crate::agent::CANCEL),
             ("confirm", crate::agent::REVERSE),
+            ("save_landed_cost", crate::agent::landed_costs::CREATE),
+            ("confirm_landed_cost", crate::agent::landed_costs::POST),
+            ("confirm_landed_cost", crate::agent::landed_costs::CANCEL),
+            ("confirm_landed_cost", crate::agent::landed_costs::REVERSE),
         ],
         pending: Pending::None,
     })
@@ -107,6 +118,18 @@ inventory::submit! {
         access: Access::Capability(VIEW), framed: true,
     })
 }
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/receiving.landed_costs", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: LANDED_COSTS_PATH, service: PAGES, operation: "landed_costs",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/receiving.landed_cost", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: "/supply-chain/landed-costs/{id}", service: PAGES, operation: "landed_cost",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
 
 // The "supply_chain" root is Purchasing's, a declared dependency.
 bilibi_menu::contribute!(
@@ -115,4 +138,16 @@ bilibi_menu::contribute!(
         .under("supply_chain")
         .requires(Requirement::Capability(VIEW))
         .order(25)
+);
+bilibi_menu::contribute!(
+    "supply_chain/receiving",
+    MenuItem::page(
+        "supply_chain.landed_costs",
+        "Landed costs",
+        LANDED_COSTS_PATH
+    )
+    .company_scoped()
+    .under("supply_chain")
+    .requires(Requirement::Capability(VIEW))
+    .order(27)
 );

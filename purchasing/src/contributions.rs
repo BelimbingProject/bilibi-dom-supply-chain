@@ -59,7 +59,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "core/company", "core/party"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
         migrations: &[
 
 
@@ -74,6 +74,7 @@ inventory::submit! {
         ("supply-chain-purchasing-003-rule-revision", include_str!("../migrations/003-rule-revision.sql")),
         ("supply-chain-purchasing-004-agreements-returns-fields", include_str!("../migrations/004-agreements-returns-fields.sql")),
         ("supply-chain-purchasing-005-supplier-party", include_str!("../migrations/005-supplier-party.sql")),
+        ("supply-chain-purchasing-006-request-approval-and-landed-inputs", include_str!("../migrations/006-request-approval-and-landed-inputs.sql")),
 ],
         services: &[
             Service {
@@ -83,6 +84,11 @@ inventory::submit! {
                     let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
                     crate::agent_operations::bind(events.clone(), parties.clone())?;
                     crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
+                    crate::request_approval::bind(
+                        services.get(bilibi_workflow::SERVICE)?,
+                        services.get(bilibi_currency::SERVICE)?,
+                        services.get("base/tenancy.authentication")?,
+                    )?;
                     Ok(Arc::new(Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,

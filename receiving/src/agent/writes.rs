@@ -48,6 +48,7 @@ fn lines(input: &Value) -> Vec<NewReceiptLine> {
             received_quantity: bilibi_agent_api::text_field(line, "received_quantity"),
             rejected_quantity: bilibi_agent_api::text_field(line, "rejected_quantity"),
             rejection_reason: bilibi_agent_api::text_field(line, "rejection_reason"),
+            unit_weight: bilibi_agent_api::text_field(line, "unit_weight"),
         })
         .collect()
 }
@@ -388,7 +389,8 @@ fn line_schema() -> Value {
         "order_line_id":{"type":"integer","minimum":1},
         "received_quantity": text_prop(),
         "rejected_quantity": text_prop(),
-        "rejection_reason": text_prop()
+        "rejection_reason": text_prop(),
+        "unit_weight": text_prop()
     }})
 }
 

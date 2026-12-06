@@ -17,6 +17,7 @@ bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-base.workspace = true
 bilibi-company.workspace = true
+bilibi-currency.workspace = true
 bilibi-custom-fields.workspace = true
 bilibi-core.workspace = true
 bilibi-database.workspace = true
@@ -32,6 +33,8 @@ bilibi-supply-chain-purchasing = { path = "../../purchasing" }
 bilibi-supply-chain-receiving = { path = "../../receiving" }
 bilibi-tenancy.workspace = true
 bilibi-user.workspace = true
+bilibi-workflow.workspace = true
+jiff = "0.2.38"
 rust_decimal.workspace = true
 serde_json.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }

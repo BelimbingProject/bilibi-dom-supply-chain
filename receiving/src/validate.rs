@@ -189,6 +189,14 @@ pub(crate) fn lines(
             line_number,
             text("rejection_reason", &input.rejection_reason, 500, false),
         );
+        let unit_weight = if input.unit_weight.trim().is_empty() {
+            line.unit_weight
+        } else {
+            Some(checks.line(
+                line_number,
+                number("unit_weight", &input.unit_weight, false),
+            ))
+        };
         // The quantity rules and then the tolerance apply only to an
         // otherwise valid line, and only the first that fails is reported,
         // as Bilimbi's `validate_quantities/1` and `within_tolerance/3`.
@@ -227,6 +235,8 @@ pub(crate) fn lines(
             description: line.description.clone(),
             unit: line.unit.clone(),
             ordered_quantity: line.quantity,
+            unit_price: line.unit_price,
+            unit_weight,
             received_quantity: received,
             rejected_quantity: rejected,
             rejection_reason,

@@ -129,6 +129,7 @@ fn amendment(input: &Value) -> bilibi_agent_api::Result<OrderAmendment> {
                 quantity: bilibi_agent_api::text_field(line, "quantity"),
                 unit: bilibi_agent_api::text_field(line, "unit"),
                 unit_price: bilibi_agent_api::text_field(line, "unit_price"),
+                unit_weight: bilibi_agent_api::text_field(line, "unit_weight"),
                 tax_code_id: line["tax_code_id"].as_i64(),
             })
             .collect(),

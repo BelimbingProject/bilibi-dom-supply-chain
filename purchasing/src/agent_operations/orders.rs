@@ -8,7 +8,9 @@ use crate::agent_handler;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
 use crate::orders::{self};
-use crate::{NewOrder, NewOrderLine, Order, OrderFromRequest, APPROVE_ORDERS, MANAGE_ORDERS};
+use crate::{
+    NewOrder, NewOrderCharge, NewOrderLine, Order, OrderFromRequest, APPROVE_ORDERS, MANAGE_ORDERS,
+};
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -46,6 +48,11 @@ pub(super) fn order_record(order: &Order) -> Value {
         .iter()
         .map(|line| orders::line_json(order.id, line))
         .collect::<Vec<_>>());
+    value["charges"] = json!(order
+        .charges
+        .iter()
+        .map(|charge| orders::charge_json(order.id, charge))
+        .collect::<Vec<_>>());
     value["subtotal"] = json!(order.subtotal.to_string());
     value["tax_total"] = json!(order.tax_total.to_string());
     value["total"] = json!(order.total.to_string());
@@ -64,7 +71,24 @@ fn order_lines(value: &Value) -> Vec<NewOrderLine> {
             quantity: bilibi_agent_api::text_field(line, "quantity"),
             unit: bilibi_agent_api::text_field(line, "unit"),
             unit_price: bilibi_agent_api::text_field(line, "unit_price"),
+            unit_weight: bilibi_agent_api::text_field(line, "unit_weight"),
             tax_code_id: line["tax_code_id"].as_i64(),
+        })
+        .collect()
+}
+
+fn order_charges(value: &Value) -> Vec<NewOrderCharge> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|charge| NewOrderCharge {
+            description: bilibi_agent_api::text_field(charge, "description"),
+            charge_type: bilibi_agent_api::text_field(charge, "charge_type"),
+            supplier_id: charge["supplier_id"].as_i64(),
+            currency_code: bilibi_agent_api::text_field(charge, "currency_code"),
+            amount: bilibi_agent_api::text_field(charge, "amount"),
+            allocation_method: bilibi_agent_api::text_field(charge, "allocation_method"),
         })
         .collect()
 }
@@ -84,6 +108,7 @@ fn new_order(input: &Value) -> NewOrder {
         notes: bilibi_agent_api::text_field(input, "notes"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         lines: order_lines(&input["lines"]),
+        charges: order_charges(&input["charges"]),
         custom_fields: custom_fields(input),
     }
 }
@@ -442,7 +467,17 @@ fn line_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "description": text_prop(), "external_item_ref": text_prop(),
         "quantity": text_prop(), "unit": text_prop(), "unit_price": text_prop(),
+        "unit_weight": text_prop(),
         "tax_code_id":{"type":"integer","minimum":1}
+    }})
+}
+
+fn charge_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "description": text_prop(), "charge_type": text_prop(),
+        "supplier_id":{"type":"integer","minimum":1},
+        "currency_code": text_prop(), "amount": text_prop(),
+        "allocation_method":{"type":"string","enum":["value","quantity","weight"]}
     }})
 }
 
@@ -453,7 +488,8 @@ pub(crate) fn create_schema() -> Value {
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
         "expected_on": text_prop(),
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
-        "lines":{"type":"array","items": line_schema()}
+        "lines":{"type":"array","items": line_schema()},
+        "charges":{"type":"array","items": charge_schema()}
     }})
 }
 

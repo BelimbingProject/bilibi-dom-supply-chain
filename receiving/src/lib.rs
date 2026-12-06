@@ -4,6 +4,7 @@
 //! Purchasing quantities, audit and durable domain events. See README.md.
 mod agent;
 mod contributions;
+mod landed_cost;
 mod lifecycle;
 mod records;
 mod types;
@@ -13,9 +14,12 @@ mod web;
 pub use contributions::{
     CAPABILITIES, CONFIGURE, GOODS_RECEIVED, MANAGE_RECEIPTS, POST_RECEIPTS, RECEIPT_REVERSED, VIEW,
 };
+pub use landed_cost::types::*;
+pub use landed_cost::{LANDED_COST_POSTED, LANDED_COST_REVERSED};
 pub use types::*;
 
 use bilibi_company::WriteError;
+use bilibi_currency::Currencies;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_events::Events;
 use bilibi_supply_chain_purchasing::Purchasing;
@@ -58,6 +62,7 @@ pub struct Receiving {
     mutations: Arc<MutationBoundary>,
     purchasing: Arc<Purchasing>,
     events: Arc<Events>,
+    currencies: Arc<Currencies>,
 }
 impl Receiving {
     /// Current append-only setting, or zero with absent setter/time.
@@ -315,6 +320,120 @@ impl Receiving {
             return Err(Error::Invalid);
         }
         records::postings(&**c, scope.tenant(), company_id, query).await
+    }
+
+    pub async fn list_landed_costs(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        query: LandedCostQuery,
+    ) -> Result<Vec<LandedCost>> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        limit(query.limit)?;
+        if query.receipt_id.is_some_and(|id| id < 1) {
+            return Err(Error::Invalid);
+        }
+        landed_cost::list(&**c, scope.tenant(), company_id, query).await
+    }
+
+    pub async fn get_landed_cost(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        landed_cost_id: i64,
+    ) -> Result<Option<LandedCost>> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        landed_cost::get(&**c, scope.tenant(), company_id, landed_cost_id).await
+    }
+
+    pub async fn receipt_landed_summaries(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        receipt_id: i64,
+    ) -> Result<Vec<ReceiptLineLandedSummary>> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        landed_cost::receipt_line_summaries(&**c, scope.tenant(), company_id, receipt_id).await
+    }
+
+    pub async fn create_landed_cost(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        input: &NewLandedCost,
+    ) -> Result<Outcome<LandedCost>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            MANAGE_RECEIPTS,
+            "supply_chain.receiving.landed_cost.create",
+            |tx| landed_cost::create(self, &mut tx, scope, company_id, input)
+        )
+    }
+
+    pub async fn post_landed_cost(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        landed_cost_id: i64,
+    ) -> Result<Outcome<LandedCost>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            POST_RECEIPTS,
+            "supply_chain.receiving.landed_cost.post",
+            |tx| landed_cost::post(self, &mut tx, scope, company_id, landed_cost_id)
+        )
+    }
+
+    pub async fn cancel_landed_cost(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        landed_cost_id: i64,
+        reason: &str,
+    ) -> Result<Outcome<LandedCost>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            MANAGE_RECEIPTS,
+            "supply_chain.receiving.landed_cost.cancel",
+            |tx| landed_cost::cancel(&mut tx, scope, company_id, landed_cost_id, reason)
+        )
+    }
+
+    pub async fn reverse_landed_cost(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        landed_cost_id: i64,
+        input: &LandedCostReversal,
+    ) -> Result<Outcome<LandedCost>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            POST_RECEIPTS,
+            "supply_chain.receiving.landed_cost.reverse",
+            |tx| landed_cost::reverse(self, &mut tx, scope, company_id, landed_cost_id, input)
+        )
     }
 
     async fn begin<'a>(

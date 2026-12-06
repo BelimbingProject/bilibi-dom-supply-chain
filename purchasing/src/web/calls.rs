@@ -239,12 +239,15 @@ pub(crate) fn request(company: i64, input: &NewRequest) -> Value {
         "title": input.title,
         "justification": input.justification,
         "needed_on": input.needed_on,
+        "currency_code": input.currency_code,
+        "category": input.category,
         "custom_fields": input.custom_fields,
         "lines": input.lines.iter().map(|line| json!({
             "description": line.description,
             "external_item_ref": line.external_item_ref,
             "quantity": line.quantity,
             "unit": line.unit,
+            "estimated_unit_price": line.estimated_unit_price,
         })).collect::<Vec<_>>(),
     })
 }
@@ -258,6 +261,19 @@ pub(crate) fn order(company: i64, input: &NewOrder) -> Value {
         "expected_on": input.expected_on,
         "custom_fields": input.custom_fields,
         "lines": order_lines(&input.lines),
+        "charges": input.charges.iter().map(|c| {
+            let mut v = json!({
+                "description": c.description,
+                "charge_type": c.charge_type,
+                "currency_code": c.currency_code,
+                "amount": c.amount,
+                "allocation_method": c.allocation_method,
+            });
+            if let Some(sid) = c.supplier_id {
+                v["supplier_id"] = json!(sid);
+            }
+            v
+        }).collect::<Vec<_>>(),
     });
     if let Some(supplier_id) = input.supplier_id {
         value["supplier_id"] = json!(supplier_id);
@@ -287,6 +303,7 @@ fn order_lines(lines: &[NewOrderLine]) -> Value {
                 "quantity": line.quantity,
                 "unit": line.unit,
                 "unit_price": line.unit_price,
+                "unit_weight": line.unit_weight,
             });
             if let Some(tax_code_id) = line.tax_code_id {
                 value["tax_code_id"] = json!(tax_code_id);

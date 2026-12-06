@@ -4,9 +4,9 @@
 //! order returned to draft for correction. Every creation and transition
 //! writes its history row in the same mutation. Private to the facade.
 use crate::orders::{
-    active_supplier, actor, currency_code, delete_draft_lines, insert_event, insert_header,
-    insert_lines, locked, require_status, saved, transition, update_header, validate_lines,
-    Amendable, Stamps,
+    active_supplier, actor, currency_code, delete_draft_charges, delete_draft_lines,
+    insert_charges, insert_event, insert_header, insert_lines, locked, require_status, saved,
+    transition, update_header, validate_charges, validate_lines, Amendable, Stamps,
 };
 use crate::validate::{reason, Checks, BLANK};
 use crate::{
@@ -64,6 +64,15 @@ async fn insert(
     });
     let valid_lines =
         validate_lines(tx.sql(), tenant, company_id, &mut checks, &input.lines, ask).await?;
+    let valid_charges = validate_charges(
+        tx,
+        scope,
+        company_id,
+        &mut checks,
+        &input.charges,
+        &currency_code,
+    )
+    .await?;
     let stored = match crate::custom::store(
         tx,
         scope,
@@ -108,6 +117,15 @@ async fn insert(
                     order.id,
                     None,
                     &valid_lines,
+                    &mut changes,
+                )
+                .await?;
+                order.charges = insert_charges(
+                    sql,
+                    tenant,
+                    company_id,
+                    order.id,
+                    &valid_charges,
                     &mut changes,
                 )
                 .await?;
@@ -164,7 +182,11 @@ pub(crate) async fn create_from_request(
                 external_item_ref: line.external_item_ref.clone().unwrap_or_default(),
                 quantity: line.quantity.to_string(),
                 unit: line.unit.clone(),
-                unit_price: "0".into(),
+                unit_price: line
+                    .estimated_unit_price
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "0".into()),
+                unit_weight: String::new(),
                 tax_code_id: None,
             })
             .collect(),
@@ -176,6 +198,7 @@ pub(crate) async fn create_from_request(
         notes: input.notes.clone(),
         expected_on: input.expected_on.clone(),
         lines,
+        charges: Vec::new(),
         custom_fields: serde_json::Map::new(),
     };
     // A request's custom fields belong to that record type. The new order starts empty.
@@ -226,6 +249,12 @@ pub(crate) async fn update(
         }
         None => None,
     };
+    let valid_charges = match &input.charges {
+        Some(charges) => Some(
+            validate_charges(tx, scope, company_id, &mut checks, charges, &currency_code).await?,
+        ),
+        None => None,
+    };
     let stored = match crate::custom::store(
         tx,
         scope,
@@ -270,6 +299,18 @@ pub(crate) async fn update(
                     current.id,
                     None,
                     &valid_lines,
+                    &mut changes,
+                )
+                .await?;
+            }
+            if let Some(valid_charges) = valid_charges {
+                delete_draft_charges(sql, &current, &mut changes).await?;
+                insert_charges(
+                    sql,
+                    tenant,
+                    company_id,
+                    current.id,
+                    &valid_charges,
                     &mut changes,
                 )
                 .await?;

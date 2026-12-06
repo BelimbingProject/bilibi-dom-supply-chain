@@ -2,12 +2,15 @@
 //! rules, the header and line SQL, the history row and a status transition.
 //! A child of `orders`, so it reads that module's columns and row mapping.
 use super::{
-    actor, event_from_row, from_row, line_at, line_change, line_json, saved, to_json, COLUMNS,
-    EVENT_COLUMNS, LINE_COLUMNS,
+    actor, charge_at, charge_json, event_from_row, from_row, line_at, line_change, line_json,
+    saved, to_json, CHARGE_COLUMNS, COLUMNS, EVENT_COLUMNS, LINE_COLUMNS,
 };
-use crate::validate::{optional_text, quantity, required_text, Checks, INVALID};
+use crate::validate::{
+    optional_non_negative, optional_text, quantity, required_text, Checks, INVALID,
+};
 use crate::{
-    suppliers, tax_codes, FieldError, NewOrderLine, Order, OrderLine, OrderStatus, Outcome, Refusal,
+    suppliers, tax_codes, AllocationMethod, FieldError, NewOrderCharge, NewOrderLine, Order,
+    OrderCharge, OrderLine, OrderStatus, Outcome, Refusal,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -43,6 +46,7 @@ pub(crate) struct ValidLine {
     pub(crate) quantity: Decimal,
     pub(crate) unit: String,
     pub(crate) unit_price: Decimal,
+    pub(crate) unit_weight: Option<Decimal>,
     pub(crate) tax_code_id: Option<i64>,
     pub(crate) tax_rate: Option<Decimal>,
     pub(crate) price_agreement_id: Option<i64>,
@@ -130,6 +134,10 @@ pub(crate) async fn validate_lines(
             quantity: line_quantity,
             unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
             unit_price: price,
+            unit_weight: checks.take_line(
+                number,
+                optional_non_negative("unit_weight", &line.unit_weight),
+            ),
             tax_code_id: line.tax_code_id,
             tax_rate: None,
             price_agreement_id: agreement,
@@ -185,13 +193,13 @@ pub(crate) async fn insert_lines(
         let row = sql
             .query_one(
                 &format!(
-                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id) \
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING {LINE_COLUMNS}"
+                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id,unit_weight) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {LINE_COLUMNS}"
                 ),
                 &[
                     &tenant, &company_id, &order_id, &amendment, &number, &line.description,
                     &line.external_item_ref, &line.quantity, &line.unit, &line.unit_price,
-                    &line.tax_code_id, &line.tax_rate, &line.price_agreement_id,
+                    &line.tax_code_id, &line.tax_rate, &line.price_agreement_id, &line.unit_weight,
                 ],
             )
             .await?;
@@ -200,6 +208,148 @@ pub(crate) async fn insert_lines(
         inserted.push(line);
     }
     Ok(inserted)
+}
+
+#[derive(Clone)]
+pub(crate) struct ValidCharge {
+    pub(crate) description: String,
+    pub(crate) charge_type: Option<String>,
+    pub(crate) supplier_id: Option<i64>,
+    pub(crate) currency_code: String,
+    pub(crate) amount: Decimal,
+    pub(crate) allocation_method: AllocationMethod,
+}
+
+pub(crate) async fn validate_charges(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    checks: &mut Checks,
+    charges: &[NewOrderCharge],
+    default_currency: &str,
+) -> Result<Vec<ValidCharge>> {
+    let mut valid = Vec::with_capacity(charges.len());
+    for (index, charge) in charges.iter().enumerate() {
+        let number = index + 1;
+        let description = checks.take_line(
+            number,
+            required_text("description", &charge.description, 500),
+        );
+        let charge_type = checks.take_line(
+            number,
+            optional_text("charge_type", &charge.charge_type, 100),
+        );
+        let raw_curr = if charge.currency_code.trim().is_empty() {
+            default_currency
+        } else {
+            &charge.currency_code
+        };
+        let curr = checks.take_line(number, currency_code(raw_curr));
+        if curr.len() == 3 {
+            if let Err(refusal) = crate::request_approval::currencies()?
+                .check(tx, scope, &curr)
+                .await?
+            {
+                checks.take_line(
+                    number,
+                    Err::<(), _>(FieldError::new("currency_code", refusal.message())),
+                );
+            }
+        }
+        let amount = checks.take_line(number, quantity("amount", &charge.amount));
+        let method = if charge.allocation_method.trim().is_empty() {
+            AllocationMethod::Value
+        } else {
+            match AllocationMethod::parse(&charge.allocation_method) {
+                Some(m) => m,
+                None => {
+                    checks.take_line(
+                        number,
+                        Err::<(), _>(FieldError::new("allocation_method", INVALID)),
+                    );
+                    AllocationMethod::Value
+                }
+            }
+        };
+        if let Some(sid) = charge.supplier_id {
+            if active_supplier(tx, scope.tenant(), company_id, sid)
+                .await?
+                .is_err()
+            {
+                checks.take_line(
+                    number,
+                    Err::<(), _>(FieldError::new("supplier_id", "is not an active supplier")),
+                );
+            }
+        }
+        valid.push(ValidCharge {
+            description,
+            charge_type,
+            supplier_id: charge.supplier_id,
+            currency_code: curr,
+            amount,
+            allocation_method: method,
+        });
+    }
+    Ok(valid)
+}
+
+pub(crate) async fn insert_charges(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    company_id: i64,
+    order_id: i64,
+    valid: &[ValidCharge],
+    changes: &mut Vec<Change>,
+) -> Result<Vec<OrderCharge>> {
+    let mut inserted = Vec::with_capacity(valid.len());
+    for (index, charge) in valid.iter().enumerate() {
+        let number = i32::try_from(index + 1).map_err(|_| Error::Invalid)?;
+        let method = charge.allocation_method.as_str();
+        let row = sql
+            .query_one(
+                &format!(
+                    "INSERT INTO supply_chain_purchasing_order_charges(tenant_id,company_id,order_id,line_number,description,charge_type,supplier_id,currency_code,amount,allocation_method) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING {CHARGE_COLUMNS}"
+                ),
+                &[
+                    &tenant, &company_id, &order_id, &number, &charge.description,
+                    &charge.charge_type, &charge.supplier_id, &charge.currency_code,
+                    &charge.amount, &method,
+                ],
+            )
+            .await?;
+        let saved = charge_at(&row, 0)?;
+        changes.push(Change {
+            kind: "supply_chain.purchasing.order_charge".into(),
+            id: saved.id,
+            old: json!({}),
+            new: charge_json(order_id, &saved),
+        });
+        inserted.push(saved);
+    }
+    Ok(inserted)
+}
+
+pub(crate) async fn delete_draft_charges(
+    sql: &tokio_postgres::Transaction<'_>,
+    order: &Order,
+    changes: &mut Vec<Change>,
+) -> Result<()> {
+    sql.execute(
+        "DELETE FROM supply_chain_purchasing_order_charges WHERE order_id=$1",
+        &[&order.id],
+    )
+    .await?;
+    for charge in &order.charges {
+        changes.push(Change {
+            kind: "supply_chain.purchasing.order_charge".into(),
+            id: charge.id,
+            old: charge_json(order.id, charge),
+            new: json!({}),
+        });
+    }
+    Ok(())
 }
 
 /// Inserts the order header and returns it; the trigger numbers it and the

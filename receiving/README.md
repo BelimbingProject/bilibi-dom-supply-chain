@@ -91,3 +91,17 @@ Receipt forms retain every submitted line and pass complete text and tolerance v
 Run the disposable walkthrough with `BILIBI_ENV=development`; it applies the same documented development step-up setting as the web host when assigning fixture roles. Other environments keep the Platform enforcement. This affects only the example crate.
 
 All routes and menu pages declare company scope. Switching desks reloads their lists for the selected workplace; every operation rechecks desk access and its existing capability.
+
+## Landed costs
+
+Landed costs allocate freight, handling and similar charges onto one or more posted, unreversed goods receipts so item valuation and downstream accounting include them.
+
+- **Receipt snapshots (migration `002-landed-cost`):** Receipts snapshot the order's `currency_code` on the header and each line's `unit_price` and optional `unit_weight` (overridable on the receipt line).
+- **Facade:** `list_landed_costs`, `get_landed_cost`, `receipt_landed_summaries` (`view`); `create_landed_cost`, `cancel_landed_cost` (`receipts.manage`); `post_landed_cost`, `reverse_landed_cost` (`receipts.post-receipt`).
+- **Allocation & multi-currency:** Each charge carries its own `currency_code`, `amount` (> 0) and `allocation_method` (`value`, `quantity`, or `weight`). Posting converts every charge (and any foreign-currency receipt line value for `value` allocation) into the landed cost's allocation currency on `effective_on` via Core Currency (`bilibi_currency::Currencies::convert`, refusing `NoRate` cleanly). Allocations round to the allocation currency's minor units with any remainder placed on the largest-basis line so allocated line amounts sum exactly to each converted charge.
+- **Immutability & reversal:** Posted landed costs and their allocations are immutable (enforced by PostgreSQL triggers). A posted receipt with active landed costs cannot be reversed (`Refusal::ReceiptHasLandedCosts`) until those landed costs are reversed. Reversing a landed cost posts a numbered reversal record once (`Refusal::LandedCostAlreadyReversed` on repeat).
+- **Durable events v1:**
+  - `supply_chain/receiving.landed_cost_posted` (version 1)
+  - `supply_chain/receiving.landed_cost_reversed` (version 1)
+  - Emitted one event per allocated receipt line on subject `order:<order_id>` in the same `MutationTransaction`, with key `landed_cost_posting:<posting_id>:receipt_line:<receipt_line_id>` and payload carrying `company_id`, `posting_id`, `posted_at`, `landed_cost_id`, `landed_cost_number`, `kind`, `reverses_landed_cost_id`, `reason`, `effective_on`, `currency_code`, `supplier_id`, `reference`, `receipt_id`, `receipt_number`, `order_id`, `order_number`, `order_line_id`, `receipt_line_id`, `received_quantity`, `allocated_amount`, `unit_cost_delta`, `charges` breakdown, `part_index`, and `part_count`.
+- **Pages & AI Connect:** **Landed costs** (`/supply-chain/landed-costs`) and `/supply-chain/landed-costs/{id}` share the reviewed operations `supply_chain.receiving.landed_cost.list`, `.get`, `.create`, `.post`, `.cancel` and `.reverse`. Posted goods receipts link directly to `/supply-chain/landed-costs?receipt={id}` and display net allocated landed costs in their Details card.

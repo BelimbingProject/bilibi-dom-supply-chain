@@ -105,6 +105,7 @@ struct Draft {
     order_id: i64,
     order_number: i64,
     supplier_id: i64,
+    currency_code: Option<String>,
     reverses: Option<i64>,
     reason: Option<String>,
     header: Header,
@@ -120,7 +121,7 @@ async fn insert(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let kind = if draft.reverses.is_some() { "reversal" } else { "receipt" };
         let h = &draft.header;
-        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9::text::date,(now() AT TIME ZONE 'UTC')::date),$10,$11,$12,$13,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user())]).await?;
+        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,(now() AT TIME ZONE 'UTC')::date),$11,$12,$13,$14,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user())]).await?;
         let receipt = records::header(&row)?;
         let mut changes = vec![change("receipt", receipt.id, json!({}), header_json(&receipt))];
         records::insert_lines(sql, &scope, company, receipt.id, &draft.lines, &mut changes).await?;
@@ -158,6 +159,7 @@ pub(crate) async fn create(
                 order_id: order.id,
                 order_number: order.order_number,
                 supplier_id: order.supplier_id,
+                currency_code: Some(order.currency_code),
                 reverses: None,
                 reason: None,
                 header,
@@ -287,6 +289,10 @@ pub(crate) async fn post(
             l.description = source.description.clone();
             l.unit = source.unit.clone();
             l.ordered_quantity = source.quantity;
+            l.unit_price = source.unit_price;
+            if l.unit_weight.is_none() {
+                l.unit_weight = source.unit_weight;
+            }
         } else {
             errors.push(FieldError {
                 field: "order_line_id",
@@ -350,6 +356,11 @@ pub(crate) async fn reverse(
     if original.reversed_by_receipt_id.is_some() {
         return Ok(Outcome::Refused(Refusal::ReceiptReversed));
     }
+    if crate::landed_cost::has_active_for_receipt(tx.sql(), scope.tenant(), company, original.id)
+        .await?
+    {
+        return Ok(Outcome::Refused(Refusal::ReceiptHasLandedCosts));
+    }
     let reason =
         refuse!(validate::text("reason", &input.reason, 500, true)
             .map_err(|e| Refusal::Invalid(vec![e])));
@@ -366,6 +377,7 @@ pub(crate) async fn reverse(
             order_id: original.order_id,
             order_number: original.order_number,
             supplier_id: original.supplier_id,
+            currency_code: original.currency_code.clone(),
             reverses: Some(id),
             reason: reason.clone(),
             header,
