@@ -2,9 +2,9 @@
 //! Chain walkthrough fixture for slice proofs. Against a freshly created
 //! disposable database it migrates the composed app, installs the Platform
 //! walkthrough fixture (its tenants, accounts and companies), gives the
-//! manager the Tenant Owner role that carries every Purchasing capability,
-//! and through the Purchasing facade creates Company 001's first suppliers
-//! and tax codes, changes and deactivates them, walks purchase requests
+//! manager the Tenant Owner role that carries every Purchasing, Receiving
+//! and Warehouse capability, and through the Purchasing facade creates
+//! Company 001's first suppliers and tax codes, changes and deactivates them, walks purchase requests
 //! through their lifecycle (draft, update, submit, approve, reject, cancel),
 //! orders the approved request, prices, submits, returns, approves and sends
 //! the order, records and reverses receipts until it closes, amends a second

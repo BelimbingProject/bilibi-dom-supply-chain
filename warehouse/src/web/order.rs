@@ -1,4 +1,4 @@
-//! Transfer order detail page: details, lines, edit draft, cancel and short-close.
+//! Transfer order detail page: details, lines, edit draft, ship, receive, cancel and short-close.
 use super::lists::Grid;
 use super::order_form::{
     build_header_fields, build_line_rows, read_draft_form, DraftLine, DraftLineRow,
