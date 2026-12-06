@@ -5,9 +5,9 @@
 //! writes its history row in the same mutation. Private to the facade.
 use crate::orders::{
     active_supplier, actor, currency_code, delete_draft_charges, delete_draft_lines,
-    insert_charges, insert_event, insert_header, insert_lines, locked, require_status, saved,
-    transition, update_header, validate_charges, validate_lines, Amendable, Stamps, ValidCharge,
-    ValidLine,
+    insert_charges, insert_event, insert_header, insert_lines, locked, mark_charge_currencies,
+    require_status, saved, transition, update_header, validate_charges, validate_lines, Amendable,
+    Stamps, ValidCharge, ValidLine,
 };
 use crate::validate::{reason, Checks, BLANK};
 use crate::{
@@ -144,6 +144,7 @@ async fn insert(
         )
         .await?
     );
+    refuse!(mark_charge_currencies(tx, scope, &valid_charges).await?);
     let actor = actor(scope);
     let id = tx
         .mutate(move |sql| {
@@ -318,8 +319,15 @@ pub(crate) async fn update(
     };
     let valid_charges = match &input.charges {
         Some(charges) => Some(
-            validate_charges(tx.sql(), scope, company_id, &mut checks, charges, &currency_code)
-                .await?,
+            validate_charges(
+                tx.sql(),
+                scope,
+                company_id,
+                &mut checks,
+                charges,
+                &currency_code,
+            )
+            .await?,
         ),
         None => None,
     };
@@ -342,6 +350,9 @@ pub(crate) async fn update(
     };
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+    }
+    if let Some(charges) = &valid_charges {
+        refuse!(mark_charge_currencies(tx, scope, charges).await?);
     }
     tx.mutate(move |sql| {
         Box::pin(async move {

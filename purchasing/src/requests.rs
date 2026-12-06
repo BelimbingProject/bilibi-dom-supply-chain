@@ -509,9 +509,8 @@ pub(crate) async fn prepare_create(
         return Ok(Err(Refusal::Invalid(errors)));
     }
     if let Some(code) = &currency_code {
-        if let Err(refusal) = crate::request_approval::currencies()?
-            .check(client, scope, code)
-            .await?
+        if let Err(refusal) =
+            crate::request_approval::check_currency_read(client, scope, code).await?
         {
             return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
@@ -548,6 +547,17 @@ pub(crate) async fn create(
         Ok(prepared) => prepared,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
+    if let Some(code) = &currency_code {
+        if let Err(refusal) = crate::request_approval::currencies()?
+            .check(tx, scope, code)
+            .await?
+        {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                refusal.message(),
+            )])));
+        }
+    }
     let tenant = scope.tenant();
     let actor = actor(scope);
     let id = tx

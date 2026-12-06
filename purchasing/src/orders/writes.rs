@@ -272,9 +272,8 @@ pub(crate) async fn validate_charges(
         };
         let curr = checks.take_line(number, currency_code(raw_curr));
         if curr.len() == 3 {
-            if let Err(refusal) = crate::request_approval::currencies()?
-                .check(client, scope, &curr)
-                .await?
+            if let Err(refusal) =
+                crate::request_approval::check_currency_read(client, scope, &curr).await?
             {
                 checks.take_line(
                     number,
@@ -318,6 +317,24 @@ pub(crate) async fn validate_charges(
         });
     }
     Ok(valid)
+}
+
+pub(crate) async fn mark_charge_currencies(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    charges: &[ValidCharge],
+) -> Result<std::result::Result<(), Refusal>> {
+    let currencies = crate::request_approval::currencies()?;
+    for (index, charge) in charges.iter().enumerate() {
+        if let Err(refusal) = currencies.check(tx, scope, &charge.currency_code).await? {
+            return Ok(Err(Refusal::Invalid(vec![FieldError {
+                field: "currency_code",
+                line: Some(index + 1),
+                message: refusal.message().into(),
+            }])));
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) async fn insert_charges(
