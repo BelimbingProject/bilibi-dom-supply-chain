@@ -22,6 +22,7 @@
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
+mod companies;
 mod enhancements;
 mod order_events;
 mod parity;
@@ -567,7 +568,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        &format!("manager, with tenant-wide reach, adds a supplier to company {OTHER_COMPANY}"),
+        &format!("manager has no desk at company {OTHER_COMPANY}, so a supplier there is refused"),
         purchasing
             .create_supplier(
                 db,
@@ -1621,6 +1622,7 @@ pub async fn run(url: &str) -> Result<()> {
             Error::Internal
         })?;
     receiving::run(&pool, &services, db, &manager, &admin, &viewer).await?;
+    companies::run(db, &services).await?;
     order_events::run(&services, db, &manager, &admin, &viewer).await?;
 
     receiving_pages::run(db, &services, &manager, &admin).await?;

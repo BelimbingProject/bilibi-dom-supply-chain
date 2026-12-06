@@ -418,7 +418,7 @@ pub(crate) async fn check_cancellation(
     let never_approved = matches!(order.status, OrderStatus::Draft | OrderStatus::Submitted)
         && order.amendment_count == 0;
     if !never_approved {
-        bilibi_company::authorize_work_target(client, scope, company_id, APPROVE_ORDERS).await?;
+        crate::authorize(client, scope, company_id, APPROVE_ORDERS).await?;
     }
     Ok(Ok(()))
 }

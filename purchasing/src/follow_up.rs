@@ -38,8 +38,8 @@ fn check<'a>(
             "SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND id=$2",
             &[&scope.tenant(), &id],
         ).await?.ok_or(Error::NotFound)?.get(0);
-        bilibi_company::authorize_work_target(client, scope, company, MANAGE).await?;
-        bilibi_company::authorize_work_target(client, scope, company, READ).await?;
+        crate::authorize(client, scope, company, MANAGE).await?;
+        crate::authorize(client, scope, company, READ).await?;
         bilibi_company::require_writable(client, scope, company, true)
             .await
             .map_err(|e| Error::Refused(e.to_string()))?;
@@ -73,7 +73,7 @@ inventory::submit! { Contribution::new(ACTIONS, KEY, provenance!(), &Action { ti
 
 static GRID: GridContribution = GridContribution {
     tables: &[TableDecl::new(TABLE, "Purchase orders", READ,
-        Source::tenant("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,currency_code AS currency,custom_fields,custom_search_vector,search_vector FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
+        Source::company("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,currency_code AS currency,custom_fields,custom_search_vector,search_vector FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::new("company_id", "Company ID", FieldType::Integer).protected(),
             Field::new("revision", "Revision", FieldType::Integer).protected(),
@@ -104,7 +104,7 @@ impl bilibi_records::RecordOwner for Owner {
                 return Ok(bilibi_records::Access::NotFound);
             };
             let Some(row) = client.query_opt("SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &id]).await? else { return Ok(bilibi_records::Access::NotFound); };
-            match bilibi_company::authorize_work_target(client, scope, row.get(0), READ).await {
+            match crate::authorize(client, scope, row.get(0), READ).await {
                 Ok(_) => Ok(bilibi_records::Access::Readable),
                 Err(Error::Forbidden) => Ok(bilibi_records::Access::Forbidden),
                 Err(Error::NotFound) => Ok(bilibi_records::Access::NotFound),

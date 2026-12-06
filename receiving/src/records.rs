@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{Row, Transaction};
 
-pub(crate) const HEADER: &str = "r.id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at";
+pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at";
 const LINE: &str = "l.id,l.line_number,l.order_line_id,l.order_line_number,l.description,l.unit,l.ordered_quantity,l.received_quantity,l.rejected_quantity,l.rejection_reason";
 
 fn status(value: &str) -> Result<ReceiptStatus> {
@@ -20,27 +20,32 @@ fn kind(value: &str) -> Result<ReceiptKind> {
     }
 }
 pub(crate) fn header(row: &Row) -> Result<Receipt> {
+    let company_id: i64 = row.try_get(1)?;
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
     Ok(Receipt {
         id: row.try_get(0)?,
-        receipt_number: row.try_get(1)?,
-        kind: kind(row.try_get(2)?)?,
-        status: status(row.try_get(3)?)?,
-        order_id: row.try_get(4)?,
-        order_number: row.try_get(5)?,
-        supplier_id: row.try_get(6)?,
-        reverses_receipt_id: row.try_get(7)?,
-        reason: row.try_get(8)?,
-        received_on: row.try_get(9)?,
-        supplier_reference: row.try_get(10)?,
-        notes: row.try_get(11)?,
-        created_by_user_id: row.try_get(12)?,
-        created_by_impersonator_id: row.try_get(13)?,
-        posted_by_user_id: row.try_get(14)?,
-        posted_by_impersonator_id: row.try_get(15)?,
-        posted_at: row.try_get(16)?,
-        cancelled_at: row.try_get(17)?,
-        inserted_at: row.try_get(18)?,
-        updated_at: row.try_get(19)?,
+        company_id,
+        receipt_number: row.try_get(2)?,
+        kind: kind(row.try_get(3)?)?,
+        status: status(row.try_get(4)?)?,
+        order_id: row.try_get(5)?,
+        order_number: row.try_get(6)?,
+        supplier_id: row.try_get(7)?,
+        reverses_receipt_id: row.try_get(8)?,
+        reason: row.try_get(9)?,
+        received_on: row.try_get(10)?,
+        supplier_reference: row.try_get(11)?,
+        notes: row.try_get(12)?,
+        created_by_user_id: row.try_get(13)?,
+        created_by_impersonator_id: row.try_get(14)?,
+        posted_by_user_id: row.try_get(15)?,
+        posted_by_impersonator_id: row.try_get(16)?,
+        posted_at: row.try_get(17)?,
+        cancelled_at: row.try_get(18)?,
+        inserted_at: row.try_get(19)?,
+        updated_at: row.try_get(20)?,
         reverses_receipt_number: None,
         reversed_by_receipt_id: None,
         reversed_by_receipt_number: None,
@@ -142,6 +147,56 @@ pub(crate) async fn list(
 ) -> Result<Vec<Receipt>> {
     let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id=$2 AND ($3::text IS NULL OR r.status=$3) AND ($4::bigint IS NULL OR r.order_id=$4) ORDER BY r.receipt_number DESC LIMIT $5"), &[&tenant, &company, &query.status.map(ReceiptStatus::as_str), &query.order_id, &query.limit]).await?;
     load(c, tenant, company, &rows, false).await
+}
+
+/// Receipts in every positive `companies` id, newest `inserted_at` first,
+/// then highest id. An empty slice reads nothing. Company 0 is never queried.
+/// Lines are loaded from the header rows already fetched.
+pub(crate) async fn list_in(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    query: ReceiptQuery,
+) -> Result<Vec<Receipt>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0 AND ($3::text IS NULL OR r.status=$3) AND ($4::bigint IS NULL OR r.order_id=$4) ORDER BY r.inserted_at DESC, r.id DESC LIMIT $5"), &[&tenant, &companies, &query.status.map(ReceiptStatus::as_str), &query.order_id, &query.limit]).await?;
+    let mut order = Vec::new();
+    let mut grouped: HashMap<i64, Vec<Row>> = HashMap::new();
+    for row in rows {
+        let receipt = header(&row)?;
+        order.push(receipt.id);
+        grouped.entry(receipt.company_id).or_default().push(row);
+    }
+    let mut by_id = HashMap::new();
+    for (company, group) in grouped {
+        for receipt in load(c, tenant, company, &group, false).await? {
+            by_id.insert(receipt.id, receipt);
+        }
+    }
+    Ok(order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect())
+}
+
+/// The company that owns `receipt_id` in this tenant, or `None` when it is
+/// not here. Company 0 is never returned.
+pub(crate) async fn company_of(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    receipt_id: i64,
+) -> Result<Option<i64>> {
+    Ok(c.query_opt(
+        "SELECT company_id FROM supply_chain_receiving_receipts WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+        &[&tenant, &receipt_id],
+    )
+    .await?
+    .map(|row| row.get(0)))
 }
 pub(crate) async fn postings(
     c: &(impl GenericClient + Sync),

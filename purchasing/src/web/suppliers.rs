@@ -169,7 +169,7 @@ impl Suppliers {
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
         self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
         self.shared = or_empty(purchasing.list_shared_parties(db, scope, company).await)?;
@@ -272,7 +272,7 @@ impl Suppliers {
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         macro_rules! run {
             ($contract:expr, $input:expr $(,)?) => {
                 super::calls::submit(db, &self.core, scope, credential, kind, $contract, $input)

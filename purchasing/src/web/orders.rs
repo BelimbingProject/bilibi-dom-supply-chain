@@ -1,6 +1,6 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode, MANAGE_ORDERS,
@@ -11,8 +11,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, Choice, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow,
-    Html, InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind, Tab, Tabs,
+    params, Badge, BadgeKind, Choice, ColumnsOutcome, Combobox, EmptyState, Field, Filter,
+    FilterToolbar, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState,
+    RecordLink, SortDir, StatusKind, Tab, Tabs, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -33,6 +34,7 @@ const TABS: [&str; 8] = [
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: BTreeMap::from([
+            ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
             ("supplier".into(), SortDir::Asc),
             ("lines".into(), SortDir::Desc),
@@ -93,6 +95,8 @@ struct View<'a> {
     notes: Field,
     custom: Vec<Field>,
     lines: Vec<[Field; 6]>,
+    company: Html,
+    company_filter: Html,
     tabs: Html,
     orders: Html,
 }
@@ -108,6 +112,11 @@ pub(super) struct Orders {
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Field>,
     orders: Vec<Order>,
+    companies: Vec<super::CompanyName>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company. Never stores company 0.
+    company_query: Option<String>,
+    company_search: String,
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
     flash: Flash,
@@ -126,6 +135,7 @@ impl Orders {
                 "orders-table",
                 columns(
                     &[
+                        ("company", "Company"),
                         ("number", "Number"),
                         ("supplier", "Supplier"),
                         ("lines", "Lines"),
@@ -145,6 +155,9 @@ impl Orders {
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             orders: vec![],
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
+            company_search: String::new(),
             suppliers: vec![],
             taxes: vec![],
             flash: Flash::default(),
@@ -167,15 +180,29 @@ impl Orders {
         self.custom_controls =
             crate::custom::controls(db, scope, "order", &self.form, &self.definitions).await?;
         if !self.rows_changed {
+            self.load_form_company(db, scope).await?;
             return Ok(());
         }
         let p = &self.core.purchasing;
-        let company = company_id(scope);
+        self.companies = super::allowed_companies(p, db, scope, crate::VIEW).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
+        let current = scope.current_company().map(|id| id.get());
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            current,
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
         self.orders = or_empty(
-            p.list_orders(
+            p.list_orders_in(
                 db,
                 scope,
-                company,
+                &listed,
                 OrderQuery {
                     status: OrderStatus::parse(self.tab()),
                     ..OrderQuery::default()
@@ -183,17 +210,49 @@ impl Orders {
             )
             .await,
         )?;
-        self.suppliers = if self.can_manage {
-            or_empty(p.list_suppliers(db, scope, company, true).await)?
-        } else {
-            vec![]
-        };
-        self.taxes = if self.can_manage {
-            or_empty(p.list_tax_codes(db, scope, company, true).await)?
-        } else {
-            vec![]
-        };
+        self.load_form_company(db, scope).await?;
         self.columns.load(&self.orders, |o| o.id.to_string());
+        Ok(())
+    }
+    /// Suppliers and tax codes follow the company chosen on the draft, not the
+    /// list filter. Archived companies are not writable.
+    async fn load_form_company(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.can_manage || !self.creating {
+            self.suppliers.clear();
+            self.taxes.clear();
+            return Ok(());
+        }
+        let writable: Vec<i64> = self
+            .companies
+            .iter()
+            .filter(|company| company.id > 0 && !company.archived)
+            .map(|company| company.id)
+            .collect();
+        if !self.form.contains_key("order[company_id]") {
+            let selected = super::pick_company(
+                self.company_query.is_some(),
+                self.company_query.as_deref().unwrap_or(""),
+                scope.current_company().map(|id| id.get()),
+                &writable,
+            );
+            if let Some(company) = selected {
+                self.form
+                    .insert("order[company_id]".into(), company.to_string());
+            }
+        }
+        let company = self
+            .form
+            .get("order[company_id]")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|id| writable.contains(id));
+        let Some(company) = company else {
+            self.suppliers.clear();
+            self.taxes.clear();
+            return Ok(());
+        };
+        let p = &self.core.purchasing;
+        self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
+        self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
         Ok(())
     }
     async fn event(
@@ -228,6 +287,26 @@ impl Orders {
                     self.creating = text(payload, "type") == "open_order";
                 }
             }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
+                self.list.apply_filters(&posted);
+            }
+            "order_form" => {
+                self.rows_changed = false;
+                let previous = self.form.get("order[company_id]").cloned();
+                self.capture_order(payload);
+                if previous.as_deref() != self.form.get("order[company_id]").map(String::as_str) {
+                    self.form.remove("order[supplier_id]");
+                    self.form.retain(|key, _| !key.contains("[tax_code_id]"));
+                }
+            }
             "save_order" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
@@ -235,14 +314,7 @@ impl Orders {
                         .error("You do not have permission to draft purchase orders.");
                     return Ok(());
                 }
-                self.form = payload
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(k, _)| k.starts_with("order["))
-                    .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
-                    .take(160)
-                    .collect();
+                self.capture_order(payload);
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
                 let lines = (0..5)
                     .map(|row| {
@@ -267,6 +339,22 @@ impl Orders {
                     lines,
                     custom_fields: crate::custom::patch(&self.form, "order", &self.definitions),
                 };
+                let company = self
+                    .form
+                    .get("order[company_id]")
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|id| {
+                        self.companies
+                            .iter()
+                            .any(|company| company.id == *id && company.id > 0 && !company.archived)
+                    });
+                let Some(company) = company else {
+                    self.creating = true;
+                    // TODO(copy): no existing sentence for a draft with no company.
+                    self.flash
+                        .error("Choose a company for this purchase order.");
+                    return Ok(());
+                };
                 match super::calls::submit(
                     db,
                     &self.core,
@@ -274,7 +362,7 @@ impl Orders {
                     credential,
                     "save_order",
                     crate::agent_operations::orders::CREATE,
-                    super::calls::order(company_id(scope), &input),
+                    super::calls::order(company, &input),
                 )
                 .await?
                 {
@@ -305,6 +393,19 @@ impl Orders {
                 .label(title)
                 .value(value(&format!("order[{name}]")))
         };
+        let company_id = value("order[company_id]");
+        let mut company_combo = Combobox::new("order-company", "order[company_id]")
+            .label("Company")
+            .value(&company_id)
+            .options(super::company_choices(
+                &self.companies,
+                "",
+                company_id.parse().ok(),
+                true,
+                false,
+            ));
+        company_combo.attrs.required = true;
+        let company = render(&company_combo)?;
         let mut supplier_field = field("supplier_id", "Supplier")
             .required()
             .kind(InputKind::Select)
@@ -379,10 +480,11 @@ impl Orders {
         let hrefs: Vec<_> = TABS
             .iter()
             .map(|t| {
-                params::address(
-                    ORDERS_PATH,
-                    &HashMap::from([("status".into(), (*t).into())]),
-                )
+                let mut query = HashMap::from([("status".into(), (*t).into())]);
+                if let Some(company) = &self.company_query {
+                    query.insert("company".into(), company.clone());
+                }
+                params::address(ORDERS_PATH, &query)
             })
             .collect();
         let ids: Vec<_> = TABS.iter().map(|t| format!("order-tab-{t}")).collect();
@@ -405,7 +507,15 @@ impl Orders {
                 .collect(),
         })?;
         let mut orders: Vec<_> = self.orders.iter().collect();
+        let company_name = |order: &Order| {
+            self.companies
+                .iter()
+                .find(|company| company.id == order.company_id)
+                .map(|company| company.name.as_str())
+                .unwrap_or("")
+        };
         sort(&mut orders, &self.list, |a, b, c| match c {
+            "company" => company_name(a).cmp(company_name(b)),
             "supplier" => supplier(a).cmp(supplier(b)),
             "lines" => a.lines.len().cmp(&b.lines.len()),
             "total" => a.total.cmp(&b.total),
@@ -417,6 +527,7 @@ impl Orders {
             .into_iter()
             .map(|o| {
                 Ok(FlexRow::new(o.id.to_string())
+                    .slot("company", Html::text(company_name(o)))
                     .slot(
                         "number",
                         render(&RecordLink {
@@ -466,6 +577,31 @@ impl Orders {
         } else {
             Html::EMPTY
         };
+        let selected = self.company_query.as_deref().unwrap_or("");
+        let picked = self
+            .companies
+            .iter()
+            .find(|company| company.id.to_string() == selected)
+            .map(|company| Choice::new(&company.name, selected))
+            .unwrap_or_else(|| Choice::new("All companies", ""));
+        let company_filter = render(&FilterToolbar::new(
+            "order-company-filter",
+            vec![ToolbarControl::combobox(
+                "order-company-filter",
+                "company",
+                "Company",
+                &picked,
+                "",
+                &self.company_search,
+                super::company_choices(
+                    &self.companies,
+                    &self.company_search,
+                    picked.value.parse().ok(),
+                    false,
+                    true,
+                ),
+            )],
+        ))?;
         View {
             flash: self.flash.map(),
             actions,
@@ -474,6 +610,8 @@ impl Orders {
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             custom: self.custom_controls.clone(),
             lines,
+            company,
+            company_filter,
             tabs,
             orders,
         }
@@ -487,7 +625,10 @@ impl LiveState<Scope, Error> for Orders {
             self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(q) => self.list = parse(q)?,
+                LiveInput::Params(q) => {
+                    self.company_query = q.get("company").cloned();
+                    self.list = parse(q)?;
+                }
                 LiveInput::Event(p) => {
                     self.event(request.db, request.scope, request.credential, p)
                         .await?
@@ -500,9 +641,13 @@ impl LiveState<Scope, Error> for Orders {
                 .map_or((None, None), |(path, message)| {
                     (Some(path), Some((StatusKind::Success, message)))
                 });
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.orders.len(),
                 redirect,
                 flash,
@@ -513,4 +658,17 @@ impl LiveState<Scope, Error> for Orders {
 }
 fn line_name(row: usize, field: &str) -> String {
     format!("order[lines][{row}][{field}]")
+}
+
+impl Orders {
+    fn capture_order(&mut self, payload: &Value) {
+        self.form = payload
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("order["))
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .take(160)
+            .collect();
+    }
 }

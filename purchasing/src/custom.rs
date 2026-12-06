@@ -255,8 +255,8 @@ static REQUEST_GRID: GridContribution = GridContribution {
         REQUEST_TABLE,
         "Purchase requests",
         crate::VIEW,
-        Source::tenant(
-            "SELECT id, company_id, request_number::text AS label, title, status, custom_fields, custom_search_vector, search_vector FROM supply_chain_purchasing_requests WHERE tenant_id=$1 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))",
+        Source::company(
+            "SELECT id, company_id, request_number::text AS label, title, status, custom_fields, custom_search_vector, search_vector FROM supply_chain_purchasing_requests WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))",
         ),
         "id",
         &[

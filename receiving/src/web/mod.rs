@@ -63,6 +63,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
+            if self.title(request.operation).is_none() {
+                return Err(Error::NotFound);
+            }
             let mut title = None;
             let html = match request.operation {
                 "receipts" => {
@@ -113,11 +116,14 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-/// The company the pages work in: the signed-in account's own (Bilimbi
-/// `current_scope.user["company_id"]`). An account with none names no
-/// company, which the facade answers as not found.
-fn company_id(scope: &Scope) -> i64 {
-    scope.current_company().map_or(0, |id| id.get())
+/// The session's current company. A missing current company is not company 0:
+/// that id fails company proof as invalid input and the page becomes a 400.
+fn company_id(scope: &Scope) -> Result<i64> {
+    scope
+        .current_company()
+        .map(|id| id.get())
+        .filter(|id| *id > 0)
+        .ok_or(Error::NotFound)
 }
 
 /// The capabilities the scope holds now (Bilimbi `Authz.can/2`), read again
@@ -205,4 +211,111 @@ fn badge(status: crate::ReceiptStatus) -> Result<Html> {
 /// A receipt's own page.
 fn address(id: i64) -> String {
     format!("{}/{id}", crate::contributions::RECEIPTS_PATH)
+}
+
+#[derive(Clone)]
+pub(super) struct CompanyName {
+    pub id: i64,
+    pub name: String,
+    pub archived: bool,
+}
+
+/// Live companies of the tenant where `scope` holds `key`, named by Core
+/// Company's directory. Ids are positive.
+pub(super) async fn allowed_companies(
+    purchasing: &bilibi_supply_chain_purchasing::Purchasing,
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    key: &str,
+) -> Result<Vec<CompanyName>> {
+    let client = db.get().await?;
+    let named = purchasing.companies_holding(&**client, scope, key).await?;
+    Ok(named
+        .into_iter()
+        .filter_map(|company| {
+            let id = company.id.get();
+            (id > 0).then_some(CompanyName {
+                id,
+                name: company.name,
+                archived: company.archived,
+            })
+        })
+        .collect())
+}
+
+/// At most one picker page of companies whose name contains `search`.
+/// `writable` leaves out archived companies. `all` adds All companies, so a
+/// desktop filter can leave a single company.
+pub(super) fn company_choices(
+    companies: &[CompanyName],
+    search: &str,
+    picked: Option<i64>,
+    writable: bool,
+    all: bool,
+) -> Vec<bilibi_ui::Choice> {
+    let needle = search.trim().to_lowercase();
+    let matches = |company: &CompanyName| {
+        company.id > 0
+            && (!writable || !company.archived)
+            && (needle.is_empty() || company.name.to_lowercase().contains(&needle))
+    };
+    let mut hits: Vec<&CompanyName> = companies
+        .iter()
+        .filter(|company| matches(company))
+        .take(bilibi_tenancy::OrganisationSearch::HITS)
+        .collect();
+    if let Some(id) = picked.filter(|id| *id > 0) {
+        if !hits.iter().any(|company| company.id == id) {
+            if let Some(company) = companies.iter().find(|company| {
+                company.id == id && company.id > 0 && (!writable || !company.archived)
+            }) {
+                hits.insert(0, company);
+            }
+        }
+    }
+    let mut choices = Vec::new();
+    if all && (needle.is_empty() || "all companies".contains(&needle)) {
+        choices.push(bilibi_ui::Choice::new("All companies", ""));
+    }
+    choices.extend(
+        hits.into_iter()
+            .map(|company| bilibi_ui::Choice::new(&company.name, company.id.to_string())),
+    );
+    choices
+}
+
+/// Which company the list is narrowed to. Never returns 0.
+pub(super) fn pick_company(
+    query_has_company: bool,
+    raw: &str,
+    current: Option<i64>,
+    allowed: &[i64],
+) -> Option<i64> {
+    let allowed_id = |id: i64| id > 0 && allowed.contains(&id);
+    if query_has_company {
+        raw.parse().ok().filter(|id| allowed_id(*id))
+    } else {
+        current.filter(|id| allowed_id(*id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_company;
+
+    #[test]
+    fn no_current_company_and_no_param_lists_every_allowed_company() {
+        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
+    }
+
+    #[test]
+    fn an_explicit_empty_company_lists_every_company_even_with_a_current_company() {
+        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
+    }
+
+    #[test]
+    fn company_zero_is_not_a_filter() {
+        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
+        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
+    }
 }

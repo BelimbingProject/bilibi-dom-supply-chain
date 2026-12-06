@@ -2,7 +2,7 @@
 //! retain their action and reason on the server until the dialog answers.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::orders::{badge, label, supplier};
-use super::{capabilities, company_id, render, text, Core, Flash};
+use super::{capabilities, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -278,7 +278,7 @@ impl OrderPage {
         self.order = match self
             .core
             .purchasing
-            .get_order(db, scope, company_id(scope), self.id)
+            .get_order_in_tenant(db, scope, self.id)
             .await
         {
             Ok(o) => o,
@@ -373,7 +373,12 @@ impl OrderPage {
         credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let company = company_id(scope);
+        let company = self
+            .order
+            .as_ref()
+            .map(|order| order.company_id)
+            .filter(|id| *id > 0)
+            .ok_or(Error::NotFound)?;
         let id = self.id;
         let (contract, reason, message) = match pending.action {
             Action::Submit => (
@@ -765,21 +770,14 @@ impl LiveState<Scope, Error> for OrderPage {
                     } else if text(p, "type") == "amend_open" {
                         self.pending = None;
                         if let Some(o) = &self.order {
+                            let company = o.company_id;
                             let taxes = self
                                 .core
                                 .purchasing
-                                .list_tax_codes(
-                                    request.db,
-                                    request.scope,
-                                    company_id(request.scope),
-                                    false,
-                                )
+                                .list_tax_codes(request.db, request.scope, company, false)
                                 .await?;
-                            self.amendment = Some(super::order_amend::Editor::new(
-                                company_id(request.scope),
-                                o,
-                                taxes,
-                            ));
+                            self.amendment =
+                                Some(super::order_amend::Editor::new(company, o, taxes));
                         }
                     } else if let Some(editor) = &mut self.amendment {
                         if editor

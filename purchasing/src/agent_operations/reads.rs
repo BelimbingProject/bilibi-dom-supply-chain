@@ -82,7 +82,7 @@ impl ReadHandler for SupplierList {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = company(input)?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let active_only = input["active_only"].as_bool().unwrap_or(false);
@@ -113,7 +113,7 @@ impl ReadHandler for TaxList {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company_id = company(input)?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let active_only = input["active_only"].as_bool().unwrap_or(false);
@@ -151,7 +151,7 @@ impl ReadHandler for RequestList {
                         .ok_or_else(|| bilibi_agent_api::invalid("status", "is invalid"))?,
                 ),
             };
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let query = RequestQuery {
@@ -192,7 +192,7 @@ impl ReadHandler for OrderList {
                         .ok_or_else(|| bilibi_agent_api::invalid("status", "is invalid"))?,
                 ),
             };
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let query = OrderQuery {
@@ -278,7 +278,7 @@ impl ReadHandler for PriceList {
             let company_id = company(input)?;
             let supplier_id = supplier_filter(input)?;
             let limit = limit_of(input)?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let held = connection(client).await?;
@@ -310,7 +310,7 @@ impl ReadHandler for PriceGet {
         Box::pin(async move {
             let company_id = company(input)?;
             let id = id(input, "price_agreement_id")?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let held = connection(client).await?;
@@ -363,7 +363,7 @@ impl ReadHandler for ReturnList {
                 order_id,
                 limit: limit_of(input)?,
             };
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let held = connection(client).await?;
@@ -393,7 +393,7 @@ impl ReadHandler for ReturnGet {
         Box::pin(async move {
             let company_id = company(input)?;
             let return_id = id(input, "return_id")?;
-            bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let held = connection(client).await?;

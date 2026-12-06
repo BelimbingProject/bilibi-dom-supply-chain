@@ -194,7 +194,7 @@ async fn receipt_for_order_change(
         .await?
         .ok_or(bilibi_database::Error::NotFound)?;
     if lifecycle::accepted(&receipt).next().is_some() {
-        bilibi_company::authorize_work_target(
+        crate::authorize(
             sql,
             scope,
             company,

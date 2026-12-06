@@ -103,7 +103,7 @@ impl Prices {
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
         self.agreements = or_empty(
             purchasing
@@ -190,8 +190,9 @@ impl Prices {
             .take(32)
             .collect();
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let company = company_id(scope)?;
         let mut body = json!({
-            "company_id": company_id(scope),
+            "company_id": company,
             "external_item_ref": value("agreement[external_item_ref]"),
             "currency_code": value("agreement[currency_code]"),
             "min_quantity": value("agreement[min_quantity]"),
@@ -251,6 +252,7 @@ impl Prices {
                 .error("That price agreement is no longer available.");
             return Ok(());
         };
+        let company = company_id(scope)?;
         match super::calls::submit(
             db,
             &self.core,
@@ -259,7 +261,7 @@ impl Prices {
             "toggle_agreement",
             crate::agent_contracts::PRICE_SAVE,
             json!({
-                "company_id": company_id(scope),
+                "company_id": company,
                 "price_agreement_id": agreement_id,
                 "active": !active,
             }),

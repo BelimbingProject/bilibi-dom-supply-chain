@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields";
+const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields";
 const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id";
 const LINE_COUNT: usize = 13;
 const EVENT_COLUMNS: &str =
@@ -34,31 +34,36 @@ fn status(value: &str) -> Result<OrderStatus> {
 }
 
 fn from_row(row: &Row) -> Result<Order> {
+    let company_id: i64 = row.try_get(1)?;
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
     Ok(Order {
         id: row.try_get(0)?,
-        order_number: row.try_get(1)?,
-        status: status(row.try_get(2)?)?,
-        purchase_request_id: row.try_get(3)?,
+        company_id,
+        order_number: row.try_get(2)?,
+        status: status(row.try_get(3)?)?,
+        purchase_request_id: row.try_get(4)?,
         purchase_request_number: None,
-        supplier_id: row.try_get(4)?,
+        supplier_id: row.try_get(5)?,
         supplier: None,
-        currency_code: row.try_get(5)?,
-        reference: row.try_get(6)?,
-        notes: row.try_get(7)?,
-        expected_on: row.try_get(8)?,
-        amendment_count: row.try_get(9)?,
-        created_by_user_id: row.try_get(10)?,
-        created_by_impersonator_id: row.try_get(11)?,
-        submitted_by_user_id: row.try_get(12)?,
-        submitted_at: row.try_get(13)?,
-        approved_by_user_id: row.try_get(14)?,
-        approved_at: row.try_get(15)?,
-        sent_at: row.try_get(16)?,
-        closed_at: row.try_get(17)?,
-        cancelled_at: row.try_get(18)?,
-        inserted_at: row.try_get(19)?,
-        updated_at: row.try_get(20)?,
-        custom_fields: crate::custom::object(row.try_get(21)?)?,
+        currency_code: row.try_get(6)?,
+        reference: row.try_get(7)?,
+        notes: row.try_get(8)?,
+        expected_on: row.try_get(9)?,
+        amendment_count: row.try_get(10)?,
+        created_by_user_id: row.try_get(11)?,
+        created_by_impersonator_id: row.try_get(12)?,
+        submitted_by_user_id: row.try_get(13)?,
+        submitted_at: row.try_get(14)?,
+        approved_by_user_id: row.try_get(15)?,
+        approved_at: row.try_get(16)?,
+        sent_at: row.try_get(17)?,
+        closed_at: row.try_get(18)?,
+        cancelled_at: row.try_get(19)?,
+        inserted_at: row.try_get(20)?,
+        updated_at: row.try_get(21)?,
+        custom_fields: crate::custom::object(row.try_get(22)?)?,
         lines: Vec::new(),
         subtotal: Decimal::ZERO,
         tax_total: Decimal::ZERO,
@@ -263,6 +268,70 @@ pub(crate) async fn list(
         .collect::<Result<Vec<_>>>()?;
     complete(client, tenant, company_id, &mut orders).await?;
     Ok(orders)
+}
+
+/// Orders in every positive `companies` id, newest `inserted_at` first, then
+/// highest id. An empty slice reads nothing. Company 0 is never queried.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    query: OrderQuery,
+) -> Result<Vec<Order>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let status = query.status.map(OrderStatus::as_str);
+    let orders = client
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
+                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
+                 AND ($3::text IS NULL OR status=$3) \
+                 AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY inserted_at DESC, id DESC LIMIT $5"
+            ),
+            &[
+                &tenant,
+                &companies,
+                &status,
+                &query.supplier_id,
+                &query.limit,
+            ],
+        )
+        .await?
+        .iter()
+        .map(from_row)
+        .collect::<Result<Vec<_>>>()?;
+    let mut grouped: HashMap<i64, Vec<Order>> = HashMap::new();
+    for order in orders {
+        grouped.entry(order.company_id).or_default().push(order);
+    }
+    let mut listed = Vec::new();
+    for (company, mut group) in grouped {
+        complete(client, tenant, company, &mut group).await?;
+        listed.extend(group);
+    }
+    listed.sort_by_key(|order| std::cmp::Reverse((order.inserted_at, order.id)));
+    Ok(listed)
+}
+
+/// The company that owns `order_id` in this tenant, or `None` when the order
+/// is not here. Company 0 is never returned.
+pub(crate) async fn company_of(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    order_id: i64,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+            &[&tenant, &order_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 /// The header only, `FOR UPDATE` when `lock`: a write reads its order

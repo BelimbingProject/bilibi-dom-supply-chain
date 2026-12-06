@@ -150,10 +150,10 @@ pub(crate) async fn review(
     summary: &str,
 ) -> AgentResult<Value> {
     let company_id = id(input, "company_id")?;
-    bilibi_company::authorize_work_target(client, scope, company_id, crate::VIEW)
+    crate::authorize(client, scope, company_id, crate::VIEW)
         .await
         .map_err(db)?;
-    bilibi_company::authorize_work_target(client, scope, company_id, capability)
+    crate::authorize(client, scope, company_id, capability)
         .await
         .map_err(db)?;
     match bilibi_company::require_writable(client, scope, company_id, true).await {

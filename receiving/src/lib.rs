@@ -103,6 +103,49 @@ impl Receiving {
         records::list(&**c, scope.tenant(), company_id, query).await
     }
 
+    /// Receipts in each company of `companies`. An empty slice returns no
+    /// rows. Company 0 is not found. Every id must be a work target where
+    /// the actor holds [`VIEW`]; a missing desk or grant is
+    /// `Error::Forbidden`. A current company is not required.
+    pub async fn list_receipts_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        query: ReceiptQuery,
+    ) -> Result<Vec<Receipt>> {
+        limit(query.limit)?;
+        if query.order_id.is_some_and(|id| id < 1) {
+            return Err(Error::Invalid);
+        }
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let c = db.get().await?;
+        self.purchasing
+            .prove_listed(&**c, scope, companies, VIEW)
+            .await?;
+        records::list_in(&**c, scope.tenant(), companies, query).await
+    }
+
+    /// One receipt in the tenant, authorized against the company that owns it.
+    pub async fn get_receipt_in_tenant(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        receipt_id: i64,
+    ) -> Result<Option<Receipt>> {
+        if receipt_id < 1 {
+            return Err(Error::NotFound);
+        }
+        let c = db.get().await?;
+        let Some(company) = records::company_of(&**c, scope.tenant(), receipt_id).await? else {
+            return Ok(None);
+        };
+        authorize(&**c, scope, company, VIEW).await?;
+        records::get(&**c, scope.tenant(), company, receipt_id, true).await
+    }
+
     pub async fn get_receipt(
         &self,
         db: &Db,
@@ -300,15 +343,20 @@ impl Receiving {
     }
 }
 
+/// The capability in `company_id`, audited, plus Core Company's work-target
+/// proof: the company is live in the tenant, and a staff actor has a desk
+/// there. A current company is not required. Company 0 is `Error::NotFound`.
 pub(crate) async fn authorize(
-    c: &(impl GenericClient + Sync),
+    c: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,
     company_id: i64,
     cap: &str,
 ) -> Result<()> {
-    bilibi_company::authorize_work_target(c, scope, company_id, cap)
-        .await
-        .map(|_| ())
+    if company_id < 1 {
+        return Err(Error::NotFound);
+    }
+    bilibi_company::authorize_work_target(c, scope, company_id, cap).await?;
+    Ok(())
 }
 fn limit(value: i64) -> Result<()> {
     if (1..=MAX_LIMIT).contains(&value) {

@@ -9,7 +9,8 @@
 {% call ui::header(subtitle="Orders placed with suppliers, from draft through approval to receipt.", actions=actions) %}Purchase orders{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="order-editor", title="New purchase order", cancel_event="close_order", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
-<form id="order-form" data-event="save_order" class="p-4">
+<form id="order-form" data-event="order_form" data-submit-event="save_order" data-change class="p-4">
+{{ company }}
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
@@ -33,6 +34,7 @@
 </form>
 {% endcall %}
 {%- endif %}
+{{ company_filter }}
 {{ tabs }}
 {% call ui::card(id="orders", inner_class="p-0", class="mt-3") %}{{ orders }}{% endcall %}
 
