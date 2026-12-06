@@ -382,21 +382,12 @@ async fn preview_reverse(
     let reversal = reversal(input);
     let service = service()?;
     let prepared = if let Some(tx) = client.transaction() {
-        receipt_for_order_change(tx, scope, company, receipt)
-            .await
-            .map_err(db)?;
-        lifecycle::prepare_reverse(service, tx, scope, company, receipt, &reversal)
-            .await
-            .map_err(db)?
+        lifecycle::prepare_reverse(service, tx, scope, company, receipt, &reversal).await
     } else {
         let sql = client.sql_client().await.map_err(db)?;
-        receipt_for_order_change(sql, scope, company, receipt)
-            .await
-            .map_err(db)?;
-        lifecycle::prepare_reverse(service, sql, scope, company, receipt, &reversal)
-            .await
-            .map_err(db)?
-    };
+        lifecycle::prepare_reverse(service, sql, scope, company, receipt, &reversal).await
+    }
+    .map_err(db)?;
     if let Err(reason) = prepared {
         return Err(super::support::refusal(scope, reason));
     }
