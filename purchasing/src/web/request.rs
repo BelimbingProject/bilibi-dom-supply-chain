@@ -71,6 +71,16 @@ impl RequestPage {
             title: "Back to purchase requests",
             ..BackLink::default()
         })?;
+        let mut header_actions = Html::EMPTY;
+        if let Some(approval_id) = self.request.as_ref().and_then(|r| r.approval_request_id) {
+            let approval_btn = render(&Button {
+                href: &format!("/workflow/approvals/{approval_id}"),
+                body: Html::text("Open approval"),
+                ..Button::default()
+            })?;
+            header_actions.push(&approval_btn);
+        }
+        header_actions.push(&back);
         let missing = render(
             &EmptyState::missing(
                 "This purchase request is not available.",
@@ -87,7 +97,7 @@ impl RequestPage {
             return View {
                 flash: self.flash.map(),
                 request: None,
-                back,
+                back: header_actions,
                 facts: Html::EMPTY,
                 lines: Html::EMPTY,
                 missing,
@@ -107,6 +117,18 @@ impl RequestPage {
                 request.justification.clone().unwrap_or_else(|| "—".into()),
             ),
         ];
+        if let Some(cat) = &request.category {
+            items.push(("Category", cat.clone()));
+        }
+        if let Some(curr) = &request.currency_code {
+            items.push((
+                "Estimated total",
+                format!("{curr} {}", request.estimated_total()),
+            ));
+        }
+        if let Some(aid) = request.approval_request_id {
+            items.push(("Approval", format!("Workflow approval #{aid}")));
+        }
         if !custom.is_empty() {
             items.push(("Custom fields", custom));
         }
@@ -129,9 +151,10 @@ impl RequestPage {
                     ("description", "Description"),
                     ("quantity", "Quantity"),
                     ("unit", "Unit"),
+                    ("estimated_unit_price", "Est. unit price"),
                     ("item", "Item reference"),
                 ],
-                &["quantity"],
+                &["quantity", "estimated_unit_price"],
             ),
         )
         .map_err(|_| Error::Internal)?;
@@ -149,6 +172,15 @@ impl RequestPage {
                     .slot("description", Html::text(&line.description))
                     .slot("quantity", Html::text(&line.quantity.to_string()))
                     .slot("unit", Html::text(&line.unit))
+                    .slot(
+                        "estimated_unit_price",
+                        Html::text(
+                            &line
+                                .estimated_unit_price
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                    )
                     .slot(
                         "item",
                         Html::text(line.external_item_ref.as_deref().unwrap_or("—")),
@@ -168,7 +200,7 @@ impl RequestPage {
         View {
             flash: self.flash.map(),
             request: self.request.as_ref(),
-            back,
+            back: header_actions,
             facts,
             lines,
             missing,

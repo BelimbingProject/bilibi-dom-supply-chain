@@ -1,5 +1,5 @@
 //! Receiving writes the pages and AI Connect share.
-use super::{reads, support, writes};
+use super::{landed_costs, reads, support, writes};
 use crate::MODULE;
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -110,6 +110,60 @@ static OPERATIONS: &[Operation] = &[
         crate::POST_RECEIPTS,
         writes::reverse_schema,
         &writes::REVERSE_OP
+    ),
+    read_op!(
+        landed_costs::LIST,
+        "List landed costs",
+        "List this company's landed cost allocations.",
+        &["landed cost", "freight", "receiving"],
+        crate::VIEW,
+        landed_costs::list_schema,
+        &landed_costs::LANDED_COST_LIST
+    ),
+    read_op!(
+        landed_costs::GET,
+        "Open a landed cost",
+        "Read one landed cost with its charges, per-line allocations and history.",
+        &["landed cost", "freight", "allocation"],
+        crate::VIEW,
+        landed_costs::get_schema,
+        &landed_costs::LANDED_COST_GET
+    ),
+    op!(
+        landed_costs::CREATE,
+        "Save a landed cost",
+        "Save a draft landed cost allocating freight or handling charges onto posted receipts.",
+        &["landed cost", "freight", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        landed_costs::create_schema,
+        &landed_costs::CREATE_OP
+    ),
+    op!(
+        landed_costs::POST,
+        "Post a landed cost",
+        "Convert charges, allocate across received lines and publish landed-cost events.",
+        &["landed cost", "freight", "receiving"],
+        crate::POST_RECEIPTS,
+        landed_costs::get_schema,
+        &landed_costs::POST_OP
+    ),
+    op!(
+        landed_costs::CANCEL,
+        "Cancel a landed cost",
+        "Cancel a draft landed cost.",
+        &["landed cost", "freight", "receiving"],
+        crate::MANAGE_RECEIPTS,
+        landed_costs::reason_schema,
+        &landed_costs::CANCEL_OP
+    ),
+    op!(
+        landed_costs::REVERSE,
+        "Reverse a landed cost",
+        "Reverse a posted landed cost allocation.",
+        &["landed cost", "freight", "receiving"],
+        crate::POST_RECEIPTS,
+        landed_costs::reason_schema,
+        &landed_costs::REVERSE_OP
     ),
 ];
 

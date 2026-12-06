@@ -19,7 +19,7 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
 
-/// What an approver agreed to: the lines, their quantities, prices and tax.
+/// What an approver agreed to: the lines, their quantities, prices, weights and tax.
 fn lines_changed(before: &[OrderLine], after: &[ValidLine]) -> bool {
     before.len() != after.len()
         || before.iter().zip(after).any(|(old, new)| {
@@ -29,6 +29,7 @@ fn lines_changed(before: &[OrderLine], after: &[ValidLine]) -> bool {
                 || old.tax_code_id != new.tax_code_id
                 || old.quantity != new.quantity
                 || old.unit_price != new.unit_price
+                || old.unit_weight != new.unit_weight
                 || old.tax_rate != new.tax_rate
         })
 }

@@ -576,6 +576,23 @@ impl OrderPage {
                 currency: &o.currency_code,
             })?;
             let money = |v| format!("{v} {}", o.currency_code);
+            let charges_line = if o.charges.is_empty() {
+                "—".into()
+            } else {
+                o.charges
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{} ({} {}, by {})",
+                            c.description,
+                            c.currency_code,
+                            c.amount,
+                            c.allocation_method.as_str()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
             view.facts = render(&Facts {
                 id: "order-facts",
                 items: vec![
@@ -596,6 +613,7 @@ impl OrderPage {
                     ("Subtotal", money(o.subtotal)),
                     ("Tax", money(o.tax_total)),
                     ("Total", money(o.total)),
+                    ("Expected charges", charges_line),
                     ("Amendments", o.amendment_count.to_string()),
                     ("Notes", o.notes.clone().unwrap_or("—".into())),
                     ("Custom fields", self.custom_line.clone()),

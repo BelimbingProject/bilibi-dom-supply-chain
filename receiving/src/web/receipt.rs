@@ -4,8 +4,10 @@
 //! answers, and checks the action's capability again on both events.
 use super::lists::{sort, Grid};
 use super::{address, badge, capabilities, label, render, text, Core, Flash};
-use crate::contributions::RECEIPTS_PATH;
-use crate::{Receipt, ReceiptKind, ReceiptStatus, MANAGE_RECEIPTS, POST_RECEIPTS};
+use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
+use crate::{
+    Receipt, ReceiptKind, ReceiptLineLandedSummary, ReceiptStatus, MANAGE_RECEIPTS, POST_RECEIPTS,
+};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
@@ -111,6 +113,7 @@ pub(super) struct ReceiptPage {
     core: Arc<Core>,
     id: i64,
     receipt: Option<Receipt>,
+    landed_summaries: Vec<ReceiptLineLandedSummary>,
     can_manage: bool,
     can_post: bool,
     pending: Option<Pending>,
@@ -130,6 +133,7 @@ impl ReceiptPage {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             receipt: None,
+            landed_summaries: Vec::new(),
             can_manage: false,
             can_post: false,
             pending: None,
@@ -207,9 +211,16 @@ impl ReceiptPage {
             Err(e) => return Err(e),
         };
         if let Some(r) = &self.receipt {
+            self.landed_summaries = self
+                .core
+                .receiving
+                .receipt_landed_summaries(db, scope, r.company_id, r.id)
+                .await
+                .unwrap_or_default();
             self.lines.columns.load(&r.lines, |l| l.id.to_string());
             self.history.columns.load(&r.events, |e| e.id.to_string());
         } else {
+            self.landed_summaries.clear();
             self.pending = None;
         }
         Ok(())
@@ -417,6 +428,24 @@ impl ReceiptPage {
                 ..Fact::default()
             });
         }
+        if !self.landed_summaries.is_empty() {
+            let mut by_curr: std::collections::BTreeMap<&str, rust_decimal::Decimal> =
+                std::collections::BTreeMap::new();
+            for s in &self.landed_summaries {
+                let entry = by_curr.entry(s.currency_code.as_str()).or_default();
+                *entry = entry.saturating_add(s.allocated_amount);
+            }
+            let text_val = by_curr
+                .into_iter()
+                .map(|(c, a)| format!("{c} {a}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            items.push(Fact {
+                title: "Allocated landed cost",
+                value: Html::text(&text_val),
+                ..Fact::default()
+            });
+        }
         if let Some(original) = r.reverses_receipt_id {
             items.push(Fact {
                 title: "Reverses",
@@ -560,14 +589,32 @@ impl ReceiptPage {
         })
     }
     pub(super) fn render(&self) -> Result<String> {
+        let mut back = Html::EMPTY;
+        if let Some(r) = &self.receipt {
+            if self.can_manage
+                && r.status == ReceiptStatus::Posted
+                && r.kind == ReceiptKind::Receipt
+                && r.reversed_by_receipt_id.is_none()
+            {
+                let href = format!("{LANDED_COSTS_PATH}?receipt={}", r.id);
+                let btn = render(&Button {
+                    id: "receipt-add-landed-cost",
+                    href: &href,
+                    body: Html::text("Add landed cost"),
+                    ..Button::default()
+                })?;
+                back.push(&btn);
+            }
+        }
+        back.push(&render(&BackLink {
+            href: RECEIPTS_PATH,
+            title: "Back to goods receipts",
+            ..BackLink::default()
+        })?);
         let mut view = View {
             flash: self.flash.map(),
             receipt: self.receipt.as_ref(),
-            back: render(&BackLink {
-                href: RECEIPTS_PATH,
-                title: "Back to goods receipts",
-                ..BackLink::default()
-            })?,
+            back,
             status_line: Html::EMPTY,
             facts: Html::EMPTY,
             lines: Html::EMPTY,

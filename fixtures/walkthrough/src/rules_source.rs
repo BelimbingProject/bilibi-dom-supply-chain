@@ -33,6 +33,7 @@ pub(super) async fn prepare(
         unit: "item".into(),
         unit_price: "10".into(),
         tax_code_id: None,
+        ..NewOrderLine::default()
     };
     let order = saved(show(
         "rule source order",
@@ -135,6 +136,7 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
             unit: line.unit.clone(),
             unit_price: line.unit_price.to_string(),
             tax_code_id: line.tax_code_id,
+            ..NewOrderLine::default()
         })
         .collect();
     if mode == "reapprove" {

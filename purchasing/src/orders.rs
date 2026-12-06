@@ -6,8 +6,8 @@
 //! an amendment or a receipt, and refuses a commit without the history or
 //! amendment row (migration 002). Private to the facade.
 use crate::{
-    suppliers, Amendment, Order, OrderEvent, OrderLine, OrderLineFacts, OrderQuery, OrderStatus,
-    Outcome, Refusal, Supplier,
+    suppliers, AllocationMethod, Amendment, Order, OrderCharge, OrderEvent, OrderLine,
+    OrderLineFacts, OrderQuery, OrderStatus, Outcome, Refusal, Supplier,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -17,8 +17,10 @@ use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
 const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields";
-const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id";
-const LINE_COUNT: usize = 13;
+const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight";
+const LINE_COUNT: usize = 14;
+const CHARGE_COLUMNS: &str =
+    "id,line_number,description,charge_type,supplier_id,currency_code,amount,allocation_method";
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
 const AMENDMENT_COLUMNS: &str =
@@ -70,6 +72,7 @@ fn from_row(row: &Row) -> Result<Order> {
         total: Decimal::ZERO,
         events: Vec::new(),
         amendments: Vec::new(),
+        charges: Vec::new(),
     })
 }
 
@@ -95,6 +98,7 @@ fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
         quantity,
         unit: row.try_get(offset + 5)?,
         unit_price,
+        unit_weight: row.try_get(offset + 13)?,
         tax_code_id: row.try_get(offset + 7)?,
         tax_rate,
         received_quantity: row.try_get(offset + 9)?,
@@ -140,7 +144,9 @@ pub(crate) fn line_json(order_id: i64, line: &OrderLine) -> Value {
         "id": line.id, "order_id": order_id, "line_number": line.line_number,
         "description": line.description, "external_item_ref": line.external_item_ref,
         "quantity": line.quantity.to_string(), "unit": line.unit,
-        "unit_price": line.unit_price.to_string(), "tax_code_id": line.tax_code_id,
+        "unit_price": line.unit_price.to_string(),
+        "unit_weight": line.unit_weight.map(|w| w.to_string()),
+        "tax_code_id": line.tax_code_id,
         "tax_rate": line.tax_rate.map(|rate| rate.to_string()),
         "received_quantity": line.received_quantity.to_string(),
         "amendment_id": line.amendment_id,
@@ -199,6 +205,52 @@ async fn current_lines(
     Ok(lines)
 }
 
+fn charge_at(row: &Row, offset: usize) -> Result<OrderCharge> {
+    let method: &str = row.try_get(offset + 7)?;
+    Ok(OrderCharge {
+        id: row.try_get(offset)?,
+        line_number: row.try_get(offset + 1)?,
+        description: row.try_get(offset + 2)?,
+        charge_type: row.try_get(offset + 3)?,
+        supplier_id: row.try_get(offset + 4)?,
+        currency_code: row.try_get(offset + 5)?,
+        amount: row.try_get(offset + 6)?,
+        allocation_method: AllocationMethod::parse(method).ok_or(Error::Internal)?,
+    })
+}
+
+pub(crate) fn charge_json(order_id: i64, charge: &OrderCharge) -> Value {
+    json!({
+        "id": charge.id, "order_id": order_id, "line_number": charge.line_number,
+        "description": charge.description, "charge_type": charge.charge_type,
+        "supplier_id": charge.supplier_id, "currency_code": charge.currency_code,
+        "amount": charge.amount.to_string(),
+        "allocation_method": charge.allocation_method.as_str(),
+    })
+}
+
+async fn order_charges(
+    client: &(impl GenericClient + Sync),
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<OrderCharge>>> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT order_id,{CHARGE_COLUMNS} FROM supply_chain_purchasing_order_charges \
+                 WHERE order_id = ANY($1) ORDER BY order_id,line_number"
+            ),
+            &[&ids],
+        )
+        .await?;
+    let mut map: HashMap<i64, Vec<OrderCharge>> = HashMap::new();
+    for row in &rows {
+        map.entry(row.try_get(0)?)
+            .or_default()
+            .push(charge_at(row, 1)?);
+    }
+    Ok(map)
+}
+
 /// Fills each order's current lines, totals, supplier and request number,
 /// as Bilimbi's `order_view/5` does for a list or one order.
 async fn complete(
@@ -209,6 +261,7 @@ async fn complete(
 ) -> Result<()> {
     let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
     let mut lines = current_lines(client, &ids).await?;
+    let mut charges = order_charges(client, &ids).await?;
     let supplier_ids: Vec<i64> = orders.iter().map(|order| order.supplier_id).collect();
     let suppliers: HashMap<i64, Supplier> =
         suppliers::by_ids(client, tenant, company_id, &supplier_ids)
@@ -231,6 +284,7 @@ async fn complete(
         .collect::<Result<_>>()?;
     for order in orders {
         order.lines = lines.remove(&order.id).unwrap_or_default();
+        order.charges = charges.remove(&order.id).unwrap_or_default();
         order.supplier = suppliers.get(&order.supplier_id).cloned();
         order.purchase_request_number = order
             .purchase_request_id
@@ -505,6 +559,10 @@ pub(crate) async fn locked(
         return Ok(Err(Refusal::OrderNotFound));
     };
     order.lines = current_lines(tx.sql(), &[order.id])
+        .await?
+        .remove(&order.id)
+        .unwrap_or_default();
+    order.charges = order_charges(tx.sql(), &[order.id])
         .await?
         .remove(&order.id)
         .unwrap_or_default();

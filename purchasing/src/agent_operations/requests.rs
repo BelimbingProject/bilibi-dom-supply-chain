@@ -28,15 +28,21 @@ pub(crate) fn revision(request: &Request) -> String {
 }
 
 fn request_record(request: Request) -> Value {
+    let estimated_total = request.estimated_total();
     json!({
         "id": request.id,
         "request_number": request.request_number,
         "status": request.status.as_str(),
         "revision": revision(&request),
+        "version": request.version,
+        "approval_request_id": request.approval_request_id,
         "submitted_by_user_id": request.submitted_by_user_id,
         "title": request.title,
         "justification": request.justification,
         "needed_on": request.needed_on,
+        "currency_code": request.currency_code,
+        "category": request.category,
+        "estimated_total": estimated_total.to_string(),
         "custom_fields": request.custom_fields,
         "lines": request.lines.iter().map(line_record).collect::<Vec<_>>(),
     })
@@ -47,6 +53,7 @@ fn line_record(line: &RequestLine) -> Value {
         "id": line.id, "line_number": line.line_number, "description": line.description,
         "external_item_ref": line.external_item_ref, "quantity": line.quantity.to_string(),
         "unit": line.unit,
+        "estimated_unit_price": line.estimated_unit_price.map(|p| p.to_string()),
     })
 }
 
@@ -60,6 +67,7 @@ fn lines(input: &Value) -> Vec<NewRequestLine> {
             external_item_ref: bilibi_agent_api::text_field(line, "external_item_ref"),
             quantity: bilibi_agent_api::text_field(line, "quantity"),
             unit: bilibi_agent_api::text_field(line, "unit"),
+            estimated_unit_price: bilibi_agent_api::text_field(line, "estimated_unit_price"),
         })
         .collect()
 }
@@ -76,6 +84,8 @@ fn new_request(input: &Value) -> NewRequest {
         title: bilibi_agent_api::text_field(input, "title"),
         justification: bilibi_agent_api::text_field(input, "justification"),
         needed_on: bilibi_agent_api::text_field(input, "needed_on"),
+        currency_code: bilibi_agent_api::text_field(input, "currency_code"),
+        category: bilibi_agent_api::text_field(input, "category"),
         lines: lines(input),
         custom_fields: custom_fields(input),
     }
@@ -299,7 +309,8 @@ fn text_prop() -> Value {
 fn line_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "description": text_prop(), "external_item_ref": text_prop(),
-        "quantity": text_prop(), "unit": text_prop()
+        "quantity": text_prop(), "unit": text_prop(),
+        "estimated_unit_price": text_prop()
     }})
 }
 
@@ -307,6 +318,7 @@ pub(crate) fn create_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","title"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "title": text_prop(), "justification": text_prop(), "needed_on": text_prop(),
+        "currency_code": text_prop(), "category": text_prop(),
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_request. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()}
     }})

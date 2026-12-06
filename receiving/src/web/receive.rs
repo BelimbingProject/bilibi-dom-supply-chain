@@ -220,6 +220,7 @@ impl Receive {
                         received_quantity: received,
                         rejected_quantity: rejected,
                         rejection_reason: v("rejection_reason"),
+                        unit_weight: v("unit_weight"),
                     }
                 })
             })

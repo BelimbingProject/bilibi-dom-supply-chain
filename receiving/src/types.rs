@@ -49,6 +49,7 @@ pub struct Receipt {
     pub order_id: i64,
     pub order_number: i64,
     pub supplier_id: i64,
+    pub currency_code: Option<String>,
     pub reverses_receipt_id: Option<i64>,
     pub reason: Option<String>,
     pub received_on: String,
@@ -78,6 +79,8 @@ pub struct ReceiptLine {
     pub description: String,
     pub unit: String,
     pub ordered_quantity: Decimal,
+    pub unit_price: Decimal,
+    pub unit_weight: Option<Decimal>,
     pub received_quantity: Decimal,
     pub rejected_quantity: Decimal,
     pub rejection_reason: Option<String>,
@@ -120,6 +123,7 @@ pub struct NewReceiptLine {
     pub received_quantity: String,
     pub rejected_quantity: String,
     pub rejection_reason: String,
+    pub unit_weight: String,
 }
 
 /// `received_on: None` means UTC today; Some(blank) is invalid.
@@ -261,6 +265,17 @@ pub enum Refusal {
         status: &'static str,
         target: &'static str,
     },
+    LandedCostNotFound,
+    LandedCostAlreadyReversed,
+    LandedCostReversalNotReversible,
+    ReceiptNotEligibleForLandedCost(i64),
+    ReceiptHasLandedCosts,
+    NoExchangeRate {
+        from: String,
+        to: String,
+        on: String,
+    },
+    ZeroAllocationBasis(&'static str),
     Purchasing(bilibi_supply_chain_purchasing::Refusal),
 }
 impl Refusal {
@@ -297,9 +312,26 @@ impl Refusal {
                 status.replace('_', " ")
             ),
             Self::InvalidTransition { status, .. } => format!(
-                "This receipt is {}, so that action no longer applies.",
+                "This record is {}, so that action no longer applies.",
                 status.replace('_', " ")
             ),
+            Self::LandedCostNotFound => "That landed cost is no longer available.".into(),
+            Self::LandedCostAlreadyReversed => "This landed cost was already reversed.".into(),
+            Self::LandedCostReversalNotReversible => {
+                "A reversal is not reversed; create a new landed cost instead.".into()
+            }
+            Self::ReceiptNotEligibleForLandedCost(id) => format!(
+                "Goods receipt #{id} must be posted and not reversed to allocate landed costs."
+            ),
+            Self::ReceiptHasLandedCosts => {
+                "Reverse posted landed costs on this receipt before reversing the receipt.".into()
+            }
+            Self::NoExchangeRate { from, to, on } => {
+                format!("No exchange rate is available from {from} to {to} on {on}.")
+            }
+            Self::ZeroAllocationBasis(method) => {
+                format!("Cannot allocate by {method}: received lines have zero total {method}.")
+            }
             Self::Purchasing(reason) => reason.text(),
         }
     }

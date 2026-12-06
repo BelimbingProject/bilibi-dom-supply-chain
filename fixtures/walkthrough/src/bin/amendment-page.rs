@@ -113,6 +113,7 @@ async fn approved(
                         unit: "pcs".into(),
                         unit_price: "3.2".into(),
                         tax_code_id: Some(tax),
+                        ..NewOrderLine::default()
                     })
                     .collect(),
                 ..NewOrder::default()

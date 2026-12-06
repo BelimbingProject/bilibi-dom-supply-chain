@@ -325,6 +325,7 @@ impl Orders {
                             quantity: v("quantity"),
                             unit: v("unit"),
                             unit_price: v("unit_price"),
+                            unit_weight: v("unit_weight"),
                             tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
                         }
                     })
@@ -337,6 +338,7 @@ impl Orders {
                     notes: value("order[notes]"),
                     expected_on: value("order[expected_on]"),
                     lines,
+                    charges: Vec::new(),
                     custom_fields: crate::custom::patch(&self.form, "order", &self.definitions),
                 };
                 let company = self

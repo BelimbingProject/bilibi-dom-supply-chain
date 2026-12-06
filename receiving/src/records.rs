@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{Row, Transaction};
 
-pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at";
-const LINE: &str = "l.id,l.line_number,l.order_line_id,l.order_line_number,l.description,l.unit,l.ordered_quantity,l.received_quantity,l.rejected_quantity,l.rejection_reason";
+pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,r.currency_code";
+const LINE: &str = "l.id,l.line_number,l.order_line_id,l.order_line_number,l.description,l.unit,l.ordered_quantity,l.received_quantity,l.rejected_quantity,l.rejection_reason,l.unit_price,l.unit_weight";
 
 fn status(value: &str) -> Result<ReceiptStatus> {
     ReceiptStatus::parse(value).ok_or(Error::Internal)
@@ -33,6 +33,7 @@ pub(crate) fn header(row: &Row) -> Result<Receipt> {
         order_id: row.try_get(5)?,
         order_number: row.try_get(6)?,
         supplier_id: row.try_get(7)?,
+        currency_code: row.try_get(21)?,
         reverses_receipt_id: row.try_get(8)?,
         reason: row.try_get(9)?,
         received_on: row.try_get(10)?,
@@ -62,6 +63,8 @@ fn line(row: &Row) -> Result<ReceiptLine> {
         description: row.try_get(4)?,
         unit: row.try_get(5)?,
         ordered_quantity: row.try_get(6)?,
+        unit_price: row.try_get(10)?,
+        unit_weight: row.try_get(11)?,
         received_quantity: row.try_get(7)?,
         rejected_quantity: row.try_get(8)?,
         rejection_reason: row.try_get(9)?,
@@ -94,7 +97,7 @@ async fn load(
     let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let lines = c.query(&format!("SELECT {LINE},l.receipt_id FROM supply_chain_receiving_receipt_lines l WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.receipt_id=ANY($3) ORDER BY l.line_number"), &[&tenant, &company, &ids]).await?;
     for row in &lines {
-        let id: i64 = row.try_get(10)?;
+        let id: i64 = row.try_get(12)?;
         if let Some(i) = positions.get(&id) {
             receipts[*i].lines.push(line(row)?);
         }
@@ -264,12 +267,12 @@ pub(crate) async fn summaries(
     let mut groups: HashMap<i64, OrderLineReceipts> = HashMap::new();
     for row in &rows {
         let line = line(row)?;
-        let kind = kind(row.try_get(12)?)?;
+        let kind = kind(row.try_get(14)?)?;
         let summary = groups
             .entry(line.order_line_id)
             .or_insert_with(|| OrderLineReceipts::empty(line.order_line_id));
-        summary.order_id = row.try_get(16)?;
-        summary.order_number = row.try_get(17)?;
+        summary.order_id = row.try_get(18)?;
+        summary.order_number = row.try_get(19)?;
         summary.order_line_number = Some(line.order_line_number);
         summary.description = Some(line.description);
         summary.unit = Some(line.unit);
@@ -282,12 +285,12 @@ pub(crate) async fn summaries(
         summary.received_quantity += sign * line.received_quantity;
         summary.rejected_quantity += sign * line.rejected_quantity;
         summary.receipts.push(LineReceipt {
-            receipt_id: row.try_get(10)?,
-            receipt_number: row.try_get(11)?,
+            receipt_id: row.try_get(12)?,
+            receipt_number: row.try_get(13)?,
             kind,
-            reverses_receipt_id: row.try_get(13)?,
-            received_on: row.try_get(14)?,
-            posted_at: row.try_get(15)?,
+            reverses_receipt_id: row.try_get(15)?,
+            received_on: row.try_get(16)?,
+            posted_at: row.try_get(17)?,
             received_quantity: line.received_quantity,
             rejected_quantity: line.rejected_quantity,
             rejection_reason: line.rejection_reason,
@@ -302,7 +305,7 @@ pub(crate) fn header_json(r: &Receipt) -> Value {
     json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
 }
 pub(crate) fn line_json(l: &ReceiptLine) -> Value {
-    json!({"id":l.id,"line_number":l.line_number,"order_line_id":l.order_line_id,"order_line_number":l.order_line_number,"description":l.description,"unit":l.unit,"ordered_quantity":l.ordered_quantity.to_string(),"received_quantity":l.received_quantity.to_string(),"rejected_quantity":l.rejected_quantity.to_string(),"rejection_reason":l.rejection_reason})
+    json!({"id":l.id,"line_number":l.line_number,"order_line_id":l.order_line_id,"order_line_number":l.order_line_number,"description":l.description,"unit":l.unit,"ordered_quantity":l.ordered_quantity.to_string(),"unit_price":l.unit_price.to_string(),"unit_weight":l.unit_weight.map(|w| w.to_string()),"received_quantity":l.received_quantity.to_string(),"rejected_quantity":l.rejected_quantity.to_string(),"rejection_reason":l.rejection_reason})
 }
 pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     Change {
@@ -340,7 +343,7 @@ pub(crate) async fn insert_lines(
     changes: &mut Vec<Change>,
 ) -> Result<()> {
     for l in lines {
-        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipt_lines AS l(tenant_id,company_id,receipt_id,line_number,order_line_id,order_line_number,description,unit,ordered_quantity,received_quantity,rejected_quantity,rejection_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {LINE}"), &[&scope.tenant(), &company, &receipt, &l.line_number, &l.order_line_id, &l.order_line_number, &l.description, &l.unit, &l.ordered_quantity, &l.received_quantity, &l.rejected_quantity, &l.rejection_reason]).await?;
+        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipt_lines AS l(tenant_id,company_id,receipt_id,line_number,order_line_id,order_line_number,description,unit,ordered_quantity,received_quantity,rejected_quantity,rejection_reason,unit_price,unit_weight) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {LINE}"), &[&scope.tenant(), &company, &receipt, &l.line_number, &l.order_line_id, &l.order_line_number, &l.description, &l.unit, &l.ordered_quantity, &l.received_quantity, &l.rejected_quantity, &l.rejection_reason, &l.unit_price, &l.unit_weight]).await?;
         let saved = line(&row)?;
         let mut value = line_json(&saved);
         value["receipt_id"] = json!(receipt);
@@ -374,7 +377,7 @@ pub(crate) async fn refresh_lines(
     changes: &mut Vec<Change>,
 ) -> Result<()> {
     for (old, new) in receipt.lines.iter().zip(lines) {
-        sql.execute("UPDATE supply_chain_receiving_receipt_lines SET order_line_number=$4,description=$5,unit=$6,ordered_quantity=$7 WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(), &company, &old.id, &new.order_line_number, &new.description, &new.unit, &new.ordered_quantity]).await?;
+        sql.execute("UPDATE supply_chain_receiving_receipt_lines SET order_line_number=$4,description=$5,unit=$6,ordered_quantity=$7,unit_price=$8,unit_weight=$9 WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(), &company, &old.id, &new.order_line_number, &new.description, &new.unit, &new.ordered_quantity, &new.unit_price, &new.unit_weight]).await?;
         changes.push(change(
             "receipt_line",
             old.id,

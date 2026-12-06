@@ -29,6 +29,7 @@ mod orders;
 mod party_sync;
 mod port;
 mod prices;
+mod request_approval;
 mod requests;
 mod returns;
 mod suppliers;
@@ -41,10 +42,17 @@ pub use contributions::{
     RECEIVE_ORDERS, VIEW,
 };
 pub use order_types::{
-    Amendment, NewOrder, NewOrderLine, Order, OrderAmendment, OrderChanges, OrderEvent,
-    OrderFromRequest, OrderLine, OrderLineFacts, OrderQuery, OrderStatus, ReceiptLine,
+    AllocationMethod, Amendment, NewOrder, NewOrderCharge, NewOrderLine, Order, OrderAmendment,
+    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts, OrderQuery,
+    OrderStatus, ReceiptLine,
 };
 pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
+pub use request_approval::{
+    default_request_approval_rules, CASE as REQUEST_APPROVAL_CASE,
+    DECIDE as REQUEST_APPROVAL_DECIDE, DECIDE_CONTRACT as REQUEST_APPROVAL_DECIDE_CONTRACT,
+    POLICY_CONTRACT as REQUEST_APPROVAL_POLICY_CONTRACT,
+    RECALL_CONTRACT as REQUEST_APPROVAL_RECALL_CONTRACT,
+};
 pub use returns::{
     GoodsReturn, GoodsReturnLine, NewGoodsReturn, ReturnLineInput, ReturnQuery, ReturnStatus,
 };
@@ -110,6 +118,8 @@ pub enum Refusal {
     /// The poster is the person who submitted the return.
     OwnReturn,
     ReturnNotFound,
+    /// The purchase request is awaiting a Workflow approval round.
+    ManagedByWorkflow,
 }
 impl Refusal {
     /// The reader-facing sentence, as Bilimbi's `Web.Refusals.text/1` words it.
@@ -146,6 +156,10 @@ impl Refusal {
             Self::OwnOrder => "You submitted this order, so someone else approves it.".into(),
             Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
+            Self::ManagedByWorkflow => {
+                "This purchase request is in workflow approval. Decide or recall it through Approvals."
+                    .into()
+            }
         }
     }
 }
@@ -336,6 +350,10 @@ pub struct Request {
     pub title: String,
     pub justification: Option<String>,
     pub needed_on: Option<String>,
+    pub currency_code: Option<String>,
+    pub category: Option<String>,
+    pub version: i64,
+    pub approval_request_id: Option<i64>,
     pub created_by_user_id: i64,
     pub created_by_impersonator_id: Option<i64>,
     pub submitted_by_user_id: Option<i64>,
@@ -350,6 +368,18 @@ pub struct Request {
     pub lines: Vec<RequestLine>,
     pub events: Vec<RequestEvent>,
 }
+impl Request {
+    /// Sum of `quantity * estimated_unit_price` across lines with a price.
+    pub fn estimated_total(&self) -> Decimal {
+        self.lines
+            .iter()
+            .filter_map(|line| line.estimated_unit_price.map(|p| (line.quantity, p)))
+            .try_fold(Decimal::ZERO, |acc, (qty, price)| {
+                qty.checked_mul(price).and_then(|v| acc.checked_add(v))
+            })
+            .unwrap_or(Decimal::MAX)
+    }
+}
 
 /// One line of a request: what is needed, how much, and in which unit. The
 /// item is described as text with an optional free reference into any
@@ -362,6 +392,7 @@ pub struct RequestLine {
     pub external_item_ref: Option<String>,
     pub quantity: Decimal,
     pub unit: String,
+    pub estimated_unit_price: Option<Decimal>,
 }
 
 /// One append-only history row: the creation (`from_status` absent) or a
@@ -384,6 +415,8 @@ pub struct NewRequest {
     pub title: String,
     pub justification: String,
     pub needed_on: String,
+    pub currency_code: String,
+    pub category: String,
     pub lines: Vec<NewRequestLine>,
     /// A patch of tenant-defined values. Empty keeps nothing on create.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
@@ -396,6 +429,7 @@ pub struct NewRequestLine {
     pub external_item_ref: String,
     pub quantity: String,
     pub unit: String,
+    pub estimated_unit_price: String,
 }
 
 /// A change to a draft request: only the fields given change, and `lines`,
@@ -405,6 +439,8 @@ pub struct RequestChanges {
     pub title: Option<String>,
     pub justification: Option<String>,
     pub needed_on: Option<String>,
+    pub currency_code: Option<String>,
+    pub category: Option<String>,
     pub lines: Option<Vec<NewRequestLine>>,
     /// A patch of tenant-defined values. Empty keeps the stored object.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
@@ -542,8 +578,24 @@ impl Purchasing {
         supplier_id: i64,
     ) -> Result<Option<Supplier>> {
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        suppliers::get(&**client, scope.tenant(), company_id, supplier_id).await
+        self.get_supplier_on(&**client, scope, company_id, supplier_id)
+            .await
+    }
+
+    /// The same authorized supplier read on the caller's client, including its
+    /// uncommitted writes. Receiving uses this inside its company lock.
+    pub async fn get_supplier_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        supplier_id: i64,
+    ) -> Result<Option<Supplier>> {
+        authorize(client, scope, company_id, VIEW).await?;
+        if supplier_id < 1 {
+            return Ok(None);
+        }
+        suppliers::get(client, scope.tenant(), company_id, supplier_id).await
     }
 
     /// Changes a supplier's details or `active` flag; its code never changes.

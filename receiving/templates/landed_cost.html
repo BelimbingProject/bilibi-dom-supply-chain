@@ -1,0 +1,36 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "feedback.html" as feedback -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="receiving-landed-cost", variant=bilibi_ui::PageVariant::Detail) %}
+{% if let Some(lc) = landed_cost %}
+<div class="space-y-5">
+{% call ui::header(subtitle_html=status_line, actions=back) %}Landed cost {{ lc.landed_cost_number }}{% endcall %}
+{% call ui::card(id="landed-cost-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="landed-cost-details-heading", title="Details") %}{% endcall %}{{ facts }}{% endcall %}
+{% call ui::card(id="landed-cost-charges", inner_class="p-0") %}{{ charges }}{% endcall %}
+{% if !allocations.is_empty() %}{% call ui::card(id="landed-cost-allocations", inner_class="p-0") %}{{ allocations }}{% endcall %}{% endif %}
+{% call ui::card(id="landed-cost-actions", inner_class="p-5 sm:p-6") %}
+{% call ui::section_heading(id="landed-cost-actions-heading", title="Actions") %}{% endcall %}
+<div class="flex flex-wrap items-center gap-3">
+{{ post_btn }}
+{%- for form in action_forms %}
+<form id="{{ form.id }}" data-event="transition" class="flex items-center gap-2">
+{% call forms::input(field=form.action) %}{% endcall %}
+{% call forms::input(field=form.reason) %}{% endcall %}
+{{ form.button }}
+</form>
+{%- endfor %}
+{%- if let Some(note) = final_note %}
+<p class="text-sm text-ink-muted">{{ note }}</p>
+{%- endif %}
+</div>
+{% endcall %}
+{% call ui::card(id="landed-cost-history", inner_class="p-0") %}{{ history }}{% endcall %}
+</div>
+{% else %}
+<div class="mt-5">{{ missing }}</div>
+{% endif %}
+{{ dialog }}
+{% endcall %}
+</div>

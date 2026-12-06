@@ -83,8 +83,56 @@ pub struct Order {
     pub total: Decimal,
     pub events: Vec<OrderEvent>,
     pub amendments: Vec<Amendment>,
+    /// Optional expected freight/handling charges attached to this order.
+    pub charges: Vec<OrderCharge>,
     /// Tenant-defined values for record type `purchase_order`.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
+}
+
+/// How a landed-cost charge is allocated across received lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllocationMethod {
+    Value,
+    Quantity,
+    Weight,
+}
+impl AllocationMethod {
+    pub const ALL: [Self; 3] = [Self::Value, Self::Quantity, Self::Weight];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::Quantity => "quantity",
+            Self::Weight => "weight",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|m| m.as_str() == normalized)
+    }
+}
+
+/// An expected freight, handling or similar charge attached to a purchase order.
+#[derive(Clone, Debug)]
+pub struct OrderCharge {
+    pub id: i64,
+    pub line_number: i32,
+    pub description: String,
+    pub charge_type: Option<String>,
+    pub supplier_id: Option<i64>,
+    pub currency_code: String,
+    pub amount: Decimal,
+    pub allocation_method: AllocationMethod,
+}
+
+/// An expected charge submitted on a draft purchase order.
+#[derive(Clone, Debug, Default)]
+pub struct NewOrderCharge {
+    pub description: String,
+    pub charge_type: String,
+    pub supplier_id: Option<i64>,
+    pub currency_code: String,
+    pub amount: String,
+    pub allocation_method: String,
 }
 
 /// One order line: what is bought, how much, in which unit, at what price,
@@ -101,6 +149,7 @@ pub struct OrderLine {
     pub quantity: Decimal,
     pub unit: String,
     pub unit_price: Decimal,
+    pub unit_weight: Option<Decimal>,
     pub tax_code_id: Option<i64>,
     pub tax_rate: Option<Decimal>,
     pub received_quantity: Decimal,
@@ -162,6 +211,8 @@ pub struct NewOrder {
     pub notes: String,
     pub expected_on: String,
     pub lines: Vec<NewOrderLine>,
+    /// Optional expected freight/handling charges attached to this draft order.
+    pub charges: Vec<NewOrderCharge>,
     /// A patch of tenant-defined values. Empty stores nothing on create.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
 }
@@ -175,6 +226,7 @@ pub struct NewOrderLine {
     pub quantity: String,
     pub unit: String,
     pub unit_price: String,
+    pub unit_weight: String,
     pub tax_code_id: Option<i64>,
 }
 
@@ -201,6 +253,8 @@ pub struct OrderChanges {
     pub notes: Option<String>,
     pub expected_on: Option<String>,
     pub lines: Option<Vec<NewOrderLine>>,
+    /// When given, replaces the draft order's expected charges.
+    pub charges: Option<Vec<NewOrderCharge>>,
     /// A patch of tenant-defined values. Empty keeps the stored object.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
 }

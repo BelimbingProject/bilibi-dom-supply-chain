@@ -4,19 +4,24 @@
 //! same mutation; the database refuses a commit without one, numbers the
 //! requests without gaps, and freezes a request and its lines once it leaves
 //! draft (migration 002). Private to the facade.
-use crate::validate::{date, optional_text, quantity, reason, required_text, Checks};
+use crate::validate::{
+    date, optional_currency, optional_non_negative, optional_text, quantity, reason, required_text,
+    Checks, LINE_TOTAL_LIMIT,
+};
 use crate::{
     FieldError, NewRequest, NewRequestLine, Outcome, Refusal, Request, RequestChanges,
     RequestEvent, RequestLine, RequestQuery, RequestStatus,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
+use bilibi_workflow::ApprovalOutcome;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
-const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields";
-const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit";
+const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields,currency_code,category,version,approval_request_id";
+const LINE_COLUMNS: &str =
+    "id,line_number,description,external_item_ref,quantity,unit,estimated_unit_price";
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
 
@@ -32,6 +37,10 @@ fn from_row(row: &Row) -> Result<Request> {
         title: row.try_get(3)?,
         justification: row.try_get(4)?,
         needed_on: row.try_get(5)?,
+        currency_code: row.try_get(16)?,
+        category: row.try_get(17)?,
+        version: row.try_get(18)?,
+        approval_request_id: row.try_get(19)?,
         created_by_user_id: row.try_get(6)?,
         created_by_impersonator_id: row.try_get(7)?,
         submitted_by_user_id: row.try_get(8)?,
@@ -55,6 +64,7 @@ fn line_from_row(row: &Row) -> Result<RequestLine> {
         external_item_ref: row.try_get(3)?,
         quantity: row.try_get(4)?,
         unit: row.try_get(5)?,
+        estimated_unit_price: row.try_get(6)?,
     })
 }
 
@@ -77,6 +87,8 @@ pub(crate) fn to_json(request: &Request) -> Value {
         "id": request.id, "request_number": request.request_number,
         "status": request.status.as_str(), "title": request.title,
         "justification": request.justification, "needed_on": request.needed_on,
+        "currency_code": request.currency_code, "category": request.category,
+        "version": request.version, "approval_request_id": request.approval_request_id,
         "created_by_user_id": request.created_by_user_id,
         "created_by_impersonator_id": request.created_by_impersonator_id,
         "submitted_by_user_id": request.submitted_by_user_id,
@@ -91,6 +103,7 @@ pub(crate) fn line_json(request_id: i64, line: &RequestLine) -> Value {
         "id": line.id, "request_id": request_id, "line_number": line.line_number,
         "description": line.description, "external_item_ref": line.external_item_ref,
         "quantity": line.quantity.to_string(), "unit": line.unit,
+        "estimated_unit_price": line.estimated_unit_price.map(|p| p.to_string()),
     })
 }
 
@@ -166,6 +179,7 @@ pub(crate) async fn list(
             external_item_ref: row.try_get(4)?,
             quantity: row.try_get(5)?,
             unit: row.try_get(6)?,
+            estimated_unit_price: row.try_get(7)?,
         };
         if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
             request.lines.push(line);
@@ -211,6 +225,56 @@ pub(crate) async fn get(
     Ok(Some(request))
 }
 
+/// Loads one request by tenant and ID (with its company ID and lines) for
+/// Workflow's subject and approval adapters.
+pub(crate) async fn load_by_id(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    request_id: i64,
+    lock: bool,
+) -> Result<Option<(i64, Request)>> {
+    let Some(row) = client
+        .query_opt(
+            &format!(
+                "SELECT company_id,{COLUMNS} FROM supply_chain_purchasing_requests \
+                 WHERE tenant_id=$1 AND id=$2{}",
+                if lock { " FOR UPDATE" } else { "" }
+            ),
+            &[&tenant, &request_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let company_id: i64 = row.try_get(0)?;
+    let mut request = Request {
+        id: row.try_get(1)?,
+        request_number: row.try_get(2)?,
+        status: status(row.try_get(3)?)?,
+        title: row.try_get(4)?,
+        justification: row.try_get(5)?,
+        needed_on: row.try_get(6)?,
+        created_by_user_id: row.try_get(7)?,
+        created_by_impersonator_id: row.try_get(8)?,
+        submitted_by_user_id: row.try_get(9)?,
+        submitted_at: row.try_get(10)?,
+        decided_by_user_id: row.try_get(11)?,
+        decided_at: row.try_get(12)?,
+        decision_reason: row.try_get(13)?,
+        inserted_at: row.try_get(14)?,
+        updated_at: row.try_get(15)?,
+        custom_fields: crate::custom::object(row.try_get(16)?)?,
+        currency_code: row.try_get(17)?,
+        category: row.try_get(18)?,
+        version: row.try_get(19)?,
+        approval_request_id: row.try_get(20)?,
+        lines: Vec::new(),
+        events: Vec::new(),
+    };
+    request.lines = lines(client, request.id).await?;
+    Ok(Some((company_id, request)))
+}
+
 /// The locked request with its lines, or the refusal a missing one is.
 pub(crate) async fn locked(
     tx: &MutationTransaction<'_>,
@@ -248,6 +312,7 @@ struct ValidLine {
     external_item_ref: Option<String>,
     quantity: Decimal,
     unit: String,
+    estimated_unit_price: Option<Decimal>,
 }
 
 fn validate_lines(checks: &mut Checks, lines: &[NewRequestLine]) -> Vec<ValidLine> {
@@ -256,6 +321,25 @@ fn validate_lines(checks: &mut Checks, lines: &[NewRequestLine]) -> Vec<ValidLin
         .enumerate()
         .map(|(index, line)| {
             let number = index + 1;
+            let qty = checks.take_line(number, quantity("quantity", &line.quantity));
+            let estimated_unit_price = checks.take_line(
+                number,
+                optional_non_negative("estimated_unit_price", &line.estimated_unit_price),
+            );
+            if let Some(price) = estimated_unit_price {
+                if qty
+                    .checked_mul(price)
+                    .is_none_or(|line_total| line_total >= LINE_TOTAL_LIMIT)
+                {
+                    checks.take_line(
+                        number,
+                        Err::<(), _>(FieldError::new(
+                            "estimated_unit_price",
+                            "makes the line total too large",
+                        )),
+                    );
+                }
+            }
             ValidLine {
                 description: checks
                     .take_line(number, required_text("description", &line.description, 500)),
@@ -263,8 +347,9 @@ fn validate_lines(checks: &mut Checks, lines: &[NewRequestLine]) -> Vec<ValidLin
                     number,
                     optional_text("external_item_ref", &line.external_item_ref, 100),
                 ),
-                quantity: checks.take_line(number, quantity("quantity", &line.quantity)),
+                quantity: qty,
                 unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
+                estimated_unit_price,
             }
         })
         .collect()
@@ -303,12 +388,12 @@ async fn insert_lines(
         let row = sql
             .query_one(
                 &format!(
-                    "INSERT INTO supply_chain_purchasing_request_lines(tenant_id,company_id,request_id,line_number,description,external_item_ref,quantity,unit) \
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {LINE_COLUMNS}"
+                    "INSERT INTO supply_chain_purchasing_request_lines(tenant_id,company_id,request_id,line_number,description,external_item_ref,quantity,unit,estimated_unit_price) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING {LINE_COLUMNS}"
                 ),
                 &[
                     &tenant, &company_id, &request_id, &number, &line.description,
-                    &line.external_item_ref, &line.quantity, &line.unit,
+                    &line.external_item_ref, &line.quantity, &line.unit, &line.estimated_unit_price,
                 ],
             )
             .await?;
@@ -380,6 +465,8 @@ pub(crate) async fn create(
     let title = checks.take(title(&input.title));
     let justification = checks.take(justification(&input.justification));
     let needed_on = checks.take(date("needed_on", &input.needed_on));
+    let currency_code = checks.take(optional_currency("currency_code", &input.currency_code));
+    let category = checks.take(optional_text("category", &input.category, 100));
     let valid_lines = validate_lines(&mut checks, &input.lines);
     let stored = match crate::custom::store(
         tx,
@@ -401,6 +488,17 @@ pub(crate) async fn create(
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
+    if let Some(code) = &currency_code {
+        if let Err(refusal) = crate::request_approval::currencies()?
+            .check(tx, scope, code)
+            .await?
+        {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                refusal.message(),
+            )])));
+        }
+    }
     let tenant = scope.tenant();
     let actor = actor(scope);
     let id = tx
@@ -410,10 +508,10 @@ pub(crate) async fn create(
                 let row = sql
                     .query_one(
                         &format!(
-                            "INSERT INTO supply_chain_purchasing_requests(tenant_id,company_id,title,justification,needed_on,created_by_user_id,created_by_impersonator_id,custom_fields,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5::text::date,$6,$7,$8,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                            "INSERT INTO supply_chain_purchasing_requests(tenant_id,company_id,title,justification,needed_on,currency_code,category,created_by_user_id,created_by_impersonator_id,custom_fields,inserted_at,updated_at) \
+                             VALUES($1,$2,$3,$4,$5::text::date,$6,$7,$8,$9,$10,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
                         ),
-                        &[&tenant, &company_id, &title, &justification, &needed_on, &actor.0, &actor.1, &stored],
+                        &[&tenant, &company_id, &title, &justification, &needed_on, &currency_code, &category, &actor.0, &actor.1, &stored],
                     )
                     .await?;
                 let mut request = from_row(&row)?;
@@ -464,6 +562,12 @@ pub(crate) async fn update(
     if let Some(value) = &input.needed_on {
         next.needed_on = checks.take(date("needed_on", value));
     }
+    if let Some(value) = &input.currency_code {
+        next.currency_code = checks.take(optional_currency("currency_code", value));
+    }
+    if let Some(value) = &input.category {
+        next.category = checks.take(optional_text("category", value, 100));
+    }
     let valid_lines = input
         .lines
         .as_ref()
@@ -488,16 +592,29 @@ pub(crate) async fn update(
     if let Err(errors) = checks.finish() {
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
+    if let Some(code) = &next.currency_code {
+        if next.currency_code != current.currency_code {
+            if let Err(refusal) = crate::request_approval::currencies()?
+                .check(tx, scope, code)
+                .await?
+            {
+                return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                    "currency_code",
+                    refusal.message(),
+                )])));
+            }
+        }
+    }
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
         Box::pin(async move {
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_requests SET title=$3,justification=$4,needed_on=$5::text::date,custom_fields=$6,updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_requests SET title=$3,justification=$4,needed_on=$5::text::date,currency_code=$6,category=$7,custom_fields=$8,updated_at=now() AT TIME ZONE 'UTC' \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
-                    &[&company_id, &current.id, &next.title, &next.justification, &next.needed_on, &stored],
+                    &[&company_id, &current.id, &next.title, &next.justification, &next.needed_on, &next.currency_code, &next.category, &stored],
                 )
                 .await?;
             let updated = from_row(&row)?;
@@ -551,9 +668,12 @@ async fn transition(
             ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC'"
         }
         RequestStatus::Approved | RequestStatus::Rejected => {
-            ",decided_by_user_id=$4,decided_at=clock_timestamp() AT TIME ZONE 'UTC',decision_reason=$5"
+            ",decided_by_user_id=$4,decided_at=clock_timestamp() AT TIME ZONE 'UTC',decision_reason=$5,version=version+1"
         }
-        RequestStatus::Draft | RequestStatus::Cancelled => "",
+        RequestStatus::Draft => {
+            ",submitted_by_user_id=NULL,submitted_at=NULL,approval_request_id=NULL,version=version+1"
+        }
+        RequestStatus::Cancelled => ",version=version+1",
     };
     let request_id = current.id;
     tx.mutate(move |sql| {
@@ -617,7 +737,63 @@ pub(crate) async fn submit(
     if request.lines.is_empty() {
         return Ok(Outcome::Refused(Refusal::NoLines));
     }
-    transition(
+    let engine = crate::request_approval::engine()?;
+    let has_policy = match engine
+        .approval_submission_policy_on(tx.sql(), scope, crate::request_approval::CASE, company_id)
+        .await
+    {
+        Ok(_) => true,
+        Err(Error::NotFound) => false,
+        Err(err) => return Err(err),
+    };
+    let mut request = request;
+    if has_policy {
+        let resolved = crate::request_approval::resolve_currency(
+            tx.sql(),
+            scope,
+            company_id,
+            request.currency_code.as_deref(),
+            crate::request_approval::currencies()?,
+        )
+        .await?;
+        let Some(currency) = resolved else {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                "is required when approval rules are active",
+            )])));
+        };
+        if request.currency_code.is_none() {
+            let before = request.clone();
+            let req_id = request.id;
+            let code = currency.clone();
+            let updated = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        let row = sql
+                            .query_one(
+                                &format!(
+                                    "UPDATE supply_chain_purchasing_requests SET currency_code=$3,updated_at=now() AT TIME ZONE 'UTC' \
+                                     WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                                ),
+                                &[&company_id, &req_id, &code],
+                            )
+                            .await?;
+                        let after = from_row(&row)?;
+                        let change = Change {
+                            kind: "supply_chain.purchasing.request".into(),
+                            id: after.id,
+                            old: to_json(&before),
+                            new: to_json(&after),
+                        };
+                        Ok((after, vec![change]))
+                    })
+                })
+                .await?;
+            request.currency_code = updated.currency_code;
+        }
+    }
+    let version = request.version;
+    let submitted = transition(
         tx,
         scope,
         company_id,
@@ -625,7 +801,80 @@ pub(crate) async fn submit(
         RequestStatus::Submitted,
         None,
     )
-    .await
+    .await?;
+    let Outcome::Saved(req) = submitted else {
+        return Ok(submitted);
+    };
+    if has_policy {
+        let approval_id = engine
+            .submit_approval_in(
+                tx,
+                scope,
+                crate::request_approval::CASE,
+                req.id,
+                &format!("supply_chain.purchase_request:{}:v{version}", req.id),
+                None,
+            )
+            .await?;
+        let before = req.clone();
+        let req_id = req.id;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let row = sql
+                    .query_one(
+                        &format!(
+                            "UPDATE supply_chain_purchasing_requests SET approval_request_id=$3 \
+                             WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                        ),
+                        &[&company_id, &req_id, &approval_id],
+                    )
+                    .await?;
+                let after = from_row(&row)?;
+                let change = Change {
+                    kind: "supply_chain.purchasing.request".into(),
+                    id: after.id,
+                    old: to_json(&before),
+                    new: to_json(&after),
+                };
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        return saved(tx, scope.tenant(), company_id, req.id).await;
+    }
+    Ok(Outcome::Saved(req))
+}
+
+/// Applies the terminal outcome of a `base/workflow` approval round inside
+/// Workflow's own mutation transaction.
+pub(crate) async fn apply_workflow_outcome(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    request: Request,
+    outcome: ApprovalOutcome,
+    reason_text: &str,
+) -> Result<()> {
+    let (to, note) = match outcome {
+        ApprovalOutcome::Approved => (
+            RequestStatus::Approved,
+            optional_text("reason", reason_text, 500).unwrap_or(None),
+        ),
+        ApprovalOutcome::Rejected => (
+            RequestStatus::Rejected,
+            optional_text("reason", reason_text, 500)
+                .unwrap_or(None)
+                .or_else(|| Some("Rejected in workflow approval.".into())),
+        ),
+        ApprovalOutcome::Recalled => (
+            RequestStatus::Draft,
+            optional_text("reason", reason_text, 500)
+                .unwrap_or(None)
+                .or_else(|| Some("Recalled from approval.".into())),
+        ),
+    };
+    let _ = transition(tx, scope, company_id, request, to, note).await?;
+    Ok(())
 }
 
 /// Approves or rejects a submitted request: someone other than its
@@ -644,6 +893,9 @@ pub(crate) async fn decide(
     };
     if let Err(refusal) = require_status(&request, &[RequestStatus::Submitted], to.as_str()) {
         return Ok(Outcome::Refused(refusal));
+    }
+    if request.approval_request_id.is_some() {
+        return Ok(Outcome::Refused(Refusal::ManagedByWorkflow));
     }
     if request.submitted_by_user_id == Some(scope.user()) {
         return Ok(Outcome::Refused(Refusal::OwnRequest));
@@ -673,6 +925,9 @@ pub(crate) async fn cancel(
     ];
     if let Err(refusal) = require_status(&request, &open, "cancelled") {
         return Ok(Outcome::Refused(refusal));
+    }
+    if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
+        return Ok(Outcome::Refused(Refusal::ManagedByWorkflow));
     }
     let reason = match reason(reason_text, true) {
         Ok(reason) => reason,

@@ -28,6 +28,7 @@ mod order_events;
 mod parity;
 mod receiving;
 mod rules_source;
+mod scm_pr2;
 pub use rules_source::prepare_rules;
 
 mod receiving_pages;
@@ -422,6 +423,7 @@ pub async fn run(url: &str) -> Result<()> {
         std::sync::Arc::new(bilibi_web::composition()),
     )?;
     services.install(&modules)?;
+    bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
     // Match the web host's documented development mode for this disposable
     // fixture; other environments retain the Platform's step-up enforcement.
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -1631,6 +1633,7 @@ pub async fn run(url: &str) -> Result<()> {
         Error::Internal
     })?;
     enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
+    scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
     println!(
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD

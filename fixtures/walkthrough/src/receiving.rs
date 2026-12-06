@@ -45,6 +45,7 @@ fn line(id: i64, received: &str, rejected: &str, reason: &str) -> NewReceiptLine
         received_quantity: received.into(),
         rejected_quantity: rejected.into(),
         rejection_reason: reason.into(),
+        ..NewReceiptLine::default()
     }
 }
 fn receipt(order: &Order, received: &str, rejected: &str) -> NewReceipt {

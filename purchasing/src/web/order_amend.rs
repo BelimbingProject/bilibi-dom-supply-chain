@@ -13,12 +13,13 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-const LINE_FIELDS: [(&str, &str); 6] = [
+const LINE_FIELDS: [(&str, &str); 7] = [
     ("description", "Description"),
     ("external_item_ref", "Item reference"),
     ("quantity", "Quantity"),
     ("unit", "Unit"),
     ("unit_price", "Unit price"),
+    ("unit_weight", "Unit weight"),
     ("tax_code_id", "Tax code"),
 ];
 struct Review {
@@ -76,7 +77,9 @@ impl Editor {
                 "lines":order.lines.iter().map(|line| json!({
                     "description":line.description,"external_item_ref":line.external_item_ref,
                     "quantity":line.quantity.to_string(),"unit":line.unit,
-                    "unit_price":line.unit_price.to_string(),"tax_code_id":line.tax_code_id
+                    "unit_price":line.unit_price.to_string(),
+                    "unit_weight":line.unit_weight.map(|w| w.to_string()),
+                    "tax_code_id":line.tax_code_id
                 })).collect::<Vec<_>>() }),
             taxes,
             review: None,

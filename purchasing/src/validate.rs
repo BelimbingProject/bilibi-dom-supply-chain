@@ -8,6 +8,8 @@ pub(crate) const BLANK: &str = "can't be blank";
 pub(crate) const TAKEN: &str = "has already been taken";
 pub(crate) const INVALID: &str = "is invalid";
 pub(crate) const INVALID_FORMAT: &str = "has invalid format";
+pub(crate) const LINE_TOTAL_LIMIT: Decimal =
+    Decimal::from_parts(1_661_992_960, 1_808_227_885, 5, false, 0);
 
 type Check<T> = std::result::Result<T, FieldError>;
 
@@ -128,6 +130,33 @@ pub(crate) fn quantity(field: &'static str, value: &str) -> Check<Decimal> {
         return Err(FieldError::new(field, "must be less than 1E+16"));
     }
     Ok(quantity)
+}
+
+/// An optional non-negative decimal in `numeric(20, 4)` (e.g. estimated unit price or weight).
+pub(crate) fn optional_non_negative(field: &'static str, value: &str) -> Check<Option<Decimal>> {
+    let Some(number) = decimal(field, value, 4)? else {
+        return Ok(None);
+    };
+    if number < Decimal::ZERO {
+        return Err(FieldError::new(field, "must be greater than or equal to 0"));
+    }
+    if number >= Decimal::from(10_000_000_000_000_000_i64) {
+        return Err(FieldError::new(field, "must be less than 1E+16"));
+    }
+    Ok(Some(number))
+}
+
+/// An optional ISO 4217 three-letter currency code, upper-cased.
+pub(crate) fn optional_currency(field: &'static str, value: &str) -> Check<Option<String>> {
+    let value = value.trim().to_ascii_uppercase();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() == 3 && value.bytes().all(|c| c.is_ascii_uppercase()) {
+        Ok(Some(value))
+    } else {
+        Err(FieldError::new(field, INVALID_FORMAT))
+    }
 }
 
 /// An optional ISO 8601 calendar date (`YYYY-MM-DD`, Ecto's `:date` cast),

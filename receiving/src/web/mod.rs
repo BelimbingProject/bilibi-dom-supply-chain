@@ -9,6 +9,8 @@
 //! Bilimbi's sentence (`Refusal::text`), so pages do not word refusals
 //! themselves.
 mod calls;
+mod landed_cost;
+mod landed_costs;
 mod lists;
 mod receipt;
 mod receipts;
@@ -57,6 +59,8 @@ impl Page<Scope, Error> for Pages {
             "receipts" => Some("Goods receipts"),
             "receive" => Some("Receive goods"),
             "receipt" => Some("Goods receipt"),
+            "landed_costs" => Some("Landed costs"),
+            "landed_cost" => Some("Landed cost"),
             _ => None,
         }
     }
@@ -86,6 +90,25 @@ impl Page<Scope, Error> for Pages {
                     title = Some(page.title());
                     page.render()?
                 }
+                "landed_costs" => {
+                    let mut page = landed_costs::LandedCosts::new(
+                        self.0.clone(),
+                        request.query,
+                        request.framed,
+                    )?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "landed_cost" => {
+                    let mut page = landed_cost::LandedCostPage::new(
+                        self.0.clone(),
+                        request.path,
+                        request.query,
+                    )?;
+                    page.load(request.db, scope, true).await?;
+                    title = Some(page.title());
+                    page.render()?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -105,6 +128,16 @@ impl Page<Scope, Error> for Pages {
                 )?),
                 "receive" => Box::new(receive::Receive::new(self.0.clone(), request.query)),
                 "receipt" => Box::new(receipt::ReceiptPage::new(
+                    self.0.clone(),
+                    request.path,
+                    request.query,
+                )?),
+                "landed_costs" => Box::new(landed_costs::LandedCosts::new(
+                    self.0.clone(),
+                    request.query,
+                    request.framed,
+                )?),
+                "landed_cost" => Box::new(landed_cost::LandedCostPage::new(
                     self.0.clone(),
                     request.path,
                     request.query,
