@@ -42,7 +42,7 @@ All three events record atomically in the write's `MutationTransaction`, ordered
 
 ## Factory inventory integration notes
 
-Factory Inventory is unchanged in this slice. A future `factory/inventory` subscriber consuming these v1 events should:
+In warehouse slice 1, the bridge to Factory Inventory is the published versioned `shipment_shipped`, `receipt_received`, and `order_closed` v1 event contract above. `bilibi-dom-factory` (`factory/inventory`) is unchanged in this slice; the `factory/inventory` event subscriber is a follow-up slice in `bilibi-dom-factory` that should:
 
 1. Subscribe to `supply_chain/warehouse.shipment_shipped`, `supply_chain/warehouse.receipt_received`, and `supply_chain/warehouse.order_closed` (version `1`), handing off work to a queue worker keyed by `event.key` under a system principal granted `factory.inventory.configuration.manage`.
 2. On `shipment_shipped`, resolve `item_ref` -> `commerce_inventory_items.sku`, `unit` -> `factory_inventory_units.code`, `source_location_code` / `in_transit_location_code` -> `factory_inventory_locations.code`, and `line.lot_code` -> `factory_inventory_identities.id` (when present), then post `record_transfer` from `source_location_code` to `in_transit_location_code` with `request_id = event.key`.

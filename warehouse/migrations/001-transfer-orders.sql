@@ -366,7 +366,9 @@ BEGIN
     RAISE EXCEPTION 'a transfer order keeps its company, number and creator'
       USING ERRCODE = 'restrict_violation';
   END IF;
-  IF OLD.in_transit_location_code IS NOT NULL AND NEW.in_transit_location_code IS DISTINCT FROM OLD.in_transit_location_code THEN
+  IF (OLD.status <> 'draft' OR NEW.status <> 'draft')
+    AND OLD.in_transit_location_code IS NOT NULL
+    AND NEW.in_transit_location_code IS DISTINCT FROM OLD.in_transit_location_code THEN
     RAISE EXCEPTION 'a transfer order keeps its in-transit location once set'
       USING ERRCODE = 'restrict_violation';
   END IF;
@@ -426,6 +428,17 @@ BEGIN
         USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN OLD;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF order_status IS DISTINCT FROM 'draft' THEN
+      RAISE EXCEPTION 'transfer order % is %: lines cannot be added', subject_id, order_status
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF NEW.shipped_quantity <> 0 OR NEW.received_quantity <> 0 OR NEW.transit_variance_quantity <> 0 THEN
+      RAISE EXCEPTION 'a new transfer order line starts unshipped and unreceived'
+        USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
   END IF;
   IF TG_OP = 'UPDATE' THEN
     IF NEW.tenant_id <> OLD.tenant_id OR NEW.company_id <> OLD.company_id
@@ -532,7 +545,7 @@ CREATE CONSTRAINT TRIGGER supply_chain_warehouse_orders_commit
   FOR EACH ROW EXECUTE FUNCTION supply_chain_warehouse_check_commit();
 
 CREATE TRIGGER supply_chain_warehouse_order_lines_rules
-  BEFORE UPDATE OR DELETE ON supply_chain_warehouse_transfer_order_lines
+  BEFORE INSERT OR UPDATE OR DELETE ON supply_chain_warehouse_transfer_order_lines
   FOR EACH ROW EXECUTE FUNCTION supply_chain_warehouse_order_line_rules();
 CREATE TRIGGER supply_chain_warehouse_order_lines_no_truncate
   BEFORE TRUNCATE ON supply_chain_warehouse_transfer_order_lines

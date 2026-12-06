@@ -154,7 +154,7 @@ pub(crate) async fn run(
         "shipping refused until in-transit location is set",
     )?;
 
-    // Update draft and cancel it cleanly.
+    // Update draft (including setting, changing, and clearing in_transit_location_code) and cancel it cleanly.
     let updated_draft = kept(
         warehouse
             .update_transfer_order(
@@ -163,6 +163,7 @@ pub(crate) async fn run(
                 COMPANY,
                 no_transit_draft.id,
                 &TransferOrderChanges {
+                    in_transit_location_code: Some("ROAD-1".into()),
                     reference: Some("CANCEL-TEST".into()),
                     ..TransferOrderChanges::default()
                 },
@@ -170,12 +171,49 @@ pub(crate) async fn run(
             .await?,
     )?;
     check(
-        updated_draft.reference.as_deref() == Some("CANCEL-TEST"),
-        "draft updated reference",
+        updated_draft.reference.as_deref() == Some("CANCEL-TEST")
+            && updated_draft.in_transit_location_code.as_deref() == Some("ROAD-1"),
+        "draft updated reference and in-transit override",
+    )?;
+    let updated_override = kept(
+        warehouse
+            .update_transfer_order(
+                db,
+                manager,
+                COMPANY,
+                no_transit_draft.id,
+                &TransferOrderChanges {
+                    in_transit_location_code: Some("ROAD-2".into()),
+                    ..TransferOrderChanges::default()
+                },
+            )
+            .await?,
+    )?;
+    check(
+        updated_override.in_transit_location_code.as_deref() == Some("ROAD-2"),
+        "draft changed non-null in-transit override",
+    )?;
+    let cleared_override = kept(
+        warehouse
+            .update_transfer_order(
+                db,
+                manager,
+                COMPANY,
+                no_transit_draft.id,
+                &TransferOrderChanges {
+                    in_transit_location_code: Some(String::new()),
+                    ..TransferOrderChanges::default()
+                },
+            )
+            .await?,
+    )?;
+    check(
+        cleared_override.in_transit_location_code.is_none(),
+        "draft cleared non-null in-transit override",
     )?;
     let cancelled = kept(
         warehouse
-            .cancel_transfer_order(db, manager, COMPANY, updated_draft.id, "No longer needed")
+            .cancel_transfer_order(db, manager, COMPANY, cleared_override.id, "No longer needed")
             .await?,
     )?;
     check(
@@ -422,6 +460,15 @@ pub(crate) async fn run(
         db,
         "update closed transfer order",
         "UPDATE supply_chain_warehouse_transfer_orders SET notes='tamper' WHERE id=$1",
+        multi.id,
+    )
+    .await?;
+    sql_refused(
+        db,
+        "insert line into closed transfer order",
+        "INSERT INTO supply_chain_warehouse_transfer_order_lines \
+         (tenant_id, company_id, transfer_order_id, line_number, item_ref, unit, ordered_quantity) \
+         VALUES (1, 1, $1, 99, 'TAMPER', 'pcs', 1)",
         multi.id,
     )
     .await?;

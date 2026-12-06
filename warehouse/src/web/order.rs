@@ -346,7 +346,7 @@ impl OrderPage {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.error(DENIED);
-                    return Ok(false);
+                    return Ok(true);
                 }
                 read_draft_form(
                     payload,
@@ -357,7 +357,7 @@ impl OrderPage {
                     None,
                 );
                 let Some(o) = &self.order else {
-                    return Ok(false);
+                    return Ok(true);
                 };
                 let get = |k: &str| self.edit_form.get(k).cloned().unwrap_or_default();
                 let changes = TransferOrderChanges {
@@ -394,10 +394,10 @@ impl OrderPage {
                     Ok(_) => {
                         self.editing = false;
                         self.flash.success("Draft transfer order updated.");
-                        return Ok(true);
                     }
                     Err(msg) => self.flash.error(msg),
                 }
+                return Ok(true);
             }
             "open_ship" => {
                 self.grants(db, scope).await?;
@@ -438,11 +438,11 @@ impl OrderPage {
                 if !self.can_ship {
                     self.flash
                         .error("You do not have permission to ship transfer orders.");
-                    return Ok(false);
+                    return Ok(true);
                 }
                 self.ship.read(payload);
                 let Some(o) = &self.order else {
-                    return Ok(false);
+                    return Ok(true);
                 };
                 let lines: Vec<NewShipmentLine> = self
                     .ship
@@ -479,10 +479,10 @@ impl OrderPage {
                     Ok(_) => {
                         self.ship.open = false;
                         self.flash.success("Shipment posted to in-transit.");
-                        return Ok(true);
                     }
                     Err(msg) => self.flash.error(msg),
                 }
+                return Ok(true);
             }
             "open_receive" => {
                 self.grants(db, scope).await?;
@@ -502,11 +502,11 @@ impl OrderPage {
                 if !self.can_receive {
                     self.flash
                         .error("You do not have permission to receive transfer orders.");
-                    return Ok(false);
+                    return Ok(true);
                 }
                 self.receive.read(payload);
                 let Some(o) = &self.order else {
-                    return Ok(false);
+                    return Ok(true);
                 };
                 let lines: Vec<NewReceiptLine> = self
                     .receive
@@ -544,10 +544,10 @@ impl OrderPage {
                     Ok(_) => {
                         self.receive.open = false;
                         self.flash.success("Goods received at destination.");
-                        return Ok(true);
                     }
                     Err(msg) => self.flash.error(msg),
                 }
+                return Ok(true);
             }
             kind @ ("transition" | "confirm") => {
                 self.grants(db, scope).await?;
@@ -558,12 +558,12 @@ impl OrderPage {
                 };
                 if !self.can_manage && (kind == "transition" || action.is_some()) {
                     self.flash.error(DENIED);
-                    return Ok(false);
+                    return Ok(true);
                 }
                 if let Some(action) = action {
                     if kind == "transition" {
                         let Some(o) = &self.order else {
-                            return Ok(false);
+                            return Ok(true);
                         };
                         self.pending = Some(PendingConfirm {
                             action,
@@ -572,7 +572,7 @@ impl OrderPage {
                         });
                     } else if let Some(pending) = self.pending.take() {
                         let Some(o) = &self.order else {
-                            return Ok(false);
+                            return Ok(true);
                         };
                         let contract = match pending.action {
                             Action::Cancel => crate::agent::CANCEL,
@@ -600,15 +600,12 @@ impl OrderPage {
                                     Action::Close => "Transfer order closed.",
                                 };
                                 self.flash.success(msg);
-                                return Ok(true);
                             }
-                            Err(msg) => {
-                                self.pending = Some(pending);
-                                self.flash.error(msg);
-                            }
+                            Err(msg) => self.flash.error(msg),
                         }
                     }
                 }
+                return Ok(true);
             }
             _ => return Err(Error::Invalid),
         }
