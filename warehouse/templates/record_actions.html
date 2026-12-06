@@ -1,0 +1,7 @@
+{% import "components.html" as ui %}{% import "forms.html" as forms %}
+<div class="mt-3 flex flex-wrap gap-2">
+{% for button in buttons %}{{ button|safe }}{% endfor %}
+{% for item in forms %}<form id="{{ item.id }}" data-event="transition" class="flex flex-wrap gap-1">{% call forms::input(field=item.action) %}{% endcall %}{% call forms::input(field=item.reason) %}{% endcall %}{{ item.button|safe }}</form>{% endfor %}
+{% if let Some(note) = final_note %}<p id="record-final-note" class="text-sm text-ink-muted">{{ note }}</p>{% endif %}
+{% if let Some(note) = forbidden_note %}<p id="record-actions-forbidden" class="text-sm text-ink-muted">{{ note }}</p>{% endif %}
+</div>

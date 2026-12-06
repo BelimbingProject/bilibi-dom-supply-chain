@@ -695,6 +695,11 @@ pub(crate) async fn run(
             .await?,
     )?;
 
+    crate::warehouse_picking::exercise_picking_and_packing(
+        db, &warehouse, &plans, admin, manager, &browser,
+    )
+    .await?;
+
     let _ = accounts.logout(db, &login.token, &login.csrf).await;
     Ok(())
 }

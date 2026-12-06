@@ -1,7 +1,7 @@
 //! Contributions for SupplyChain.Warehouse: module descriptor, capabilities,
 //! settings, versioned domain events, Grid/Records/Search, routes, page writes
 //! and menu entry under Supply chain.
-use crate::events::{ORDER_CLOSED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
+use crate::events::{ORDER_CLOSED, PACKING_COMPLETED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
 use crate::{Warehouse, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Error, MutationBoundary};
@@ -25,11 +25,26 @@ pub const CONFIGURE: &str = "supply-chain.warehouse.configuration.manage";
 pub const MANAGE: &str = "supply-chain.warehouse.transfers.manage";
 pub const SHIP: &str = "supply-chain.warehouse.transfers.ship";
 pub const RECEIVE: &str = "supply-chain.warehouse.transfers.receive";
-pub const CAPABILITIES: [&str; 5] = [VIEW, CONFIGURE, MANAGE, SHIP, RECEIVE];
-const STAFF_CAPABILITIES: [&str; 4] = [VIEW, MANAGE, SHIP, RECEIVE];
+pub const PICKING_MANAGE: &str = "supply-chain.warehouse.picking.manage";
+pub const PICK: &str = "supply-chain.warehouse.picking.pick";
+pub const PACK: &str = "supply-chain.warehouse.packing.pack";
+pub const CAPABILITIES: [&str; 8] = [
+    VIEW,
+    CONFIGURE,
+    MANAGE,
+    SHIP,
+    RECEIVE,
+    PICKING_MANAGE,
+    PICK,
+    PACK,
+];
+const STAFF_CAPABILITIES: [&str; 7] = [VIEW, MANAGE, SHIP, RECEIVE, PICKING_MANAGE, PICK, PACK];
 
 pub const IN_TRANSIT_LOCATION_KEY: &str = "supply_chain.warehouse.in_transit_location_code";
+pub const DEFAULT_PICKING_LOCATION_KEY: &str =
+    "supply_chain.warehouse.default_picking_location_code";
 pub const TRANSFER_ORDER_RECORD_KIND: &str = "supply_chain.warehouse.transfer_order";
+pub use crate::picking_contributions::{PACKING_LIST_RECORD_KIND, PICKING_LIST_RECORD_KIND};
 const TRANSFER_ORDER_TABLE: &str = "supply_chain_warehouse_transfer_orders";
 
 pub(crate) const PAGES: &str = "supply_chain/warehouse.pages";
@@ -65,7 +80,9 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &[
             "base/agent_api",
+            "base/artifacts",
             "base/authz",
+            "base/branding",
             "base/database",
             "base/datetime",
             "base/events",
@@ -76,14 +93,21 @@ inventory::submit! {
             "base/records",
             "base/search",
             "base/settings",
+            "base/templates",
             "base/tenancy",
             "base/ui",
             "core/company",
         ],
-        migrations: &[(
-            "supply-chain-warehouse-001-transfer-orders",
-            include_str!("../migrations/001-transfer-orders.sql"),
-        )],
+        migrations: &[
+            (
+                "supply-chain-warehouse-001-transfer-orders",
+                include_str!("../migrations/001-transfer-orders.sql"),
+            ),
+            (
+                "supply-chain-warehouse-002-picking-and-packing",
+                include_str!("../migrations/002-picking-and-packing.sql"),
+            ),
+        ],
         services: &[
             Service {
                 id: SERVICE,
@@ -96,6 +120,20 @@ inventory::submit! {
                     });
                     crate::agent::bind(warehouse.clone())?;
                     Ok(warehouse)
+                },
+            },
+            Service {
+                id: crate::packing_print::SERVICE,
+                factory: |s| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(
+                        Arc::new(crate::packing_print::PackingPrint::new(
+                            s.get::<Warehouse>(SERVICE)?,
+                            s.get("base/artifacts.store")?,
+                            s.get(bilibi_templates::SERVICE)?,
+                            s.get(bilibi_branding::SERVICE)?,
+                            s.get("base/settings.store")?,
+                        )),
+                    )))
                 },
             },
             Service {
@@ -122,13 +160,16 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["supply-chain"],
-            verbs: &["ship", "receive"],
+            verbs: &["ship", "receive", "pick", "pack"],
             capabilities: &[
                 C::company(VIEW),
                 C::company(CONFIGURE),
                 C::company(MANAGE),
                 C::company(SHIP),
                 C::company(RECEIVE),
+                C::company(PICKING_MANAGE),
+                C::company(PICK),
+                C::company(PACK),
             ],
             roles: &[
                 RoleDefinition {
@@ -174,9 +215,39 @@ inventory::submit! {
     )
 }
 
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        DEFAULT_PICKING_LOCATION_KEY,
+        provenance!(),
+        &Definition {
+            value_type: ValueType::String,
+            scopes: TENANT_OR_COMPANY,
+            default: || json!(null),
+            nullable: true,
+            encrypted: false,
+            minimum: None,
+            maximum: None,
+            validator: Some(Validator {
+                accepts: location_valid,
+                message: "Enter a location code in uppercase, or leave this empty",
+            }),
+            editor: Some(Editor {
+                group: "Supply chain",
+                label: "Default picking location",
+                help: "Default warehouse location code for new outbound picking lists. Example: MAIN-WH.",
+                capability: Some(CONFIGURE),
+                reveal_duration_ms: 5_000,
+            }),
+        }
+        .manage_capability(CONFIGURE),
+    )
+}
+
 inventory::submit! { Contribution::new(EVENTS, SHIPMENT_SHIPPED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, RECEIPT_RECEIVED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, ORDER_CLOSED, provenance!(), &EventType { version: 1 }) }
+inventory::submit! { Contribution::new(EVENTS, PACKING_COMPLETED, provenance!(), &EventType { version: 1 }) }
 
 inventory::submit! {
     Contribution::new(
@@ -193,6 +264,16 @@ inventory::submit! {
                 ("save_receipt", crate::agent::RECEIVE_OP),
                 ("confirm", crate::agent::CANCEL),
                 ("confirm", crate::agent::CLOSE),
+                ("save_picking_settings", crate::agent::CONFIGURE_PICKING_LOC),
+                ("save_picking_list", crate::agent::PICKING_CREATE),
+                ("create_from_sales_order", crate::agent::PICKING_CREATE),
+                ("update_picking_list", crate::agent::PICKING_UPDATE),
+                ("save_pick", crate::agent::PICKING_CONFIRM),
+                ("confirm_cancel_picking", crate::agent::PICKING_CANCEL),
+                ("save_packing_list", crate::agent::PACKING_CREATE),
+                ("update_packing_list", crate::agent::PACKING_UPDATE),
+                ("confirm_complete_packing", crate::agent::PACKING_COMPLETE),
+                ("confirm_cancel_packing", crate::agent::PACKING_CANCEL),
             ],
             pending: Pending::None,
         },

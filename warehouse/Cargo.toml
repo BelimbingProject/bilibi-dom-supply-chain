@@ -10,7 +10,9 @@ publish = false
 [dependencies]
 askama.workspace = true
 bilibi-agent-api.workspace = true
+bilibi-artifacts.workspace = true
 bilibi-authz.workspace = true
+bilibi-branding.workspace = true
 bilibi-company.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
@@ -23,6 +25,7 @@ bilibi-party-ids.workspace = true
 bilibi-records.workspace = true
 bilibi-search.workspace = true
 bilibi-settings.workspace = true
+bilibi-templates.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true

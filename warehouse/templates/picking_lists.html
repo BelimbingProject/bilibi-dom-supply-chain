@@ -1,0 +1,61 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "feedback.html" as feedback -%}
+{%- import "dialog.html" as dialog -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="warehouse-picking-lists") %}
+{% call ui::header(subtitle="Pick confirmed sales orders by bin sequence with lot traceability.", actions=actions) %}Picking lists{% endcall %}
+{%- if creating %}
+{% call dialog::modal(id="picking-list-editor", title="New picking list", cancel_event="close_picking", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+<form id="picking-list-form" data-event="picking_form" data-submit-event="save_picking_list" data-change class="p-4">
+{{ create_company|safe }}
+<div class="grid gap-x-4 sm:grid-cols-2">
+{%- for field in create_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
+</div>
+{% call forms::input(field=create_notes) %}{% endcall %}
+<div class="overflow-x-auto">
+<table id="picking-list-form-lines" class="w-full text-left text-sm">
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Item ref</th><th class="px-1 py-1">Description</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Bin</th><th class="px-1 py-1">Seq</th><th class="px-1 py-1">Qty</th><th class="px-1 py-1"></th></tr></thead>
+<tbody>
+{%- for row in create_lines %}
+<tr>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.item_ref) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.description) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.unit) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.bin_code) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.pick_sequence) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
+  <td class="px-1 py-0.5">{% if create_lines.len() > 1 %}{% call ui::button(id="remove-pick-create-line-{}"|format(row.index), button_type="button", event="remove_create_line", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
+</tr>
+{%- endfor %}
+</tbody>
+</table>
+</div>
+<div class="mt-2">
+{% call ui::button(id="add-pick-create-line", button_type="button", event="add_create_line") %}Add line{% endcall %}
+</div>
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="save-picking-list", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save draft{% endcall %}
+{% call ui::button(id="cancel-picking-list-create", button_type="button", event="close_picking") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{%- if configuring %}
+{% call dialog::modal(id="picking-settings-editor", title="Default picking location", cancel_event="close_settings", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Narrow, description="Set the default warehouse location code for new outbound picking lists.") %}
+<form id="picking-settings-form" data-event="settings_form" data-submit-event="save_picking_settings" data-change class="p-4">
+{{ settings_company|safe }}
+{% call forms::input(field=settings_location) %}{% endcall %}
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="save-picking-location", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save location{% endcall %}
+{% call ui::button(id="cancel-picking-location", button_type="button", event="close_settings") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{{ tabs|safe }}
+<div class="mt-3">{{ toolbar|safe }}</div>
+{% call ui::card(id="picking-lists-card", inner_class="p-0", class="mt-3") %}{{ table|safe }}{{ pager|safe }}{% endcall %}
+{% endcall %}
+</div>
