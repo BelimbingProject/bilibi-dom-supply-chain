@@ -99,7 +99,8 @@ async fn accept_confirmed(
     let seen = sql
         .query_opt(
             "SELECT id FROM supply_chain_warehouse_sales_order_lines \
-             WHERE tenant_id=$1 AND (event_id=$2 OR event_key=$3)",
+             WHERE tenant_id=$1 AND (event_id=$2 OR event_key=$3) \
+             LIMIT 1",
             &[&tenant, &event.id, &event.key],
         )
         .await?;

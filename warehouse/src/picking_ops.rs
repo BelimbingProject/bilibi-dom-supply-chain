@@ -2,8 +2,8 @@
 use crate::contributions::DEFAULT_PICKING_LOCATION_KEY;
 use crate::picking_records::{self, change, header_json, line_json, HEADER};
 use crate::picking_types::{
-    ConfirmPickInput, NewPickingList, NewPickingListLine, PickingList, PickingListChanges,
-    PickingStatus,
+    ConfirmPickInput, ConfirmedSalesOrder, NewPickingList, NewPickingListLine, PickingList,
+    PickingListChanges, PickingListLine, PickingStatus,
 };
 use crate::picking_validate::{self, ValidPickingLine};
 use crate::validate::{self, Checks};
@@ -24,6 +24,46 @@ macro_rules! refuse {
             Err(reason) => return Ok(Outcome::Refused(reason)),
         }
     };
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn check_sales_order_allocation(
+    so: &ConfirmedSalesOrder,
+    prior_lines: &[PickingListLine],
+    new_lines: &[ValidPickingLine],
+) -> std::result::Result<(), Refusal> {
+    let mut open_by_line: BTreeMap<i32, Decimal> = BTreeMap::new();
+    for l in &so.lines {
+        open_by_line.insert(l.line_number, l.ordered_quantity - l.allocated_quantity);
+    }
+    for old in prior_lines {
+        if let Some(sol) = old.source_order_line_number {
+            *open_by_line.entry(sol).or_default() += old.requested_quantity - old.short_quantity;
+        }
+    }
+    let mut req_by_sol: BTreeMap<i32, Decimal> = BTreeMap::new();
+    for vl in new_lines {
+        if let Some(sol) = vl.source_order_line_number {
+            *req_by_sol.entry(sol).or_default() += vl.requested_quantity;
+        }
+    }
+    for (sol, req) in req_by_sol {
+        let open = open_by_line
+            .get(&sol)
+            .copied()
+            .unwrap_or(Decimal::ZERO)
+            .max(Decimal::ZERO);
+        if req > open {
+            return Err(Refusal::OverAllocatedSalesOrder {
+                line_number: sol,
+                remaining: open,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn read_default_picking_location<C: GenericClient + Sync>(
@@ -129,6 +169,7 @@ pub(crate) async fn create(
 
     let mut effective_lines: Vec<NewPickingListLine> = input.lines.clone();
     let sales_order_id = input.sales_order_id.filter(|id| *id > 0);
+    let mut staged_so: Option<ConfirmedSalesOrder> = None;
 
     if let Some(so_id) = sales_order_id {
         if let Some(so) =
@@ -168,29 +209,8 @@ pub(crate) async fn create(
                 if effective_lines.is_empty() {
                     return Ok(Outcome::Refused(Refusal::SalesOrderNotOpen));
                 }
-            } else {
-                // Verify explicit lines referencing source_order_line_number do not exceed open qty.
-                let mut open_by_line: BTreeMap<i32, Decimal> = BTreeMap::new();
-                for l in &so.lines {
-                    open_by_line.insert(l.line_number, l.open_quantity());
-                }
-                let valid_check = refuse!(picking_validate::picking_lines(&effective_lines));
-                let mut req_by_sol: BTreeMap<i32, Decimal> = BTreeMap::new();
-                for vl in &valid_check {
-                    if let Some(sol) = vl.source_order_line_number {
-                        *req_by_sol.entry(sol).or_default() += vl.requested_quantity;
-                    }
-                }
-                for (sol, req) in req_by_sol {
-                    let open = open_by_line.get(&sol).copied().unwrap_or(Decimal::ZERO);
-                    if req > open {
-                        return Ok(Outcome::Refused(Refusal::OverAllocatedSalesOrder {
-                            line_number: sol,
-                            remaining: open,
-                        }));
-                    }
-                }
             }
+            staged_so = Some(so);
         } else if effective_lines.is_empty() {
             return Ok(Outcome::Refused(Refusal::SalesOrderNotFound));
         }
@@ -198,6 +218,9 @@ pub(crate) async fn create(
 
     let valid_lines: Vec<ValidPickingLine> =
         refuse!(picking_validate::picking_lines(&effective_lines));
+    if let Some(so) = &staged_so {
+        refuse!(check_sales_order_allocation(so, &[], &valid_lines));
+    }
     let scope_copy = scope.clone();
 
     let id = tx
@@ -339,6 +362,16 @@ pub(crate) async fn update(
         Some(lines) => Some(refuse!(picking_validate::picking_lines(lines))),
         None => None,
     };
+    if let (Some(so_id), Some(lines)) = (current.sales_order_id, &new_lines) {
+        if let Some(so) =
+            picking_records::get_sales_order(tx.sql(), scope.tenant(), company, so_id).await?
+        {
+            if so.status != "confirmed" {
+                return Ok(Outcome::Refused(Refusal::SalesOrderNotOpen));
+            }
+            refuse!(check_sales_order_allocation(&so, &current.lines, lines));
+        }
+    }
 
     let tenant = scope.tenant();
     let old_snapshot = current.clone();
@@ -480,6 +513,27 @@ pub(crate) async fn confirm_pick(
     } else {
         PickingStatus::InProgress
     };
+    let all_allocs_packed = next_status == PickingStatus::Picked
+        && valid.allocations.is_empty()
+        && !current.allocations.is_empty()
+        && current
+            .allocations
+            .iter()
+            .all(|a| a.unpacked_quantity() <= Decimal::ZERO);
+    let mark_picking_packed = if all_allocs_packed {
+        let open_draft_packings: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT count(*) FROM supply_chain_warehouse_packing_lists \
+                 WHERE tenant_id=$1 AND company_id=$2 AND picking_list_id=$3 AND status='draft'",
+                &[&scope.tenant(), &company, &id],
+            )
+            .await?
+            .try_get(0)?;
+        open_draft_packings == 0
+    } else {
+        false
+    };
     let next_pick_number: i32 = current
         .allocations
         .iter()
@@ -547,11 +601,9 @@ pub(crate) async fn confirm_pick(
                 let s_add = s_entry.map(|(q, _)| *q).unwrap_or(Decimal::ZERO);
                 let new_reason = match (&old_line.short_reason, s_entry) {
                     (Some(existing), Some((_, added))) => {
-                        let mut combined = format!("{existing}; {added}");
-                        combined.truncate(500);
-                        Some(combined)
+                        Some(truncate_chars(&format!("{existing}; {added}"), 500))
                     }
-                    (None, Some((_, added))) => Some(added.clone()),
+                    (None, Some((_, added))) => Some(truncate_chars(added, 500)),
                     (existing, None) => existing.clone(),
                 };
                 sql.execute(
@@ -613,6 +665,38 @@ pub(crate) async fn confirm_pick(
                 )
                 .await?,
             );
+            if mark_picking_packed {
+                let packed_row = sql
+                    .query_one(
+                        &format!(
+                            "UPDATE supply_chain_warehouse_picking_lists AS p SET \
+                             status='packed', packed_at=clock_timestamp(), \
+                             rule_revision = rule_revision + 1, updated_at=now() \
+                             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {HEADER}"
+                        ),
+                        &[&tenant, &company, &id],
+                    )
+                    .await?;
+                let packed_updated = picking_records::header(&packed_row)?;
+                changes.push(change(
+                    "picking_list",
+                    id,
+                    header_json(&updated),
+                    header_json(&packed_updated),
+                ));
+                changes.push(
+                    picking_records::insert_event(
+                        sql,
+                        &scope_copy,
+                        company,
+                        id,
+                        Some(PickingStatus::Picked),
+                        PickingStatus::Packed,
+                        Some("All picked allocations already packed"),
+                    )
+                    .await?,
+                );
+            }
             Ok(((), changes))
         })
     })

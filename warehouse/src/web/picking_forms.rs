@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub(super) struct DraftPickLine {
+    pub source_order_line_number: Option<i32>,
+    pub product_id: Option<i64>,
     pub item_ref: String,
     pub description: String,
     pub unit: String,
@@ -176,6 +178,12 @@ pub(super) fn picking_lines_json(lines: &[DraftPickLine]) -> Vec<Value> {
         .iter()
         .map(|line| {
             let mut obj = serde_json::Map::new();
+            if let Some(sol) = line.source_order_line_number {
+                obj.insert("source_order_line_number".into(), json!(sol));
+            }
+            if let Some(pid) = line.product_id {
+                obj.insert("product_id".into(), json!(pid));
+            }
             obj.insert("item_ref".into(), json!(line.item_ref));
             obj.insert("description".into(), json!(line.description));
             obj.insert("unit".into(), json!(line.unit));

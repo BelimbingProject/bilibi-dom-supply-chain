@@ -96,7 +96,7 @@ async fn commit_check_revision(
     company_id: i64,
     id: i64,
     expected: i32,
-) -> Result<()> {
+) -> bilibi_database::Result<()> {
     let row = tx
         .sql()
         .query_opt(
@@ -104,12 +104,11 @@ async fn commit_check_revision(
              WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
             &[&scope.tenant(), &company_id, &id],
         )
-        .await
-        .map_err(|e| db(DbError::from(e)))?
-        .ok_or(AgentError::NotFound)?;
+        .await?
+        .ok_or(DbError::NotFound)?;
     let actual: i32 = row.get(0);
     if actual != expected {
-        return Err(AgentError::Backend(DbError::Conflict));
+        return Err(DbError::Conflict);
     }
     Ok(())
 }
@@ -182,14 +181,16 @@ async fn commit_update(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
     let changes = packing_changes(input);
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        packing_ops::update(tx, scope, company_id, packing_id, &changes),
+        async {
+            commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
+            packing_ops::update(tx, scope, company_id, packing_id, &changes).await
+        },
         |saved| packing_detail_json(&saved)
     )
 }
@@ -219,14 +220,16 @@ async fn commit_complete(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
     let warehouse = service()?;
     company_write!(
         tx,
         scope,
         company_id,
         PACK,
-        packing_ops::complete(warehouse, tx, scope, company_id, packing_id),
+        async {
+            commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
+            packing_ops::complete(warehouse, tx, scope, company_id, packing_id).await
+        },
         |saved| packing_detail_json(&saved)
     )
 }
@@ -267,14 +270,16 @@ async fn commit_cancel(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
     let reason = bilibi_agent_api::text_field(input, "reason");
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        packing_ops::cancel(tx, scope, company_id, packing_id, &reason),
+        async {
+            commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
+            packing_ops::cancel(tx, scope, company_id, packing_id, &reason).await
+        },
         |saved| packing_detail_json(&saved)
     )
 }

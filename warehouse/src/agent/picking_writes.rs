@@ -24,33 +24,48 @@ fn optional_text(input: &Value, key: &str) -> Option<String> {
         .map(|_| bilibi_agent_api::text_field(input, key))
 }
 
-fn parse_picking_lines(input: &Value) -> Vec<NewPickingListLine> {
-    input
-        .get("lines")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|line| NewPickingListLine {
-            source_order_line_number: line
-                .get("source_order_line_number")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok()),
+fn optional_positive_i32(line: &Value, index: usize, key: &str) -> Result<Option<i32>> {
+    let Some(value) = line.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let parsed = value
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| {
+            AgentError::InvalidInput(std::collections::BTreeMap::from([(
+                format!("lines.{index}.{key}"),
+                vec!["must be a positive 32-bit integer".into()],
+            )]))
+        })?;
+    Ok(Some(parsed))
+}
+
+fn parse_picking_lines(input: &Value) -> Result<Vec<NewPickingListLine>> {
+    let Some(items) = input.get("lines").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut lines = Vec::with_capacity(items.len());
+    for (idx, line) in items.iter().enumerate() {
+        lines.push(NewPickingListLine {
+            source_order_line_number: optional_positive_i32(line, idx, "source_order_line_number")?,
             product_id: line.get("product_id").and_then(Value::as_i64),
             item_ref: bilibi_agent_api::text_field(line, "item_ref"),
             description: bilibi_agent_api::text_field(line, "description"),
             unit: bilibi_agent_api::text_field(line, "unit"),
             bin_code: bilibi_agent_api::text_field(line, "bin_code"),
-            pick_sequence: line
-                .get("pick_sequence")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok()),
+            pick_sequence: optional_positive_i32(line, idx, "pick_sequence")?,
             requested_quantity: bilibi_agent_api::text_field(line, "requested_quantity"),
-        })
-        .collect()
+        });
+    }
+    Ok(lines)
 }
 
-fn new_picking_list(input: &Value) -> NewPickingList {
-    NewPickingList {
+fn new_picking_list(input: &Value) -> Result<NewPickingList> {
+    Ok(NewPickingList {
         warehouse_location_code: bilibi_agent_api::text_field(input, "warehouse_location_code"),
         sales_order_id: input.get("sales_order_id").and_then(Value::as_i64),
         sales_order_number: bilibi_agent_api::text_field(input, "sales_order_number"),
@@ -59,17 +74,20 @@ fn new_picking_list(input: &Value) -> NewPickingList {
         customer_code: bilibi_agent_api::text_field(input, "customer_code"),
         reference: bilibi_agent_api::text_field(input, "reference"),
         notes: bilibi_agent_api::text_field(input, "notes"),
-        lines: parse_picking_lines(input),
-    }
+        lines: parse_picking_lines(input)?,
+    })
 }
 
-fn picking_changes(input: &Value) -> PickingListChanges {
-    PickingListChanges {
+fn picking_changes(input: &Value) -> Result<PickingListChanges> {
+    Ok(PickingListChanges {
         warehouse_location_code: optional_text(input, "warehouse_location_code"),
         reference: optional_text(input, "reference"),
         notes: optional_text(input, "notes"),
-        lines: input.get("lines").map(|_| parse_picking_lines(input)),
-    }
+        lines: input
+            .get("lines")
+            .map(|_| parse_picking_lines(input))
+            .transpose()?,
+    })
 }
 
 fn confirm_pick_input(input: &Value) -> ConfirmPickInput {
@@ -126,7 +144,7 @@ async fn commit_check_revision(
     company_id: i64,
     id: i64,
     expected: i32,
-) -> Result<()> {
+) -> bilibi_database::Result<()> {
     let row = tx
         .sql()
         .query_opt(
@@ -134,12 +152,11 @@ async fn commit_check_revision(
              WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
             &[&scope.tenant(), &company_id, &id],
         )
-        .await
-        .map_err(|e| db(DbError::from(e)))?
-        .ok_or(AgentError::NotFound)?;
+        .await?
+        .ok_or(DbError::NotFound)?;
     let actual: i32 = row.get(0);
     if actual != expected {
-        return Err(AgentError::Backend(DbError::Conflict));
+        return Err(DbError::Conflict);
     }
     Ok(())
 }
@@ -205,7 +222,7 @@ async fn preview_create(
         "Create a picking list",
     )
     .await?;
-    let data = new_picking_list(input);
+    let data = new_picking_list(input)?;
     reviewed["warehouse_location_code"] = json!(data.warehouse_location_code.trim().to_uppercase());
     reviewed["sales_order_id"] = json!(data.sales_order_id);
     reviewed["line_count"] = json!(data.lines.len());
@@ -218,23 +235,28 @@ async fn commit_create(
     input: &Value,
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
-    let mut data = new_picking_list(input);
-    if data.warehouse_location_code.trim().is_empty() {
-        let warehouse = service()?;
-        if let Some(def) =
-            picking_ops::read_default_picking_location(tx.sql(), warehouse, scope, company_id)
-                .await
-                .map_err(db)?
-        {
-            data.warehouse_location_code = def;
-        }
-    }
+    let mut data = new_picking_list(input)?;
+    let warehouse = service()?;
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        picking_ops::create(tx, scope, company_id, &data),
+        async {
+            if data.warehouse_location_code.trim().is_empty() {
+                if let Some(def) = picking_ops::read_default_picking_location(
+                    tx.sql(),
+                    warehouse,
+                    scope,
+                    company_id,
+                )
+                .await?
+                {
+                    data.warehouse_location_code = def;
+                }
+            }
+            picking_ops::create(tx, scope, company_id, &data).await
+        },
         |saved| picking_detail_json(&saved)
     )
 }
@@ -255,6 +277,7 @@ async fn preview_update(
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
+    let _changes = picking_changes(input)?;
     let current = load_picking(client, scope, company_id, picking_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
@@ -271,14 +294,16 @@ async fn commit_update(
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
-    let changes = picking_changes(input);
+    let changes = picking_changes(input)?;
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        picking_ops::update(tx, scope, company_id, picking_id, &changes),
+        async {
+            commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
+            picking_ops::update(tx, scope, company_id, picking_id, &changes).await
+        },
         |saved| picking_detail_json(&saved)
     )
 }
@@ -309,14 +334,16 @@ async fn commit_pick(
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
     let pick = confirm_pick_input(input);
     company_write!(
         tx,
         scope,
         company_id,
         PICK,
-        picking_ops::confirm_pick(tx, scope, company_id, picking_id, &pick),
+        async {
+            commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
+            picking_ops::confirm_pick(tx, scope, company_id, picking_id, &pick).await
+        },
         |saved| picking_detail_json(&saved)
     )
 }
@@ -350,14 +377,16 @@ async fn commit_cancel(
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
     let reason = bilibi_agent_api::text_field(input, "reason");
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        picking_ops::cancel(tx, scope, company_id, picking_id, &reason),
+        async {
+            commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
+            picking_ops::cancel(tx, scope, company_id, picking_id, &reason).await
+        },
         |saved| picking_detail_json(&saved)
     )
 }

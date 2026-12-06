@@ -473,6 +473,8 @@ impl PickingListPage {
                         .lines
                         .iter()
                         .map(|l| DraftPickLine {
+                            source_order_line_number: l.source_order_line_number,
+                            product_id: l.product_id,
                             item_ref: l.item_ref.clone(),
                             description: l.description.clone().unwrap_or_default(),
                             unit: l.unit.clone(),

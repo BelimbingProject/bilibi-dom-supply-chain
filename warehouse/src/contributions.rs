@@ -107,6 +107,10 @@ inventory::submit! {
                 "supply-chain-warehouse-002-picking-and-packing",
                 include_str!("../migrations/002-picking-and-packing.sql"),
             ),
+            (
+                "supply-chain-warehouse-003-sales-order-line-event-uniqueness",
+                include_str!("../migrations/003-sales-order-line-event-uniqueness.sql"),
+            ),
         ],
         services: &[
             Service {

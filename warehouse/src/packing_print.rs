@@ -240,31 +240,34 @@ impl Download<Scope, Error> for PackingPrint {
                     .map(|ts| ts.to_zoned(jiff::tz::TimeZone::UTC).date())
             });
 
-            let client = r.db.get_mut().await?;
-            let language = self
-                .settings
-                .get(
-                    &**client,
-                    r.scope,
-                    Target::Company(company),
-                    bilibi_templates::LANGUAGE,
-                )
-                .await?;
-            let selected = self
-                .templates
-                .resolve_print(
-                    &**client,
-                    r.scope,
-                    KEY,
-                    Some(company),
-                    language.value.as_str().unwrap_or("en"),
-                    None,
-                )
-                .await?;
+            let (selected, accent) = {
+                let client = r.db.get().await?;
+                let language = self
+                    .settings
+                    .get(
+                        &**client,
+                        r.scope,
+                        Target::Company(company),
+                        bilibi_templates::LANGUAGE,
+                    )
+                    .await?;
+                let selected = self
+                    .templates
+                    .resolve_print(
+                        &**client,
+                        r.scope,
+                        KEY,
+                        Some(company),
+                        language.value.as_str().unwrap_or("en"),
+                        None,
+                    )
+                    .await?;
+                let accent = self.branding.accent(&**client).await?;
+                (selected, accent)
+            };
             let compiled = CONTRACT
                 .compile(&selected.language, &selected.layout)
                 .map_err(|_| Error::Invalid)?;
-            let accent = self.branding.accent(&**client).await?;
             let inline = document(
                 &compiled,
                 &packing,

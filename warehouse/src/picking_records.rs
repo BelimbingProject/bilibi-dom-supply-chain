@@ -350,47 +350,32 @@ async fn load_events<C: GenericClient + Sync>(
     Ok(events)
 }
 
-/// Lists confirmed sales orders received via Commerce `order_confirmed` events
-/// together with their open (unallocated) quantities across active picking lists.
-pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
+fn sales_order_row(row: &Row) -> Result<ConfirmedSalesOrder> {
+    Ok(ConfirmedSalesOrder {
+        id: row.try_get("id")?,
+        company_id: row.try_get("company_id")?,
+        sales_order_id: row.try_get("sales_order_id")?,
+        sales_order_number: row.try_get("sales_order_number")?,
+        sales_order_revision: row.try_get("sales_order_revision")?,
+        status: row.try_get("status")?,
+        customer_kind: row.try_get("customer_kind")?,
+        customer_id: row.try_get("customer_id")?,
+        customer_code: row.try_get("customer_code")?,
+        part_count: row.try_get("part_count")?,
+        parts_received: row.try_get("parts_received")?,
+        confirmed_at: row.try_get("confirmed_at")?,
+        cancelled_at: row.try_get("cancelled_at")?,
+        lines: Vec::new(),
+    })
+}
+
+async fn load_sales_order_lines<C: GenericClient + Sync>(
     client: &C,
     tenant: i64,
-    companies: &[i64],
-    query: SalesOrderQuery,
-) -> Result<Vec<ConfirmedSalesOrder>> {
-    let rows = client
-        .query(
-            "SELECT id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
-             status,customer_kind,customer_id,customer_code,part_count,parts_received,\
-             confirmed_at,cancelled_at \
-             FROM supply_chain_warehouse_sales_orders \
-             WHERE tenant_id=$1 AND company_id = ANY($2) \
-               AND ($3::boolean = false OR status='confirmed') \
-             ORDER BY id DESC LIMIT $4",
-            &[&tenant, &companies, &query.open_only, &query.limit],
-        )
-        .await?;
-    let mut orders = Vec::with_capacity(rows.len());
-    for row in rows {
-        orders.push(ConfirmedSalesOrder {
-            id: row.try_get("id")?,
-            company_id: row.try_get("company_id")?,
-            sales_order_id: row.try_get("sales_order_id")?,
-            sales_order_number: row.try_get("sales_order_number")?,
-            sales_order_revision: row.try_get("sales_order_revision")?,
-            status: row.try_get("status")?,
-            customer_kind: row.try_get("customer_kind")?,
-            customer_id: row.try_get("customer_id")?,
-            customer_code: row.try_get("customer_code")?,
-            part_count: row.try_get("part_count")?,
-            parts_received: row.try_get("parts_received")?,
-            confirmed_at: row.try_get("confirmed_at")?,
-            cancelled_at: row.try_get("cancelled_at")?,
-            lines: Vec::new(),
-        });
-    }
+    orders: &mut [ConfirmedSalesOrder],
+) -> Result<()> {
     if orders.is_empty() {
-        return Ok(orders);
+        return Ok(());
     }
     let wso_ids: Vec<i64> = orders.iter().map(|o| o.id).collect();
     let lrows = client
@@ -430,11 +415,39 @@ pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
                 allocated_quantity: row.try_get("allocated_quantity")?,
             });
     }
-    for order in &mut orders {
+    for order in orders {
         if let Some(lines) = lines_map.remove(&order.id) {
             order.lines = lines;
         }
     }
+    Ok(())
+}
+
+/// Lists confirmed sales orders received via Commerce `order_confirmed` events
+/// together with their open (unallocated) quantities across active picking lists.
+pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    companies: &[i64],
+    query: SalesOrderQuery,
+) -> Result<Vec<ConfirmedSalesOrder>> {
+    let rows = client
+        .query(
+            "SELECT id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
+             status,customer_kind,customer_id,customer_code,part_count,parts_received,\
+             confirmed_at,cancelled_at \
+             FROM supply_chain_warehouse_sales_orders \
+             WHERE tenant_id=$1 AND company_id = ANY($2) \
+               AND ($3::boolean = false OR status='confirmed') \
+             ORDER BY id DESC LIMIT $4",
+            &[&tenant, &companies, &query.open_only, &query.limit],
+        )
+        .await?;
+    let mut orders = Vec::with_capacity(rows.len());
+    for row in rows {
+        orders.push(sales_order_row(&row)?);
+    }
+    load_sales_order_lines(client, tenant, &mut orders).await?;
     if query.open_only {
         orders.retain(|o| {
             o.status == "confirmed" && o.lines.iter().any(|l| l.open_quantity() > Decimal::ZERO)
@@ -449,17 +462,20 @@ pub(crate) async fn get_sales_order<C: GenericClient + Sync>(
     company: i64,
     sales_order_id: i64,
 ) -> Result<Option<ConfirmedSalesOrder>> {
-    let orders = list_sales_orders_in(
-        client,
-        tenant,
-        &[company],
-        SalesOrderQuery {
-            open_only: false,
-            limit: crate::MAX_LIMIT,
-        },
-    )
-    .await?;
-    Ok(orders
-        .into_iter()
-        .find(|o| o.sales_order_id == sales_order_id))
+    let Some(row) = client
+        .query_opt(
+            "SELECT id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
+             status,customer_kind,customer_id,customer_code,part_count,parts_received,\
+             confirmed_at,cancelled_at \
+             FROM supply_chain_warehouse_sales_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND sales_order_id=$3",
+            &[&tenant, &company, &sales_order_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mut orders = vec![sales_order_row(&row)?];
+    load_sales_order_lines(client, tenant, &mut orders).await?;
+    Ok(orders.pop())
 }
