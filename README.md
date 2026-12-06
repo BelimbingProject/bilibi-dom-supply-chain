@@ -10,12 +10,15 @@ Bilibi checkout; it does not build on its own.
 | --- | --- | --- | --- |
 | [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries, landed cost allocations and durable line events |
+| [`warehouse/`](warehouse/README.md) | `supply_chain/warehouse` | `bilibi-supply-chain-warehouse` | two-step inter-warehouse transfer orders through an in-transit location, partial shipments with per-line lot allocations, partial receipts, short-close transit variance, durable v1 transfer events, and the Transfer orders and transfer order detail pages |
 
 Other Supply Chain modules read and write
 purchasing records only through `bilibi_supply_chain_purchasing::Purchasing`,
 the module's facade; none reads its tables. Receiving and Purchasing share one mutation transaction when posting or reversing goods, including audit and Base domain events. Cross-domain receipt consumers subscribe to the versioned events documented in `receiving/README.md`; no Receiving port is registered, following the captain's event rule.
 
 Purchasing publishes v1 `supply_chain/purchasing.order_approved`, `order_amended` and `order_status_changed` facts on subject `order:<id>` in those same mutation transactions. The [order event contract](purchasing/README.md#order-events-v1) covers exact decimal line snapshots, superseded generations, bounded parts and delivery ordering for Finance Payables' own three-way-match projection. The legacy order-line port stays compatible for same-domain callers; cross-domain consumers use events.
+
+Warehouse (`supply_chain/warehouse`) keeps its own transfer-order schema independent of Purchasing and Receiving and publishes the versioned `shipment_shipped`, `receipt_received` and `order_closed` events documented in [`warehouse/README.md`](warehouse/README.md#durable-event-contract-version-1).
 
 ## Mount
 
@@ -38,10 +41,11 @@ Platform's `apps/domains/Cargo.toml`, `apps/domains/src/lib.rs` and
 
 After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders, Price agreements, Purchase returns and Suppliers to accounts holding
-`supply-chain.purchasing.view`; the Tenant Owner role holds every Purchasing
-capability.
+`supply-chain.purchasing.view`, and Transfer orders to accounts holding
+`supply-chain.warehouse.view`; the Tenant Owner role holds every Purchasing,
+Receiving and Warehouse capability.
 
-Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu) and [Receiving](receiving/README.md#pages-and-menu) for their review steps.
+Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 
 ## Pages
 
@@ -54,9 +58,12 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirmed submit, approve, return, send, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
 | Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to submit, post or cancel |
+| Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
+| Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
 
 Details are in
-[`purchasing/README.md`](purchasing/README.md#pages-and-menu).
+[`purchasing/README.md`](purchasing/README.md#pages-and-menu) and
+[`warehouse/README.md`](warehouse/README.md#pages-menu-and-ai-connect).
 
 ## Walkthrough
 
@@ -86,6 +93,8 @@ The same fixture also runs the H7 amendment operation through the registry and p
 The S5 continuation uses the Receiving facade for mixed accepted/rejected deliveries, draft replacement, cancellation, posting and reversal; exact decimal inputs, tolerance boundaries and changes between draft and post; competing concurrent deliveries; revoked grants, tenant/company isolation, impersonation and archived companies; net summaries and posting cursors. It forces a late outbox failure and a Purchasing reversal refusal to verify rollback of business records, history, audit and events. A 101-line Unicode receipt proves bounded, complete per-line events without imposing a receipt line limit. SQL probes verify retained evidence cannot be rewritten, deleted or truncated.
 
 The S7 continuation prints the Purchasing outbox after approval, header-only and changed-line amendments, reapproval, sending and closing; checks retained/superseded facts, empty-line cancellation and receipt close/reopen snapshots; and forces both a later-part insert failure and an application-level idempotency conflict to show that order, history, audit and outbox roll back together even if a caller catches the error and attempts commit. The existing H7 and S5 continuations also exercise order publication from real agent plans and Receiving-owned transactions. All fixture data stays in the disposable walkthrough database.
+
+The Warehouse slice 1 continuation (`fixtures/walkthrough/src/warehouse.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, leaving an open in-transit order and a draft order for browser checks.
 
 ```sh
 createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough

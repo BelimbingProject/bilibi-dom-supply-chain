@@ -6,7 +6,7 @@ Warehouse is its own module rather than part of `purchasing` or `receiving`: sup
 
 ## Facade
 
-Resolve `Warehouse` at `supply_chain/warehouse.warehouse` (`bilibi_supply_chain_warehouse::SERVICE`). Every call takes a sealed `Scope` and explicit company ID, proves work access through `bilibi_company::authorize_work_target`, and runs writes inside `MutationBoundary` under `bilibi_company::require_writable(.., true)`.
+Resolve `Warehouse` at `supply_chain/warehouse.warehouse` (`bilibi_supply_chain_warehouse::SERVICE`). Every call takes a sealed `Scope`, proves work access through `bilibi_company::authorize_work_target` (for an explicit company ID, company list, or the order's company), and runs writes inside `MutationBoundary` under `bilibi_company::require_writable(.., true)`.
 
 | Operations | Capability suffix under `supply-chain.warehouse` |
 | --- | --- |
@@ -55,4 +55,4 @@ In warehouse slice 1, the bridge to Factory Inventory is the published versioned
 - **List page (`/supply-chain/transfer-orders`):** `Transfer orders` tab (status filter, search, company filter, create draft modal, default in-transit location modal) and `In transit` tab (live in-transit balances by shipment and lot).
 - **Detail page (`/supply-chain/transfer-orders/{id}`):** order facts, action bar (`Edit draft`, `Ship goods`, `Receive goods`, `Cancel order`, `Close transfer`), order lines, shipments, receipts, and append-only status history.
 - **Global search & records:** registers `supply_chain.warehouse.transfer_order` in `base/grid`, `base/records`, and `base/search`.
-- **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.transfer_order.{list,get,create,update,cancel,ship,receive,close}`, `supply_chain.warehouse.in_transit.list`, `supply_chain.warehouse.in_transit_location.{get,configure}`, and guide `supply_chain.warehouse.writes`. All mutations enforce `expected_revision`.
+- **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.transfer_order.{list,get,create,update,cancel,ship,receive,close}`, `supply_chain.warehouse.in_transit.list`, `supply_chain.warehouse.in_transit_location.{get,configure}`, and guide `supply_chain.warehouse.writes`. Order mutations (`update`, `cancel`, `ship`, `receive`, `close`) enforce `expected_revision`.

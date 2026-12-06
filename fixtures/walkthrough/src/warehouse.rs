@@ -213,7 +213,13 @@ pub(crate) async fn run(
     )?;
     let cancelled = kept(
         warehouse
-            .cancel_transfer_order(db, manager, COMPANY, cleared_override.id, "No longer needed")
+            .cancel_transfer_order(
+                db,
+                manager,
+                COMPANY,
+                cleared_override.id,
+                "No longer needed",
+            )
             .await?,
     )?;
     check(
