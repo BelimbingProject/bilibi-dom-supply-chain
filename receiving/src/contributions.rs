@@ -1,6 +1,7 @@
 //! Bilimbi Receiving `Contributions`: the descriptor with its facade and
-//! pages services, the capability vocabulary, the three page routes and the
-//! Goods receipts menu item under Purchasing's Supply chain root.
+//! pages services, the capability vocabulary, the five page routes and the
+//! Goods receipts and Landed costs menu items under Purchasing's Supply chain
+//! root.
 use crate::{Receiving, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;

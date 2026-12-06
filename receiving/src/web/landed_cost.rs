@@ -158,7 +158,7 @@ impl LandedCostPage {
         self.item = match self
             .core
             .receiving
-            .get_landed_cost(db, scope, company_id(scope), self.id)
+            .get_landed_cost(db, scope, company_id(scope)?, self.id)
             .await
         {
             Ok(item) => item,
@@ -192,7 +192,7 @@ impl LandedCostPage {
             self.flash.error(DENIED);
             return Ok(());
         }
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let (contract, input, ok_msg) = match pending.action {
             Action::Post => (
                 crate::agent::landed_costs::POST,

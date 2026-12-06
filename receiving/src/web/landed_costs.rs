@@ -137,7 +137,7 @@ impl LandedCosts {
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, scope).await?;
         self.can_manage = granted.contains(MANAGE_RECEIPTS);
-        let company = company_id(scope);
+        let company = company_id(scope)?;
         let query = LandedCostQuery {
             status: LandedCostStatus::parse(self.tab()),
             ..LandedCostQuery::default()
@@ -242,7 +242,7 @@ impl LandedCosts {
             }));
         }
         let mut input = json!({
-            "company_id": company_id(scope),
+            "company_id": company_id(scope)?,
             "currency_code": val("lc[currency_code]"),
             "reference": val("lc[reference]"),
             "notes": val("lc[notes]"),
