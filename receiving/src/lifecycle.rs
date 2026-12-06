@@ -476,6 +476,11 @@ pub(crate) async fn prepare_reverse(
     if original.reversed_by_receipt_id.is_some() {
         return Ok(Err(Refusal::ReceiptReversed));
     }
+    if crate::landed_cost::has_active_for_receipt(client, scope.tenant(), company, original.id)
+        .await?
+    {
+        return Ok(Err(Refusal::ReceiptHasLandedCosts));
+    }
     if let Err(error) = validate::text("reason", &input.reason, 500, true) {
         return Ok(Err(Refusal::Invalid(vec![error])));
     }
