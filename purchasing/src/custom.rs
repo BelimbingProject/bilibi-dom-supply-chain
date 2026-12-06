@@ -49,10 +49,12 @@ fn merge(current: &Map<String, Value>, stored: &Map<String, Value>) -> Map<Strin
     next
 }
 
-/// Checks `patch` on the write transaction and returns the object to store.
-/// An empty patch keeps `current`.
-pub(crate) async fn store(
-    tx: &MutationTransaction<'_>,
+/// Checks `patch` and returns the object to store. An empty patch keeps
+/// `current`. Pass `lock` when inside a write transaction so changed pick-list
+/// codes are held `FOR SHARE`.
+pub(crate) async fn check_store(
+    client: &dyn bilibi_tenancy::ReadClient,
+    lock: Option<&tokio_postgres::Transaction<'_>>,
     scope: &Scope,
     record_type: &str,
     patch: &Map<String, Value>,
@@ -61,10 +63,19 @@ pub(crate) async fn store(
     if patch.is_empty() {
         return Ok(Ok(Value::Object(current.clone())));
     }
-    let stored = match service()?
-        .validate_locked(tx.sql(), scope, record_type, patch, current)
-        .await?
-    {
+    let result = match lock {
+        Some(sql) => {
+            service()?
+                .validate_locked(sql, scope, record_type, patch, current)
+                .await?
+        }
+        None => {
+            service()?
+                .validate(client, scope, record_type, patch, current)
+                .await?
+        }
+    };
+    let stored = match result {
         Ok(stored) => stored,
         Err(errors) => {
             return Ok(Err(errors
@@ -79,6 +90,18 @@ pub(crate) async fn store(
         }
     };
     Ok(Ok(Value::Object(merge(current, &stored))))
+}
+
+/// Checks `patch` on the write transaction and returns the object to store.
+/// An empty patch keeps `current`.
+pub(crate) async fn store(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    record_type: &str,
+    patch: &Map<String, Value>,
+    current: &Map<String, Value>,
+) -> Result<std::result::Result<Value, Vec<FieldError>>> {
+    check_store(tx.sql(), Some(tx.sql()), scope, record_type, patch, current).await
 }
 
 pub(crate) async fn labelled(

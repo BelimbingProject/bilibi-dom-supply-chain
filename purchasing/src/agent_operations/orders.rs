@@ -2,7 +2,8 @@
 //! publish order facts. Lifecycle transitions publish the same facts the
 //! facade publishes, on this plan's transaction.
 use super::support::{
-    archived, check_revision, company_write, db, id, review, review_record, saved,
+    archived, check_pricing, check_revision, company_write, db, id, review, review_record, saved,
+    sql_refusal,
 };
 use crate::agent_handler;
 use crate::order_events::{self};
@@ -148,16 +149,66 @@ macro_rules! order_write {
     }};
 }
 
+fn preview_lines_summary(lines: &[orders::ValidLine]) -> (Value, String, String, String) {
+    let mut subtotal = rust_decimal::Decimal::ZERO;
+    let mut tax_total = rust_decimal::Decimal::ZERO;
+    let mapped = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let (line_total, tax_amount) = orders::line_totals(line);
+            subtotal = subtotal.saturating_add(line_total);
+            tax_total = tax_total.saturating_add(tax_amount);
+            json!({
+                "line_number": index + 1,
+                "description": line.description,
+                "external_item_ref": line.external_item_ref,
+                "quantity": line.quantity.normalize().to_string(),
+                "unit": line.unit,
+                "unit_price": line.unit_price.normalize().to_string(),
+                "tax_code_id": line.tax_code_id,
+                "tax_rate": line.tax_rate.map(|rate| rate.normalize().to_string()),
+                "price_agreement_id": line.price_agreement_id,
+                "line_total": line_total.normalize().to_string(),
+                "tax_amount": tax_amount.normalize().to_string(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let total = subtotal.saturating_add(tax_total);
+    (
+        json!(mapped),
+        subtotal.normalize().to_string(),
+        tax_total.normalize().to_string(),
+        total.normalize().to_string(),
+    )
+}
+
 async fn preview_create(
     client: &dyn OperationClient,
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
     let mut reviewed = review(client, scope, input, MANAGE_ORDERS, "Save purchase order").await?;
-    if let Some(supplier_id) = input.get("supplier_id").and_then(Value::as_i64) {
-        reviewed["supplier_id"] = json!(supplier_id);
+    let company_id = id(input, "company_id")?;
+    let order = new_order(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        order_lifecycle::prepare_insert(tx, None, scope, company_id, &order, &Map::new()).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        order_lifecycle::prepare_insert(sql, None, scope, company_id, &order, &Map::new()).await
     }
-    reviewed["currency_code"] = json!(bilibi_agent_api::text_field(input, "currency_code"));
+    .map_err(db)?;
+    let prepared = sql_refusal(scope, prepared)?;
+    let pricing = orders::pricing_revision(&prepared.lines);
+    check_pricing(input, &pricing)?;
+    let (lines, subtotal, tax_total, total) = preview_lines_summary(&prepared.lines);
+    reviewed["supplier_id"] = json!(prepared.supplier_id);
+    reviewed["currency_code"] = json!(prepared.currency_code);
+    reviewed["pricing_revision"] = json!(pricing);
+    reviewed["lines"] = lines;
+    reviewed["subtotal"] = json!(subtotal);
+    reviewed["tax_total"] = json!(tax_total);
+    reviewed["total"] = json!(total);
     Ok(reviewed)
 }
 
@@ -168,13 +219,30 @@ async fn commit_create(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let order = new_order(input);
-    company_write!(
-        tx,
+    if !super::guard::open(tx, scope, company_id, MANAGE_ORDERS)
+        .await
+        .map_err(db)?
+    {
+        return Err(archived());
+    }
+    if input.get("expected_pricing").is_some() {
+        let prepared = order_lifecycle::prepare_insert(
+            tx.sql(),
+            Some(tx.sql()),
+            scope,
+            company_id,
+            &order,
+            &Map::new(),
+        )
+        .await
+        .map_err(db)?;
+        let prepared = sql_refusal(scope, prepared)?;
+        check_pricing(input, &orders::pricing_revision(&prepared.lines))?;
+    }
+    saved(
         scope,
-        company_id,
-        MANAGE_ORDERS,
-        order_lifecycle::create(tx, scope, company_id, &order),
-        |order| order_record(&order)
+        order_lifecycle::create(tx, scope, company_id, &order).await,
+        |order| order_record(&order),
     )
 }
 
@@ -192,7 +260,24 @@ async fn preview_from_request(
         "request_id",
     )
     .await?;
-    reviewed["currency_code"] = json!(bilibi_agent_api::text_field(input, "currency_code"));
+    let company_id = id(input, "company_id")?;
+    let request_id = id(input, "request_id")?;
+    let order = from_request(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        order_lifecycle::prepare_from_request(tx, scope, company_id, request_id, &order).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        order_lifecycle::prepare_from_request(sql, scope, company_id, request_id, &order).await
+    }
+    .map_err(db)?;
+    let prepared = sql_refusal(scope, prepared)?;
+    let (lines, subtotal, tax_total, total) = preview_lines_summary(&prepared.lines);
+    reviewed["supplier_id"] = json!(prepared.supplier_id);
+    reviewed["currency_code"] = json!(prepared.currency_code);
+    reviewed["lines"] = lines;
+    reviewed["subtotal"] = json!(subtotal);
+    reviewed["tax_total"] = json!(tax_total);
+    reviewed["total"] = json!(total);
     Ok(reviewed)
 }
 
@@ -229,7 +314,26 @@ async fn preview_submit(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_transition(client, scope, input, MANAGE_ORDERS, "Submit purchase order").await
+    let reviewed =
+        preview_transition(client, scope, input, MANAGE_ORDERS, "Submit purchase order").await?;
+    let company = id(input, "company_id")?;
+    let order = current_order(client, scope, company, id(input, "order_id")?)
+        .await
+        .map_err(|error| match error {
+            bilibi_agent_api::Error::NotFound => {
+                super::support::refusal(scope, crate::Refusal::OrderNotFound)
+            }
+            other => other,
+        })?;
+    let checked = if let Some(tx) = client.transaction() {
+        order_lifecycle::check_submit(tx, scope.tenant(), company, &order).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        order_lifecycle::check_submit(sql, scope.tenant(), company, &order).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, checked)?;
+    Ok(reviewed)
 }
 
 async fn commit_submit(
@@ -276,12 +380,14 @@ async fn preview_decision(
     input: &Value,
     capability: &str,
     summary: &str,
+    check: impl FnOnce(&Order) -> std::result::Result<(), crate::Refusal>,
 ) -> Result<Value> {
     let mut reviewed = preview_transition(client, scope, input, capability, summary).await?;
     let company = id(input, "company_id")?;
     let order = id(input, "order_id")?;
     let current = current_order(client, scope, company, order).await?;
     check_revision(input, &revision(&current))?;
+    sql_refusal(scope, check(&current))?;
     reviewed["record"] = order_record(&current);
     Ok(reviewed)
 }
@@ -291,12 +397,14 @@ async fn preview_approve(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
+    let reason = bilibi_agent_api::text_field(input, "reason");
     preview_decision(
         client,
         scope,
         input,
         APPROVE_ORDERS,
         "Approve purchase order",
+        |order| order_lifecycle::check_approve(scope, order, &reason).map(|_| ()),
     )
     .await
 }
@@ -325,12 +433,14 @@ async fn preview_return(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
+    let reason = bilibi_agent_api::text_field(input, "reason");
     preview_decision(
         client,
         scope,
         input,
         APPROVE_ORDERS,
         "Return purchase order",
+        |order| order_lifecycle::check_return(order, &reason).map(|_| ()),
     )
     .await
 }
@@ -355,7 +465,15 @@ async fn commit_return(
 }
 
 async fn preview_send(client: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
-    preview_decision(client, scope, input, MANAGE_ORDERS, "Send purchase order").await
+    preview_decision(
+        client,
+        scope,
+        input,
+        MANAGE_ORDERS,
+        "Send purchase order",
+        order_lifecycle::check_send,
+    )
+    .await
 }
 
 async fn commit_send(
@@ -381,7 +499,16 @@ async fn preview_close(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    preview_decision(client, scope, input, MANAGE_ORDERS, "Close purchase order").await
+    let reason = bilibi_agent_api::text_field(input, "reason");
+    preview_decision(
+        client,
+        scope,
+        input,
+        MANAGE_ORDERS,
+        "Close purchase order",
+        |order| order_lifecycle::check_close(order, &reason).map(|_| ()),
+    )
+    .await
 }
 
 async fn commit_close(
@@ -408,14 +535,17 @@ async fn preview_cancel(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let reviewed =
+    let mut reviewed =
         preview_transition(client, scope, input, MANAGE_ORDERS, "Cancel purchase order").await?;
     let company = id(input, "company_id")?;
-    let order = current_order(client, scope, company, id(input, "order_id")?).await?;
-    order_lifecycle::check_cancellation(client, scope, company, &order)
+    let current = current_order(client, scope, company, id(input, "order_id")?).await?;
+    check_revision(input, &revision(&current))?;
+    let reason = bilibi_agent_api::text_field(input, "reason");
+    let checked = order_lifecycle::check_cancel(client, scope, company, &current, &reason)
         .await
-        .map_err(db)?
-        .map_err(|reason| super::support::refusal(scope, reason))?;
+        .map_err(db)?;
+    sql_refusal(scope, checked)?;
+    reviewed["record"] = order_record(&current);
     Ok(reviewed)
 }
 
@@ -433,7 +563,8 @@ async fn commit_cancel(
         company_id,
         order_id,
         MANAGE_ORDERS,
-        order_lifecycle::cancel(tx, scope, company_id, order_id, &reason)
+        order_lifecycle::cancel(tx, scope, company_id, order_id, &reason),
+        input
     )
 }
 
@@ -487,6 +618,7 @@ pub(crate) fn create_schema() -> Value {
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
         "expected_on": text_prop(),
+        "expected_pricing":{"type":"string","description":"Optional pricing_revision from a prior preview; when supplied, commit refuses if tax rates or agreement prices changed."},
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()},
         "charges":{"type":"array","items": charge_schema()}

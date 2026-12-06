@@ -3,9 +3,10 @@
 use super::support::agent_handler;
 use super::support::{company_write, db, id, review, review_record};
 use super::{reads, service};
-use crate::{lifecycle, records};
+use crate::{lifecycle, records, validate};
 use crate::{
-    NewReceipt, NewReceiptLine, Receipt, Reversal, CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS,
+    NewReceipt, NewReceiptLine, Receipt, Refusal, Reversal, CONFIGURE, MANAGE_RECEIPTS,
+    POST_RECEIPTS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
@@ -86,10 +87,14 @@ async fn preview_configure(
         "Set over-receipt tolerance",
     )
     .await?;
-    reviewed["over_receipt_tolerance_percent"] = json!(bilibi_agent_api::text_field(
-        input,
-        "over_receipt_tolerance_percent"
-    ));
+    let percent = bilibi_agent_api::text_field(input, "over_receipt_tolerance_percent");
+    if let Err(error) = validate::tolerance(&percent) {
+        return Err(super::support::refusal(
+            scope,
+            Refusal::Invalid(vec![error]),
+        ));
+    }
+    reviewed["over_receipt_tolerance_percent"] = json!(percent);
     Ok(reviewed)
 }
 
@@ -124,6 +129,20 @@ async fn preview_create(
         "order_id",
     )
     .await?;
+    let company_id = id(input, "company_id")?;
+    let order_id = id(input, "order_id")?;
+    let receipt = new_receipt(input, order_id);
+    let service = service()?;
+    let prepared = if let Some(tx) = client.transaction() {
+        lifecycle::prepare_create(service, tx, scope, company_id, &receipt).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        lifecycle::prepare_create(service, sql, scope, company_id, &receipt).await
+    }
+    .map_err(db)?;
+    if let Err(reason) = prepared {
+        return Err(super::support::refusal(scope, reason));
+    }
     reviewed["lines"] = json!(input.get("lines").cloned().unwrap_or(json!([])));
     Ok(reviewed)
 }
@@ -247,19 +266,31 @@ async fn preview_post(client: &dyn OperationClient, scope: &Scope, input: &Value
     .await?;
     let company = id(input, "company_id")?;
     let receipt = id(input, "receipt_id")?;
-    reviewed["record"] = if let Some(tx) = client.transaction() {
-        post_facts(tx, scope, company, receipt, input).await
-    } else {
-        post_facts(
-            client.sql_client().await.map_err(db)?,
-            scope,
-            company,
-            receipt,
-            input,
+    let service = service()?;
+    let (facts, prepared) = if let Some(tx) = client.transaction() {
+        (
+            post_facts(tx, scope, company, receipt, input)
+                .await
+                .map_err(db)?,
+            lifecycle::prepare_post(service, tx, scope, company, receipt)
+                .await
+                .map_err(db)?,
         )
-        .await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        (
+            post_facts(sql, scope, company, receipt, input)
+                .await
+                .map_err(db)?,
+            lifecycle::prepare_post(service, sql, scope, company, receipt)
+                .await
+                .map_err(db)?,
+        )
+    };
+    if let Err(reason) = prepared {
+        return Err(super::support::refusal(scope, reason));
     }
-    .map_err(db)?;
+    reviewed["record"] = facts;
     Ok(reviewed)
 }
 
@@ -289,7 +320,7 @@ async fn preview_cancel(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    review_record(
+    let reviewed = review_record(
         client,
         scope,
         input,
@@ -297,7 +328,21 @@ async fn preview_cancel(
         "Cancel a goods receipt",
         "receipt_id",
     )
-    .await
+    .await?;
+    let company = id(input, "company_id")?;
+    let receipt = id(input, "receipt_id")?;
+    let reason = bilibi_agent_api::text_field(input, "reason");
+    let prepared = if let Some(tx) = client.transaction() {
+        lifecycle::prepare_cancel(tx, scope, company, receipt, &reason).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        lifecycle::prepare_cancel(sql, scope, company, receipt, &reason).await
+    }
+    .map_err(db)?;
+    if let Err(reason) = prepared {
+        return Err(super::support::refusal(scope, reason));
+    }
+    Ok(reviewed)
 }
 
 async fn commit_cancel(
@@ -334,18 +379,27 @@ async fn preview_reverse(
     .await?;
     let company = id(input, "company_id")?;
     let receipt = id(input, "receipt_id")?;
-    if let Some(tx) = client.transaction() {
-        receipt_for_order_change(tx, scope, company, receipt).await
+    let reversal = reversal(input);
+    let service = service()?;
+    let prepared = if let Some(tx) = client.transaction() {
+        receipt_for_order_change(tx, scope, company, receipt)
+            .await
+            .map_err(db)?;
+        lifecycle::prepare_reverse(service, tx, scope, company, receipt, &reversal)
+            .await
+            .map_err(db)?
     } else {
-        receipt_for_order_change(
-            client.sql_client().await.map_err(db)?,
-            scope,
-            company,
-            receipt,
-        )
-        .await
+        let sql = client.sql_client().await.map_err(db)?;
+        receipt_for_order_change(sql, scope, company, receipt)
+            .await
+            .map_err(db)?;
+        lifecycle::prepare_reverse(service, sql, scope, company, receipt, &reversal)
+            .await
+            .map_err(db)?
+    };
+    if let Err(reason) = prepared {
+        return Err(super::support::refusal(scope, reason));
     }
-    .map_err(db)?;
     Ok(reviewed)
 }
 

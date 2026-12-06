@@ -13,6 +13,7 @@ pub(crate) const SUPPLIERS: &str = "supply_chain.purchasing.supplier.list";
 pub(crate) const TAX_CODES: &str = "supply_chain.purchasing.tax_code.list";
 pub(crate) const REQUESTS: &str = "supply_chain.purchasing.request.list";
 pub(crate) const ORDERS: &str = "supply_chain.purchasing.order.list";
+pub(crate) const ORDER: &str = "supply_chain.purchasing.order.get";
 pub(crate) const PRICE_AGREEMENTS: &str = "supply_chain.purchasing.price_agreement.list";
 pub(crate) const PRICE_AGREEMENT: &str = "supply_chain.purchasing.price_agreement.get";
 pub(crate) const RETURNS: &str = "supply_chain.purchasing.return.list";
@@ -22,6 +23,7 @@ pub(crate) struct SupplierList;
 pub(crate) struct TaxList;
 pub(crate) struct RequestList;
 pub(crate) struct OrderList;
+pub(crate) struct OrderGet;
 pub(crate) struct PriceList;
 pub(crate) struct PriceGet;
 pub(crate) struct ReturnList;
@@ -30,6 +32,7 @@ pub(crate) static SUPPLIER_LIST: SupplierList = SupplierList;
 pub(crate) static TAX_LIST: TaxList = TaxList;
 pub(crate) static REQUEST_LIST: RequestList = RequestList;
 pub(crate) static ORDER_LIST: OrderList = OrderList;
+pub(crate) static ORDER_GET: OrderGet = OrderGet;
 pub(crate) static PRICE_LIST: PriceList = PriceList;
 pub(crate) static PRICE_GET: PriceGet = PriceGet;
 pub(crate) static RETURN_LIST: ReturnList = ReturnList;
@@ -49,21 +52,7 @@ fn status_text(input: &Value) -> bilibi_agent_api::Result<Option<&str>> {
 }
 
 fn request_json(request: &Request) -> Value {
-    json!({
-        "id": request.id,
-        "request_number": request.request_number,
-        "title": request.title,
-        "line_count": request.lines.len(),
-        "needed_on": request.needed_on,
-        "currency_code": request.currency_code,
-        "category": request.category,
-        "estimated_total": request.estimated_total().to_string(),
-        "version": request.version,
-        "approval_request_id": request.approval_request_id,
-        "status": request.status.as_str(),
-        "decision_reason": request.decision_reason,
-        "custom_fields": request.custom_fields,
-    })
+    super::requests::request_row(request)
 }
 
 fn order_json(order: &Order) -> Value {
@@ -72,6 +61,38 @@ fn order_json(order: &Order) -> Value {
         value["supplier_code"] = json!(supplier.code);
         value["supplier_name"] = json!(supplier.name);
     }
+    value
+}
+
+fn order_detail(order: &Order) -> Value {
+    let mut value = order_json(order);
+    value["events"] = json!(order
+        .events
+        .iter()
+        .map(|event| json!({
+            "id": event.id,
+            "from_status": event.from_status.map(OrderStatus::as_str),
+            "to_status": event.to_status.as_str(),
+            "actor_user_id": event.actor_user_id,
+            "actor_impersonator_id": event.actor_impersonator_id,
+            "reason": event.reason,
+            "occurred_at": event.occurred_at,
+        }))
+        .collect::<Vec<_>>());
+    value["amendments"] = json!(order
+        .amendments
+        .iter()
+        .map(|amendment| json!({
+            "id": amendment.id,
+            "amendment_number": amendment.amendment_number,
+            "reason": amendment.reason,
+            "amended_by_user_id": amendment.amended_by_user_id,
+            "amended_by_impersonator_id": amendment.amended_by_impersonator_id,
+            "occurred_at": amendment.occurred_at,
+            "superseded_line_ids": amendment.superseded_line_ids,
+            "lines": amendment.lines.iter().map(|line| orders::line_json(order.id, line)).collect::<Vec<_>>(),
+        }))
+        .collect::<Vec<_>>());
     value
 }
 
@@ -215,6 +236,39 @@ impl ReadHandler for OrderList {
                     .map_err(db)?
             };
             Ok(json!({"records": rows.iter().map(order_json).collect::<Vec<_>>()}).into())
+        })
+    }
+}
+
+impl ReadHandler for OrderGet {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let order_id = id(input, "order_id")?;
+            crate::authorize(client, scope, company_id, VIEW)
+                .await
+                .map_err(db)?;
+            let held = connection(client).await?;
+            let row = match held {
+                Client::Tx(tx) => orders::get(tx, scope.tenant(), company_id, order_id)
+                    .await
+                    .map_err(db)?,
+                Client::Pool(sql) => orders::get(sql, scope.tenant(), company_id, order_id)
+                    .await
+                    .map_err(db)?,
+            };
+            let Some(row) = row else {
+                return Err(bilibi_agent_api::Error::NotFound);
+            };
+            Ok(json!({"record": order_detail(&row)}).into())
         })
     }
 }
@@ -467,5 +521,12 @@ pub(crate) fn order_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "status":{"type":"string","description":"draft, submitted, approved, sent, partially_received, closed or cancelled. Omit or all for every status."}
+    }})
+}
+
+pub(crate) fn order_get_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "order_id":{"type":"integer","minimum":1}
     }})
 }

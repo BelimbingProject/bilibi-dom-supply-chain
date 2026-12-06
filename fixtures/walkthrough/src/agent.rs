@@ -277,6 +277,17 @@ pub(super) async fn run(
 
     let ops = [operation(1, "2.5", "New tax review")];
     let old_review = preview(db, &plans, &browser, &ops).await?;
+    let old_pricing = old_review["results"][0]["preview"]["result"]["pricing_revision"]
+        .as_str()
+        .ok_or("missing pricing_revision on amendment preview")?
+        .to_owned();
+    let mut fenced_op = ops[0].clone();
+    fenced_op.input["expected_pricing"] = json!(old_pricing);
+    let fenced_ops = [fenced_op];
+    let fenced_preview = preview(db, &plans, &browser, &fenced_ops).await?;
+    if fenced_preview["valid"] != true {
+        return Err(format!("fenced amendment preview failed: {fenced_preview}").into());
+    }
     saved(
         purchasing
             .update_tax_code(
@@ -295,7 +306,39 @@ pub(super) async fn run(
     if new_review["valid"] != true || old_review["results"] == new_review["results"] {
         return Err("the changed tax rate must change the price in the review".into());
     }
-    println!("H7 the new tax rate changes the reviewed price");
+    let stale_pricing = plans.commit(db, &manager, &browser, &fenced_ops).await;
+    let unchanged_tax = purchasing
+        .get_order(db, &manager, 1, draft.id)
+        .await?
+        .ok_or("order missing")?;
+    if stale_pricing.is_ok() || unchanged_tax.amendment_count != 1 {
+        return Err("stale pricing committed amendment after tax rate changed".into());
+    }
+    println!("H7 the new tax rate changes the reviewed price and refuses stale pricing commit");
+    // Also prove order.create pricing fence rejects a tax-rate change between preview and commit.
+    let create_op = PlannedOperation {
+        key: "supply_chain.purchasing.order.create".into(),
+        input: json!({
+            "company_id": 1,
+            "supplier_id": supplier.id,
+            "currency_code": "MYR",
+            "lines": [{
+                "description": "Priced bracket",
+                "quantity": "2",
+                "unit": "pcs",
+                "unit_price": "10",
+                "tax_code_id": tax.id
+            }]
+        }),
+    };
+    let create_review = preview(db, &plans, &browser, std::slice::from_ref(&create_op)).await?;
+    let create_pricing = create_review["results"][0]["preview"]["result"]["pricing_revision"]
+        .as_str()
+        .ok_or("missing pricing_revision on order.create preview")?
+        .to_owned();
+    let mut fenced_create = create_op;
+    fenced_create.input["expected_pricing"] = json!(create_pricing);
+    let fenced_create_ops = [fenced_create];
     saved(
         purchasing
             .update_tax_code(
@@ -310,6 +353,12 @@ pub(super) async fn run(
             )
             .await?,
     )?;
+    let stale_create = plans
+        .commit(db, &manager, &browser, &fenced_create_ops)
+        .await;
+    if stale_create.is_ok() {
+        return Err("order.create committed with stale expected_pricing".into());
+    }
 
     let ops = [operation(1, "2.5", "Permission check")];
     let _review = preview(db, &plans, &browser, &ops).await?;
@@ -368,6 +417,59 @@ pub(super) async fn run(
         "H7 sent header-only commit: {:?}",
         plans.commit(db, &manager, &browser, &ops).await?
     );
+    let detail = registry
+        .read(
+            db,
+            &manager,
+            "supply_chain.purchasing.order.get",
+            &json!({"company_id": 1, "order_id": draft.id}),
+        )
+        .await?;
+    let detail_record = &detail["result"]["record"];
+    if detail_record["id"] != draft.id
+        || detail_record["events"]
+            .as_array()
+            .is_none_or(|e| e.is_empty())
+        || detail_record["amendment_count"] != 3
+        || detail_record["amendments"]
+            .as_array()
+            .is_none_or(|a| a.len() != 3)
+        || detail_record["revision"].as_str().is_none()
+    {
+        return Err(format!("order.get missed history or amendments: {detail}").into());
+    }
+    // Uncommittable preview must fail before commit: tolerance > 100 and stale cancel revision.
+    let bad_tolerance = preview(
+        db,
+        &plans,
+        &browser,
+        &[PlannedOperation {
+            key: "supply_chain.receiving.configure".into(),
+            input: json!({"company_id": 1, "over_receipt_tolerance_percent": "110"}),
+        }],
+    )
+    .await?;
+    if bad_tolerance["valid"] != false {
+        return Err(format!("uncommittable tolerance preview succeeded: {bad_tolerance}").into());
+    }
+    let stale_cancel = [PlannedOperation {
+        key: "supply_chain.purchasing.order.cancel".into(),
+        input: json!({
+            "company_id": 1,
+            "order_id": draft.id,
+            "expected_revision": "stale-revision",
+            "reason": "Stale check"
+        }),
+    }];
+    let stale_cancel_preview = preview(db, &plans, &browser, &stale_cancel).await?;
+    if stale_cancel_preview["valid"] != false
+        || plans
+            .commit(db, &manager, &browser, &stale_cancel)
+            .await
+            .is_ok()
+    {
+        return Err("stale cancel revision was accepted".into());
+    }
     state(db, draft.id).await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
     println!("H7 walkthrough complete; credentials removed, disposable evidence retained.");

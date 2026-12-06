@@ -5,8 +5,8 @@
 //! reversed. Private to the facade.
 use crate::order_lifecycle::refuse;
 use crate::orders::{
-    actor, insert_lines, locked, require_status, saved, set_received, supersede_lines,
-    transition_in, update_header, validate_lines, Amendable, Stamps, ValidLine,
+    actor, insert_lines, locked, pricing_revision, require_status, saved, set_received,
+    supersede_lines, transition_in, update_header, validate_lines, Amendable, Stamps, ValidLine,
 };
 use crate::validate::{reason, Checks};
 use crate::{
@@ -99,6 +99,7 @@ pub(crate) async fn amend(
     order_id: i64,
     input: &OrderAmendment,
     expected_amendment_count: Option<i32>,
+    expected_pricing: Option<&str>,
 ) -> Result<Outcome<Order>> {
     let tenant = scope.tenant();
     let current = refuse!(locked(tx, scope, company_id, order_id).await?);
@@ -106,6 +107,9 @@ pub(crate) async fn amend(
         return Err(bilibi_database::Error::Conflict);
     }
     let prepared = refuse!(prepare_amendment(tx.sql(), tenant, company_id, &current, input).await?);
+    if expected_pricing.is_some_and(|expected| expected != pricing_revision(&prepared.lines)) {
+        return Err(bilibi_database::Error::Conflict);
+    }
     let PreparedAmendment {
         reason,
         header: amendable,

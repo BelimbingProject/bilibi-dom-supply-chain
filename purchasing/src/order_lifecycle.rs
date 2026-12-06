@@ -6,7 +6,8 @@
 use crate::orders::{
     active_supplier, actor, currency_code, delete_draft_charges, delete_draft_lines,
     insert_charges, insert_event, insert_header, insert_lines, locked, require_status, saved,
-    transition, update_header, validate_charges, validate_lines, Amendable, Stamps,
+    transition, update_header, validate_charges, validate_lines, Amendable, Stamps, ValidCharge,
+    ValidLine,
 };
 use crate::validate::{reason, Checks, BLANK};
 use crate::{
@@ -15,7 +16,8 @@ use crate::{
 };
 use bilibi_database::{Change, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
-use serde_json::json;
+use serde_json::{json, Map, Value};
+use tokio_postgres::GenericClient;
 
 /// Answers the refusal of a `Result<_, Refusal>` step as the outcome.
 macro_rules! refuse {
@@ -28,20 +30,28 @@ macro_rules! refuse {
 }
 pub(crate) use refuse;
 
-/// Bilimbi `insert_order/4`: the supplier first (a refusal of its own), then
-/// every field and line, then the header, lines and creation history row in
-/// one mutation.
-async fn insert(
-    tx: &mut MutationTransaction<'_>,
+pub(crate) struct PreparedOrder {
+    pub(crate) supplier_id: i64,
+    pub(crate) currency_code: String,
+    pub(crate) header: Amendable,
+    pub(crate) lines: Vec<ValidLine>,
+    pub(crate) charges: Vec<ValidCharge>,
+    pub(crate) stored: Value,
+}
+
+pub(crate) async fn prepare_insert(
+    client: &(impl GenericClient + Sync),
+    lock: Option<&tokio_postgres::Transaction<'_>>,
     scope: &Scope,
     company_id: i64,
     input: &NewOrder,
-    request_id: Option<i64>,
-    current_fields: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Outcome<Order>> {
+    current_fields: &Map<String, Value>,
+) -> Result<std::result::Result<PreparedOrder, Refusal>> {
     let tenant = scope.tenant();
     if let Some(supplier_id) = input.supplier_id {
-        refuse!(active_supplier(tx, tenant, company_id, supplier_id).await?);
+        if let Err(refusal) = active_supplier(client, tenant, company_id, supplier_id).await? {
+            return Ok(Err(refusal));
+        }
     }
     let mut checks = Checks::default();
     let supplier_id = checks.take(
@@ -63,9 +73,9 @@ async fn insert(
         on: amendable.expected_on.as_deref(),
     });
     let valid_lines =
-        validate_lines(tx.sql(), tenant, company_id, &mut checks, &input.lines, ask).await?;
+        validate_lines(client, tenant, company_id, &mut checks, &input.lines, ask).await?;
     let valid_charges = validate_charges(
-        tx,
+        client,
         scope,
         company_id,
         &mut checks,
@@ -73,8 +83,9 @@ async fn insert(
         &currency_code,
     )
     .await?;
-    let stored = match crate::custom::store(
-        tx,
+    let stored = match crate::custom::check_store(
+        client,
+        lock,
         scope,
         crate::custom::ORDER,
         &input.custom_fields,
@@ -87,12 +98,52 @@ async fn insert(
             for error in errors {
                 checks.take(Err::<(), _>(error));
             }
-            serde_json::Value::Object(current_fields.clone())
+            Value::Object(current_fields.clone())
         }
     };
     if let Err(errors) = checks.finish() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+        return Ok(Err(Refusal::Invalid(errors)));
     }
+    Ok(Ok(PreparedOrder {
+        supplier_id,
+        currency_code,
+        header: amendable,
+        lines: valid_lines,
+        charges: valid_charges,
+        stored,
+    }))
+}
+
+/// Bilimbi `insert_order/4`: the supplier first (a refusal of its own), then
+/// every field and line, then the header, lines and creation history row in
+/// one mutation.
+async fn insert(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    input: &NewOrder,
+    request_id: Option<i64>,
+    current_fields: &Map<String, Value>,
+) -> Result<Outcome<Order>> {
+    let tenant = scope.tenant();
+    let PreparedOrder {
+        supplier_id,
+        currency_code,
+        header: amendable,
+        lines: valid_lines,
+        charges: valid_charges,
+        stored,
+    } = refuse!(
+        prepare_insert(
+            tx.sql(),
+            Some(tx.sql()),
+            scope,
+            company_id,
+            input,
+            current_fields
+        )
+        .await?
+    );
     let actor = actor(scope);
     let id = tx
         .mutate(move |sql| {
@@ -153,24 +204,18 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewOrder,
 ) -> Result<Outcome<Order>> {
-    insert(tx, scope, company_id, input, None, &serde_json::Map::new()).await
+    insert(tx, scope, company_id, input, None, &Map::new()).await
 }
 
-/// An approved request ordered, perhaps more than once (from two suppliers,
-/// say); without `lines` its lines are copied at a unit price of zero.
-pub(crate) async fn create_from_request(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-    request_id: i64,
+fn build_from_request(
+    request: &crate::Request,
     input: &crate::OrderFromRequest,
-) -> Result<Outcome<Order>> {
-    let request = refuse!(requests::locked(tx, scope, company_id, request_id).await?);
+) -> std::result::Result<NewOrder, Refusal> {
     if request.status != RequestStatus::Approved {
-        return Ok(Outcome::Refused(Refusal::InvalidTransition {
+        return Err(Refusal::InvalidTransition {
             status: request.status.as_str(),
             target: "ordered",
-        }));
+        });
     }
     let lines = match &input.lines {
         Some(lines) => lines.clone(),
@@ -191,7 +236,7 @@ pub(crate) async fn create_from_request(
             })
             .collect(),
     };
-    let order = NewOrder {
+    Ok(NewOrder {
         supplier_id: input.supplier_id,
         currency_code: input.currency_code.clone(),
         reference: input.reference.clone(),
@@ -199,18 +244,40 @@ pub(crate) async fn create_from_request(
         expected_on: input.expected_on.clone(),
         lines,
         charges: Vec::new(),
-        custom_fields: serde_json::Map::new(),
+        custom_fields: Map::new(),
+    })
+}
+
+pub(crate) async fn prepare_from_request(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    request_id: i64,
+    input: &crate::OrderFromRequest,
+) -> Result<std::result::Result<PreparedOrder, Refusal>> {
+    let Some(request) = requests::get(client, scope.tenant(), company_id, request_id).await? else {
+        return Ok(Err(Refusal::RequestNotFound));
     };
+    let order = match build_from_request(&request, input) {
+        Ok(order) => order,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    prepare_insert(client, None, scope, company_id, &order, &Map::new()).await
+}
+
+/// An approved request ordered, perhaps more than once (from two suppliers,
+/// say); without `lines` its lines are copied at a unit price of zero.
+pub(crate) async fn create_from_request(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    request_id: i64,
+    input: &crate::OrderFromRequest,
+) -> Result<Outcome<Order>> {
+    let request = refuse!(requests::locked(tx, scope, company_id, request_id).await?);
+    let order = refuse!(build_from_request(&request, input));
     // A request's custom fields belong to that record type. The new order starts empty.
-    insert(
-        tx,
-        scope,
-        company_id,
-        &order,
-        Some(request.id),
-        &serde_json::Map::new(),
-    )
-    .await
+    insert(tx, scope, company_id, &order, Some(request.id), &Map::new()).await
 }
 
 pub(crate) async fn update(
@@ -225,7 +292,7 @@ pub(crate) async fn update(
     refuse!(require_status(&current, &[OrderStatus::Draft], "draft"));
     // The supplier the draft will name, given or kept, is still active.
     let supplier_id = input.supplier_id.unwrap_or(current.supplier_id);
-    refuse!(active_supplier(tx, tenant, company_id, supplier_id).await?);
+    refuse!(active_supplier(tx.sql(), tenant, company_id, supplier_id).await?);
     let mut checks = Checks::default();
     let currency_code = match &input.currency_code {
         Some(value) => checks.take(currency_code(value)),
@@ -251,7 +318,8 @@ pub(crate) async fn update(
     };
     let valid_charges = match &input.charges {
         Some(charges) => Some(
-            validate_charges(tx, scope, company_id, &mut checks, charges, &currency_code).await?,
+            validate_charges(tx.sql(), scope, company_id, &mut checks, charges, &currency_code)
+                .await?,
         ),
         None => None,
     };
@@ -322,6 +390,27 @@ pub(crate) async fn update(
     saved(tx, tenant, company_id, order_id).await
 }
 
+pub(crate) async fn check_submit(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    order: &Order,
+) -> Result<std::result::Result<(), Refusal>> {
+    if let Err(refusal) = require_status(order, &[OrderStatus::Draft], "submitted") {
+        return Ok(Err(refusal));
+    }
+    if order.lines.is_empty() {
+        return Ok(Err(Refusal::NoLines));
+    }
+    if active_supplier(client, tenant, company_id, order.supplier_id)
+        .await?
+        .is_err()
+    {
+        return Ok(Err(Refusal::SupplierInactive));
+    }
+    Ok(Ok(()))
+}
+
 /// Draft to submitted: at least one line and an active supplier.
 pub(crate) async fn submit(
     tx: &mut MutationTransaction<'_>,
@@ -330,18 +419,21 @@ pub(crate) async fn submit(
     order_id: i64,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(require_status(&order, &[OrderStatus::Draft], "submitted"));
-    if order.lines.is_empty() {
-        return Ok(Outcome::Refused(Refusal::NoLines));
-    }
-    if active_supplier(tx, scope.tenant(), company_id, order.supplier_id)
-        .await?
-        .is_err()
-    {
-        return Ok(Outcome::Refused(Refusal::SupplierInactive));
-    }
+    refuse!(check_submit(tx.sql(), scope.tenant(), company_id, &order).await?);
     let to = OrderStatus::Submitted;
     transition(tx, scope, company_id, order, to, Stamps::Submitted, None).await
+}
+
+pub(crate) fn check_approve(
+    scope: &Scope,
+    order: &Order,
+    reason_text: &str,
+) -> std::result::Result<Option<String>, Refusal> {
+    require_status(order, &[OrderStatus::Submitted], "approved")?;
+    if order.submitted_by_user_id == Some(scope.user()) {
+        return Err(Refusal::OwnOrder);
+    }
+    reason(reason_text, false).map_err(|e| Refusal::Invalid(vec![e]))
 }
 
 /// Submitted to approved, by someone other than its submitter.
@@ -353,17 +445,23 @@ pub(crate) async fn approve(
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(require_status(
-        &order,
-        &[OrderStatus::Submitted],
-        "approved"
-    ));
-    if order.submitted_by_user_id == Some(scope.user()) {
-        return Ok(Outcome::Refused(Refusal::OwnOrder));
-    }
-    let reason = refuse!(reason(reason_text, false).map_err(|e| Refusal::Invalid(vec![e])));
+    let reason = refuse!(check_approve(scope, &order, reason_text));
     let to = OrderStatus::Approved;
     transition(tx, scope, company_id, order, to, Stamps::Approved, reason).await
+}
+
+pub(crate) fn check_return(
+    order: &Order,
+    reason_text: &str,
+) -> std::result::Result<Option<String>, Refusal> {
+    require_status(order, &[OrderStatus::Submitted], "draft")?;
+    if order.amendment_count != 0 {
+        return Err(Refusal::InvalidTransition {
+            status: order.status.as_str(),
+            target: "draft",
+        });
+    }
+    reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e]))
 }
 
 /// Submitted back to draft with a reason; an amended order keeps its trail,
@@ -376,16 +474,13 @@ pub(crate) async fn return_to_draft(
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(require_status(&order, &[OrderStatus::Submitted], "draft"));
-    if order.amendment_count != 0 {
-        return Ok(Outcome::Refused(Refusal::InvalidTransition {
-            status: order.status.as_str(),
-            target: "draft",
-        }));
-    }
-    let reason = refuse!(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])));
+    let reason = refuse!(check_return(&order, reason_text));
     let to = OrderStatus::Draft;
     transition(tx, scope, company_id, order, to, Stamps::Returned, reason).await
+}
+
+pub(crate) fn check_send(order: &Order) -> std::result::Result<(), Refusal> {
+    require_status(order, &[OrderStatus::Approved], "sent")
 }
 
 pub(crate) async fn send(
@@ -395,9 +490,18 @@ pub(crate) async fn send(
     order_id: i64,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(require_status(&order, &[OrderStatus::Approved], "sent"));
+    refuse!(check_send(&order));
     let to = OrderStatus::Sent;
     transition(tx, scope, company_id, order, to, Stamps::Sent, None).await
+}
+
+pub(crate) fn check_close(
+    order: &Order,
+    reason_text: &str,
+) -> std::result::Result<Option<String>, Refusal> {
+    let receivable = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
+    require_status(order, &receivable, "closed")?;
+    reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e]))
 }
 
 /// A sent or partially received order closed short, with a reason.
@@ -409,11 +513,22 @@ pub(crate) async fn close(
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    let receivable = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
-    refuse!(require_status(&order, &receivable, "closed"));
-    let reason = refuse!(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])));
+    let reason = refuse!(check_close(&order, reason_text));
     let to = OrderStatus::Closed;
     transition(tx, scope, company_id, order, to, Stamps::Closed, reason).await
+}
+
+pub(crate) async fn check_cancel(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    company_id: i64,
+    order: &Order,
+    reason_text: &str,
+) -> Result<std::result::Result<Option<String>, Refusal>> {
+    if let Err(refusal) = check_cancellation(client, scope, company_id, order).await? {
+        return Ok(Err(refusal));
+    }
+    Ok(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])))
 }
 
 /// Any open order cancelled with a reason, never with goods received
@@ -427,8 +542,7 @@ pub(crate) async fn cancel(
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(check_cancellation(tx.sql(), scope, company_id, &order).await?);
-    let reason = refuse!(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])));
+    let reason = refuse!(check_cancel(tx.sql(), scope, company_id, &order, reason_text).await?);
     let to = OrderStatus::Cancelled;
     transition(tx, scope, company_id, order, to, Stamps::Cancelled, reason).await
 }

@@ -70,7 +70,7 @@ fn rate(value: &str) -> std::result::Result<Decimal, FieldError> {
 }
 
 #[derive(Default)]
-struct Valid {
+pub(crate) struct Valid {
     code: String,
     name: String,
     rate: Decimal,
@@ -100,21 +100,31 @@ async fn code_taken(
         .is_some())
 }
 
+pub(crate) async fn prepare_create(
+    client: &(impl GenericClient + Sync),
+    company_id: i64,
+    input: &NewTaxCode,
+) -> Result<std::result::Result<Valid, Refusal>> {
+    let valid = match validate(input) {
+        Ok(valid) => valid,
+        Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
+    };
+    if code_taken(client, company_id, &valid.code).await? {
+        return Ok(Err(Refusal::Invalid(vec![FieldError::new("code", TAKEN)])));
+    }
+    Ok(Ok(valid))
+}
+
 pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     company_id: i64,
     input: &NewTaxCode,
 ) -> Result<Outcome<TaxCode>> {
-    let valid = match validate(input) {
+    let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
-        Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    if code_taken(tx.sql(), company_id, &valid.code).await? {
-        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
-            "code", TAKEN,
-        )])));
-    }
     let active = input.active;
     let created = tx
         .mutate(move |sql| {
@@ -159,15 +169,15 @@ async fn get(
         .transpose()
 }
 
-pub(crate) async fn update(
-    tx: &mut MutationTransaction<'_>,
+pub(crate) async fn prepare_update(
+    client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     tax_code_id: i64,
     changes: &TaxCodeChanges,
-) -> Result<Outcome<TaxCode>> {
-    let Some(current) = get(tx.sql(), tenant, company_id, tax_code_id).await? else {
-        return Ok(Outcome::Refused(Refusal::TaxCodeNotFound));
+) -> Result<std::result::Result<(TaxCode, TaxCode), Refusal>> {
+    let Some(current) = get(client, tenant, company_id, tax_code_id).await? else {
+        return Ok(Err(Refusal::TaxCodeNotFound));
     };
     let mut checks = Checks::default();
     let mut next = current.clone();
@@ -181,8 +191,23 @@ pub(crate) async fn update(
         next.active = active;
     }
     if let Err(errors) = checks.finish() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+        return Ok(Err(Refusal::Invalid(errors)));
     }
+    Ok(Ok((current, next)))
+}
+
+pub(crate) async fn update(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    company_id: i64,
+    tax_code_id: i64,
+    changes: &TaxCodeChanges,
+) -> Result<Outcome<TaxCode>> {
+    let (current, next) =
+        match prepare_update(tx.sql(), tenant, company_id, tax_code_id, changes).await? {
+            Ok(pair) => pair,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        };
     let updated = tx
         .mutate(move |sql| {
             Box::pin(async move {

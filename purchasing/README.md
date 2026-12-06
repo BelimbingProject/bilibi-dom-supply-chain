@@ -386,15 +386,18 @@ write-shaped event, and the operation checks it once more; a
 refusal or a lost grant is a flash with Bilimbi's sentence, never a cleared
 page.
 
-In AI Connect, find the list operations under `supply_chain.purchasing`.
+In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
 They require `supply-chain.purchasing.view`. Purchase requests show the
-summary fields from the browser list. To approve, return, send or close
-an order, use the order list row's `revision` as `expected_revision`.
-For a request approval or rejection, first preview the operation to get
-the request's revision. Include it as `expected_revision` when you run
-the final preview and commit. If the revision is stale, review the
-current record before trying again. See the
-[shared write requirements](../README.md#mount).
+summary fields from the browser list; `request.submit` and `request.cancel`
+return those same summary fields, and `request.approve` and `request.reject`
+require `expected_revision` from `request.list` and preview only eligible
+submitted requests. `order.get` returns a purchase order's lines, totals,
+`revision`, status history (`events`) and `amendments`. To approve, return,
+send, close or cancel an order, use `revision` from `order.list` or
+`order.get` as `expected_revision`. For `order.create` and `order.amend`,
+pass `pricing_revision` from preview as `expected_pricing` to fence tax rates
+and agreement prices. If the revision or pricing is stale, review the current
+record before trying again. See the [shared write requirements](../README.md#mount).
 
 - **Suppliers** (Bilimbi `SuppliersLive`): the suppliers and tax codes, each
   a FlexTable (column settings, row height and compact rows, sort on every
