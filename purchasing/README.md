@@ -301,6 +301,13 @@ overlap is the facade check on `create_price_agreement` and
 - **Factory** inventory is reached only through a line's
   `external_item_ref`, a free reference the company fills from any
   catalogue; Purchasing never resolves it.
+- **Request submit guards.** Extensions contribute a [`RequestSubmitGuard`](src/request_guard.rs)
+  under `REQUEST_SUBMIT_GUARDS` (`"supply_chain/purchasing.request_submit_guards"`)
+  to validate a draft purchase request before submission. Every contributed guard
+  runs in deterministic module/ID order inside both preview (`supply_chain.purchasing.request.submit`)
+  and `submit_request` on the caller's read connection or write transaction
+  (`bilibi_ports::PortClient`). Returning `Ok(Err(message))` refuses the submission
+  with `Refusal::SubmitRefused(message)`.
 
 ## Order events v1
 

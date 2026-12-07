@@ -3,11 +3,54 @@ use bilibi_database::{Context, Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
     NewGoodsReturn, NewOrder, NewOrderLine, NewPriceAgreement, NewRequest, NewRequestLine,
-    OrderFromRequest, Outcome, Purchasing, ReceiptLine, ReturnLineInput,
+    OrderFromRequest, Outcome, Purchasing, ReceiptLine, Refusal, RequestSubmitGuard,
+    ReturnLineInput, SubmitGuardFuture, MODULE, REQUEST_SUBMIT_GUARDS,
 };
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static GUARD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn walkthrough_submit_guard<'a>(
+    _client: bilibi_ports::PortClient<'a>,
+    _scope: &'a Scope,
+    _company_id: i64,
+    request: &'a bilibi_supply_chain_purchasing::Request,
+) -> SubmitGuardFuture<'a> {
+    Box::pin(async move {
+        if GUARD_ACTIVE.load(Ordering::Relaxed)
+            && request
+                .lines
+                .iter()
+                .any(|line| line.external_item_ref.as_deref() == Some("GUARD-BLOCK"))
+        {
+            return Ok(Err(format!(
+                "Walkthrough guard refused request {} on item GUARD-BLOCK.",
+                request.request_number
+            )));
+        }
+        Ok(Ok(()))
+    })
+}
+
+static WALKTHROUGH_GUARD: RequestSubmitGuard = RequestSubmitGuard {
+    check: walkthrough_submit_guard,
+};
+
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_module_registry::Contribution::new(
+        REQUEST_SUBMIT_GUARDS,
+        "supply_chain/purchasing.walkthrough_guard",
+        bilibi_module_registry::Provenance {
+            module: MODULE,
+            source: file!(),
+            line: line!(),
+        },
+        &WALKTHROUGH_GUARD,
+    )
+}
 
 const COMPANY: i64 = 1;
 
@@ -486,6 +529,55 @@ pub async fn run(
     if !ordered.custom_fields.is_empty() {
         return Err(Error::Internal);
     }
+
+    // Prove RequestSubmitGuard blocks submission on refusal and admits when clean.
+    GUARD_ACTIVE.store(true, Ordering::Relaxed);
+    let blocked = saved(show(
+        "manager drafts a guarded request",
+        purchasing
+            .create_request(
+                db,
+                manager,
+                COMPANY,
+                &NewRequest {
+                    title: "Guarded stock".into(),
+                    lines: vec![NewRequestLine {
+                        description: "Guarded item".into(),
+                        external_item_ref: "GUARD-BLOCK".into(),
+                        quantity: "1".into(),
+                        unit: "pcs".into(),
+                        ..NewRequestLine::default()
+                    }],
+                    ..NewRequest::default()
+                },
+            )
+            .await,
+    ))?;
+    let submit_outcome = purchasing
+        .submit_request(db, manager, COMPANY, blocked.id)
+        .await?;
+    GUARD_ACTIVE.store(false, Ordering::Relaxed);
+    match &submit_outcome {
+        Outcome::Refused(Refusal::SubmitRefused(msg)) if msg.contains("GUARD-BLOCK") => {
+            println!("submit guard refused as expected: {msg}");
+        }
+        other => {
+            println!("expected submit guard refusal, got {other:?}");
+            return Err(Error::Internal);
+        }
+    }
+    saved(show(
+        "manager submits the request after the guard allows it",
+        purchasing
+            .submit_request(db, manager, COMPANY, blocked.id)
+            .await,
+    ))?;
+    saved(show(
+        "manager cancels the walkthrough guarded request",
+        purchasing
+            .cancel_request(db, manager, COMPANY, blocked.id, "Guard proof complete.")
+            .await,
+    ))?;
     Ok(())
 }
 

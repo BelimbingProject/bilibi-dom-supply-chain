@@ -30,6 +30,7 @@ mod party_sync;
 mod port;
 mod prices;
 mod request_approval;
+mod request_guard;
 mod requests;
 mod returns;
 mod suppliers;
@@ -53,6 +54,7 @@ pub use request_approval::{
     POLICY_CONTRACT as REQUEST_APPROVAL_POLICY_CONTRACT,
     RECALL_CONTRACT as REQUEST_APPROVAL_RECALL_CONTRACT,
 };
+pub use request_guard::{RequestSubmitGuard, SubmitGuardFuture, REQUEST_SUBMIT_GUARDS};
 pub use returns::{
     GoodsReturn, GoodsReturnLine, NewGoodsReturn, ReturnLineInput, ReturnQuery, ReturnStatus,
 };
@@ -120,6 +122,8 @@ pub enum Refusal {
     ReturnNotFound,
     /// The purchase request is awaiting a Workflow approval round.
     ManagedByWorkflow,
+    /// A contributed submit guard refused the purchase request with this message.
+    SubmitRefused(String),
 }
 impl Refusal {
     /// The reader-facing sentence, as Bilimbi's `Web.Refusals.text/1` words it.
@@ -160,6 +164,7 @@ impl Refusal {
                 "This purchase request is in workflow approval. Decide or recall it through Approvals."
                     .into()
             }
+            Self::SubmitRefused(message) => message.clone(),
         }
     }
 }
