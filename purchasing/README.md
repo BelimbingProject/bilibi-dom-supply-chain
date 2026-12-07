@@ -60,7 +60,7 @@ records; the schema is private.
 | `update_return` | `supply-chain.purchasing.orders.manage` | Replaces a draft's reason and lines |
 | `submit_return` | `supply-chain.purchasing.orders.manage` | Draft to submitted |
 | `cancel_return` | `supply-chain.purchasing.orders.manage` | Draft or submitted to cancelled. A posted return stays posted |
-| `post_return` | `supply-chain.purchasing.orders.approve` | Submitted to posted, not by its submitter. Reduces received quantity. A closed order becomes partially received and that status change is published; a return that leaves the status unchanged publishes no order fact |
+| `post_return` | `supply-chain.purchasing.orders.approve` | Submitted to posted, not by its submitter. Reduces received quantity. A closed order becomes partially received, and every posted return publishes the updated order snapshot (`order_status_changed`), whether or not the status changes |
 
 A write answers `Outcome::Saved(record)`, `Outcome::Refused(refusal)` or
 `Outcome::CompanyArchived`. `Refusal` is every reason short of
@@ -230,7 +230,8 @@ request an order was made from; a request may be ordered more than once.
   received quantities. Other draft and submitted returns on the same line
   count toward "is more than the received quantity still available to
   return". A closed order becomes partially received. A partially received
-  order stays partially received, and that post publishes no order fact.
+  order stays partially received, and every posted return publishes the
+  updated order snapshot (`order_status_changed`).
   The person who submitted the return cannot post it (`OwnReturn`).
 - **Totals.** A line's `line_total` is quantity times unit price and its
   `tax_amount` that total times the rate over 100, unrounded; an order's
@@ -307,11 +308,11 @@ Purchasing declares three Base event types. Each facade write records its events
 
 | Event name | When recorded |
 | --- | --- |
-| `supply_chain/purchasing.order_status_changed` | Every actual transition between existing statuses: submit, return, approve, send, cancel, manual close, amendment resubmission, receipt-driven partial/full receipt, reopening on reversal, and reopening when a purchase return is posted against a closed order |
+| `supply_chain/purchasing.order_status_changed` | Every actual transition between existing statuses (submit, return, approve, send, cancel, manual close, amendment resubmission, receipt-driven partial/full receipt, reopening on reversal or posted purchase return), and every receipt, reversal or posted purchase return that changes received quantities without changing order status |
 | `supply_chain/purchasing.order_approved` | Each successful approval, including fresh approval after an amendment |
 | `supply_chain/purchasing.order_amended` | Every amendment, including header-only changes: even identical replacement lines have new identities |
 
-Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipt quantity changes that keep the status publish nothing here; Receiving publishes its own per-line goods facts. A posted purchase return publishes `order_status_changed` only when it reopens a closed order. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal.
+Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipts, reversals and posted purchase returns that change line `received_quantity` without changing status still publish `order_status_changed` with the updated net `received_quantity` on every line. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal or return.
 
 All three use version **1** and subject **`order:<order_id>`**. The Base envelope carries tenant, publisher, event name/version, idempotency key and recording time. The payload is:
 
@@ -344,10 +345,10 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 ```
 
 - IDs and counts are JSON integers. Quantities and prices are exact decimal strings (up to four decimal places); consumers must not depend on trailing zeroes. Absent cause/supersession IDs are JSON `null`. Currency, units and supplier IDs are company data. Statuses are the facade's fixed status names.
-- `order_event_id` identifies the newly appended status-history row, or is `null` for a header-only amendment. `amendment_id` identifies the amendment made by this operation, or is `null` otherwise. `from_status` is the status before this operation, equal to `order_status` on a header-only amendment. `amendment_count` is the resulting order count.
+- `order_event_id` identifies the newly appended status-history row, or is `null` for a header-only amendment or an unchanged-status receipt/return snapshot. `amendment_id` identifies the amendment made by this operation, or is `null` otherwise. `from_status` is the status before this operation, equal to `order_status` on a header-only amendment or unchanged-status receipt/return snapshot. `amendment_count` is the resulting order count.
 - Each snapshot includes **all retained line generations**, current and superseded, ordered by line ID. Thus later closing/cancellation facts also update the order status attached to old line IDs. A superseded line retains its own quantity and price, and identifies the amendment that replaced it. New lines have a null `superseded_by_amendment_id`.
 - One line is recorded per part (`lines` contains one object), keeping even large orders inside Base's payload bounds. `part_index` is 1-based across retained IDs, not the reused business line numbers; `part_count` is the snapshot's total parts. Cancelling an empty draft emits one part with `lines: []`, `part_index: 1`, `part_count: 1`.
-- `snapshot_key` is `status:<order_event_id>`, `approved:<order_event_id>` or `amendment:<amendment_id>`, respectively. The Base idempotency key is `<snapshot_key>:line:<line_id>` (line `0` for the empty part). Together with tenant and publisher it identifies one immutable fact. Repeated API calls are still judged by the facade's transition/count rules, not treated as new approvals or amendments.
+- `snapshot_key` is `status:<order_event_id>`, `approved:<order_event_id>`, `amendment:<amendment_id>`, `return:<return_id>` (for a return that keeps status unchanged), or `received:<seq>` (for a receipt or reversal that keeps status unchanged), respectively. The Base idempotency key is `<snapshot_key>:line:<line_id>` (line `0` for the empty part). Together with tenant and publisher it identifies one immutable fact. Repeated API calls are still judged by the facade's transition/count rules, not treated as new approvals or amendments.
 - These are lifecycle snapshots, not a continuously updated draft mirror. A returned draft can delete/replace lines without an amendment. Consumers needing exact snapshot membership must reconcile all parts of a completed batch, identified by tenant, publisher, event name and `snapshot_key`. Commit/stage incomplete parts successfully: refusing an early part while waiting for later parts would block them behind it.
 - Delivery is at least once and ordered per subscriber, tenant, **publisher** and subject. Using `order:<id>` in both Purchasing and Receiving does not order the two publishers together; Payables must tolerate a receipt arriving before its order fact. New subscribers replay retained events through Base Events; an absent Finance subscriber does not block Purchasing. Consumers own their serde types and projection; the JSON contract is the only dependency. See the Platform's `apps/base/events/README.md` for delivery, grants and replay.
 

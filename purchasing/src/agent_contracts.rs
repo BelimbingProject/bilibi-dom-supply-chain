@@ -259,11 +259,12 @@ impl WriteHandler for ReturnAct {
                     let earlier = crate::order_events::before(tx, company_id, order_id).await?;
                     match returns::post(tx, scope, company_id, return_id).await? {
                         Outcome::Saved(posted) => {
-                            crate::order_events::publish(
+                            crate::order_events::publish_return(
                                 events()?,
                                 tx,
                                 company_id,
                                 earlier,
+                                posted.goods.id,
                                 &Outcome::Saved(posted.order),
                             )
                             .await?;

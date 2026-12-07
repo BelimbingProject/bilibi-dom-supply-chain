@@ -11,39 +11,83 @@ pub(crate) const APPROVED: &str = "supply_chain/purchasing.order_approved";
 pub(crate) const AMENDED: &str = "supply_chain/purchasing.order_amended";
 pub(crate) const STATUS_CHANGED: &str = "supply_chain/purchasing.order_status_changed";
 
+pub(crate) struct OrderBefore {
+    status: OrderStatus,
+    amendment_count: i32,
+    received: Vec<(i64, Decimal)>,
+}
+
 /// Read under the facade's company lock, including on caller-owned writes.
 pub(crate) async fn before(
     tx: &MutationTransaction<'_>,
     company: i64,
     order_id: i64,
-) -> Result<Option<(OrderStatus, i32)>> {
-    tx.sql()
+) -> Result<Option<OrderBefore>> {
+    let Some(row) = tx
+        .sql()
         .query_opt(
             "SELECT status,amendment_count FROM supply_chain_purchasing_orders \
              WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
             &[&tx.context().tenant, &company, &order_id],
         )
         .await?
-        .map(|row| {
-            Ok((
-                OrderStatus::parse(row.try_get(0)?).ok_or(Error::Internal)?,
-                row.try_get(1)?,
-            ))
-        })
-        .transpose()
+    else {
+        return Ok(None);
+    };
+    let status = OrderStatus::parse(row.try_get(0)?).ok_or(Error::Internal)?;
+    let amendment_count = row.try_get(1)?;
+    let line_rows = tx
+        .sql()
+        .query(
+            "SELECT id,received_quantity FROM supply_chain_purchasing_order_lines \
+             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
+            &[&tx.context().tenant, &company, &order_id],
+        )
+        .await?;
+    let mut received = Vec::with_capacity(line_rows.len());
+    for line in line_rows {
+        received.push((line.try_get(0)?, line.try_get(1)?));
+    }
+    Ok(Some(OrderBefore {
+        status,
+        amendment_count,
+        received,
+    }))
 }
 
 pub(crate) async fn publish(
     events: &Events,
     tx: &mut MutationTransaction<'_>,
     company: i64,
-    before: Option<(OrderStatus, i32)>,
+    before: Option<OrderBefore>,
     outcome: &Outcome<Order>,
+) -> Result<()> {
+    publish_with(events, tx, company, before, outcome, None).await
+}
+
+pub(crate) async fn publish_return(
+    events: &Events,
+    tx: &mut MutationTransaction<'_>,
+    company: i64,
+    before: Option<OrderBefore>,
+    return_id: i64,
+    outcome: &Outcome<Order>,
+) -> Result<()> {
+    publish_with(events, tx, company, before, outcome, Some(return_id)).await
+}
+
+async fn publish_with(
+    events: &Events,
+    tx: &mut MutationTransaction<'_>,
+    company: i64,
+    before: Option<OrderBefore>,
+    outcome: &Outcome<Order>,
+    return_id: Option<i64>,
 ) -> Result<()> {
     let (Some(before), Outcome::Saved(order)) = (before, outcome) else {
         return Ok(());
     };
-    let result = snapshot(events, tx, company, before, order).await;
+    let result = snapshot(events, tx, company, before, order, return_id).await;
     if let Err(error) = result {
         // Events may refuse during preflight, before mutate poisons the tx.
         // Even a caller that catches the failure must not commit the order.
@@ -59,12 +103,47 @@ async fn snapshot(
     events: &Events,
     tx: &mut MutationTransaction<'_>,
     company: i64,
-    (from, amendment_count): (OrderStatus, i32),
+    before: OrderBefore,
     order: &Order,
+    return_id: Option<i64>,
 ) -> Result<()> {
+    let OrderBefore {
+        status: from,
+        amendment_count,
+        received: before_received,
+    } = before;
     let changed = from != order.status;
     let amended = amendment_count != order.amendment_count;
-    if !changed && !amended {
+    // Retain every generation, not just the current lines. Payables can still
+    // match an old line ID and see both supersession and terminal order status.
+    let rows = tx
+        .sql()
+        .query(
+            "SELECT id,quantity,unit_price,superseded_by_amendment_id,unit,received_quantity \
+         FROM supply_chain_purchasing_order_lines \
+         WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
+            &[&tx.context().tenant, &company, &order.id],
+        )
+        .await?;
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut after_received = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row.try_get(0)?;
+        let received_quantity: Decimal = row.try_get(5)?;
+        after_received.push((id, received_quantity));
+        lines.push(json!({
+            "id": id,
+            "quantity": row.try_get::<_, Decimal>(1)?.to_string(),
+            "unit_price": row.try_get::<_, Decimal>(2)?.to_string(),
+            "superseded_by_amendment_id": row.try_get::<_, Option<i64>>(3)?,
+            "unit": row.try_get::<_, String>(4)?,
+            "received_quantity": received_quantity.to_string(),
+            "currency_code": order.currency_code,
+            "order_status": order.status.as_str(),
+        }));
+    }
+    let received_changed = !amended && before_received != after_received;
+    if !changed && !amended && !received_changed {
         return Ok(());
     }
     let history = if changed {
@@ -85,30 +164,6 @@ async fn snapshot(
     } else {
         None
     };
-    // Retain every generation, not just the current lines. Payables can still
-    // match an old line ID and see both supersession and terminal order status.
-    let rows = tx
-        .sql()
-        .query(
-            "SELECT id,quantity,unit_price,superseded_by_amendment_id,unit,received_quantity \
-         FROM supply_chain_purchasing_order_lines \
-         WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
-            &[&tx.context().tenant, &company, &order.id],
-        )
-        .await?;
-    let mut lines = Vec::with_capacity(rows.len());
-    for row in rows {
-        lines.push(json!({
-            "id": row.try_get::<_, i64>(0)?,
-            "quantity": row.try_get::<_, Decimal>(1)?.to_string(),
-            "unit_price": row.try_get::<_, Decimal>(2)?.to_string(),
-            "superseded_by_amendment_id": row.try_get::<_, Option<i64>>(3)?,
-            "unit": row.try_get::<_, String>(4)?,
-            "received_quantity": row.try_get::<_, Decimal>(5)?.to_string(),
-            "currency_code": order.currency_code,
-            "order_status": order.status.as_str(),
-        }));
-    }
     // One line per part avoids the queue's 100-member / 64-KiB bounds. An
     // empty draft can still be cancelled, and needs one empty status fact.
     if lines.is_empty() {
@@ -120,6 +175,21 @@ async fn snapshot(
         if order.status == OrderStatus::Approved {
             publications.push((APPROVED, format!("approved:{id}")));
         }
+    } else if received_changed {
+        let key = if let Some(id) = return_id {
+            format!("return:{id}")
+        } else {
+            let seq: i64 = tx
+                .sql()
+                .query_one(
+                    "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
+                    &[],
+                )
+                .await?
+                .get(0);
+            format!("received:{seq}")
+        };
+        publications.push((STATUS_CHANGED, key));
     }
     if let Some(id) = amendment {
         publications.push((AMENDED, format!("amendment:{id}")));

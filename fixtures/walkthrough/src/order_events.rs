@@ -4,7 +4,8 @@ use super::{decimal, order_line, COMPANY};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    NewOrder, OrderAmendment, OrderStatus, Outcome, Purchasing, ReceiptLine,
+    NewGoodsReturn, NewOrder, OrderAmendment, OrderStatus, Outcome, Purchasing, ReceiptLine,
+    ReturnLineInput,
 };
 use bilibi_tenancy::Scope;
 use serde_json::Value;
@@ -300,9 +301,66 @@ pub(super) async fn run(
         )
         .await?,
     )?;
+    let partial = facts(db, sent.id, "order_status_changed").await?;
     check(
-        facts(db, sent.id, "order_status_changed").await?.len() == count,
-        "unchanged-status receipt emits no status event",
+        partial.len() == count + sent.lines.len()
+            && partial[count..].iter().all(|v| {
+                v["order_status"] == "partially_received"
+                    && v["from_status"] == "partially_received"
+                    && v["order_event_id"].is_null()
+                    && v["snapshot_key"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("received:"))
+            })
+            && decimal(
+                partial[count]["lines"][0]["received_quantity"]
+                    .as_str()
+                    .unwrap_or(""),
+            ) == decimal("0.5"),
+        "unchanged-status receipt publishes updated received_quantity snapshot",
+    )?;
+
+    let ret = kept(
+        p.create_return(
+            db,
+            manager,
+            COMPANY,
+            &NewGoodsReturn {
+                order_id: Some(sent.id),
+                reason: "S7 unchanged-status partial return".into(),
+                lines: vec![ReturnLineInput {
+                    order_line_id: sent.lines[0].id,
+                    quantity: "0.25".into(),
+                }],
+            },
+        )
+        .await?,
+    )?;
+    kept(p.submit_return(db, manager, COMPANY, ret.id).await?)?;
+    kept(p.post_return(db, admin, COMPANY, ret.id).await?)?;
+    let after_return = facts(db, sent.id, "order_status_changed").await?;
+    let return_key = format!("return:{}", ret.id);
+    check(
+        after_return.len() == partial.len() + sent.lines.len()
+            && after_return[partial.len()..].iter().all(|v| {
+                v["order_status"] == "partially_received"
+                    && v["from_status"] == "partially_received"
+                    && v["order_event_id"].is_null()
+                    && v["snapshot_key"] == return_key
+            })
+            && decimal(
+                after_return[partial.len()]["lines"][0]["received_quantity"]
+                    .as_str()
+                    .unwrap_or(""),
+            ) == decimal("0.25"),
+        "unchanged-status purchase return publishes updated net received_quantity snapshot",
+    )?;
+    check(
+        matches!(
+            p.post_return(db, admin, COMPANY, ret.id).await?,
+            Outcome::Refused(_)
+        ) && facts(db, sent.id, "order_status_changed").await?.len() == after_return.len(),
+        "re-posting return is refused and emits no duplicate snapshot",
     )?;
 
     let c = db.get().await?;
