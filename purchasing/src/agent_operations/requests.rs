@@ -170,10 +170,10 @@ async fn preview_submit(
     let company = id(input, "company_id")?;
     let request = id(input, "request_id")?;
     let prepared = if let Some(tx) = client.transaction() {
-        requests::prepare_submit(tx, scope.tenant(), company, request, false).await
+        requests::prepare_submit(tx.into(), scope, company, request, false).await
     } else {
         let sql = client.sql_client().await.map_err(db)?;
-        requests::prepare_submit(sql, scope.tenant(), company, request, false).await
+        requests::prepare_submit(sql.into(), scope, company, request, false).await
     }
     .map_err(db)?;
     sql_refusal(scope, prepared)?;

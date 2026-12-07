@@ -781,13 +781,21 @@ async fn transition(
 }
 
 pub(crate) async fn prepare_submit(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
+    client: bilibi_ports::PortClient<'_>,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
     lock: bool,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    let request = match load_request(client, tenant, company_id, request_id, lock).await? {
+    let request = match bilibi_ports::on_client!(client, |c| load_request(
+        c,
+        scope.tenant(),
+        company_id,
+        request_id,
+        lock
+    )
+    .await)?
+    {
         Ok(request) => request,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -796,6 +804,9 @@ pub(crate) async fn prepare_submit(
     }
     if request.lines.is_empty() {
         return Ok(Err(Refusal::NoLines));
+    }
+    if let Err(refusal) = crate::request_guard::check(client, scope, company_id, &request).await? {
+        return Ok(Err(refusal));
     }
     Ok(Ok(request))
 }
@@ -806,11 +817,18 @@ pub(crate) async fn submit(
     company_id: i64,
     request_id: i64,
 ) -> Result<Outcome<Request>> {
-    let mut request =
-        match prepare_submit(tx.sql(), scope.tenant(), company_id, request_id, true).await? {
-            Ok(request) => request,
-            Err(refusal) => return Ok(Outcome::Refused(refusal)),
-        };
+    let mut request = match prepare_submit(
+        bilibi_ports::PortClient::from(tx.sql()),
+        scope,
+        company_id,
+        request_id,
+        true,
+    )
+    .await?
+    {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
     let engine = crate::request_approval::engine()?;
     let has_policy = match engine
         .approval_submission_policy_on(tx.sql(), scope, crate::request_approval::CASE, company_id)
