@@ -502,8 +502,8 @@ impl Purchasing {
     }
 
     /// Posts a submitted return. The submitter is refused. A closed order is
-    /// reopened before its received quantities change, and that order change
-    /// is published in the same transaction.
+    /// reopened before its received quantities change, and the updated order
+    /// snapshot is published in the same transaction.
     pub async fn post_return(
         &self,
         db: &mut Db,
@@ -536,11 +536,12 @@ impl Purchasing {
         let outcome = post(&mut tx, scope, company_id, return_id).await?;
         let goods = match outcome {
             Outcome::Saved(posted) => {
-                order_events::publish(
+                order_events::publish_return(
                     &self.events,
                     &mut tx,
                     company_id,
                     earlier,
+                    posted.goods.id,
                     &Outcome::Saved(posted.order),
                 )
                 .await?;

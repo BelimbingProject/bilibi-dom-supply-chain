@@ -75,6 +75,7 @@ inventory::submit! {
         ("supply-chain-purchasing-004-agreements-returns-fields", include_str!("../migrations/004-agreements-returns-fields.sql")),
         ("supply-chain-purchasing-005-supplier-party", include_str!("../migrations/005-supplier-party.sql")),
         ("supply-chain-purchasing-006-request-approval-and-landed-inputs", include_str!("../migrations/006-request-approval-and-landed-inputs.sql")),
+        ("supply-chain-purchasing-007-order-snapshot-seq", include_str!("../migrations/007-order-snapshot-seq.sql")),
 ],
         services: &[
             Service {
