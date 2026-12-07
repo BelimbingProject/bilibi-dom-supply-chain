@@ -1,6 +1,6 @@
 # Warehouse (`supply_chain/warehouse`)
 
-Two-step inter-warehouse transfer orders for Supply Chain (`bilibi-supply-chain-warehouse`): create a draft order between a source and destination location, ship in one or more partial shipments into an in-transit location with per-line lot allocations, receive in one or more partial receipts against those shipped lines at the destination, and cancel unshipped drafts or close short-received orders with explicit transit variance.
+Two-step inter-warehouse transfer orders and outbound picking and packing lists for Supply Chain (`bilibi-supply-chain-warehouse`): create a draft transfer order between a source and destination location, ship in one or more partial shipments into an in-transit location with per-line lot allocations, receive in one or more partial receipts against those shipped lines at the destination, cancel unshipped drafts or close short-received orders with explicit transit variance, and fulfill confirmed sales orders through [outbound picking lists and packing lists](#outbound-picking-lists-and-packing-lists-scm-wh-2).
 
 Warehouse is its own module rather than part of `purchasing` or `receiving`: supplier procurement and purchase-order receiving remain independent, and Factory Inventory's instant point-to-point `record_transfer` stays in place for simple staging moves.
 
@@ -16,7 +16,7 @@ Resolve `Warehouse` at `supply_chain/warehouse.warehouse` (`bilibi_supply_chain_
 | `ship_transfer_order` | `transfers.ship` |
 | `receive_transfer_order` | `transfers.receive` |
 
-`tenant_owner` holds all five capabilities; `RoleDefinition::staff` holds all four operational capabilities (`view`, `transfers.manage`, `transfers.ship`, `transfers.receive`), excluding `configuration.manage`.
+`tenant_owner` holds all eight capabilities (transfer orders plus [picking and packing](#capabilities--settings)); `RoleDefinition::staff` holds all seven operational capabilities (`view`, `transfers.manage`, `transfers.ship`, `transfers.receive`, `picking.manage`, `picking.pick`, `packing.pack`), excluding `configuration.manage`.
 
 ## Lifecycle and lot traceability
 
@@ -65,7 +65,7 @@ Outbound picking lists (`PKL-<n>`) and packing lists (`PKG-<n>`) fulfill confirm
 
 | Operations | Capability suffix under `supply-chain.warehouse` |
 | --- | --- |
-| `get_default_picking_location`, `list_confirmed_sales_orders`, `list_picking_lists`, `get_picking_list`, `list_packing_lists`, `get_packing_list` | `view` |
+| `get_default_picking_location`, `list_confirmed_sales_orders`, `list_confirmed_sales_orders_in`, `list_picking_lists`, `list_picking_lists_in`, `get_picking_list`, `get_picking_list_in_tenant`, `list_packing_lists`, `list_packing_lists_in`, `get_packing_list`, `get_packing_list_in_tenant` | `view` |
 | `configure_default_picking_location` | `configuration.manage` |
 | `create_picking_list`, `update_picking_list`, `cancel_picking_list`, `create_packing_list`, `update_packing_list`, `cancel_packing_list` | `picking.manage` |
 | `confirm_pick` | `picking.pick` |
@@ -81,11 +81,11 @@ Warehouse subscribes to `commerce/sales.order_confirmed` (v1) and `commerce/sale
 
 - **Pick sequence:** each line carries an optional `bin_code` and a 1-based `pick_sequence`. When `pick_sequence` is omitted, lines are sequenced automatically by `bin_code NULLS LAST, line_number`.
 - **Shared lot allocation:** `confirm_pick` reuses `validate::validate_lot_allocations` (the same validator used by transfer-order shipping) so lot code rules, decimal precision (up to 4 places), and remaining-quantity caps stay identical across transfers and outbound picks.
-- **Partial & short picks:** pickers can confirm partial quantities across multiple pick waves (`draft` → `in_progress` → `picked`), or close a shortage on any line by recording `short_quantity` with a required `reason`. Once every line satisfies `picked_quantity + short_quantity = requested_quantity`, the picking list moves to `picked`.
+- **Partial & short picks:** pickers can confirm partial quantities across multiple pick waves (`draft` → `in_progress` → `picked` → `packed`, or `cancelled`), or close a shortage on any line by recording `short_quantity` with a required `reason`. Once every line satisfies `picked_quantity + short_quantity = requested_quantity`, the picking list moves to `picked` (or directly to `packed` if all picked allocations are already packed and no draft packing lists remain).
 
 ### Packing lists, PDF printing & `packing_completed` v1 event
 
-- **Packages:** a packing list (`draft` → `packed` | `cancelled`) groups unpacked `PickingAllocation` quantities into numbered packages (`package_number`, `package_type`, optional `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), refusing `net_weight > gross_weight` or packing beyond unpacked lot quantities.
+- **Packages:** a packing list (`draft` → `packed` | `cancelled`) groups unpacked `PickingAllocation` quantities from an `in_progress` or `picked` picking list into numbered packages (`package_number`, `package_type`, optional `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), refusing `net_weight > gross_weight` or packing beyond unpacked lot quantities. Completing a packing list transitions a `picked` picking list to `packed` once all allocations are packed and no other draft packing lists remain.
 - **PDF printing:** `GET /supply-chain/packing-lists/{id}/pdf` renders an A4 PDF via Base Templates (`supply_chain.warehouse.packing_list`, English & Bahasa Melayu defaults) and Base Artifacts (`PackingPrint`), matching Commerce's delivery-order print path.
 - **Durable event (`supply_chain/warehouse.packing_completed`, v1):** completing a packing list emits one event per packed line atomically in the write's `MutationTransaction`, ordered under subject `packing_list:<packing_list_id>` with idempotency key `packing_list:<packing_list_id>:line:<part_index>`. Payload includes `company_id`, `packing_list_id`, `packing_number`, `picking_list_id`, `picking_number`, `warehouse_location_code`, `sales_order_id`, `sales_order_number`, `customer_kind`, `customer_id`, `customer_code`, `ship_to`, `reference`, `notes`, `packed_at` (UTC ISO-8601), `package_count`, `part_index`, `part_count`, `package` (`id`, `package_number`, `package_type`, `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), and `line` (`id`, `line_number`, `picking_list_line_id`, `picking_allocation_id`, `source_order_line_number`, `product_id`, `item_ref`, `description`, `unit`, `lot_code`, `quantity`).
 - **Commerce integration notes (follow-up):** `bilibi-dom-commerce` is unchanged in this slice. A follow-up Commerce subscriber should subscribe to `supply_chain/warehouse.packing_completed` (v1), collect all `part_index..=part_count` parts by `packing_list_id`, and create a draft delivery order against `sales_order_id` using `source_order_line_number` and `quantity`. Stock deduction remains owned by Factory Inventory on `commerce/sales.delivery_delivered`.
@@ -93,5 +93,6 @@ Warehouse subscribes to `commerce/sales.order_confirmed` (v1) and `commerce/sale
 ### Picking & packing pages, menu and AI Connect
 
 - **Menu:** `Picking lists` (`/supply-chain/picking-lists`) and `Packing lists` (`/supply-chain/packing-lists`) under `Supply chain`.
+- **Detail pages:** `/supply-chain/picking-lists/{id}` (sequenced pick lines, lot allocations, packing list creation, draft edit, cancel, history) and `/supply-chain/packing-lists/{id}` (packages, packed lot items, draft edit, complete packing, cancel, history, and PDF print link).
 - **Global search & records:** registers `supply_chain.warehouse.picking_list` and `supply_chain.warehouse.packing_list` in `base/grid`, `base/records`, and `base/search`.
-- **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.picking_location.{get,configure}`, `supply_chain.warehouse.sales_order.list`, `supply_chain.warehouse.picking_list.{list,get,create,update,pick,cancel}`, and `supply_chain.warehouse.packing_list.{list,get,create,update,complete,cancel}`.
+- **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.picking_location.{get,configure}`, `supply_chain.warehouse.sales_order.list`, `supply_chain.warehouse.picking_list.{list,get,create,update,pick,cancel}`, and `supply_chain.warehouse.packing_list.{list,get,create,update,complete,cancel}`. `picking_list.{update,pick,cancel}` and `packing_list.{update,complete,cancel}` enforce `expected_revision`.

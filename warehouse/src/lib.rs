@@ -1,6 +1,7 @@
 //! Warehouse (`supply_chain/warehouse`): two-step transfer orders (ship into
 //! an in-transit location, then receive at the destination), lot traceability
-//! through in-transit, and short-receive close with transit variance.
+//! through in-transit, short-receive close with transit variance, and outbound
+//! picking lists and packing lists tied to confirmed sales orders.
 //! One authorized facade over private SQL, validation, lifecycle and v1 events.
 mod agent;
 mod contributions;

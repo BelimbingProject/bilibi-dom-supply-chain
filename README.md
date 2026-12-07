@@ -10,7 +10,7 @@ Bilibi checkout; it does not build on its own.
 | --- | --- | --- | --- |
 | [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries, landed cost allocations and durable line events |
-| [`warehouse/`](warehouse/README.md) | `supply_chain/warehouse` | `bilibi-supply-chain-warehouse` | two-step inter-warehouse transfer orders through an in-transit location, partial shipments with per-line lot allocations, partial receipts, short-close transit variance, durable v1 transfer events, and the Transfer orders and transfer order detail pages |
+| [`warehouse/`](warehouse/README.md) | `supply_chain/warehouse` | `bilibi-supply-chain-warehouse` | two-step inter-warehouse transfer orders through an in-transit location, partial shipments with per-line lot allocations, partial receipts, short-close transit variance, outbound picking lists and multi-package packing lists with PDF printing, confirmed sales order intake, durable v1 transfer and `packing_completed` events, and the Transfer orders, Picking lists and Packing lists pages |
 
 Other Supply Chain modules read and write
 purchasing records only through `bilibi_supply_chain_purchasing::Purchasing`,
@@ -18,7 +18,7 @@ the module's facade; none reads its tables. Receiving and Purchasing share one m
 
 Purchasing publishes v1 `supply_chain/purchasing.order_approved`, `order_amended` and `order_status_changed` facts on subject `order:<id>` in those same mutation transactions. The [order event contract](purchasing/README.md#order-events-v1) covers exact decimal line snapshots, superseded generations, bounded parts and delivery ordering for Finance Payables' own three-way-match projection. The legacy order-line port stays compatible for same-domain callers; cross-domain consumers use events.
 
-Warehouse (`supply_chain/warehouse`) keeps its own transfer-order schema independent of Purchasing and Receiving and publishes the versioned `shipment_shipped`, `receipt_received` and `order_closed` events documented in [`warehouse/README.md`](warehouse/README.md#durable-event-contract-version-1).
+Warehouse (`supply_chain/warehouse`) keeps its own schema independent of Purchasing and Receiving, subscribes to Commerce `order_confirmed` and `order_status_changed` v1 events for picking intake, and publishes the versioned `shipment_shipped`, `receipt_received`, `order_closed` and `packing_completed` events documented in [`warehouse/README.md`](warehouse/README.md#durable-event-contract-version-1).
 
 ## Mount
 
@@ -41,9 +41,9 @@ Platform's `apps/domains/Cargo.toml`, `apps/domains/src/lib.rs` and
 
 After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders, Price agreements, Purchase returns and Suppliers to accounts holding
-`supply-chain.purchasing.view`, and Transfer orders to accounts holding
-`supply-chain.warehouse.view`; the Tenant Owner role holds every Purchasing,
-Receiving and Warehouse capability.
+`supply-chain.purchasing.view`, and Transfer orders, Picking lists and Packing
+lists to accounts holding `supply-chain.warehouse.view`; the Tenant Owner role
+holds every Purchasing, Receiving and Warehouse capability.
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 
@@ -60,6 +60,10 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to submit, post or cancel |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
+| Picking lists | `/supply-chain/picking-lists` | Picking lists and Confirmed sales orders tabs, create draft modal and default picking location modal |
+| Picking list | `/supply-chain/picking-lists/{id}` | order facts, bin-sequenced pick lines, lot-allocated partial/short picks, create packing list modal, edit draft, cancel and history |
+| Packing lists | `/supply-chain/packing-lists` | status tabs, search, company filter and packing lists FlexTable |
+| Packing list | `/supply-chain/packing-lists/{id}` | packages with weights and dimensions, packed lot items, edit draft, complete packing, cancel, history and PDF print (`/supply-chain/packing-lists/{id}/pdf`) |
 
 Details are in
 [`purchasing/README.md`](purchasing/README.md#pages-and-menu) and
@@ -94,7 +98,7 @@ The S5 continuation uses the Receiving facade for mixed accepted/rejected delive
 
 The S7 continuation prints the Purchasing outbox after approval, header-only and changed-line amendments, reapproval, sending and closing; checks retained/superseded facts, empty-line cancellation and receipt close/reopen snapshots; and forces both a later-part insert failure and an application-level idempotency conflict to show that order, history, audit and outbox roll back together even if a caller catches the error and attempts commit. The existing H7 and S5 continuations also exercise order publication from real agent plans and Receiving-owned transactions. All fixture data stays in the disposable walkthrough database.
 
-The Warehouse slice 1 continuation (`fixtures/walkthrough/src/warehouse.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, leaving an open in-transit order and a draft order for browser checks.
+The Warehouse walkthrough (`fixtures/walkthrough/src/warehouse.rs` and `fixtures/walkthrough/src/warehouse_picking.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, plus outbound default picking location configuration, bin-ordered pick sequencing, lot-allocated partial and short picks, multi-package packing lists with weights and dimensions, `packing_list.complete` plan parity, and `packing_completed` v1 events, leaving an open in-transit order, a draft transfer order, and an in-progress picking list for browser checks.
 
 ```sh
 createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough
@@ -104,13 +108,13 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```
 
 Sign in at <http://localhost:3000> as `manager@example.test` (password
-`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Transfer orders and Suppliers.
+`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
 deactivate one. On Purchase requests, save a draft with lines, submit it
 (confirmed), try to approve it yourself (refused), approve Forklift service
 or reject Pallet wrap with a reason, draft an order from an approved
 request with an active supplier and a currency, and cancel one; switch the
-status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and submit it. Use another account to approve or return it; then mark an approved order sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft.
+status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and submit it. Use another account to approve or return it; then mark an approved order sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
 `viewer@example.test` holds no Supply Chain capability: no Supply chain menu,
 and every Purchasing and Warehouse page answers 403.
 

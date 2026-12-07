@@ -1,5 +1,6 @@
-//! Warehouse live pages (`Orders` and `Order`), sharing every write with
-//! AI Connect through `PageContracts`.
+//! Warehouse live pages (`Orders`, `Order`, `PickingLists`, `PickingListPage`,
+//! `PackingLists`, and `PackingListPage`), sharing every write with AI Connect
+//! through `PageContracts`.
 mod calls;
 mod lists;
 mod order;
