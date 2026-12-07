@@ -107,7 +107,8 @@ inventory::submit! {
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                        crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?),
+                        crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?)
+                            .with_panels(crate::web::record_panels()?),
                     ))))
                 },
             },

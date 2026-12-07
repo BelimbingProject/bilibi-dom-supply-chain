@@ -56,7 +56,7 @@ inventory::submit! {
             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
             s.get::<bilibi_locale::Locales>("base/locale.locales")?,
             s.get(bilibi_agent_api::page::SERVICE)?,
-        ))))) }],
+        ).with_panels(crate::web::record_panels()?))))) }],
     }
 }
 inventory::submit! {
