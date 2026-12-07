@@ -249,6 +249,9 @@ impl PackingLists {
             })
             .collect();
         sort(&mut filtered, &self.list, |a, b, col| match col {
+            "company" => self
+                .company_name(a.company_id)
+                .cmp(self.company_name(b.company_id)),
             "picking" => a.picking_number.cmp(&b.picking_number),
             "warehouse" => a.warehouse_location_code.cmp(&b.warehouse_location_code),
             "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
