@@ -1,0 +1,157 @@
+//! Resolves registered `EMBEDS` header and footer panels for a Purchasing order.
+use super::lists::{columns, table};
+use super::RecordPanel;
+use crate::Order;
+use askama::Template;
+use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::contributions::Viewer;
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    list_state::ParamNames, page::PanelSpec, params, ColumnsOutcome, EmptyState, Field, FlexRow,
+    Html, ListColumns, ListSpec, ListState, SortDir,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) const HEADER_ACTION_SLOT: &str = "record.purchasing_order.actions";
+
+#[derive(Template)]
+#[template(path = "order_actions.html")]
+pub(super) struct Actions {
+    pub(super) buttons: Vec<Html>,
+    pub(super) forms: Vec<ActionForm>,
+    pub(super) final_status: Option<String>,
+    pub(super) forbidden: bool,
+}
+
+pub(super) struct ActionForm {
+    pub(super) id: &'static str,
+    pub(super) action: Field,
+    pub(super) reason: Field,
+    pub(super) button: Html,
+}
+
+pub(super) struct Grid {
+    pub(super) columns: ListColumns,
+    pub(super) list: ListState,
+    pub(super) id: &'static str,
+    pub(super) event: &'static str,
+}
+
+impl Grid {
+    pub(super) fn new(
+        id: &'static str,
+        event: &'static str,
+        prefix: &str,
+        cols: &[(&str, &str)],
+        right: &[&str],
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
+        let spec = ListSpec {
+            sortable: cols
+                .iter()
+                .map(|(id, _)| ((*id).into(), SortDir::Asc))
+                .collect(),
+            default_sort: Some(cols[0].0.into()),
+            param_names: ParamNames {
+                sort_by: format!("{prefix}_sort"),
+                sort_dir: format!("{prefix}_dir"),
+                ..ParamNames::default()
+            },
+            omit_defaults: true,
+            ..ListSpec::default()
+        }
+        .shared()
+        .map_err(|_| Error::Internal)?;
+        Ok(Self {
+            columns: ListColumns::mount(id, columns(cols, right)).map_err(|_| Error::Internal)?,
+            list: ListState::parse(query, spec).map_err(|_| Error::Internal)?,
+            id,
+            event,
+        })
+    }
+
+    pub(super) fn event(&mut self, payload: &Value) -> Result<()> {
+        if let ColumnsOutcome::Sort(c) = self.columns.handle(
+            &params::string_values_checked(payload, params::FIELD_LIMIT)
+                .map_err(bilibi_database::Error::refused)?,
+        ) {
+            self.list.next_sort(&c);
+        }
+        Ok(())
+    }
+
+    pub(super) fn table(
+        &self,
+        caption: &str,
+        rows: Vec<FlexRow>,
+        empty: EmptyState,
+    ) -> Result<Html> {
+        table(
+            self.id,
+            caption,
+            self.event,
+            &self.columns,
+            &self.list,
+            rows,
+            false,
+            empty,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct OrderPanel {
+    pub(super) slot: &'static str,
+    pub(super) spec: PanelSpec,
+}
+
+pub(super) async fn resolve_panels(
+    db: &Db,
+    scope: &Scope,
+    available: &[RecordPanel],
+    order: &Order,
+) -> Result<Vec<OrderPanel>> {
+    if available.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (held, is_operator, is_owner) = {
+        let c = db.get().await?;
+        let held = bilibi_authz::effective_capabilities(&**c, scope).await?;
+        let is_operator = match bilibi_tenancy::prove_operator(&**c, scope).await {
+            Ok(_) => true,
+            Err(Error::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        let is_owner = match bilibi_tenancy::prove_owner(&**c, scope).await {
+            Ok(_) => true,
+            Err(Error::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        (held, is_operator, is_owner)
+    };
+    let viewer = Viewer {
+        capabilities: &held,
+        operator: is_operator,
+        owner: is_owner,
+    };
+    Ok(available
+        .iter()
+        .filter(|panel| panel.access.admits(&viewer))
+        .map(|panel| OrderPanel {
+            slot: panel.slot,
+            spec: PanelSpec {
+                id: panel.id.clone(),
+                embed: panel.embed.into(),
+                path: [
+                    ("id".into(), order.id.to_string()),
+                    ("company_id".into(), order.company_id.to_string()),
+                    ("status".into(), order.status.as_str().to_owned()),
+                    ("panel".into(), panel.id.clone()),
+                ]
+                .into(),
+                query: HashMap::new(),
+            },
+        })
+        .collect())
+}

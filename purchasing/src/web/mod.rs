@@ -10,6 +10,7 @@ mod lists;
 mod order;
 mod order_amend;
 mod order_confirm;
+mod order_panels;
 mod orders;
 mod prices;
 mod request;
@@ -19,6 +20,10 @@ mod suppliers;
 
 use crate::Purchasing;
 use bilibi_database::{Error, Result};
+use bilibi_module_registry::{
+    contributions::{Access, Embed, EmbedContext, EMBEDS},
+    Contribution,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -26,11 +31,48 @@ use bilibi_ui::{
 };
 use std::{collections::BTreeSet, sync::Arc};
 
+#[derive(Clone)]
+pub(crate) struct RecordPanel {
+    pub(crate) id: String,
+    pub(crate) slot: &'static str,
+    pub(crate) embed: &'static str,
+    pub(crate) access: Access,
+}
+
+pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    let mut panels = Vec::new();
+    for entry in inventory::iter::<Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+    {
+        let embed = entry.get::<Embed>()?;
+        if matches!(
+            embed.context,
+            EmbedContext::Record {
+                kind: "supply_chain/purchasing.order"
+            }
+        ) {
+            panels.push(RecordPanel {
+                id: format!(
+                    "purchasing-order-panel-{}",
+                    entry.id.replace(['.', '/'], "-")
+                ),
+                slot: embed.slot,
+                embed: entry.id,
+                access: embed.access,
+            });
+        }
+    }
+    panels.sort_by(|a, b| a.embed.cmp(b.embed));
+    Ok(panels)
+}
+
 pub(crate) struct Core {
     purchasing: Purchasing,
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    panels: Vec<RecordPanel>,
 }
 
 pub(crate) struct Pages(Arc<Core>);
@@ -46,7 +88,15 @@ impl Pages {
             display,
             locales,
             contracts,
+            panels: Vec::new(),
         }))
+    }
+
+    pub(crate) fn with_panels(mut self, panels: Vec<RecordPanel>) -> Self {
+        if let Some(core) = Arc::get_mut(&mut self.0) {
+            core.panels = panels;
+        }
+        self
     }
 }
 

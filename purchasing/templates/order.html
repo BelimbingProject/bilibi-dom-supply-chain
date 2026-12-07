@@ -12,6 +12,7 @@
 {% call ui::card(id="order-actions",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="order-actions-heading",title="Actions") %}{% endcall %}{{ actions }}{% endcall %}
 {% call ui::card(id="order-history",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="order-history-heading",title="History",count=Some(order.events.len())) %}{% endcall %}{{ history }}{% endcall %}
 {% if !amendments.is_empty() %}{% call ui::card(id="order-amendments",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="order-amendments-heading",title="Amendments",count=Some(order.amendments.len())) %}{% endcall %}{{ amendments }}{% endcall %}{% endif %}
+{{ bottom_panels }}
 </div>
 {% else %}
 <div class="mt-5">{{ missing }}</div>

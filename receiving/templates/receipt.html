@@ -11,6 +11,7 @@
 {% call ui::card(id="receipt-lines",inner_class="p-0") %}{{ lines }}{% endcall %}
 {% call ui::card(id="receipt-actions",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="receipt-actions-heading",title="Actions") %}{% endcall %}{{ actions }}{% endcall %}
 {% call ui::card(id="receipt-history",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="receipt-history-heading",title="History",count=Some(receipt.events.len())) %}{% endcall %}{{ history }}{% endcall %}
+{{ bottom_panels }}
 </div>
 {% else %}
 <div class="mt-5">{{ missing }}</div>

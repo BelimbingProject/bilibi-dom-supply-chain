@@ -3,6 +3,9 @@
 //! page keeps the action and its reason on the server until the dialog
 //! answers, and checks the action's capability again on both events.
 use super::lists::{sort, Grid};
+use super::receipt_panels::{
+    confirm_dialog, resolve_panels, Action, ReceiptPanel, HEADER_ACTION_SLOT,
+};
 use super::{address, badge, capabilities, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
 use crate::{
@@ -13,46 +16,14 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, ConfirmDialog, EmptyState, Fact, Facts, Field,
-    FlashMap, FlexRow, Html, InputKind, StatusKind,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
+    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
+    Html, InputKind, LivePanelAnchor, LivePanelStack, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change goods receipts.";
-
-#[derive(Clone, Copy)]
-enum Action {
-    Post,
-    Cancel,
-    Reverse,
-}
-impl Action {
-    fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "post" => Self::Post,
-            "cancel" => Self::Cancel,
-            "reverse" => Self::Reverse,
-            _ => return None,
-        })
-    }
-    fn key(self) -> &'static str {
-        match self {
-            Self::Post => "post",
-            Self::Cancel => "cancel",
-            Self::Reverse => "reverse",
-        }
-    }
-    /// Cancelling a draft is managing receipts; posting and reversing are
-    /// posting them.
-    fn permitted(self, manage: bool, post: bool) -> bool {
-        match self {
-            Self::Cancel => manage,
-            Self::Post | Self::Reverse => post,
-        }
-    }
-}
 struct Pending {
     action: Action,
     reason: String,
@@ -72,6 +43,7 @@ struct View<'a> {
     history: Html,
     dialog: Html,
     missing: Html,
+    bottom_panels: Html,
 }
 #[derive(Template)]
 #[template(path = "receipt_actions.html")]
@@ -122,6 +94,7 @@ pub(super) struct ReceiptPage {
     lines: Grid,
     history: Grid,
     display: DisplayContext,
+    panels: Vec<ReceiptPanel>,
 }
 impl ReceiptPage {
     pub(super) fn new(
@@ -170,6 +143,7 @@ impl ReceiptPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
+            panels: Vec::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -210,7 +184,9 @@ impl ReceiptPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        self.panels.clear();
         if let Some(r) = &self.receipt {
+            self.panels = resolve_panels(db, scope, &self.core.panels, r).await?;
             self.landed_summaries = self
                 .core
                 .receiving
@@ -553,40 +529,10 @@ impl ReceiptPage {
         })
     }
     fn dialog(&self, r: &Receipt) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let n = r.receipt_number;
-        let po = r.order_number;
-        let (consequence, detail, confirm, working) = match pending.action {
-            Action::Post => (
-                format!("Goods receipt {n} will be posted against PO {po}."),
-                "Its accepted quantities count as received on the order, and the receipt is fixed from then on; a mistake is corrected by a reversal. This cannot be undone.".to_owned(),
-                "Post",
-                "Posting…",
-            ),
-            Action::Cancel => (
-                format!("Draft goods receipt {n} will be cancelled."),
-                "It keeps its number and history and is never posted. This cannot be undone.".to_owned(),
-                "Cancel receipt",
-                "Cancelling…",
-            ),
-            Action::Reverse => (
-                format!("Goods receipt {n} will be reversed."),
-                format!("A reversal receipt takes its accepted quantities back off PO {po}; the goods are received again with a new receipt. This cannot be undone."),
-                "Reverse",
-                "Reversing…",
-            ),
-        };
-        render(&ConfirmDialog {
-            id: "receipt-confirm",
-            consequence: &consequence,
-            detail: &detail,
-            confirm,
-            working,
-            confirm_event: "confirm",
-            cancel_event: "dismiss",
-        })
+        match &self.pending {
+            Some(pending) => confirm_dialog(r, pending.action),
+            None => Ok(Html::EMPTY),
+        }
     }
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
@@ -611,6 +557,25 @@ impl ReceiptPage {
             title: "Back to goods receipts",
             ..BackLink::default()
         })?);
+        for panel in &self.panels {
+            if panel.slot == HEADER_ACTION_SLOT {
+                back.push(&render(&LivePanelAnchor { id: &panel.spec.id })?);
+            }
+        }
+        let bottom_ids: Vec<&str> = self
+            .panels
+            .iter()
+            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
+            .map(|panel| panel.spec.id.as_str())
+            .collect();
+        let bottom_panels = if bottom_ids.is_empty() {
+            Html::EMPTY
+        } else {
+            render(&LivePanelStack {
+                parts: &[],
+                panel_ids: &bottom_ids,
+            })?
+        };
         let mut view = View {
             flash: self.flash.map(),
             receipt: self.receipt.as_ref(),
@@ -621,6 +586,7 @@ impl ReceiptPage {
             actions: Html::EMPTY,
             history: Html::EMPTY,
             dialog: Html::EMPTY,
+            bottom_panels,
             missing: render(
                 &EmptyState::missing(
                     "This goods receipt is not available.",
@@ -759,6 +725,13 @@ impl LiveState<Scope, Error> for ReceiptPage {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn panels(&self) -> Vec<PanelSpec> {
+        if self.receipt.is_none() {
+            return Vec::new();
+        }
+        self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
 }
 

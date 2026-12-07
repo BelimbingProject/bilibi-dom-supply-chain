@@ -1,6 +1,9 @@
 //! Purchase order detail (Bilimbi `Purchasing.Web.OrderLive`). Transitions
 //! retain their action and reason on the server until the dialog answers.
-use super::lists::{columns, sort, table, TwoLineCell};
+use super::lists::{sort, TwoLineCell};
+use super::order_panels::{
+    resolve_panels, ActionForm, Actions, Grid, OrderPanel, HEADER_ACTION_SLOT,
+};
 use super::orders::{badge, label, supplier};
 use super::{capabilities, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
@@ -9,10 +12,9 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    list_state::ParamNames,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
+    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
+    Html, InputKind, ListState, LivePanelAnchor, LivePanelStack, RowMode,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
@@ -62,66 +64,6 @@ struct Pending {
     reason: String,
     revision: Option<String>,
 }
-struct Grid {
-    columns: ListColumns,
-    list: ListState,
-    id: &'static str,
-    event: &'static str,
-}
-impl Grid {
-    fn new(
-        id: &'static str,
-        event: &'static str,
-        prefix: &str,
-        cols: &[(&str, &str)],
-        right: &[&str],
-        query: &HashMap<String, String>,
-    ) -> Result<Self> {
-        let spec = ListSpec {
-            sortable: cols
-                .iter()
-                .map(|(id, _)| ((*id).into(), SortDir::Asc))
-                .collect(),
-            default_sort: Some(cols[0].0.into()),
-            param_names: ParamNames {
-                sort_by: format!("{prefix}_sort"),
-                sort_dir: format!("{prefix}_dir"),
-                ..ParamNames::default()
-            },
-            omit_defaults: true,
-            ..ListSpec::default()
-        }
-        .shared()
-        .map_err(|_| Error::Internal)?;
-        Ok(Self {
-            columns: ListColumns::mount(id, columns(cols, right)).map_err(|_| Error::Internal)?,
-            list: ListState::parse(query, spec).map_err(|_| Error::Internal)?,
-            id,
-            event,
-        })
-    }
-    fn event(&mut self, payload: &Value) -> Result<()> {
-        if let ColumnsOutcome::Sort(c) = self.columns.handle(
-            &params::string_values_checked(payload, params::FIELD_LIMIT)
-                .map_err(bilibi_database::Error::refused)?,
-        ) {
-            self.list.next_sort(&c);
-        }
-        Ok(())
-    }
-    fn table(&self, caption: &str, rows: Vec<FlexRow>, empty: EmptyState) -> Result<Html> {
-        table(
-            self.id,
-            caption,
-            self.event,
-            &self.columns,
-            &self.list,
-            rows,
-            false,
-            empty,
-        )
-    }
-}
 #[derive(Template)]
 #[template(path = "order.html")]
 struct View<'a> {
@@ -137,20 +79,7 @@ struct View<'a> {
     dialog: Html,
     missing: Html,
     amendment_editor: Html,
-}
-#[derive(Template)]
-#[template(path = "order_actions.html")]
-struct Actions {
-    buttons: Vec<Html>,
-    forms: Vec<ActionForm>,
-    final_status: Option<String>,
-    forbidden: bool,
-}
-struct ActionForm {
-    id: &'static str,
-    action: Field,
-    reason: Field,
-    button: Html,
+    bottom_panels: Html,
 }
 #[derive(Template)]
 #[template(path = "order_instant.html")]
@@ -188,6 +117,7 @@ pub(super) struct OrderPage {
     amendments: Grid,
     display: DisplayContext,
     custom_line: String,
+    panels: Vec<OrderPanel>,
 }
 impl OrderPage {
     pub(super) fn new(
@@ -249,6 +179,7 @@ impl OrderPage {
             )?,
             display: DisplayContext::anonymous(),
             custom_line: String::new(),
+            panels: Vec::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -285,8 +216,10 @@ impl OrderPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
+            self.panels = resolve_panels(db, scope, &self.core.panels, o).await?;
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
             self.history.columns.load(&o.events, |e| e.id.to_string());
             self.amendments
@@ -534,14 +467,34 @@ impl OrderPage {
         })
     }
     pub(super) fn render(&self) -> Result<String> {
+        let mut back = render(&BackLink {
+            href: ORDERS_PATH,
+            title: "Back to purchase orders",
+            ..BackLink::default()
+        })?;
+        for panel in &self.panels {
+            if panel.slot == HEADER_ACTION_SLOT {
+                back.push(&render(&LivePanelAnchor { id: &panel.spec.id })?);
+            }
+        }
+        let bottom_ids: Vec<&str> = self
+            .panels
+            .iter()
+            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
+            .map(|panel| panel.spec.id.as_str())
+            .collect();
+        let bottom_panels = if bottom_ids.is_empty() {
+            Html::EMPTY
+        } else {
+            render(&LivePanelStack {
+                parts: &[],
+                panel_ids: &bottom_ids,
+            })?
+        };
         let mut view = View {
             flash: self.flash.map(),
             order: self.order.as_ref(),
-            back: render(&BackLink {
-                href: ORDERS_PATH,
-                title: "Back to purchase orders",
-                ..BackLink::default()
-            })?,
+            back,
             status_line: Html::EMPTY,
             facts: Html::EMPTY,
             lines: Html::EMPTY,
@@ -549,6 +502,7 @@ impl OrderPage {
             history: Html::EMPTY,
             amendments: Html::EMPTY,
             dialog: Html::EMPTY,
+            bottom_panels,
             amendment_editor: match &self.amendment {
                 Some(editor) => editor.render()?,
                 None => Html::EMPTY,
@@ -820,5 +774,12 @@ impl LiveState<Scope, Error> for OrderPage {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn panels(&self) -> Vec<PanelSpec> {
+        if self.order.is_none() {
+            return Vec::new();
+        }
+        self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
 }
