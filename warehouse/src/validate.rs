@@ -33,6 +33,35 @@ pub(crate) fn text(
     Ok(Some(value.to_owned()))
 }
 
+pub(crate) fn multiline_text(
+    field: &'static str,
+    value: &str,
+    max: usize,
+    required: bool,
+) -> Check<Option<String>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return if required {
+            Err(FieldError::new(field, "can't be blank"))
+        } else {
+            Ok(None)
+        };
+    }
+    if value.chars().count() > max {
+        return Err(FieldError::new(
+            field,
+            format!("should be at most {max} character(s)"),
+        ));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r')
+    {
+        return Err(FieldError::new(field, "cannot contain control characters"));
+    }
+    Ok(Some(value.to_owned()))
+}
+
 pub(crate) fn location_code(
     field: &'static str,
     value: &str,
@@ -208,6 +237,81 @@ pub(crate) fn order_lines(
     Ok(valid)
 }
 
+pub(crate) struct LotAllocationTarget<'a> {
+    pub id: i64,
+    pub line_number: i32,
+    pub item_ref: &'a str,
+    pub unit: &'a str,
+    pub remaining: Decimal,
+}
+
+pub(crate) struct LotAllocationInput<'a> {
+    pub target_id: i64,
+    pub lot_code: &'a str,
+    pub quantity: &'a str,
+}
+
+pub(crate) struct ValidLotAllocation {
+    pub line_number: i32,
+    pub target_id: i64,
+    pub item_ref: String,
+    pub unit: String,
+    pub lot_code: Option<String>,
+    pub quantity: Decimal,
+}
+
+/// Shared lot-allocation validator reused by transfer-order shipping and
+/// outbound picking confirmation: validates target line membership, optional
+/// lot code (1..=255 chars, no control chars), positive quantity (<= 4 dp),
+/// and ensures cumulative quantity per target line does not exceed remaining.
+pub(crate) fn validate_lot_allocations<F>(
+    targets: &[LotAllocationTarget<'_>],
+    inputs: &[LotAllocationInput<'_>],
+    id_field: &'static str,
+    missing_message: &'static str,
+    over_allocated: F,
+) -> std::result::Result<Vec<ValidLotAllocation>, Refusal>
+where
+    F: Fn(i32, Decimal) -> Refusal,
+{
+    if inputs.is_empty() {
+        return Err(Refusal::NoLines);
+    }
+    let by_id: HashMap<i64, &LotAllocationTarget<'_>> =
+        targets.iter().map(|target| (target.id, target)).collect();
+    let mut checks = Checks::default();
+    let mut totals_by_line: BTreeMap<i64, Decimal> = BTreeMap::new();
+    let mut valid = Vec::with_capacity(inputs.len());
+    for (idx, input) in inputs.iter().enumerate() {
+        let line_no = idx + 1;
+        let Some(target) = by_id.get(&input.target_id).copied() else {
+            checks.line::<()>(line_no, Err(FieldError::new(id_field, missing_message)));
+            continue;
+        };
+        let lot_code = checks.line(line_no, text("lot_code", input.lot_code, 255, false));
+        let quantity = checks.line(line_no, positive_quantity("quantity", input.quantity));
+        if quantity > Decimal::ZERO {
+            *totals_by_line.entry(target.id).or_default() += quantity;
+        }
+        valid.push(ValidLotAllocation {
+            line_number: i32::try_from(line_no).unwrap_or(i32::MAX),
+            target_id: target.id,
+            item_ref: target.item_ref.to_owned(),
+            unit: target.unit.to_owned(),
+            lot_code,
+            quantity,
+        });
+    }
+    checks.finish()?;
+    for (line_id, allocated) in totals_by_line {
+        let target = by_id[&line_id];
+        if allocated > target.remaining {
+            return Err(over_allocated(target.line_number, target.remaining));
+        }
+    }
+    Ok(valid)
+}
+
 pub(crate) struct ValidShipmentLine {
     pub line_number: i32,
     pub transfer_order_line_id: i64,
@@ -221,52 +325,46 @@ pub(crate) fn shipment_lines(
     order: &TransferOrder,
     inputs: &[NewShipmentLine],
 ) -> std::result::Result<Vec<ValidShipmentLine>, Refusal> {
-    if inputs.is_empty() {
-        return Err(Refusal::NoLines);
-    }
-    let by_id: HashMap<i64, &crate::TransferOrderLine> =
-        order.lines.iter().map(|line| (line.id, line)).collect();
-    let mut checks = Checks::default();
-    let mut totals_by_line: BTreeMap<i64, Decimal> = BTreeMap::new();
-    let mut valid = Vec::with_capacity(inputs.len());
-    for (idx, input) in inputs.iter().enumerate() {
-        let line_no = idx + 1;
-        let Some(order_line) = by_id.get(&input.transfer_order_line_id).copied() else {
-            checks.line::<()>(
-                line_no,
-                Err(FieldError::new(
-                    "transfer_order_line_id",
-                    "is not a line on this transfer order",
-                )),
-            );
-            continue;
-        };
-        let lot_code = checks.line(line_no, text("lot_code", &input.lot_code, 255, false));
-        let quantity = checks.line(line_no, positive_quantity("quantity", &input.quantity));
-        if quantity > Decimal::ZERO {
-            *totals_by_line.entry(order_line.id).or_default() += quantity;
-        }
-        valid.push(ValidShipmentLine {
-            line_number: i32::try_from(line_no).unwrap_or(i32::MAX),
-            transfer_order_line_id: order_line.id,
-            item_ref: order_line.item_ref.clone(),
-            unit: order_line.unit.clone(),
-            lot_code,
-            quantity,
-        });
-    }
-    checks.finish()?;
-    for (line_id, shipping) in totals_by_line {
-        let order_line = by_id[&line_id];
-        let remaining = order_line.unshipped_quantity();
-        if shipping > remaining {
-            return Err(Refusal::OverShipped {
-                line_number: order_line.line_number,
-                remaining,
-            });
-        }
-    }
-    Ok(valid)
+    let targets: Vec<LotAllocationTarget<'_>> = order
+        .lines
+        .iter()
+        .map(|line| LotAllocationTarget {
+            id: line.id,
+            line_number: line.line_number,
+            item_ref: &line.item_ref,
+            unit: &line.unit,
+            remaining: line.unshipped_quantity(),
+        })
+        .collect();
+    let alloc_inputs: Vec<LotAllocationInput<'_>> = inputs
+        .iter()
+        .map(|input| LotAllocationInput {
+            target_id: input.transfer_order_line_id,
+            lot_code: &input.lot_code,
+            quantity: &input.quantity,
+        })
+        .collect();
+    let valid = validate_lot_allocations(
+        &targets,
+        &alloc_inputs,
+        "transfer_order_line_id",
+        "is not a line on this transfer order",
+        |line_number, remaining| Refusal::OverShipped {
+            line_number,
+            remaining,
+        },
+    )?;
+    Ok(valid
+        .into_iter()
+        .map(|row| ValidShipmentLine {
+            line_number: row.line_number,
+            transfer_order_line_id: row.target_id,
+            item_ref: row.item_ref,
+            unit: row.unit,
+            lot_code: row.lot_code,
+            quantity: row.quantity,
+        })
+        .collect())
 }
 
 pub(crate) struct ValidReceiptLine {

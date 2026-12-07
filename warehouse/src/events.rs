@@ -1,5 +1,5 @@
 //! Version 1 domain event publication for Supply Chain Warehouse.
-use crate::{TransferOrder, TransferReceipt, TransferShipment, Warehouse};
+use crate::{PackingList, TransferOrder, TransferReceipt, TransferShipment, Warehouse};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_events::NewEvent;
 use rust_decimal::Decimal;
@@ -8,6 +8,7 @@ use serde_json::json;
 pub const SHIPMENT_SHIPPED: &str = "supply_chain/warehouse.shipment_shipped";
 pub const RECEIPT_RECEIVED: &str = "supply_chain/warehouse.receipt_received";
 pub const ORDER_CLOSED: &str = "supply_chain/warehouse.order_closed";
+pub const PACKING_COMPLETED: &str = "supply_chain/warehouse.packing_completed";
 
 pub(crate) async fn publish_shipment(
     service: &Warehouse,
@@ -227,6 +228,97 @@ pub(crate) async fn publish_close(
                             "unit": sline.unit,
                             "lot_code": sline.lot_code,
                             "variance_quantity": sline.transit_variance_quantity.to_string(),
+                        }
+                    }),
+                },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn publish_packing_completed(
+    service: &Warehouse,
+    tx: &mut MutationTransaction<'_>,
+    packing: &PackingList,
+) -> Result<()> {
+    let row = tx
+        .sql()
+        .query_one(
+            "SELECT to_char(packed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+             FROM supply_chain_warehouse_packing_lists \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&tx.context().tenant, &packing.company_id, &packing.id],
+        )
+        .await?;
+    let packed_at: Option<String> = row.try_get(0)?;
+    let packed_at = packed_at.ok_or(Error::Internal)?;
+
+    let mut entries = Vec::new();
+    for pkg in &packing.packages {
+        for line in &pkg.lines {
+            entries.push((pkg, line));
+        }
+    }
+    let part_count = entries.len();
+    let package_count = packing.packages.len();
+    let subject = format!("packing_list:{}", packing.id);
+
+    for (idx, (pkg, line)) in entries.into_iter().enumerate() {
+        let part_index = idx + 1;
+        let key = format!("packing_list:{}:line:{part_index}", packing.id);
+        service
+            .events
+            .record(
+                tx,
+                NewEvent {
+                    name: PACKING_COMPLETED,
+                    subject: &subject,
+                    key: &key,
+                    payload: json!({
+                        "company_id": packing.company_id,
+                        "packing_list_id": packing.id,
+                        "packing_number": packing.packing_number,
+                        "picking_list_id": packing.picking_list_id,
+                        "picking_number": packing.picking_number,
+                        "warehouse_location_code": packing.warehouse_location_code,
+                        "sales_order_id": packing.sales_order_id,
+                        "sales_order_number": packing.sales_order_number,
+                        "customer_kind": packing.customer_kind,
+                        "customer_id": packing.customer_id,
+                        "customer_code": packing.customer_code,
+                        "ship_to": packing.ship_to,
+                        "reference": packing.reference,
+                        "notes": packing.notes,
+                        "packed_at": packed_at,
+                        "package_count": package_count,
+                        "part_index": part_index,
+                        "part_count": part_count,
+                        "package": {
+                            "id": pkg.id,
+                            "package_number": pkg.package_number,
+                            "package_type": pkg.package_type,
+                            "gross_weight": pkg.gross_weight.map(|d| d.to_string()),
+                            "net_weight": pkg.net_weight.map(|d| d.to_string()),
+                            "weight_unit": pkg.weight_unit,
+                            "length": pkg.length.map(|d| d.to_string()),
+                            "width": pkg.width.map(|d| d.to_string()),
+                            "height": pkg.height.map(|d| d.to_string()),
+                            "dimension_unit": pkg.dimension_unit,
+                            "notes": pkg.notes,
+                        },
+                        "line": {
+                            "id": line.id,
+                            "line_number": line.line_number,
+                            "picking_list_line_id": line.picking_list_line_id,
+                            "picking_allocation_id": line.picking_allocation_id,
+                            "source_order_line_number": line.source_order_line_number,
+                            "product_id": line.product_id,
+                            "item_ref": line.item_ref,
+                            "description": line.description,
+                            "unit": line.unit,
+                            "lot_code": line.lot_code,
+                            "quantity": line.quantity.to_string(),
                         }
                     }),
                 },

@@ -1,0 +1,32 @@
+{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "feedback.html" as feedback %}{% import "dialog.html" as dialog %}{% import "workspace.html" as workspace %}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="warehouse-packing-list", variant=bilibi_ui::PageVariant::Detail) %}
+{% if let Some(packing) = packing %}
+{% call workspace::announce(kind="supply_chain.warehouse.packing_list", record_id=packing.id) %}{% endcall %}
+<div class="space-y-5">
+{% call ui::header(subtitle_html=status_line, actions=header_actions) %}Packing list PKG-{{ packing.packing_number }}{% endcall %}
+{% call ui::card(id="packing-list-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-details-heading", title="Details") %}{% endcall %}{{ facts|safe }}{% endcall %}
+{% call ui::card(id="packing-list-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-actions-heading", title="Actions") %}{% endcall %}{{ actions|safe }}{% endcall %}
+{% call ui::card(id="packing-list-packages", title="Packages", inner_class="p-0") %}{{ packages_table|safe }}{% endcall %}
+{% call ui::card(id="packing-list-items", title="Packed items", inner_class="p-0") %}{{ items_table|safe }}{% endcall %}
+{% call ui::card(id="packing-list-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-history-heading", title="History", count=Some(packing.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
+</div>
+{%- if editing %}
+{% call dialog::modal(id="packing-list-edit-dialog", title="Edit draft packing list", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Narrow) %}
+<form id="packing-list-edit-form" data-event="edit_form" data-submit-event="update_packing_list" data-change class="p-4">
+{%- for field in edit_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
+{% call forms::input(field=edit_notes) %}{% endcall %}
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(id="save-packing-list-edit", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save draft{% endcall %}
+{% call ui::button(id="cancel-packing-list-edit", button_type="button", event="close_edit") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{% else %}
+<div class="mt-5">{{ missing|safe }}</div>
+{% endif %}
+{{ dialog|safe }}
+{% endcall %}
+</div>

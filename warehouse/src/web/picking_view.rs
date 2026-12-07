@@ -1,0 +1,682 @@
+//! Table renderers for Picking lists (`/supply-chain/picking-lists`) and
+//! Picking list detail (`/supply-chain/picking-lists/{id}`).
+use super::lists::{sort, Grid};
+use super::{label, packing_address, packing_badge, picking_address, picking_badge, render};
+use crate::picking_contributions::{PACKING_LIST_RECORD_KIND, PICKING_LIST_RECORD_KIND};
+use crate::{
+    ConfirmedSalesOrder, PackingEvent, PackingList, PackingPackage, PackingPackageLine,
+    PickingAllocation, PickingEvent, PickingList, PickingListLine,
+};
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
+use bilibi_ui::{
+    list_state::ParamNames, Button, ButtonVariant, EmptyState, Field, Filter, FlexRow, FlexTable,
+    Html, InputKind, ListColumns, ListSpec, ListState, Pagination, RecordLink, SortDir, TableEmpty,
+};
+use rust_decimal::Decimal;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock},
+    time::SystemTime,
+};
+
+const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+
+static PICKING_LISTS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        sortable: BTreeMap::from([
+            ("company".into(), SortDir::Asc),
+            ("number".into(), SortDir::Desc),
+            ("warehouse".into(), SortDir::Asc),
+            ("sales_order".into(), SortDir::Asc),
+            ("lines".into(), SortDir::Desc),
+            ("progress".into(), SortDir::Desc),
+            ("status".into(), SortDir::Asc),
+            ("order".into(), SortDir::Desc),
+            ("customer".into(), SortDir::Asc),
+            ("open_qty".into(), SortDir::Desc),
+        ]),
+        default_sort: Some("number".into()),
+        page_sizes: PAGE_SIZES.to_vec(),
+        default_page_size: 25,
+        page_size_param: "per_page".into(),
+        filters: BTreeMap::from([
+            ("tab".into(), Filter::one_of(&["lists", "orders"], "lists")),
+            (
+                "status".into(),
+                Filter::one_of(
+                    &[
+                        "all",
+                        "draft",
+                        "in_progress",
+                        "picked",
+                        "packed",
+                        "cancelled",
+                    ],
+                    "all",
+                ),
+            ),
+        ]),
+        omit_blank: vec!["search".into()],
+        omit_defaults: true,
+        param_names: ParamNames {
+            sort_by: "sort".into(),
+            sort_dir: "dir".into(),
+            ..ParamNames::default()
+        },
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("picking lists spec")
+});
+
+pub(super) fn parse_picking_lists_state(query: &HashMap<String, String>) -> Result<ListState> {
+    ListState::parse(query, PICKING_LISTS_SPEC.clone()).map_err(|_| Error::Internal)
+}
+
+#[derive(Template)]
+#[template(path = "record_actions.html")]
+struct Actions {
+    buttons: Vec<Html>,
+    forms: Vec<ActionForm>,
+    final_note: Option<String>,
+    forbidden_note: Option<&'static str>,
+}
+
+pub(super) struct ActionForm {
+    pub id: &'static str,
+    pub action: Field,
+    pub reason: Field,
+    pub button: Html,
+}
+
+pub(super) fn render_record_actions(
+    buttons: Vec<Html>,
+    forms: Vec<ActionForm>,
+    is_terminal: bool,
+    status_str: &str,
+    record_label: &str,
+    forbidden_note_text: &'static str,
+) -> Result<Html> {
+    let final_note = is_terminal.then(|| {
+        format!(
+            "This {record_label} is {} and takes no further action.",
+            label(status_str).to_lowercase()
+        )
+    });
+    let forbidden_note =
+        (!is_terminal && buttons.is_empty() && forms.is_empty()).then_some(forbidden_note_text);
+    render(&Actions {
+        buttons,
+        forms,
+        final_note,
+        forbidden_note,
+    })
+}
+
+pub(super) fn cancel_action_form(
+    form_id: &'static str,
+    reason_id: &'static str,
+    button_id: &'static str,
+    button_label: &str,
+) -> Result<ActionForm> {
+    Ok(ActionForm {
+        id: form_id,
+        action: Field::named("action")
+            .kind(InputKind::Hidden)
+            .value("cancel"),
+        reason: Field::named("reason")
+            .id(reason_id)
+            .label("Cancel reason")
+            .required()
+            .wrapper_class("mb-0"),
+        button: render(&Button {
+            id: button_id,
+            button_type: "submit",
+            variant: ButtonVariant::Danger,
+            body: Html::text(button_label),
+            ..Button::default()
+        })?,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "instant.html")]
+struct Instant {
+    id: String,
+    value: Rendered,
+}
+
+fn instant(display: &DisplayContext, id: impl Into<String>, at: SystemTime) -> Result<Html> {
+    let ts = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
+    render(&Instant {
+        id: id.into(),
+        value: display.render(ts, Format::DateTime, Precision::Second),
+    })
+}
+
+pub(super) fn render_sales_orders_table(
+    list: &mut ListState,
+    columns: &ListColumns,
+    orders: &[ConfirmedSalesOrder],
+    needle: &str,
+    can_manage: bool,
+    company_name: impl Fn(i64) -> String,
+) -> Result<(Html, Html)> {
+    let mut filtered: Vec<&ConfirmedSalesOrder> = orders
+        .iter()
+        .filter(|o| {
+            needle.is_empty()
+                || o.sales_order_number.to_lowercase().contains(needle)
+                || o.customer_code
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+        })
+        .collect();
+    sort(&mut filtered, list, |a, b, col| match col {
+        "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
+        "order" => a.sales_order_number.cmp(&b.sales_order_number),
+        "customer" => a.customer_code.cmp(&b.customer_code),
+        "lines" => a.lines.len().cmp(&b.lines.len()),
+        "open_qty" => {
+            let qa: Decimal = a.lines.iter().map(|l| l.open_quantity()).sum();
+            let qb: Decimal = b.lines.iter().map(|l| l.open_quantity()).sum();
+            qa.cmp(&qb)
+        }
+        _ => a.id.cmp(&b.id),
+    });
+    let page = list.paginate(&filtered);
+    let rows = page
+        .entries
+        .iter()
+        .map(|o| {
+            let open_total: Decimal = o.lines.iter().map(|l| l.open_quantity()).sum();
+            let action = if can_manage {
+                render(&Button {
+                    id: &format!("pick-so-{}", o.sales_order_id),
+                    button_type: "button",
+                    variant: ButtonVariant::Primary,
+                    event: "create_from_sales_order",
+                    data_key: &format!("{}:{}", o.company_id, o.sales_order_id),
+                    body: Html::text("Create picking list"),
+                    ..Button::default()
+                })?
+            } else {
+                Html::text("—")
+            };
+            Ok(FlexRow::new(o.id.to_string())
+                .slot("company", Html::text(&company_name(o.company_id)))
+                .slot("order", Html::text(&o.sales_order_number))
+                .slot(
+                    "customer",
+                    Html::text(o.customer_code.as_deref().unwrap_or("—")),
+                )
+                .slot("lines", Html::text(&o.lines.len().to_string()))
+                .slot("open_qty", Html::text(&open_total.to_string()))
+                .slot("action", action))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut table = FlexTable::new(
+        "warehouse-confirmed-sales-orders-table",
+        columns.flex_columns(),
+        rows,
+    )
+    .sorted(list.sort_by.as_deref(), list.sort_dir);
+    table.event = "picking_grid";
+    table.sort_event = "sort";
+    table.zoom = columns.zoom;
+    table.suggestions = columns.flex_suggestions();
+    table.add_query = &columns.add_query;
+    table.caption = "Confirmed sales orders";
+    table.framed = false;
+    table.actions = false;
+    if page.entries.is_empty() {
+        table.empty = Some(TableEmpty::State(EmptyState::missing(
+            "No open confirmed sales orders",
+            "Confirmed sales orders from Commerce appear here automatically once received.",
+        )));
+    }
+    Ok((
+        render(&table)?,
+        render(&Pagination::new("picking-pager", page.counts, &PAGE_SIZES))?,
+    ))
+}
+
+pub(super) fn render_picking_lists_table(
+    list: &mut ListState,
+    columns: &ListColumns,
+    lists: &[PickingList],
+    needle: &str,
+    framed: bool,
+    company_name: impl Fn(i64) -> String,
+) -> Result<(Html, Html)> {
+    let mut filtered: Vec<&PickingList> = lists
+        .iter()
+        .filter(|p| {
+            needle.is_empty()
+                || format!("pkl-{}", p.picking_number).contains(needle)
+                || p.warehouse_location_code.to_lowercase().contains(needle)
+                || p.sales_order_number
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+                || p.customer_code
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+        })
+        .collect();
+    sort(&mut filtered, list, |a, b, col| match col {
+        "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
+        "warehouse" => a.warehouse_location_code.cmp(&b.warehouse_location_code),
+        "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
+        "lines" => a.lines.len().cmp(&b.lines.len()),
+        "progress" => {
+            let pa: Decimal = a.lines.iter().map(|l| l.picked_quantity).sum();
+            let pb: Decimal = b.lines.iter().map(|l| l.picked_quantity).sum();
+            pa.cmp(&pb)
+        }
+        "status" => a.status.as_str().cmp(b.status.as_str()),
+        _ => a.picking_number.cmp(&b.picking_number),
+    });
+    let page = list.paginate(&filtered);
+    let rows = page
+        .entries
+        .iter()
+        .map(|p| {
+            let req: Decimal = p.lines.iter().map(|l| l.requested_quantity).sum();
+            let picked: Decimal = p.lines.iter().map(|l| l.picked_quantity).sum();
+            Ok(FlexRow::new(p.id.to_string())
+                .slot("company", Html::text(&company_name(p.company_id)))
+                .slot(
+                    "number",
+                    render(&RecordLink {
+                        workspace: framed,
+                        kind: PICKING_LIST_RECORD_KIND,
+                        record_id: &p.id.to_string(),
+                        href: &picking_address(p.id),
+                        class: "text-link hover:underline",
+                        body: Html::text(&format!("PKL-{}", p.picking_number)),
+                    })?,
+                )
+                .slot("warehouse", Html::text(&p.warehouse_location_code))
+                .slot(
+                    "sales_order",
+                    Html::text(p.sales_order_number.as_deref().unwrap_or("—")),
+                )
+                .slot("lines", Html::text(&p.lines.len().to_string()))
+                .slot("progress", Html::text(&format!("{picked} / {req}")))
+                .slot("status", picking_badge(p.status)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut table = FlexTable::new(
+        "warehouse-picking-lists-table",
+        columns.flex_columns(),
+        rows,
+    )
+    .sorted(list.sort_by.as_deref(), list.sort_dir);
+    table.event = "picking_grid";
+    table.sort_event = "sort";
+    table.zoom = columns.zoom;
+    table.suggestions = columns.flex_suggestions();
+    table.add_query = &columns.add_query;
+    table.caption = "Picking lists";
+    table.framed = false;
+    table.actions = false;
+    if page.entries.is_empty() {
+        table.empty = Some(TableEmpty::State(EmptyState::missing(
+            "No picking lists yet",
+            "Create a picking list from a confirmed sales order or enter lines manually.",
+        )));
+    }
+    Ok((
+        render(&table)?,
+        render(&Pagination::new("picking-pager", page.counts, &PAGE_SIZES))?,
+    ))
+}
+
+pub(super) fn render_detail_tables(
+    display: &DisplayContext,
+    list: &PickingList,
+    packings: &[PackingList],
+    lines_grid: &Grid,
+    allocs_grid: &Grid,
+    packings_grid: &Grid,
+    history_grid: &Grid,
+) -> Result<(Html, Html, Html, Html)> {
+    let mut lines: Vec<&PickingListLine> = list.lines.iter().collect();
+    sort(&mut lines, &lines_grid.list, |a, b, col| match col {
+        "bin" => a.bin_code.cmp(&b.bin_code),
+        "item" => a.item_ref.cmp(&b.item_ref),
+        "unit" => a.unit.cmp(&b.unit),
+        "requested" => a.requested_quantity.cmp(&b.requested_quantity),
+        "picked" => a.picked_quantity.cmp(&b.picked_quantity),
+        "short" => a.short_quantity.cmp(&b.short_quantity),
+        "remaining" => a.remaining_quantity().cmp(&b.remaining_quantity()),
+        "short_reason" => a.short_reason.cmp(&b.short_reason),
+        _ => a
+            .pick_sequence
+            .cmp(&b.pick_sequence)
+            .then(a.line_number.cmp(&b.line_number)),
+    });
+    let line_rows: Vec<FlexRow> = lines
+        .into_iter()
+        .map(|l| {
+            let item = match l.description.as_deref() {
+                Some(d) if !d.is_empty() => format!("{} — {d}", l.item_ref),
+                _ => l.item_ref.clone(),
+            };
+            FlexRow::new(l.id.to_string())
+                .slot("seq", Html::text(&l.pick_sequence.to_string()))
+                .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
+                .slot("item", Html::text(&item))
+                .slot("unit", Html::text(&l.unit))
+                .slot("requested", Html::text(&l.requested_quantity.to_string()))
+                .slot("picked", Html::text(&l.picked_quantity.to_string()))
+                .slot("short", Html::text(&l.short_quantity.to_string()))
+                .slot("remaining", Html::text(&l.remaining_quantity().to_string()))
+                .slot(
+                    "short_reason",
+                    Html::text(l.short_reason.as_deref().unwrap_or("—")),
+                )
+        })
+        .collect();
+    let lines_table = lines_grid.table(
+        "Pick lines",
+        line_rows,
+        EmptyState::missing("No lines", "This picking list has no lines."),
+    )?;
+
+    let mut allocs: Vec<&PickingAllocation> = list.allocations.iter().collect();
+    sort(&mut allocs, &allocs_grid.list, |a, b, col| match col {
+        "item" => a.item_ref.cmp(&b.item_ref),
+        "lot" => a.lot_code.cmp(&b.lot_code),
+        "picked" => a.picked_quantity.cmp(&b.picked_quantity),
+        "packed" => a.packed_quantity.cmp(&b.packed_quantity),
+        "unpacked" => a.unpacked_quantity().cmp(&b.unpacked_quantity()),
+        _ => a
+            .pick_number
+            .cmp(&b.pick_number)
+            .then(a.line_number.cmp(&b.line_number)),
+    });
+    let alloc_rows: Vec<FlexRow> = allocs
+        .into_iter()
+        .map(|a| {
+            FlexRow::new(a.id.to_string())
+                .slot("pick", Html::text(&format!("#{}", a.pick_number)))
+                .slot("item", Html::text(&format!("{} ({})", a.item_ref, a.unit)))
+                .slot("lot", Html::text(a.lot_code.as_deref().unwrap_or("—")))
+                .slot("picked", Html::text(&a.picked_quantity.to_string()))
+                .slot("packed", Html::text(&a.packed_quantity.to_string()))
+                .slot("unpacked", Html::text(&a.unpacked_quantity().to_string()))
+        })
+        .collect();
+    let allocations_table = allocs_grid.table(
+        "Confirmed lot picks",
+        alloc_rows,
+        EmptyState::missing(
+            "No confirmed picks yet",
+            "Use Confirm pick to record picked quantities and lots.",
+        ),
+    )?;
+
+    let mut sorted_packings: Vec<&PackingList> = packings.iter().collect();
+    sort(
+        &mut sorted_packings,
+        &packings_grid.list,
+        |a, b, col| match col {
+            "packages" => a.packages.len().cmp(&b.packages.len()),
+            "status" => a.status.as_str().cmp(b.status.as_str()),
+            _ => a.packing_number.cmp(&b.packing_number),
+        },
+    );
+    let pkg_rows = sorted_packings
+        .into_iter()
+        .map(|pk| {
+            Ok(FlexRow::new(pk.id.to_string())
+                .slot(
+                    "number",
+                    render(&RecordLink {
+                        workspace: false,
+                        kind: PACKING_LIST_RECORD_KIND,
+                        record_id: &pk.id.to_string(),
+                        href: &packing_address(pk.id),
+                        class: "text-link hover:underline",
+                        body: Html::text(&format!("PKG-{}", pk.packing_number)),
+                    })?,
+                )
+                .slot("packages", Html::text(&pk.packages.len().to_string()))
+                .slot("status", packing_badge(pk.status)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let packings_table = packings_grid.table(
+        "Packing lists",
+        pkg_rows,
+        EmptyState::missing(
+            "No packing lists yet",
+            "Create a packing list once items have been picked.",
+        ),
+    )?;
+
+    let mut events: Vec<&PickingEvent> = list.events.iter().collect();
+    sort(&mut events, &history_grid.list, |a, b, col| match col {
+        "move" => a.to_status.as_str().cmp(b.to_status.as_str()),
+        "reason" => a.reason.cmp(&b.reason),
+        _ => a.occurred_at.cmp(&b.occurred_at).then(a.id.cmp(&b.id)),
+    });
+    let hist_rows = events
+        .into_iter()
+        .map(|e| {
+            let transition = match e.from_status {
+                Some(from) => {
+                    format!("{} → {}", label(from.as_str()), label(e.to_status.as_str()))
+                }
+                None => label(e.to_status.as_str()),
+            };
+            Ok(FlexRow::new(e.id.to_string())
+                .slot(
+                    "when",
+                    instant(display, format!("picking-event-{}", e.id), e.occurred_at)?,
+                )
+                .slot("move", Html::text(&transition))
+                .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let history_table = history_grid.table(
+        "History",
+        hist_rows,
+        EmptyState::missing("No history", "Status changes appear here."),
+    )?;
+
+    Ok((
+        lines_table,
+        allocations_table,
+        packings_table,
+        history_table,
+    ))
+}
+
+fn format_weights(pkg: &PackingPackage) -> String {
+    let Some(unit) = pkg.weight_unit.as_deref() else {
+        return "—".into();
+    };
+    match (pkg.gross_weight, pkg.net_weight) {
+        (Some(g), Some(n)) => format!("{g} / {n} {unit}"),
+        (Some(g), None) => format!("{g} gross {unit}"),
+        (None, Some(n)) => format!("{n} net {unit}"),
+        (None, None) => "—".into(),
+    }
+}
+
+fn format_dimensions(pkg: &PackingPackage) -> String {
+    let Some(unit) = pkg.dimension_unit.as_deref() else {
+        return "—".into();
+    };
+    let parts: Vec<String> = [pkg.length, pkg.width, pkg.height]
+        .into_iter()
+        .flatten()
+        .map(|d| d.to_string())
+        .collect();
+    if parts.is_empty() {
+        "—".into()
+    } else {
+        format!("{} {unit}", parts.join(" × "))
+    }
+}
+
+pub(super) fn render_packing_tables(
+    display: &DisplayContext,
+    packing: &PackingList,
+    packages_grid: &Grid,
+    items_grid: &Grid,
+    history_grid: &Grid,
+) -> Result<(Html, Html, Html)> {
+    let mut pkgs: Vec<&PackingPackage> = packing.packages.iter().collect();
+    sort(&mut pkgs, &packages_grid.list, |a, b, col| match col {
+        "type" => a.package_type.cmp(&b.package_type),
+        "weights" => a
+            .gross_weight
+            .cmp(&b.gross_weight)
+            .then(a.net_weight.cmp(&b.net_weight)),
+        "dimensions" => a
+            .length
+            .cmp(&b.length)
+            .then(a.width.cmp(&b.width))
+            .then(a.height.cmp(&b.height)),
+        "items" => a.lines.len().cmp(&b.lines.len()),
+        "notes" => a.notes.cmp(&b.notes),
+        _ => a.package_number.cmp(&b.package_number),
+    });
+    let pkg_rows: Vec<FlexRow> = pkgs
+        .into_iter()
+        .map(|p| {
+            FlexRow::new(p.id.to_string())
+                .slot("number", Html::text(&p.package_number.to_string()))
+                .slot("type", Html::text(&p.package_type))
+                .slot("weights", Html::text(&format_weights(p)))
+                .slot("dimensions", Html::text(&format_dimensions(p)))
+                .slot("items", Html::text(&p.lines.len().to_string()))
+                .slot("notes", Html::text(p.notes.as_deref().unwrap_or("—")))
+        })
+        .collect();
+    let packages_table = packages_grid.table(
+        "Packages",
+        pkg_rows,
+        EmptyState::missing("No packages", "This packing list has no packages."),
+    )?;
+
+    let mut items: Vec<(&PackingPackage, &PackingPackageLine)> = packing
+        .packages
+        .iter()
+        .flat_map(|pkg| pkg.lines.iter().map(move |line| (pkg, line)))
+        .collect();
+    sort(&mut items, &items_grid.list, |a, b, col| match col {
+        "item" => a.1.item_ref.cmp(&b.1.item_ref),
+        "lot" => a.1.lot_code.cmp(&b.1.lot_code),
+        "qty" => a.1.quantity.cmp(&b.1.quantity),
+        "unit" => a.1.unit.cmp(&b.1.unit),
+        _ => {
+            a.0.package_number
+                .cmp(&b.0.package_number)
+                .then(a.1.line_number.cmp(&b.1.line_number))
+        }
+    });
+    let item_rows: Vec<FlexRow> = items
+        .into_iter()
+        .map(|(pkg, line)| {
+            let item = match line.description.as_deref() {
+                Some(d) if !d.is_empty() => format!("{} — {d}", line.item_ref),
+                _ => line.item_ref.clone(),
+            };
+            FlexRow::new(line.id.to_string())
+                .slot("pkg", Html::text(&pkg.package_number.to_string()))
+                .slot("item", Html::text(&item))
+                .slot("lot", Html::text(line.lot_code.as_deref().unwrap_or("—")))
+                .slot("qty", Html::text(&line.quantity.to_string()))
+                .slot("unit", Html::text(&line.unit))
+        })
+        .collect();
+    let items_table = items_grid.table(
+        "Packed items",
+        item_rows,
+        EmptyState::missing("No packed items", "Packed lot items appear here."),
+    )?;
+
+    let mut events: Vec<&PackingEvent> = packing.events.iter().collect();
+    sort(&mut events, &history_grid.list, |a, b, col| match col {
+        "move" => a.to_status.as_str().cmp(b.to_status.as_str()),
+        "reason" => a.reason.cmp(&b.reason),
+        _ => a.occurred_at.cmp(&b.occurred_at).then(a.id.cmp(&b.id)),
+    });
+    let hist_rows = events
+        .into_iter()
+        .map(|e| {
+            let transition = match e.from_status {
+                Some(from) => {
+                    format!("{} → {}", label(from.as_str()), label(e.to_status.as_str()))
+                }
+                None => label(e.to_status.as_str()),
+            };
+            Ok(FlexRow::new(e.id.to_string())
+                .slot(
+                    "when",
+                    instant(display, format!("packing-event-{}", e.id), e.occurred_at)?,
+                )
+                .slot("move", Html::text(&transition))
+                .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let history_table = history_grid.table(
+        "History",
+        hist_rows,
+        EmptyState::missing("No history", "Status changes appear here."),
+    )?;
+
+    Ok((packages_table, items_table, history_table))
+}
+
+pub(super) fn render_picking_facts(list: &PickingList) -> Result<Html> {
+    let mut fact_items = vec![
+        bilibi_ui::Fact {
+            title: "Warehouse location",
+            id: "fact-warehouse",
+            value: Html::text(&list.warehouse_location_code),
+        },
+        bilibi_ui::Fact {
+            title: "Sales order",
+            id: "fact-sales-order",
+            value: Html::text(list.sales_order_number.as_deref().unwrap_or("—")),
+        },
+        bilibi_ui::Fact {
+            title: "Customer",
+            id: "fact-customer",
+            value: Html::text(list.customer_code.as_deref().unwrap_or("—")),
+        },
+        bilibi_ui::Fact {
+            title: "Reference",
+            id: "fact-reference",
+            value: Html::text(list.reference.as_deref().unwrap_or("—")),
+        },
+        bilibi_ui::Fact {
+            title: "Notes",
+            id: "fact-notes",
+            value: Html::text(list.notes.as_deref().unwrap_or("—")),
+        },
+    ];
+    if let Some(reason) = &list.cancel_reason {
+        fact_items.push(bilibi_ui::Fact {
+            title: "Cancellation reason",
+            id: "fact-cancel-reason",
+            value: Html::text(reason),
+        });
+    }
+    render(&bilibi_ui::Facts {
+        id: "picking-list-facts",
+        items: fact_items,
+    })
+}

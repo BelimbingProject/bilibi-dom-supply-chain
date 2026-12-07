@@ -1,5 +1,6 @@
-//! Warehouse live pages (`Orders` and `Order`), sharing every write with
-//! AI Connect through `PageContracts`.
+//! Warehouse live pages (`Orders`, `Order`, `PickingLists`, `PickingListPage`,
+//! `PackingLists`, and `PackingListPage`), sharing every write with AI Connect
+//! through `PageContracts`.
 mod calls;
 mod lists;
 mod order;
@@ -8,8 +9,14 @@ mod order_fulfill;
 mod order_view;
 mod orders;
 mod orders_view;
+mod packing_list;
+mod packing_lists;
+mod picking_forms;
+mod picking_list;
+mod picking_lists;
+mod picking_view;
 
-use crate::{TransferStatus, Warehouse};
+use crate::{PackingStatus, PickingStatus, TransferStatus, Warehouse};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
@@ -49,6 +56,10 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "orders" => Some("Transfer orders"),
             "order" => Some("Transfer order"),
+            "picking_lists" => Some("Picking lists"),
+            "picking_list" => Some("Picking list"),
+            "packing_lists" => Some("Packing lists"),
+            "packing_list" => Some("Packing list"),
             _ => None,
         }
     }
@@ -71,6 +82,44 @@ impl Page<Scope, Error> for Pages {
                     let mut page =
                         order::OrderPage::new(self.0.clone(), request.path, request.query)?;
                     page.load(request.db, scope, true).await?;
+                    title = Some(page.title());
+                    page.render()?
+                }
+                "picking_lists" => {
+                    let mut page = picking_lists::PickingLists::new(
+                        self.0.clone(),
+                        request.query,
+                        request.framed,
+                    )?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "picking_list" => {
+                    let mut page = picking_list::PickingListPage::new(
+                        self.0.clone(),
+                        request.path,
+                        request.query,
+                    )?;
+                    page.load(request.db, scope).await?;
+                    title = Some(page.title());
+                    page.render()?
+                }
+                "packing_lists" => {
+                    let mut page = packing_lists::PackingLists::new(
+                        self.0.clone(),
+                        request.query,
+                        request.framed,
+                    )?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
+                "packing_list" => {
+                    let mut page = packing_list::PackingListPage::new(
+                        self.0.clone(),
+                        request.path,
+                        request.query,
+                    )?;
+                    page.load(request.db, scope).await?;
                     title = Some(page.title());
                     page.render()?
                 }
@@ -97,6 +146,26 @@ impl Page<Scope, Error> for Pages {
                     request.path,
                     request.query,
                 )?),
+                "picking_lists" => Box::new(picking_lists::PickingLists::new(
+                    self.0.clone(),
+                    request.query,
+                    request.framed,
+                )?),
+                "picking_list" => Box::new(picking_list::PickingListPage::new(
+                    self.0.clone(),
+                    request.path,
+                    request.query,
+                )?),
+                "packing_lists" => Box::new(packing_lists::PackingLists::new(
+                    self.0.clone(),
+                    request.query,
+                    request.framed,
+                )?),
+                "packing_list" => Box::new(packing_list::PackingListPage::new(
+                    self.0.clone(),
+                    request.path,
+                    request.query,
+                )?),
                 _ => return Ok(None),
             };
             Ok(Some(state))
@@ -112,6 +181,13 @@ async fn capabilities(db: &bilibi_database::Db, scope: &Scope) -> Result<BTreeSe
 fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     match result {
         Err(Error::Forbidden | Error::NotFound) => Ok(Vec::new()),
+        other => other,
+    }
+}
+
+fn or_none<T>(result: Result<Option<T>>) -> Result<Option<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(None),
         other => other,
     }
 }
@@ -185,6 +261,38 @@ fn badge(status: TransferStatus) -> Result<Html> {
 
 fn address(id: i64) -> String {
     format!("{}/{id}", crate::contributions::ORDERS_PATH)
+}
+
+fn picking_address(id: i64) -> String {
+    format!("{}/{id}", crate::picking_contributions::PICKING_LISTS_PATH)
+}
+
+fn packing_address(id: i64) -> String {
+    format!("{}/{id}", crate::picking_contributions::PACKING_LISTS_PATH)
+}
+
+fn picking_badge(status: PickingStatus) -> Result<Html> {
+    render(&Badge::status(
+        match status {
+            PickingStatus::Draft => BadgeKind::Neutral,
+            PickingStatus::InProgress => BadgeKind::Warning,
+            PickingStatus::Picked => BadgeKind::Success,
+            PickingStatus::Packed => BadgeKind::Plain,
+            PickingStatus::Cancelled => BadgeKind::Danger,
+        },
+        &label(status.as_str()),
+    ))
+}
+
+fn packing_badge(status: PackingStatus) -> Result<Html> {
+    render(&Badge::status(
+        match status {
+            PackingStatus::Draft => BadgeKind::Neutral,
+            PackingStatus::Packed => BadgeKind::Success,
+            PackingStatus::Cancelled => BadgeKind::Danger,
+        },
+        &label(status.as_str()),
+    ))
 }
 
 fn format_date(display: &DisplayContext, raw: &str) -> String {

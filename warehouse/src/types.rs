@@ -372,6 +372,26 @@ pub enum Refusal {
         shipment_line_id: i64,
         remaining: Decimal,
     },
+    PickingListNotFound,
+    PackingListNotFound,
+    SalesOrderNotFound,
+    SalesOrderNotOpen,
+    NoPackages,
+    NothingToPick,
+    NothingToPack,
+    OverPicked {
+        line_number: i32,
+        remaining: Decimal,
+    },
+    OverPacked {
+        allocation_id: i64,
+        remaining: Decimal,
+    },
+    OverAllocatedSalesOrder {
+        line_number: i32,
+        remaining: Decimal,
+    },
+    ActivePackingListExists,
 }
 
 impl Refusal {
@@ -391,7 +411,7 @@ impl Refusal {
             Self::OrderNotFound => "Transfer order was not found.".into(),
             Self::NoLines => "Add at least one line.".into(),
             Self::InvalidTransition { status, target } => {
-                format!("Transfer order is {status} and cannot move to {target}.")
+                format!("Record is {status} and cannot move to {target}.")
             }
             Self::InTransitLocationRequired => {
                 "Set an in-transit location on the transfer order or in Warehouse settings before shipping.".into()
@@ -408,6 +428,31 @@ impl Refusal {
             Self::OverReceived { shipment_line_id, remaining } => format!(
                 "Shipment line #{shipment_line_id} cannot receive more than the remaining in-transit quantity ({remaining})."
             ),
+            Self::PickingListNotFound => "Picking list was not found.".into(),
+            Self::PackingListNotFound => "Packing list was not found.".into(),
+            Self::SalesOrderNotFound => "Confirmed sales order was not found.".into(),
+            Self::SalesOrderNotOpen => {
+                "Confirmed sales order has no open quantity remaining to pick.".into()
+            }
+            Self::NoPackages => "Add at least one package with packed lines.".into(),
+            Self::NothingToPick => {
+                "All requested quantities on this picking list have already been picked or closed short.".into()
+            }
+            Self::NothingToPack => {
+                "No unpacked picked quantities remain on this picking list.".into()
+            }
+            Self::OverPicked { line_number, remaining } => format!(
+                "Line {line_number} cannot pick or short-pick more than the remaining quantity ({remaining})."
+            ),
+            Self::OverPacked { allocation_id, remaining } => format!(
+                "Pick allocation #{allocation_id} cannot pack more than the remaining unpacked quantity ({remaining})."
+            ),
+            Self::OverAllocatedSalesOrder { line_number, remaining } => format!(
+                "Sales order line {line_number} cannot pick more than the remaining open quantity ({remaining})."
+            ),
+            Self::ActivePackingListExists => {
+                "Cancel active packing lists for this picking list before cancelling it.".into()
+            }
         }
     }
 }

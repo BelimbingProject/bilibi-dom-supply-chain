@@ -1,22 +1,39 @@
 //! Warehouse (`supply_chain/warehouse`): two-step transfer orders (ship into
 //! an in-transit location, then receive at the destination), lot traceability
-//! through in-transit, and short-receive close with transit variance.
+//! through in-transit, short-receive close with transit variance, and outbound
+//! picking lists and packing lists tied to confirmed sales orders.
 //! One authorized facade over private SQL, validation, lifecycle and v1 events.
 mod agent;
 mod contributions;
 mod events;
 mod fulfill;
 mod lifecycle;
+mod packing_layout;
+mod packing_ops;
+mod packing_print;
+mod packing_records;
+mod picking_contributions;
+mod picking_facade;
+mod picking_ops;
+mod picking_records;
+mod picking_types;
+mod picking_validate;
 mod records;
+mod sales_subscriber;
 mod types;
 mod validate;
 mod web;
 
 pub use contributions::{
-    CAPABILITIES, CONFIGURE, IN_TRANSIT_LOCATION_KEY, MANAGE, RECEIVE, SHIP,
+    CAPABILITIES, CONFIGURE, DEFAULT_PICKING_LOCATION_KEY, IN_TRANSIT_LOCATION_KEY, MANAGE, PACK,
+    PACKING_LIST_RECORD_KIND, PICK, PICKING_LIST_RECORD_KIND, PICKING_MANAGE, RECEIVE, SHIP,
     TRANSFER_ORDER_RECORD_KIND, VIEW,
 };
-pub use events::{ORDER_CLOSED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
+pub use events::{ORDER_CLOSED, PACKING_COMPLETED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
+pub use picking_types::*;
+pub use sales_subscriber::{
+    ORDER_CONFIRMED_EVENT, ORDER_STATUS_CHANGED_EVENT, SALES_ORDERS_SUBSCRIBER,
+};
 pub use types::*;
 
 use bilibi_company::WriteError;

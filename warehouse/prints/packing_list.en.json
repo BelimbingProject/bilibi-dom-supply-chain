@@ -1,0 +1,87 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Packing list"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "field",
+      "field": "packed_date"
+    },
+    {
+      "type": "field",
+      "field": "picking_list"
+    },
+    {
+      "type": "field",
+      "field": "warehouse"
+    },
+    {
+      "type": "field",
+      "field": "sales_order"
+    },
+    {
+      "type": "field",
+      "field": "customer"
+    },
+    {
+      "type": "field",
+      "field": "ship_to"
+    },
+    {
+      "type": "field",
+      "field": "reference",
+      "label": "Reference"
+    },
+    {
+      "type": "field",
+      "field": "package_summary"
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "package"
+        },
+        {
+          "field": "package_type"
+        },
+        {
+          "field": "item"
+        },
+        {
+          "field": "lot"
+        },
+        {
+          "field": "quantity"
+        },
+        {
+          "field": "unit"
+        },
+        {
+          "field": "weights"
+        },
+        {
+          "field": "dimensions"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "Packed by _______________________"
+    },
+    {
+      "type": "paragraph",
+      "text": "Checked by _______________________"
+    }
+  ]
+}

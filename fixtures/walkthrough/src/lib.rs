@@ -33,6 +33,7 @@ pub use rules_source::prepare_rules;
 
 mod receiving_pages;
 mod warehouse;
+mod warehouse_picking;
 
 use bilibi_authz::{
     grants::Grants,
