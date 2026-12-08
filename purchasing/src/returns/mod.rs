@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id)";
+const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id),company_id";
 const LINE_COLUMNS: &str = "id,order_line_id,description,quantity,unit_price";
 
 /// Where a purchase return is in its life.
@@ -56,6 +56,8 @@ pub struct GoodsReturn {
     pub cancelled_at: Option<SystemTime>,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
+    /// Operating company that owns this return. Never 0.
+    pub company_id: i64,
     pub lines: Vec<GoodsReturnLine>,
 }
 
@@ -125,6 +127,7 @@ fn from_row(row: &Row) -> Result<GoodsReturn> {
         cancelled_at: row.try_get(11)?,
         inserted_at: row.try_get(12)?,
         updated_at: row.try_get(13)?,
+        company_id: row.try_get(15)?,
         lines: Vec::new(),
     })
 }
@@ -220,6 +223,59 @@ pub(crate) async fn list(
         goods.push(one);
     }
     Ok(goods)
+}
+
+/// Returns in every positive `companies` id. An empty slice reads nothing.
+/// Company 0 is never queried.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    query: ReturnQuery,
+) -> Result<Vec<GoodsReturn>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let limit = query.limit.clamp(1, MAX_LIMIT);
+    let status = query.status.map(ReturnStatus::as_str);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_returns \
+                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
+                   AND ($3::text IS NULL OR status=$3) AND ($4::bigint IS NULL OR order_id=$4) \
+                 ORDER BY inserted_at DESC, id DESC LIMIT $5"
+            ),
+            &[&tenant, &companies, &status, &query.order_id, &limit],
+        )
+        .await?;
+    let mut goods = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut one = from_row(row)?;
+        one.lines = lines_of(client, one.id).await?;
+        goods.push(one);
+    }
+    Ok(goods)
+}
+
+/// The company that owns `id` in this tenant, or `None` when it is not here.
+/// Company 0 is never returned.
+pub(crate) async fn company_of(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    id: i64,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT company_id FROM supply_chain_purchasing_returns \
+             WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+            &[&tenant, &id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 pub(crate) async fn get(

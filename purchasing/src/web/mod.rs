@@ -1,10 +1,11 @@
 //! The Purchasing pages. Paths, the menu and what each page offers are in
-//! `README.md` under Pages and menu. Each page reads the signed-in
-//! account's company from its sealed scope, checks the capability of every
-//! write-shaped event again before acting, and the operation checks it once
-//! more inside the write. A refusal or a lost grant is a flash, never a
-//! page-clearing error. The shared operation returns Bilimbi's sentence
-//! (`Refusal::text`), so pages do not word refusals themselves.
+//! `README.md` under Pages and menu. A page lists every operating company the
+//! role reaches. The current desk only pre-selects a filter and a new record.
+//! Each page checks the capability of every write-shaped event again before
+//! acting, and the operation checks it once more inside the write. A refusal
+//! or a lost grant is a flash, never a page-clearing error. The shared
+//! operation returns Bilimbi's sentence (`Refusal::text`), so pages do not
+//! word refusals themselves.
 mod calls;
 mod lists;
 mod order;
@@ -27,9 +28,12 @@ use bilibi_module_registry::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
-    FlashMap, Html, StatusKind, NO_FLASH,
+    Choice, Combobox, FilterToolbar, FlashMap, Html, StatusKind, ToolbarControl, NO_FLASH,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 #[derive(Clone)]
 pub(crate) struct RecordPanel {
@@ -210,16 +214,6 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-/// The session's current company. A missing current company is not company 0:
-/// that id fails company proof as invalid input and the page becomes a 400.
-fn company_id(scope: &Scope) -> Result<i64> {
-    scope
-        .current_company()
-        .map(|id| id.get())
-        .filter(|id| *id > 0)
-        .ok_or(Error::NotFound)
-}
-
 /// Whether the scope holds `capability` now (Bilimbi `Authz.can/2`).
 async fn can(
     db: &bilibi_database::Db,
@@ -386,6 +380,130 @@ pub(super) fn pick_company(
     } else {
         current.filter(|id| allowed_id(*id))
     }
+}
+
+/// Companies the list is narrowed to. `None` means every allowed company.
+pub(super) struct Reach {
+    pub companies: Vec<CompanyName>,
+    pub selected: Option<i64>,
+}
+
+pub(super) async fn reach(
+    purchasing: &crate::Purchasing,
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    key: &str,
+    query_has_company: bool,
+    raw: &str,
+) -> Result<Reach> {
+    let companies = allowed_companies(purchasing, db, scope, key).await?;
+    let allowed: Vec<i64> = companies.iter().map(|company| company.id).collect();
+    let selected = pick_company(
+        query_has_company,
+        raw,
+        scope.current_company().map(|id| id.get()),
+        &allowed,
+    );
+    Ok(Reach {
+        companies,
+        selected,
+    })
+}
+
+pub(super) fn listed_ids(reach: &Reach) -> Vec<i64> {
+    match reach.selected {
+        Some(id) if id > 0 => vec![id],
+        _ => reach.companies.iter().map(|company| company.id).collect(),
+    }
+}
+
+/// A writable company named by the form, or `None` when it is blank, archived
+/// or not among the companies the role reaches. Never returns 0.
+pub(super) fn chosen_company(companies: &[CompanyName], raw: Option<&str>) -> Option<i64> {
+    let id = raw?.parse::<i64>().ok()?;
+    companies
+        .iter()
+        .any(|company| company.id == id && id > 0 && !company.archived)
+        .then_some(id)
+}
+
+/// Puts the desk, or the only writable company, on the form when the field
+/// is still absent.
+pub(super) fn ensure_form_company(
+    form: &mut HashMap<String, String>,
+    key: &str,
+    companies: &[CompanyName],
+    current: Option<i64>,
+) {
+    if form.contains_key(key) {
+        return;
+    }
+    let writable: Vec<i64> = companies
+        .iter()
+        .filter(|company| company.id > 0 && !company.archived)
+        .map(|company| company.id)
+        .collect();
+    if let Some(id) = pick_company(false, "", current, &writable) {
+        form.insert(key.to_owned(), id.to_string());
+    }
+}
+
+pub(super) fn company_name(companies: &[CompanyName], id: i64) -> String {
+    companies
+        .iter()
+        .find(|company| company.id == id)
+        .map(|company| company.name.clone())
+        .unwrap_or_else(|| "—".into())
+}
+
+pub(super) fn company_combobox(
+    id: &str,
+    name: &str,
+    companies: &[CompanyName],
+    selected: &str,
+) -> Result<Html> {
+    let mut combo = Combobox::new(id, name)
+        .label("Company")
+        .value(selected)
+        .options(company_choices(
+            companies,
+            "",
+            selected.parse().ok(),
+            true,
+            false,
+        ));
+    combo.attrs.required = true;
+    render(&combo)
+}
+
+pub(super) fn company_filter(
+    id: &str,
+    companies: &[CompanyName],
+    selected: &str,
+    search: &str,
+) -> Result<Html> {
+    let picked = companies
+        .iter()
+        .find(|company| company.id.to_string() == selected)
+        .map(|company| Choice::new(&company.name, selected))
+        .unwrap_or_else(|| Choice::new("All companies", ""));
+    render(&FilterToolbar::new(
+        id,
+        vec![ToolbarControl::combobox(
+            id,
+            "company",
+            "Company",
+            &picked,
+            "",
+            search,
+            company_choices(companies, search, picked.value.parse().ok(), false, true),
+        )],
+    ))
+}
+
+/// TODO(copy): a sentence for a new record whose company was not chosen.
+fn missing_company(flash: &mut Flash) {
+    flash.error("TODO(copy)");
 }
 
 #[cfg(test)]

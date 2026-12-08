@@ -10,7 +10,7 @@ use bilibi_database::{Change, MutationTransaction, Result};
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at,party_kind,party_id";
+const COLUMNS: &str = "id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at,party_kind,party_id,company_id";
 
 fn from_row(row: &Row) -> Result<Supplier> {
     Ok(Supplier {
@@ -32,6 +32,7 @@ fn from_row(row: &Row) -> Result<Supplier> {
         updated_at: row.try_get(15)?,
         party_kind: row.try_get(16)?,
         party_id: row.try_get(17)?,
+        company_id: row.try_get(18)?,
     })
 }
 
@@ -60,6 +61,33 @@ pub(crate) async fn list(
     );
     client
         .query(&sql, &[&tenant, &company_id])
+        .await?
+        .iter()
+        .map(from_row)
+        .collect()
+}
+
+/// Suppliers in every positive `companies` id. An empty slice reads nothing.
+/// Company 0 is never queried.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    active_only: bool,
+) -> Result<Vec<Supplier>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM supply_chain_purchasing_suppliers \
+         WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0{} ORDER BY code",
+        if active_only { " AND active" } else { "" }
+    );
+    client
+        .query(&sql, &[&tenant, &companies])
         .await?
         .iter()
         .map(from_row)

@@ -210,6 +210,8 @@ pub struct Supplier {
     pub active: bool,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
+    /// Operating company that owns this supplier. Never 0.
+    pub company_id: i64,
 }
 
 /// A supplier as a form submits it: texts are trimmed, and a blank optional
@@ -278,6 +280,8 @@ pub struct TaxCode {
     pub name: String,
     pub rate: Decimal,
     pub active: bool,
+    /// Operating company that owns this tax code. Never 0.
+    pub company_id: i64,
 }
 
 /// A tax code as a form submits it; `rate` is the text typed, validated here.
@@ -369,6 +373,8 @@ pub struct Request {
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
+    /// Operating company that owns this request. Never 0.
+    pub company_id: i64,
     pub lines: Vec<RequestLine>,
     pub events: Vec<RequestEvent>,
 }
@@ -533,6 +539,24 @@ impl Purchasing {
         suppliers::list(&**client, scope.tenant(), company_id, active_only).await
     }
 
+    /// Suppliers in each company of `companies`. An empty slice returns no
+    /// rows. Company 0 is not found. Every id must be an operating company
+    /// where the actor holds [`VIEW`]. A current company is not required.
+    pub async fn list_suppliers_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        active_only: bool,
+    ) -> Result<Vec<Supplier>> {
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = db.get().await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        suppliers::list_in(&**client, scope.tenant(), companies, active_only).await
+    }
+
     /// Vendor relationships that are not purchasing rows yet.
     pub(crate) async fn list_shared_parties(
         &self,
@@ -638,6 +662,24 @@ impl Purchasing {
         tax_codes::list(&**client, scope.tenant(), company_id, active_only).await
     }
 
+    /// Tax codes in each company of `companies`. An empty slice returns no
+    /// rows. Company 0 is not found. Every id must be an operating company
+    /// where the actor holds [`VIEW`]. A current company is not required.
+    pub async fn list_tax_codes_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        active_only: bool,
+    ) -> Result<Vec<TaxCode>> {
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = db.get().await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        tax_codes::list_in(&**client, scope.tenant(), companies, active_only).await
+    }
+
     /// Adds a tax code: `code` (unique in the company, fixed for good), `name`
     /// and `rate`, a percentage from 0 to 100 with up to four decimal places.
     /// Capability [`CONFIGURE`].
@@ -699,6 +741,27 @@ impl Purchasing {
         requests::list(&**client, scope.tenant(), company_id, query).await
     }
 
+    /// Purchase requests in each company of `companies`. An empty slice returns
+    /// no rows. Company 0 is not found. Every id must be an operating company
+    /// where the actor holds [`VIEW`]. A current company is not required.
+    pub async fn list_requests_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        query: RequestQuery,
+    ) -> Result<Vec<Request>> {
+        if !(1..=MAX_LIMIT).contains(&query.limit) {
+            return Err(Error::Invalid);
+        }
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = db.get().await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        requests::list_in(&**client, scope.tenant(), companies, query).await
+    }
+
     /// One purchase request with its lines and its status history, oldest
     /// event first. Capability [`VIEW`].
     pub async fn get_request(
@@ -711,6 +774,27 @@ impl Purchasing {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         requests::get(&**client, scope.tenant(), company_id, request_id).await
+    }
+
+    /// One purchase request in the tenant, authorized against the company that
+    /// owns it. A missing request is `Ok(None)`. A desk is not required.
+    pub async fn get_request_in_tenant(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        request_id: i64,
+    ) -> Result<Option<Request>> {
+        if request_id < 1 {
+            return Ok(None);
+        }
+        let client = db.get().await?;
+        let Some((company, _)) =
+            requests::load_by_id(&**client, scope.tenant(), request_id, false).await?
+        else {
+            return Ok(None);
+        };
+        authorize(&**client, scope, company, VIEW).await?;
+        requests::get(&**client, scope.tenant(), company, request_id).await
     }
 
     /// Creates a draft purchase request: `title`, optional `justification`

@@ -79,7 +79,7 @@ missing grant is `Error::Forbidden`; a company the scope cannot see is
 
 Every call authorizes its capability for the scope's signed-in actor and the
 target company when it runs, through Core Company's
-`bilibi_company::authorize_work_target` (Bilimbi `authorize_company_target/3`): an explicit staff desk in that company. Company-record management alone grants no workplace access. Writes then take `bilibi_company::require_writable` with the row lock
+`bilibi_company::authorize_work_target` (Bilimbi `authorize_company_target/3`): an operating company of the tenant where the role holds the capability. A desk is not a grant, and a trading partner is refused. Writes then take `bilibi_company::require_writable` with the row lock
 inside their mutation transaction, so an archived company is refused and one
 company's purchasing writes run one at a time; that lock is also what makes
 a code unique without a race and, later, keeps a supplier from being
@@ -390,11 +390,11 @@ amendment, price agreement and purchase return writes name the operation
 the page and AI Connect share. Search opens one purchase request at
 `/supply-chain/purchase-requests/{id}` and one purchase order at
 `/supply-chain/purchase-orders/{id}`; neither address is a second menu item.
-The pages work in the session's selected workplace
-(`Scope::current_company()`), read each write's capability again on every
-write-shaped event, and the operation checks it once more; a
-refusal or a lost grant is a flash with Bilimbi's sentence, never a cleared
-page.
+The pages list every operating company the role reaches. A desk only
+pre-selects a filter and a new record. Each page reads the write's
+capability again on every write-shaped event, and the operation checks it
+once more; a refusal or a lost grant is a flash with Bilimbi's sentence,
+never a cleared page.
 
 In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
 They require `supply-chain.purchasing.view`. Purchase requests show the
@@ -436,7 +436,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 
-All routes and menu pages declare company scope. Switching desks reloads their lists for the selected workplace; every operation rechecks desk access and its existing capability.
+Lists show every operating company the role reaches, with a Company column and a filter whose empty choice is All companies. A current desk only pre-selects that filter and a new record. Creating a supplier, tax code, purchase request, price agreement or purchase return asks for a company. Every operation rechecks that company and its capability.
 
 ### Amend an order on its record page
 

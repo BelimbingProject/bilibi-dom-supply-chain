@@ -13,6 +13,7 @@
 {%- if supplier_open %}
 {% call dialog::modal(id="supplier-editor", title="New supplier", cancel_event="close_supplier", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="supplier-form" data-event="save_supplier" class="p-4">
+{{ supplier_company }}
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in supplier_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
@@ -23,10 +24,12 @@
 </form>
 {% endcall %}
 {%- endif %}
+{{ company_filter }}
 {% call ui::card(id="suppliers", inner_class="p-0", class="mt-5") %}{{ suppliers }}{% endcall %}
 {%- if tax_open %}
 {% call dialog::modal(id="tax-code-editor", title="New tax code", cancel_event="close_tax_code", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="tax-code-form" data-event="save_tax_code" class="p-4">
+{{ tax_company }}
 <div class="grid gap-x-4 sm:grid-cols-3">
 {%- for field in tax_code_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>

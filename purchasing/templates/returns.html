@@ -9,7 +9,8 @@
 {% call ui::header(subtitle="Goods sent back against a received purchase order, and the amount to debit the supplier.", actions=actions) %}Purchase returns{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="return-editor", title="New purchase return", cancel_event="close_return", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
-<form id="return-form" data-event="save_return" class="p-4">
+<form id="return-form" data-event="return_form" data-submit-event="save_return" data-change class="p-4">
+{{ company }}
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
@@ -31,6 +32,7 @@
 </form>
 {% endcall %}
 {%- endif %}
+{{ company_filter }}
 {% call ui::card(id="returns", inner_class="p-0", class="mt-5") %}{{ returns }}{% endcall %}
 {% endcall %}
 </div>

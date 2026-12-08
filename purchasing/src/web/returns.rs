@@ -2,7 +2,7 @@
 //! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
 //! cancel run at once. Posting needs someone other than the submitter.
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::{
     GoodsReturn, Order, OrderStatus, ReturnQuery, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS,
 };
@@ -27,7 +27,7 @@ const DENIED: &str = "You do not have permission to change purchase orders.";
 const PATH: &str = "/supply-chain/purchase-returns";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
-        sortable: ["number", "order", "status", "reason", "lines"]
+        sortable: ["company", "number", "order", "status", "reason", "lines"]
             .into_iter()
             .map(|column| (column.to_owned(), SortDir::Asc))
             .collect::<BTreeMap<_, _>>(),
@@ -52,6 +52,8 @@ struct ListView<'a> {
     creating: bool,
     fields: Vec<Field>,
     lines: Vec<[Field; 2]>,
+    company: Html,
+    company_filter: Html,
     returns: Html,
 }
 
@@ -82,6 +84,9 @@ pub(super) struct Returns {
     form: HashMap<String, String>,
     order: Option<Order>,
     returns: Vec<GoodsReturn>,
+    companies: Vec<super::CompanyName>,
+    company_query: Option<String>,
+    company_search: String,
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
@@ -107,11 +112,15 @@ impl Returns {
             form,
             order: None,
             returns: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
+            company_search: String::new(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount(
                 "purchase-returns-table",
                 columns(
                     &[
+                        ("company", "Company"),
                         ("number", "Number"),
                         ("order", "Order"),
                         ("status", "Status"),
@@ -130,25 +139,67 @@ impl Returns {
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
-        if !self.rows_changed {
-            return Ok(());
-        }
-        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
-        self.returns = or_empty(
-            purchasing
-                .list_returns(db, scope, company, ReturnQuery::default())
-                .await,
-        )?;
+        let reached = super::reach(
+            purchasing,
+            db,
+            scope,
+            crate::VIEW,
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+        )
+        .await?;
+        self.company_query = Some(
+            reached
+                .selected
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
+        let listed = super::listed_ids(&reached);
+        self.companies = reached.companies;
         let order_id = self
             .form
             .get("return[order_id]")
             .and_then(|value| value.parse().ok())
             .filter(|id: &i64| *id > 0);
         self.order = match order_id {
-            Some(order_id) => purchasing.get_order(db, scope, company, order_id).await?,
+            Some(order_id) => match purchasing.get_order_in_tenant(db, scope, order_id).await {
+                Ok(order) => order,
+                Err(Error::NotFound | Error::Forbidden) => None,
+                Err(error) => return Err(error),
+            },
             None => None,
         };
+        if let Some(order) = &self.order {
+            self.form
+                .entry("return[company_id]".to_owned())
+                .or_insert_with(|| order.company_id.to_string());
+        }
+        if self.creating {
+            super::ensure_form_company(
+                &mut self.form,
+                "return[company_id]",
+                &self.companies,
+                scope.current_company().map(|id| id.get()),
+            );
+        }
+        if let Some(order) = &self.order {
+            let chosen = self
+                .form
+                .get("return[company_id]")
+                .and_then(|value| value.parse::<i64>().ok());
+            if chosen.is_some_and(|company| company != order.company_id) {
+                self.order = None;
+            }
+        }
+        if !self.rows_changed {
+            return Ok(());
+        }
+        self.returns = or_empty(
+            purchasing
+                .list_returns_in(db, scope, &listed, ReturnQuery::default())
+                .await,
+        )?;
         self.columns
             .load(&self.returns, |goods| goods.id.to_string());
         Ok(())
@@ -176,6 +227,25 @@ impl Returns {
             "clear-flash" => {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
+            }
+            "return_form" => {
+                self.rows_changed = false;
+                let previous = self.form.get("return[company_id]").cloned();
+                self.capture(payload);
+                if previous.as_deref() != self.form.get("return[company_id]").map(String::as_str) {
+                    self.form.remove("return[order_id]");
+                    self.form.retain(|key, _| !key.contains("[order_line_id]"));
+                }
             }
             "open_return" | "close_return" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
@@ -231,7 +301,15 @@ impl Returns {
                 }))
             })
             .collect();
-        let company = company_id(scope)?;
+        let company = super::chosen_company(
+            &self.companies,
+            self.form.get("return[company_id]").map(String::as_str),
+        );
+        let Some(company) = company else {
+            self.creating = true;
+            super::missing_company(&mut self.flash);
+            return Ok(());
+        };
         let mut body = json!({
             "company_id": company,
             "reason": value("return[reason]"),
@@ -310,6 +388,18 @@ impl Returns {
                 Some(_) => "Only a partially received or closed order can be returned.",
                 None => "Open Return goods on the purchase order to list its received lines.",
             });
+        let company = super::company_combobox(
+            "return-company",
+            "return[company_id]",
+            &self.companies,
+            &value("return[company_id]"),
+        )?;
+        let company_filter = super::company_filter(
+            "return-company-filter",
+            &self.companies,
+            self.company_query.as_deref().unwrap_or(""),
+            &self.company_search,
+        )?;
         let fields = vec![
             order_field,
             Field::in_form("return", "reason")
@@ -345,6 +435,8 @@ impl Returns {
             .collect();
         let mut returns: Vec<_> = self.returns.iter().collect();
         sort(&mut returns, &self.list, |a, b, column| match column {
+            "company" => super::company_name(&self.companies, a.company_id)
+                .cmp(&super::company_name(&self.companies, b.company_id)),
             "order" => a.order_number.cmp(&b.order_number),
             "status" => a.status.as_str().cmp(b.status.as_str()),
             "reason" => a.reason.cmp(&b.reason),
@@ -357,6 +449,10 @@ impl Returns {
                 let href = format!("{PATH}/{}", goods.id);
                 let order_href = format!("/supply-chain/purchase-orders/{}", goods.order_id);
                 Ok(FlexRow::new(goods.id.to_string())
+                    .slot(
+                        "company",
+                        Html::text(&super::company_name(&self.companies, goods.company_id)),
+                    )
                     .slot(
                         "number",
                         render(&RecordLink {
@@ -408,10 +504,25 @@ impl Returns {
             creating: self.creating,
             fields,
             lines,
+            company,
+            company_filter,
             returns,
         }
         .render()
         .map_err(|_| Error::Internal)
+    }
+}
+
+impl Returns {
+    fn capture(&mut self, payload: &Value) {
+        self.form = payload
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("return["))
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .take(32)
+            .collect();
     }
 }
 
@@ -422,6 +533,7 @@ impl LiveState<Scope, Error> for Returns {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
+                    self.company_query = query.get("company").cloned();
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
@@ -437,9 +549,13 @@ impl LiveState<Scope, Error> for Returns {
                 .map_or((None, None), |(path, message)| {
                     (Some(path), Some((StatusKind::Success, message)))
                 });
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.returns.len(),
                 redirect,
                 flash,
@@ -474,11 +590,16 @@ impl ReturnPage {
         let grants = super::capabilities(db, &self.core, scope).await?;
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
-        self.goods = self
+        self.goods = match self
             .core
             .purchasing
-            .get_return(db, scope, company_id(scope)?, self.id)
-            .await?;
+            .get_return_in_tenant(db, scope, self.id)
+            .await
+        {
+            Ok(goods) => goods,
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
         Ok(())
     }
 
@@ -504,7 +625,15 @@ impl ReturnPage {
             "post_return" => "Return posted. Received quantities now exclude these goods.",
             _ => "Return cancelled.",
         };
-        let company = company_id(scope)?;
+        let Some(company) = self
+            .goods
+            .as_ref()
+            .map(|goods| goods.company_id)
+            .filter(|company| *company > 0)
+        else {
+            self.flash.error("This purchase return is not available.");
+            return Ok(());
+        };
         match super::calls::submit(
             db,
             &self.core,

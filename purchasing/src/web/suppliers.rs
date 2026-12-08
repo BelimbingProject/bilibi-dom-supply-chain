@@ -8,7 +8,7 @@
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, company_id, id, or_empty, render, Core, Flash};
+use super::{can, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
 use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
@@ -66,10 +66,14 @@ pub(super) fn spec(prefix: &str, columns: &[&str]) -> Arc<ListSpec> {
     .shared()
     .expect("purchasing list spec")
 }
-static SUPPLIERS: LazyLock<Arc<ListSpec>> =
-    LazyLock::new(|| spec("", &["code", "name", "contact", "location", "state"]));
+static SUPPLIERS: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    spec(
+        "",
+        &["company", "code", "name", "contact", "location", "state"],
+    )
+});
 static TAX_CODES: LazyLock<Arc<ListSpec>> =
-    LazyLock::new(|| spec("tax_", &["code", "name", "rate", "state"]));
+    LazyLock::new(|| spec("tax_", &["company", "code", "name", "rate", "state"]));
 
 #[derive(Template)]
 #[template(path = "suppliers.html")]
@@ -80,6 +84,9 @@ struct View<'a> {
     tax_open: bool,
     supplier_fields: Vec<Field>,
     tax_code_fields: Vec<Field>,
+    supplier_company: Html,
+    tax_company: Html,
+    company_filter: Html,
     suppliers: Html,
     tax_codes: Html,
 }
@@ -95,6 +102,9 @@ pub(super) struct Suppliers {
     suppliers: Vec<Supplier>,
     shared: Vec<SharedParty>,
     tax_codes: Vec<TaxCode>,
+    companies: Vec<super::CompanyName>,
+    company_query: Option<String>,
+    company_search: String,
     supplier_list: ListState,
     tax_code_list: ListState,
     supplier_columns: ListColumns,
@@ -115,6 +125,7 @@ impl Suppliers {
             "suppliers-table",
             columns(
                 &[
+                    ("company", "Company"),
                     ("code", "Code"),
                     ("name", "Name"),
                     ("contact", "Contact"),
@@ -129,6 +140,7 @@ impl Suppliers {
             "tax-codes-table",
             columns(
                 &[
+                    ("company", "Company"),
                     ("code", "Code"),
                     ("name", "Name"),
                     ("rate", "Rate (%)"),
@@ -149,6 +161,9 @@ impl Suppliers {
             suppliers: Vec::new(),
             shared: Vec::new(),
             tax_codes: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
+            company_search: String::new(),
             supplier_list: parse(query, &SUPPLIERS)?,
             tax_code_list: parse(query, &TAX_CODES)?,
             supplier_columns,
@@ -161,23 +176,73 @@ impl Suppliers {
     fn query(&self) -> HashMap<String, String> {
         let mut query = self.supplier_list.to_params();
         query.extend(self.tax_code_list.to_params());
+        if let Some(company) = &self.company_query {
+            query.insert("company".into(), company.clone());
+        }
         query
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
-        if !self.rows_changed {
-            return Ok(());
-        }
-        let company = company_id(scope)?;
         let purchasing = &self.core.purchasing;
-        self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
-        self.shared = or_empty(purchasing.list_shared_parties(db, scope, company).await)?;
-        self.tax_codes = or_empty(purchasing.list_tax_codes(db, scope, company, false).await)?;
-        self.supplier_columns
-            .load(&self.suppliers, |supplier| supplier.id.to_string());
-        self.tax_code_columns
-            .load(&self.tax_codes, |tax_code| tax_code.id.to_string());
+        let reached = super::reach(
+            purchasing,
+            db,
+            scope,
+            crate::VIEW,
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+        )
+        .await?;
+        self.company_query = Some(
+            reached
+                .selected
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
+        let listed = super::listed_ids(&reached);
+        self.companies = reached.companies;
+        if self.supplier_open {
+            super::ensure_form_company(
+                &mut self.supplier_form,
+                "company_id",
+                &self.companies,
+                scope.current_company().map(|id| id.get()),
+            );
+        }
+        if self.tax_open {
+            super::ensure_form_company(
+                &mut self.tax_code_form,
+                "company_id",
+                &self.companies,
+                scope.current_company().map(|id| id.get()),
+            );
+        }
+        if self.rows_changed {
+            self.suppliers = or_empty(
+                purchasing
+                    .list_suppliers_in(db, scope, &listed, false)
+                    .await,
+            )?;
+            self.tax_codes = or_empty(
+                purchasing
+                    .list_tax_codes_in(db, scope, &listed, false)
+                    .await,
+            )?;
+            self.supplier_columns
+                .load(&self.suppliers, |supplier| supplier.id.to_string());
+            self.tax_code_columns
+                .load(&self.tax_codes, |tax_code| tax_code.id.to_string());
+        }
+        self.shared = match super::chosen_company(
+            &self.companies,
+            self.supplier_form.get("company_id").map(String::as_str),
+        ) {
+            Some(company) if self.supplier_open => {
+                or_empty(purchasing.list_shared_parties(db, scope, company).await)?
+            }
+            _ => Vec::new(),
+        };
         Ok(())
     }
 
@@ -210,6 +275,16 @@ impl Suppliers {
             "clear-flash" => {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
                 self.rows_changed = false;
+            }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
             }
             "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
@@ -272,7 +347,6 @@ impl Suppliers {
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
-        let company = company_id(scope)?;
         macro_rules! run {
             ($contract:expr, $input:expr $(,)?) => {
                 super::calls::submit(db, &self.core, scope, credential, kind, $contract, $input)
@@ -281,6 +355,16 @@ impl Suppliers {
         match kind {
             "save_supplier" => {
                 let form = form_values(payload, "supplier", &SUPPLIER_FIELDS);
+                let company = super::chosen_company(
+                    &self.companies,
+                    payload.get("supplier[company_id]").and_then(Value::as_str),
+                );
+                let Some(company) = company else {
+                    self.supplier_form = form;
+                    self.supplier_open = true;
+                    super::missing_company(&mut self.flash);
+                    return Ok(());
+                };
                 match super::calls::submit_fields(
                     db,
                     &self.core,
@@ -312,6 +396,16 @@ impl Suppliers {
             }
             "save_tax_code" => {
                 let form = form_values(payload, "tax_code", &TAX_CODE_FIELDS);
+                let company = super::chosen_company(
+                    &self.companies,
+                    payload.get("tax_code[company_id]").and_then(Value::as_str),
+                );
+                let Some(company) = company else {
+                    self.tax_code_form = form;
+                    self.tax_open = true;
+                    super::missing_company(&mut self.flash);
+                    return Ok(());
+                };
                 match run!(
                     crate::agent_operations::suppliers::TAX_CREATE,
                     super::calls::fields(company, &form),
@@ -338,6 +432,7 @@ impl Suppliers {
                     self.flash.error("That supplier is no longer available.");
                     return Ok(());
                 };
+                let company = shown.company_id;
                 match run!(
                     crate::agent_operations::suppliers::UPDATE,
                     super::calls::flagged(company, "supplier_id", shown.id, !shown.active),
@@ -359,6 +454,7 @@ impl Suppliers {
                     self.flash.error("That tax code is no longer available.");
                     return Ok(());
                 };
+                let company = shown.company_id;
                 match run!(
                     crate::agent_operations::suppliers::TAX_UPDATE,
                     super::calls::flagged(company, "tax_code_id", shown.id, !shown.active),
@@ -381,6 +477,30 @@ impl Suppliers {
     pub(super) fn render(&self) -> Result<String> {
         let supplier_fields = supplier_fields(&self.supplier_form, &self.supplier_errors);
         let tax_code_fields = tax_code_fields(&self.tax_code_form);
+        let supplier_company = super::company_combobox(
+            "supplier-company",
+            "supplier[company_id]",
+            &self.companies,
+            self.supplier_form
+                .get("company_id")
+                .map(String::as_str)
+                .unwrap_or(""),
+        )?;
+        let tax_company = super::company_combobox(
+            "tax-code-company",
+            "tax_code[company_id]",
+            &self.companies,
+            self.tax_code_form
+                .get("company_id")
+                .map(String::as_str)
+                .unwrap_or(""),
+        )?;
+        let company_filter = super::company_filter(
+            "supplier-company-filter",
+            &self.companies,
+            self.company_query.as_deref().unwrap_or(""),
+            &self.company_search,
+        )?;
         let actions = if self.can_configure {
             let mut actions =
                 super::lists::create_action("open-supplier", "supplier", "open_supplier")?;
@@ -400,6 +520,9 @@ impl Suppliers {
             tax_open: self.tax_open,
             supplier_fields,
             tax_code_fields,
+            supplier_company,
+            tax_company,
+            company_filter,
             suppliers: self.suppliers_table()?,
             tax_codes: self.tax_codes_table()?,
         }
@@ -414,6 +537,8 @@ impl Suppliers {
             &mut suppliers,
             &self.supplier_list,
             |a: &&Supplier, b: &&Supplier, column| match column {
+                "company" => super::company_name(&self.companies, a.company_id)
+                    .cmp(&super::company_name(&self.companies, b.company_id)),
                 "name" => a.name.cmp(&b.name),
                 "contact" => a.contact_name.cmp(&b.contact_name),
                 "location" => crate::suppliers::location(a).cmp(&crate::suppliers::location(b)),
@@ -428,6 +553,10 @@ impl Suppliers {
                 second: supplier.email.as_deref().filter(|_| !compact),
             })?;
             let mut row = FlexRow::new(supplier.id.to_string())
+                .slot(
+                    "company",
+                    Html::text(&super::company_name(&self.companies, supplier.company_id)),
+                )
                 .slot("code", Html::text(&supplier.code))
                 .slot("name", Html::text(&supplier.name))
                 .slot("contact", contact)
@@ -497,6 +626,8 @@ impl Suppliers {
             &mut tax_codes,
             &self.tax_code_list,
             |a: &&TaxCode, b: &&TaxCode, column| match column {
+                "company" => super::company_name(&self.companies, a.company_id)
+                    .cmp(&super::company_name(&self.companies, b.company_id)),
                 "name" => a.name.cmp(&b.name),
                 "rate" => a.rate.cmp(&b.rate),
                 "state" => b.active.cmp(&a.active),
@@ -506,6 +637,10 @@ impl Suppliers {
         let mut rows = Vec::with_capacity(tax_codes.len());
         for tax_code in tax_codes {
             let mut row = FlexRow::new(tax_code.id.to_string())
+                .slot(
+                    "company",
+                    Html::text(&super::company_name(&self.companies, tax_code.company_id)),
+                )
                 .slot("code", Html::text(&tax_code.code))
                 .slot("name", Html::text(&tax_code.name))
                 .slot("rate", Html::text(&tax_code.rate.to_string()))
@@ -543,6 +678,7 @@ impl LiveState<Scope, Error> for Suppliers {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
+                    self.company_query = values.get("company").cloned();
                     self.supplier_list = parse(values, &SUPPLIERS)?;
                     self.tax_code_list = parse(values, &TAX_CODES)?;
                 }
