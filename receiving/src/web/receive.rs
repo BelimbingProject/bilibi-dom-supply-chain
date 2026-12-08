@@ -1,7 +1,7 @@
 //! Receive goods against one sent purchase order and save a draft receipt
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
 //! page keeps it in its address (`?order=<id>`).
-use super::{capabilities, company_id, label, render, text, Core, Flash};
+use super::{capabilities, label, render, text, Core, Flash};
 use crate::contributions::RECEIPTS_PATH;
 use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
 use askama::Template;
@@ -78,16 +78,17 @@ impl Receive {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
         let p = &self.core.purchasing;
-        let company = company_id(scope)?;
+        let companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
+        let ids: Vec<i64> = companies.iter().map(|company| company.id).collect();
         // Sent and partially received orders, newest first, as the facade
         // lists one status at a time; an unreadable list is empty.
         let mut orders = vec![];
         for status in RECEIVABLE {
             match p
-                .list_orders(
+                .list_orders_in(
                     db,
                     scope,
-                    company,
+                    &ids,
                     OrderQuery {
                         status: Some(status),
                         ..OrderQuery::default()
@@ -103,7 +104,7 @@ impl Receive {
         orders.sort_by_key(|o| std::cmp::Reverse(o.order_number));
         self.orders = orders;
         self.order = match self.order_id {
-            Some(id) => match p.get_order(db, scope, company, id).await {
+            Some(id) => match p.get_order_in_tenant(db, scope, id).await {
                 Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status)),
                 Err(Error::Forbidden | Error::NotFound) => None,
                 Err(e) => return Err(e),
@@ -133,10 +134,12 @@ impl Receive {
                 // The order the page showed, as Bilimbi's assigns hold it
                 // from the last address change: if it stopped being
                 // receivable since, the facade's refusal says why.
-                let Some(order_id) = self.order.as_ref().map(|o| o.id) else {
+                let Some(order) = self.order.as_ref() else {
                     self.flash.error("Choose a purchase order first.");
                     return Ok(());
                 };
+                let order_id = order.id;
+                let company = order.company_id;
                 self.read_form(payload);
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
                 let input = NewReceipt {
@@ -153,7 +156,7 @@ impl Receive {
                     credential,
                     "save_receipt",
                     crate::agent::CREATE,
-                    super::calls::receipt(company_id(scope)?, &input),
+                    super::calls::receipt(company, &input),
                 )
                 .await?
                 {
