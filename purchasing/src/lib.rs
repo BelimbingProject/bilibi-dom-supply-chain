@@ -524,6 +524,7 @@ macro_rules! order_write {
 }
 
 /// The facade (Bilimbi `Bilimbi.SupplyChain.Purchasing`).
+#[derive(Clone)]
 pub struct Purchasing {
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,

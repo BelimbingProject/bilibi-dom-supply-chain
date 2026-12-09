@@ -129,7 +129,12 @@ pub(crate) async fn supplier_orders(
     for (company, supplier) in party
         .companies
         .iter()
-        .flat_map(|company| party.ids.iter().map(move |supplier| (*company, *supplier)))
+        .flat_map(|company| {
+            party
+                .ids
+                .iter()
+                .map(move |supplier: &i64| (*company, *supplier))
+        })
     {
         for status in [
             crate::OrderStatus::Sent,
