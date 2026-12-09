@@ -22,6 +22,7 @@ mod contributions;
 mod custom;
 mod delivery;
 mod delivery_portal;
+mod delivery_writes;
 mod delivery_types;
 mod follow_up;
 mod forwarders;
@@ -1552,7 +1553,7 @@ impl Purchasing {
                 else {
                     return Ok::<_, Error>(Outcome::Refused(Refusal::DeliveryNotFound));
                 };
-                let outcome = delivery::decide_notice(
+                let outcome = delivery_writes::decide_notice(
                     &mut tx,
                     scope.tenant(),
                     notice_id,
@@ -1600,7 +1601,7 @@ impl Purchasing {
             company_id,
             MANAGE_ORDERS,
             "supply_chain.purchasing.delivery_notice.assign",
-            |tx| delivery::assign_forwarder(
+            |tx| delivery_writes::assign_forwarder(
                 &mut tx,
                 scope.tenant(),
                 company_id,

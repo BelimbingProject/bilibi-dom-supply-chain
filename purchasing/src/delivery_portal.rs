@@ -546,11 +546,11 @@ pub(crate) async fn supplier_notice_write(
     let tenant = portal.scope().tenant();
     let outcome = match action {
         NoticeAction::Update(changes) => {
-            crate::delivery::update_notice(&mut tx, tenant, notice_id, &locked, changes).await?
+            crate::delivery_writes::update_notice(&mut tx, tenant, notice_id, &locked, changes).await?
         }
         NoticeAction::Submit => {
             let outcome =
-                crate::delivery::submit_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
+                crate::delivery_writes::submit_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
                     .await?;
             if let Outcome::Saved(notice) = &outcome {
                 let holders =
@@ -572,11 +572,11 @@ pub(crate) async fn supplier_notice_write(
             outcome
         }
         NoticeAction::Cancel => {
-            crate::delivery::cancel_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
+            crate::delivery_writes::cancel_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
                 .await?
         }
         NoticeAction::DeliveryNote(asset) => {
-            crate::delivery::set_delivery_note(&mut tx, tenant, notice_id, &locked, asset).await?
+            crate::delivery_writes::set_delivery_note(&mut tx, tenant, notice_id, &locked, asset).await?
         }
     };
     crate::finish(tx, &outcome).await?;
