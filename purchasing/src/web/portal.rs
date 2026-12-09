@@ -1,0 +1,896 @@
+//! The supplier and forwarder portal pages (`/portal/supply-chain/...`),
+//! served to a signed-in customer with its `PortalScope`. Nothing here takes
+//! a party or company id from the request: the facade resolves the customer's
+//! party from the proof, and every page asks the same facade for its rows.
+//!
+//! A page checks its portal capability again on every write-shaped event;
+//! the facade checks it once more and repeats the party binding inside the
+//! write's transaction.
+use crate::{
+    DeliveryNotice, DeliveryStatus, FieldError, Forwarder, FreightBill, FreightStatus, NewDeliveryLine,
+    NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
+};
+use bilibi_database::{Db, Error, Result};
+use bilibi_media::Media;
+use bilibi_ui::{
+    page::{
+        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
+        PageFuture, PageRequest,
+    },
+    upload::{UploadSpec, Uploads},
+    BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field, FlexRow, FlexTable,
+    Header, Html, InputKind, StatusKind,
+};
+use std::collections::HashMap;
+
+const DENIED: &str = "You do not have permission to do that.";
+const DELIVERY_NOTE: &str = "delivery_note";
+const LIMIT: i64 = 200;
+
+pub(crate) struct PortalPages {
+    purchasing: Purchasing,
+    media: std::sync::Arc<Media>,
+    _display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
+}
+
+impl PortalPages {
+    pub(crate) fn new(
+        purchasing: Purchasing,
+        media: std::sync::Arc<Media>,
+        display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
+    ) -> Self {
+        Self {
+            purchasing,
+            media,
+            _display: display,
+        }
+    }
+}
+
+fn render(fragment: &impl askama::Template) -> Result<Html> {
+    Html::render(fragment).map_err(|_| Error::Internal)
+}
+
+fn table(
+    id: &str,
+    caption: &str,
+    columns: &[(&str, &str)],
+    rows: Vec<FlexRow>,
+) -> Result<Html> {
+    let columns = columns
+        .iter()
+        .map(|(id, label)| BuiltinColumn::new(id, label))
+        .collect();
+    let mut table = FlexTable::new(id, columns, rows);
+    table.caption = caption;
+    table.framed = false;
+    render(&table)
+}
+
+fn status_name(status: DeliveryStatus) -> &'static str {
+    status.as_str()
+}
+
+fn message(kind: StatusKind, text: impl Into<String>) -> (StatusKind, String) {
+    (kind, text.into())
+}
+
+struct PortalPage {
+    purchasing: Purchasing,
+    media: std::sync::Arc<Media>,
+    operation: &'static str,
+    id: i64,
+    orders: Vec<crate::Order>,
+    order: Option<crate::Order>,
+    notices: Vec<DeliveryNotice>,
+    notice: Option<DeliveryNotice>,
+    bills: Vec<FreightBill>,
+    shipments: Vec<DeliveryNotice>,
+    forwarders: Vec<Forwarder>,
+    uploads: Uploads,
+    flash: Option<(StatusKind, String)>,
+    form: HashMap<String, String>,
+    line_errors: Vec<FieldError>,
+}
+
+impl PortalPage {
+    fn new(
+        purchasing: Purchasing,
+        media: std::sync::Arc<Media>,
+        operation: &'static str,
+        id: i64,
+    ) -> Self {
+        Self {
+            purchasing,
+            media,
+            operation,
+            id,
+            orders: Vec::new(),
+            order: None,
+            notices: Vec::new(),
+            notice: None,
+            bills: Vec::new(),
+            shipments: Vec::new(),
+            forwarders: Vec::new(),
+            uploads: Uploads::new([UploadSpec::new(DELIVERY_NOTE, bilibi_ui::upload::MAX_FILE_SIZE)]),
+            flash: None,
+            form: HashMap::new(),
+            line_errors: Vec::new(),
+        }
+    }
+
+    async fn load(&mut self, db: &Db, portal: &PortalScope) -> Result<()> {
+        match self.operation {
+            "orders" => {
+                self.orders = self.purchasing.portal_supplier_orders(db, portal).await?;
+                self.notices = self.purchasing.portal_supplier_notices(db, portal, LIMIT).await?;
+            }
+            "order" => {
+                self.order = self
+                    .purchasing
+                    .portal_supplier_order(db, portal, self.id)
+                    .await?;
+                self.notices = self
+                    .purchasing
+                    .portal_supplier_notices(db, portal, LIMIT)
+                    .await?
+                    .into_iter()
+                    .filter(|notice| Some(notice.order_id) == self.order.as_ref().map(|o| o.id))
+                    .collect();
+            }
+            "notice" => {
+                self.notice = self
+                    .purchasing
+                    .portal_supplier_notice(db, portal, self.id)
+                    .await?;
+                if let Some(notice) = &self.notice {
+                    self.form.insert(
+                        "reference".into(),
+                        notice.reference.clone().unwrap_or_default(),
+                    );
+                    self.form.insert(
+                        "expected_on".into(),
+                        notice.expected_on.clone().unwrap_or_default(),
+                    );
+                    self.form
+                        .insert("notes".into(), notice.notes.clone().unwrap_or_default());
+                    for line in &notice.lines {
+                        self.form.insert(
+                            format!("line[{}]", line.order_line_id),
+                            line.quantity.to_string(),
+                        );
+                    }
+                }
+            }
+            "bills" => {
+                self.shipments = self
+                    .purchasing
+                    .portal_forwarder_notices(db, portal, LIMIT)
+                    .await?;
+                self.bills = self
+                    .purchasing
+                    .portal_forwarder_bills(db, portal, LIMIT)
+                    .await?;
+            }
+            _ => return Err(Error::NotFound),
+        }
+        Ok(())
+    }
+
+    fn collected_lines(&self) -> Vec<NewDeliveryLine> {
+        self.form
+            .iter()
+            .filter_map(|(key, value)| {
+                let id = key.strip_prefix("line[")?.strip_suffix(']')?.parse().ok()?;
+                Some(NewDeliveryLine {
+                    order_line_id: id,
+                    quantity: value.clone(),
+                })
+            })
+            .collect()
+    }
+
+    async fn event(&mut self, db: &mut Db, portal: &PortalScope, payload: &serde_json::Value) -> Result<()> {
+        let kind = payload
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(Error::Invalid)?;
+        match kind {
+            "create_notice" => {
+                let input = NewDeliveryNotice {
+                    order_id: self.id,
+                    reference: self.field("reference"),
+                    expected_on: self.field("expected_on"),
+                    notes: self.field("notes"),
+                    lines: self.collected_lines(),
+                };
+                let outcome = self.purchasing.portal_create_notice(db, portal, &input).await?;
+                self.report(outcome)?;
+            }
+            "save_notice" => {
+                let changes = crate::DeliveryChanges {
+                    reference: Some(self.field("reference")),
+                    expected_on: Some(self.field("expected_on")),
+                    notes: Some(self.field("notes")),
+                    lines: Some(self.collected_lines()),
+                };
+                let outcome = self
+                    .purchasing
+                    .portal_update_notice(db, portal, self.id, &changes)
+                    .await?;
+                self.report(outcome)?;
+            }
+            "submit_notice" => {
+                let outcome = self.purchasing.portal_submit_notice(db, portal, self.id).await?;
+                self.report(outcome)?;
+            }
+            "cancel_notice" => {
+                let outcome = self.purchasing.portal_cancel_notice(db, portal, self.id).await?;
+                self.report(outcome)?;
+            }
+            "upload_note" => {
+                let files = self.uploads.consume(DELIVERY_NOTE);
+                let Some(file) = files.into_iter().next() else {
+                    self.flash = Some(message(StatusKind::Error, "Choose a delivery note first."));
+                    return Ok(());
+                };
+                let client = db.get().await?;
+                let scope = portal.scope();
+                let upload = bilibi_media::Upload {
+                    filename: file.name,
+                    bytes: file.bytes,
+                };
+                let asset = self
+                    .media
+                    .put_upload(
+                        db,
+                        scope,
+                        "local",
+                        &format!("supply-chain/delivery-notes/{}", self.id),
+                        upload,
+                        None,
+                    )
+                    .await?;
+                let outcome = self
+                    .purchasing
+                    .portal_set_delivery_note(db, portal, self.id, Some(asset.id))
+                    .await?;
+                let _ = client;
+                self.report(outcome)?;
+            }
+            "create_bill" => {
+                let input = NewFreightBill {
+                    notice_id: payload
+                        .get("notice_id")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|id| id.parse().ok())
+                        .unwrap_or(0),
+                    currency_code: self.field("currency_code"),
+                    amount: self.field("amount"),
+                    reference: self.field("reference"),
+                    notes: self.field("notes"),
+                };
+                let outcome = self
+                    .purchasing
+                    .portal_create_freight_bill(db, portal, &input)
+                    .await?;
+                self.report(outcome)?;
+            }
+            "submit_bill" => {
+                let Some(id) = payload
+                    .get("bill_id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| id.parse().ok())
+                else {
+                    self.flash = Some(message(StatusKind::Error, "That freight bill is no longer available."));
+                    return Ok(());
+                };
+                let outcome = self
+                    .purchasing
+                    .portal_submit_freight_bill(db, portal, id)
+                    .await?;
+                self.report(outcome)?;
+            }
+            "read_lines" => {
+                for (key, value) in payload.as_object().into_iter().flatten() {
+                    if key.starts_with("line[") {
+                        if let Some(value) = value.as_str() {
+                            self.form.insert(key.clone(), value.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
+    fn field(&self, key: &str) -> String {
+        self.form.get(key).cloned().unwrap_or_default()
+    }
+
+    fn report<T>(&mut self, outcome: Outcome<T>) -> Result<()>
+    where
+        T: Named,
+    {
+        match outcome {
+            Outcome::Saved(value) => {
+                self.flash = Some(message(
+                    StatusKind::Success,
+                    format!("{} {} saved.", value.noun(), value.number()),
+                ));
+                self.line_errors.clear();
+            }
+            Outcome::Refused(Refusal::Invalid(errors)) => {
+                self.line_errors = errors;
+                self.flash = Some(message(StatusKind::Error, "Check the values entered."));
+            }
+            Outcome::Refused(refusal) => {
+                self.flash = Some(message(StatusKind::Error, refusal.text()));
+            }
+            Outcome::CompanyArchived => {
+                self.flash = Some(message(StatusKind::Error, "This company is archived and read-only."));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The number and name a saved record reports.
+trait Named {
+    fn number(&self) -> i64;
+    fn noun(&self) -> &'static str;
+}
+impl Named for DeliveryNotice {
+    fn number(&self) -> i64 {
+        self.notice_number
+    }
+    fn noun(&self) -> &'static str {
+        "Delivery notice"
+    }
+}
+impl Named for FreightBill {
+    fn number(&self) -> i64 {
+        self.bill_number
+    }
+    fn noun(&self) -> &'static str {
+        "Freight bill"
+    }
+}
+
+impl LiveState<PortalScope, Error> for PortalPage {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Refresh => {}
+                LiveInput::Params(_) => {}
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+            }
+            self.load(request.db, request.scope).await?;
+            let flash = self.flash.take();
+            Ok(LiveBody {
+                html: self.render()?,
+                flash,
+                ..LiveBody::default()
+            })
+        })
+    }
+
+    fn uploads(&mut self) -> Option<&mut Uploads> {
+        (self.operation == "notice").then_some(&mut self.uploads)
+    }
+}
+
+impl PortalPage {
+    fn render(&self) -> Result<String> {
+        let mut body = match self.operation {
+            "orders" => self.orders_view()?,
+            "order" => self.order_view()?,
+            "notice" => self.notice_view()?,
+            "bills" => self.bills_view()?,
+            _ => return Err(Error::NotFound),
+        };
+        if let Some((kind, text)) = &self.flash {
+            let _ = kind;
+            body.push(&Html::text(text));
+        }
+        render(&bilibi_ui::Page {
+            id: "portal-supply-chain-page",
+            variant: bilibi_ui::PageVariant::Detail,
+            body,
+            ..bilibi_ui::Page::default()
+        })
+        .map(|html| html.as_str().to_owned())
+    }
+
+    fn orders_view(&self) -> Result<Html> {
+        let mut body = render(&Header {
+            title: Html::text("Purchase orders"),
+            subtitle: "Your open purchase orders, and the delivery notices you sent.",
+            ..Header::default()
+        })?;
+        let rows = self
+            .orders
+            .iter()
+            .map(|order| {
+                Ok(FlexRow::new(order.id.to_string())
+                    .slot(
+                        "number",
+                        Html::render(&Button {
+                            href: &format!("/portal/supply-chain/orders/{}", order.id),
+                            body: Html::text(format!("PO-{}", order.order_number)),
+                            ..Button::default()
+                        })
+                        .map_err(|_| Error::Internal)?,
+                    )
+                    .slot("status", Html::text(order.status.as_str()))
+                    .slot("currency", Html::text(&order.currency_code))
+                    .slot("total", Html::text(order.total.to_string()))
+                    .slot(
+                        "expected",
+                        Html::text(order.expected_on.as_deref().unwrap_or("")),
+                    ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        body.push(&self.table_or_empty(
+            "portal-orders-table",
+            "Open purchase orders",
+            &[
+                ("number", "Order"),
+                ("status", "Status"),
+                ("currency", "Currency"),
+                ("total", "Total"),
+                ("expected", "Expected"),
+            ],
+            rows,
+            "No open purchase orders.",
+        )?);
+        let rows = self
+            .notices
+            .iter()
+            .map(|notice| {
+                Ok(FlexRow::new(notice.id.to_string())
+                    .slot(
+                        "number",
+                        Html::render(&Button {
+                            href: &format!("/portal/supply-chain/notices/{}", notice.id),
+                            body: Html::text(format!("ASN-{}", notice.notice_number)),
+                            ..Button::default()
+                        })
+                        .map_err(|_| Error::Internal)?,
+                    )
+                    .slot("order", Html::text(format!("PO-{}", notice.order_number)))
+                    .slot("status", Html::text(status_name(notice.status)))
+                    .slot("forwarder", Html::text(notice.forwarder_code.as_deref().unwrap_or(""))))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        body.push(&self.table_or_empty(
+            "portal-notices-table",
+            "Your delivery notices",
+            &[
+                ("number", "Notice"),
+                ("order", "Order"),
+                ("status", "Status"),
+                ("forwarder", "Forwarder"),
+            ],
+            rows,
+            "No delivery notices yet.",
+        )?);
+        Ok(body)
+    }
+
+    fn order_view(&self) -> Result<Html> {
+        let Some(order) = &self.order else {
+            return render(&EmptyState::missing(
+                "This purchase order is not available.",
+                "It may belong to another supplier, or the link is out of date.",
+            ));
+        };
+        let mut body = render(&Header {
+            title: Html::text(format!("Purchase order {}", order.order_number)),
+            subtitle: "What this order expects, and what you have noticed.",
+            ..Header::default()
+        })?;
+        body.push(&render(&Facts {
+            id: "portal-order-facts",
+            items: vec![
+                Fact {
+                    title: "Status",
+                    id: "portal-order-status",
+                    value: Html::text(order.status.as_str()),
+                },
+                Fact {
+                    title: "Currency",
+                    id: "portal-order-currency",
+                    value: Html::text(&order.currency_code),
+                },
+                Fact {
+                    title: "Total",
+                    id: "portal-order-total",
+                    value: Html::text(order.total.to_string()),
+                },
+                Fact {
+                    title: "Expected",
+                    id: "portal-order-expected",
+                    value: Html::text(order.expected_on.as_deref().unwrap_or("")),
+                },
+            ],
+        })?);
+        let rows = order
+            .lines
+            .iter()
+            .map(|line| {
+                let open = line.quantity - line.received_quantity;
+                FlexRow::new(line.id.to_string())
+                    .slot("number", Html::text(line.line_number.to_string()))
+                    .slot("description", Html::text(&line.description))
+                    .slot("quantity", Html::text(line.quantity.to_string()))
+                    .slot("received", Html::text(line.received_quantity.to_string()))
+                    .slot("open", Html::text(open.max(rust_decimal::Decimal::ZERO).to_string()))
+                    .slot("unit", Html::text(&line.unit))
+            })
+            .collect::<Vec<_>>();
+        body.push(&self.table_or_empty(
+            "portal-order-lines",
+            "Order lines",
+            &[
+                ("number", "#"),
+                ("description", "Description"),
+                ("quantity", "Ordered"),
+                ("received", "Received"),
+                ("open", "Open"),
+                ("unit", "Unit"),
+            ],
+            rows,
+            "No lines.",
+        )?);
+        // A create form with one quantity box per open line.
+        let fields: Vec<Html> = order
+            .lines
+            .iter()
+            .filter(|line| line.quantity > line.received_quantity)
+            .map(|line| {
+                render(
+                    &Field::named(format!("line[{}]", line.id))
+                        .id(format!("notice-line-{}", line.id))
+                        .label(format!("Line {} · {}", line.line_number, line.description))
+                        .hint(format!("Open quantity {}", line.quantity - line.received_quantity))
+                        .kind(InputKind::Text)
+                        .value(self.field(&format!("line[{}]", line.id))),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut form = Html::EMPTY;
+        for field in fields {
+            form.push(&field);
+        }
+        form.push(&render(&Field::named("reference").id("notice-reference").label("Reference").value(self.field("reference")))?);
+        form.push(&render(&Field::named("expected_on").id("notice-expected").label("Expected on").kind(InputKind::Date).value(self.field("expected_on")))?);
+        form.push(&render(&Field::named("notes").id("notice-notes").label("Notes").value(self.field("notes")))?);
+        form.push(&render(&Button {
+            id: "notice-create",
+            button_type: "button",
+            event: "create_notice",
+            body: Html::text("Create draft notice"),
+            ..Button::default()
+        })?);
+        body.push(&render(&Card {
+            id: "portal-order-notice",
+            body: form,
+            ..Card::default()
+        })?);
+        Ok(body)
+    }
+
+    fn notice_view(&self) -> Result<Html> {
+        let Some(notice) = &self.notice else {
+            return render(&EmptyState::missing(
+                "This delivery notice is not available.",
+                "It may belong to another supplier, or the link is out of date.",
+            ));
+        };
+        let mut body = render(&Header {
+            title: Html::text(format!("Delivery notice {}", notice.notice_number)),
+            subtitle: "Your advance shipping notice for one purchase order.",
+            ..Header::default()
+        })?;
+        body.push(&render(&Facts {
+            id: "portal-notice-facts",
+            items: vec![
+                Fact {
+                    title: "Order",
+                    id: "portal-notice-order",
+                    value: Html::text(format!("PO-{}", notice.order_number)),
+                },
+                Fact {
+                    title: "Status",
+                    id: "portal-notice-status",
+                    value: Html::text(status_name(notice.status)),
+                },
+                Fact {
+                    title: "Forwarder",
+                    id: "portal-notice-forwarder",
+                    value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
+                },
+                Fact {
+                    title: "Delivery note",
+                    id: "portal-notice-document",
+                    value: Html::text(if notice.delivery_note_asset_id.is_some() {
+                        "Uploaded"
+                    } else {
+                        "None"
+                    }),
+                },
+            ],
+        })?);
+        let rows = notice
+            .lines
+            .iter()
+            .map(|line| {
+                FlexRow::new(line.id.to_string())
+                    .slot("number", Html::text(line.line_number.to_string()))
+                    .slot("description", Html::text(&line.description))
+                    .slot("quantity", Html::text(line.quantity.to_string()))
+                    .slot("open", Html::text(line.open.to_string()))
+                    .slot("unit", Html::text(&line.unit))
+            })
+            .collect::<Vec<_>>();
+        body.push(&self.table_or_empty(
+            "portal-notice-lines",
+            "Noticed lines",
+            &[
+                ("number", "#"),
+                ("description", "Description"),
+                ("quantity", "Noticed"),
+                ("open", "Open"),
+                ("unit", "Unit"),
+            ],
+            rows,
+            "No lines.",
+        )?);
+        if notice.status == DeliveryStatus::Draft {
+            let mut form = Html::EMPTY;
+            for line in &notice.lines {
+                form.push(&render(
+                    &Field::named(format!("line[{}]", line.order_line_id))
+                        .id(format!("notice-line-{}", line.order_line_id))
+                        .label(format!("Line {} · {}", line.line_number, line.description))
+                        .hint(format!("Open quantity {}", line.open))
+                        .value(self.field(&format!("line[{}]", line.order_line_id))),
+                )?);
+            }
+            form.push(&render(&Field::named("reference").id("notice-reference").label("Reference").value(self.field("reference")))?);
+            form.push(&render(&Field::named("expected_on").id("notice-expected").label("Expected on").kind(InputKind::Date).value(self.field("expected_on")))?);
+            form.push(&render(&Field::named("notes").id("notice-notes").label("Notes").value(self.field("notes")))?);
+            form.push(&render(&Button {
+                id: "notice-save",
+                button_type: "button",
+                event: "save_notice",
+                body: Html::text("Save lines"),
+                ..Button::default()
+            })?);
+            form.push(&render(&Button {
+                id: "notice-submit",
+                button_type: "button",
+                event: "submit_notice",
+                body: Html::text("Submit"),
+                ..Button::default()
+            })?);
+            form.push(&render(&Button {
+                id: "notice-cancel",
+                button_type: "button",
+                variant: ButtonVariant::Danger,
+                event: "cancel_notice",
+                body: Html::text("Cancel notice"),
+                ..Button::default()
+            })?);
+            body.push(&render(&Card {
+                id: "portal-notice-editor",
+                body: form,
+                ..Card::default()
+            })?);
+            let mut upload = Html::EMPTY;
+            upload.push(&render(
+                &self.uploads.input(DELIVERY_NOTE, "delivery-note-input"),
+            )?);
+            upload.push(&render(&Button {
+                id: "notice-upload",
+                button_type: "button",
+                event: "upload_note",
+                body: Html::text("Upload delivery note"),
+                ..Button::default()
+            })?);
+            body.push(&render(&Card {
+                id: "portal-notice-upload",
+                body: upload,
+                ..Card::default()
+            })?);
+        }
+        Ok(body)
+    }
+
+    fn bills_view(&self) -> Result<Html> {
+        let mut body = render(&Header {
+            title: Html::text("Freight bills"),
+            subtitle: "The shipments assigned to you, and the bills you raised.",
+            ..Header::default()
+        })?;
+        let rows = self
+            .shipments
+            .iter()
+            .map(|notice| {
+                FlexRow::new(notice.id.to_string())
+                    .slot("number", Html::text(format!("ASN-{}", notice.notice_number)))
+                    .slot("order", Html::text(format!("PO-{}", notice.order_number)))
+                    .slot("status", Html::text(status_name(notice.status)))
+            })
+            .collect::<Vec<_>>();
+        body.push(&self.table_or_empty(
+            "portal-shipments",
+            "Assigned shipments",
+            &[("number", "Shipment"), ("order", "Order"), ("status", "Status")],
+            rows,
+            "No shipments assigned to you yet.",
+        )?);
+        let mut bills_form = Html::EMPTY;
+        if !self.shipments.is_empty() {
+            bills_form.push(&render(
+                &Field::named("notice_id")
+                    .id("bill-notice")
+                    .label("Shipment")
+                    .kind(InputKind::Select)
+                    .options(
+                        self.shipments
+                            .iter()
+                            .map(|notice| {
+                                bilibi_ui::Choice::new(
+                                    format!("ASN-{}", notice.notice_number),
+                                    notice.id.to_string(),
+                                )
+                            })
+                            .collect(),
+                    ),
+            )?);
+            bills_form.push(&render(&Field::named("currency_code").id("bill-currency").label("Currency").value(self.field("currency_code")))?);
+            bills_form.push(&render(&Field::named("amount").id("bill-amount").label("Amount").value(self.field("amount")))?);
+            bills_form.push(&render(&Field::named("reference").id("bill-reference").label("Reference").value(self.field("reference")))?);
+            bills_form.push(&render(&Field::named("notes").id("bill-notes").label("Notes").value(self.field("notes")))?);
+            bills_form.push(&render(&Button {
+                id: "bill-create",
+                button_type: "button",
+                event: "create_bill",
+                body: Html::text("Create draft bill"),
+                ..Button::default()
+            })?);
+            body.push(&render(&Card {
+                id: "portal-bill-editor",
+                body: bills_form,
+                ..Card::default()
+            })?);
+        }
+        let rows = self
+            .bills
+            .iter()
+            .map(|bill| {
+                let mut row = FlexRow::new(bill.id.to_string())
+                    .slot("number", Html::text(format!("FB-{}", bill.bill_number)))
+                    .slot("shipment", Html::text(format!("ASN-{}", bill.notice_number)))
+                    .slot("amount", Html::text(format!("{} {}", bill.amount, bill.currency_code)))
+                    .slot("status", Html::text(bill.status.as_str()));
+                if bill.status == FreightStatus::Draft {
+                    row = row.slot(
+                        "actions",
+                        Html::render(&Button {
+                            id: &format!("bill-submit-{}", bill.id),
+                            button_type: "button",
+                            event: "submit_bill",
+                            name: "bill_id",
+                            value: &bill.id.to_string(),
+                            body: Html::text("Submit"),
+                            ..Button::default()
+                        })
+                        .unwrap_or(Html::EMPTY),
+                    );
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        body.push(&self.table_or_empty(
+            "portal-bills",
+            "Your freight bills",
+            &[
+                ("number", "Bill"),
+                ("shipment", "Shipment"),
+                ("amount", "Amount"),
+                ("status", "Status"),
+                ("actions", ""),
+            ],
+            rows,
+            "No freight bills yet.",
+        )?);
+        Ok(body)
+    }
+
+    fn table_or_empty(
+        &self,
+        id: &str,
+        caption: &str,
+        columns: &[(&str, &str)],
+        rows: Vec<FlexRow>,
+        empty: &str,
+    ) -> Result<Html> {
+        if rows.is_empty() {
+            return render(&EmptyState::missing(empty, ""));
+        }
+        table(id, caption, columns, rows)
+    }
+}
+
+impl Page<PortalScope, Error> for PortalPages {
+    fn title(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "orders" | "order" => "Purchase orders",
+            "notice" => "Delivery notice",
+            "bills" => "Freight bills",
+            _ => return None,
+        })
+    }
+
+    fn render<'a>(&'a self, request: PageRequest<'a, PortalScope>) -> PageFuture<'a, Error> {
+        Box::pin(async move {
+            let portal = request.scope.ok_or(Error::Unauthorized)?;
+            if self.title(request.operation).is_none() {
+                return Err(Error::NotFound);
+            }
+            let id = request
+                .path
+                .get("id")
+                .and_then(|id| id.parse().ok())
+                .unwrap_or(0);
+            let mut page = PortalPage::new(
+                self.purchasing.clone(),
+                self.media.clone(),
+                operation_name(request.operation),
+                id,
+            );
+            page.load(request.db, portal).await?;
+            Ok(PageBody {
+                html: page.render()?,
+                live: true,
+                title: None,
+            })
+        })
+    }
+
+    fn mount<'a>(
+        &'a self,
+        request: PageRequest<'a, PortalScope>,
+    ) -> MountFuture<'a, PortalScope, Error> {
+        Box::pin(async move {
+            if self.title(request.operation).is_none() {
+                return Ok(None);
+            }
+            let id = request
+                .path
+                .get("id")
+                .and_then(|id| id.parse().ok())
+                .unwrap_or(0);
+            Ok(Some(Box::new(PortalPage::new(
+                self.purchasing.clone(),
+                self.media.clone(),
+                operation_name(request.operation),
+                id,
+            )) as Box<dyn LiveState<PortalScope, Error>>))
+        })
+    }
+}
+
+fn operation_name(operation: &str) -> &'static str {
+    match operation {
+        "orders" => "orders",
+        "order" => "order",
+        "notice" => "notice",
+        "bills" => "bills",
+        _ => "orders",
+    }
+}

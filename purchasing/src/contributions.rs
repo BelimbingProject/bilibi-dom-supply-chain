@@ -33,6 +33,10 @@ pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
 /// Records or reverses goods received against a sent order; Receiving's seam.
 pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
+/// A supplier's own portal: its open orders and its delivery notices.
+pub const PORTAL_SUPPLIER: &str = "supply-chain.purchasing.portal.supplier";
+/// A forwarder's own portal: its assigned notices and freight bills.
+pub const PORTAL_FORWARDER: &str = "supply-chain.purchasing.portal.forwarder";
 /// Every Purchasing capability; the Tenant Owner role holds them all.
 pub const CAPABILITIES: [&str; 8] = [
     crate::follow_up::MANAGE,
@@ -59,7 +63,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/ports", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
         migrations: &[
 
 
@@ -76,6 +80,7 @@ inventory::submit! {
         ("supply-chain-purchasing-005-supplier-party", include_str!("../migrations/005-supplier-party.sql")),
         ("supply-chain-purchasing-006-request-approval-and-landed-inputs", include_str!("../migrations/006-request-approval-and-landed-inputs.sql")),
         ("supply-chain-purchasing-007-order-snapshot-seq", include_str!("../migrations/007-order-snapshot-seq.sql")),
+        ("supply-chain-purchasing-008-delivery-portal", include_str!("../migrations/008-delivery-portal.sql")),
 ],
         services: &[
             Service {
@@ -94,6 +99,7 @@ inventory::submit! {
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,
                         parties,
+                        services.get("base/notifications.sink")?,
                     )))
                 },
             },
@@ -105,10 +111,29 @@ inventory::submit! {
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
+                        services.get("base/notifications.sink")?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
                         crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?)
                             .with_panels(crate::web::record_panels()?),
+                    ))))
+                },
+            },
+            Service {
+                id: PORTAL_PAGES,
+                factory: |services| {
+                    let purchasing = Purchasing::new(
+                        services.get::<MutationBoundary>("base/database.mutations")?,
+                        services.get::<Events>(bilibi_events::SERVICE)?,
+                        services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
+                        services.get("base/notifications.sink")?,
+                    );
+                    Ok(Arc::new(PageService::<bilibi_tenancy::PortalScope, bilibi_database::Error>(Arc::new(
+                        crate::web::portal::PortalPages::new(
+                            purchasing,
+                            services.get(bilibi_media::SERVICE)?,
+                            services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
+                        ),
                     ))))
                 },
             },
@@ -125,6 +150,7 @@ inventory::submit! {
         capabilities: &[C::company(crate::follow_up::MANAGE),
             C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
             C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
+            C::portal(PORTAL_SUPPLIER), C::portal(PORTAL_FORWARDER),
         ],
         roles: &[RoleDefinition {
             code: "tenant_owner",
@@ -132,7 +158,21 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES)],
+        }, RoleDefinition::staff(&CAPABILITIES),
+        RoleDefinition {
+            code: "supplier_portal",
+            name: "Supplier portal",
+            description: "A supplier's customer account: its own open purchase orders and delivery notices",
+            grant_all: false,
+            capabilities: &[PORTAL_SUPPLIER],
+        },
+        RoleDefinition {
+            code: "forwarder_portal",
+            name: "Forwarder portal",
+            description: "A freight forwarder's customer account: its assigned shipments and freight bills",
+            grant_all: false,
+            capabilities: &[PORTAL_FORWARDER],
+        }],
         system_principals: &[],
     })
 }
@@ -158,12 +198,19 @@ inventory::submit! {
 
 /// The registry service ID of the module's pages.
 pub(crate) const PAGES: &str = "supply_chain/purchasing.pages";
+/// The supplier and forwarder portal pages.
+pub(crate) const PORTAL_PAGES: &str = "supply_chain/purchasing.portal_pages";
 /// The page paths, Bilimbi's `priv/web_routes.exs` verbatim.
 pub(crate) const SUPPLIERS_PATH: &str = "/supply-chain/suppliers";
 pub(crate) const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 pub(crate) const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
 pub(crate) const PRICES_PATH: &str = "/supply-chain/price-agreements";
 pub(crate) const RETURNS_PATH: &str = "/supply-chain/purchase-returns";
+pub(crate) const DELIVERIES_PATH: &str = "/supply-chain/delivery-notices";
+pub(crate) const PORTAL_ORDERS_PATH: &str = "/portal/supply-chain/orders";
+pub(crate) const PORTAL_ORDER_PATH: &str = "/portal/supply-chain/orders/{id}";
+pub(crate) const PORTAL_NOTICE_PATH: &str = "/portal/supply-chain/notices/{id}";
+pub(crate) const PORTAL_BILLS_PATH: &str = "/portal/supply-chain/freight-bills";
 
 // Each write-shaped event names the operation the page and AI Connect share.
 // Grid, dialog and column events write nothing, so they are not listed.
@@ -313,3 +360,61 @@ inventory::submit! {
         access: Access::Capability(VIEW), framed: true,
     })
 }
+
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.deliveries", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method: Method::Get, path: DELIVERIES_PATH, service: PAGES, operation: "deliveries",
+        access: Access::Capability(VIEW), framed: true,
+    })
+}
+// The supplier's and forwarder's own portal pages. Each route asks for a
+// portal capability only; a staff capability can never open one.
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.portal-orders", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: PORTAL_ORDERS_PATH, service: PORTAL_PAGES, operation: "orders",
+        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.portal-order", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: PORTAL_ORDER_PATH, service: PORTAL_PAGES, operation: "order",
+        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.portal-notice", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: PORTAL_NOTICE_PATH, service: PORTAL_PAGES, operation: "notice",
+        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+    })
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.portal-bills", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: PORTAL_BILLS_PATH, service: PORTAL_PAGES, operation: "bills",
+        access: Access::Portal(PORTAL_FORWARDER), framed: false,
+    })
+}
+
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
+    MenuItem::page("supply_chain.deliveries", "Delivery notices", DELIVERIES_PATH)
+        .company_scoped()
+        .under("supply_chain")
+        .requires(Requirement::Capability(VIEW))
+        .order(70)
+);
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
+    MenuItem::page("portal.supplier_orders", "Purchase orders", PORTAL_ORDERS_PATH)
+        .under(bilibi_menu::PORTAL_ROOT)
+        .icon("clipboard-document-list")
+        .requires(Requirement::Capability(PORTAL_SUPPLIER))
+        .order(100)
+);
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
+    MenuItem::page("portal.forwarder_bills", "Freight bills", PORTAL_BILLS_PATH)
+        .under(bilibi_menu::PORTAL_ROOT)
+        .icon("truck")
+        .requires(Requirement::Capability(PORTAL_FORWARDER))
+        .order(100)
+);

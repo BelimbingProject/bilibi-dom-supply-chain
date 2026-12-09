@@ -6,6 +6,8 @@
 //! page-clearing error. The shared operation returns Bilimbi's sentence
 //! (`Refusal::text`), so pages do not word refusals themselves.
 mod calls;
+mod deliveries;
+mod portal;
 mod lists;
 mod order;
 mod order_amend;
@@ -111,6 +113,7 @@ impl Page<Scope, Error> for Pages {
             "prices" => Some("Price agreements"),
             "returns" => Some("Purchase returns"),
             "return" => Some("Purchase return"),
+            "deliveries" => Some("Delivery notices"),
             _ => None,
         }
     }
@@ -167,6 +170,11 @@ impl Page<Scope, Error> for Pages {
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
+                "deliveries" => {
+                    let mut page = deliveries::Deliveries::new(self.0.clone(), request.query)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -203,6 +211,9 @@ impl Page<Scope, Error> for Pages {
                     request.framed,
                 )?),
                 "return" => Box::new(returns::ReturnPage::new(self.0.clone(), request.path)),
+                "deliveries" => {
+                    Box::new(deliveries::Deliveries::new(self.0.clone(), request.query)?)
+                }
                 _ => return Ok(None),
             };
             Ok(Some(state))
