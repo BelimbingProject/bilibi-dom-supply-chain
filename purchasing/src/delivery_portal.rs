@@ -50,7 +50,7 @@ async fn rows(
     organisation: i64,
     table: &str,
 ) -> Result<Vec<(i64, i64)>> {
-    Ok(client
+    client
         .query(
             &format!(
                 "SELECT company_id,id FROM supply_chain_purchasing_{table} \
@@ -61,7 +61,7 @@ async fn rows(
         .await?
         .iter()
         .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
-        .collect::<Result<Vec<_>>>()?)
+        .collect::<Result<Vec<_>>>()
 }
 
 /// The one party this customer is. A customer with no company, no matching

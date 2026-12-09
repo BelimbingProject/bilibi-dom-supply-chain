@@ -472,7 +472,7 @@ pub(crate) async fn lock_notice(
 ) -> Result<Option<LockedNotice>> {
     let supplier: Option<Vec<i64>> = supplier_ids.map(<[i64]>::to_vec);
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
-    Ok(tx
+    tx
         .sql()
         .query_opt(
             "SELECT company_id,forwarder_id,order_id,status \
@@ -492,7 +492,7 @@ pub(crate) async fn lock_notice(
                 status: delivery_status(row.try_get::<_, String>(3)?.as_str())?,
             })
         })
-        .transpose()?)
+        .transpose()?
 }
 
 pub(crate) fn transition_refusal(

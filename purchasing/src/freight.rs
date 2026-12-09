@@ -151,7 +151,7 @@ pub(crate) async fn lock(
     forwarder_ids: Option<&[i64]>,
 ) -> Result<Option<LockedBill>> {
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
-    Ok(tx
+    tx
         .sql()
         .query_opt(
             "SELECT company_id,status FROM supply_chain_purchasing_freight_bills \
@@ -166,7 +166,7 @@ pub(crate) async fn lock(
                 status: status(row.try_get::<_, String>(1)?.as_str())?,
             })
         })
-        .transpose()?)
+        .transpose()?
 }
 
 pub(crate) fn transition_refusal(status: FreightStatus, target: &'static str) -> Refusal {
