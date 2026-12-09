@@ -11,7 +11,6 @@ use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use rust_decimal::Decimal;
 use serde_json::json;
-use tokio_postgres::GenericClient;
 
 /// Changes a draft notice's header and, when given, replaces its lines. The
 /// notice was locked by [`lock_notice`], so its status cannot change under us.
