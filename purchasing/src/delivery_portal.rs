@@ -443,6 +443,7 @@ pub(crate) async fn create_forwarder_bill(
     }
     let outcome = crate::freight::create(
         &mut tx,
+        portal.scope(),
         portal.scope().tenant(),
         locked.company_id,
         locked.forwarder_id.unwrap_or_default(),
@@ -627,7 +628,7 @@ pub(crate) async fn forwarder_bill_write(
     let tenant = portal.scope().tenant();
     let outcome = match action {
         BillAction::Update(changes) => {
-            crate::freight::update(&mut tx, tenant, bill_id, &locked, changes).await?
+            crate::freight::update(&mut tx, portal.scope(), tenant, bill_id, &locked, changes).await?
         }
         BillAction::Submit => {
             let outcome =

@@ -170,6 +170,34 @@ pub(crate) async fn submit_notice(
     if unlined == 0 {
         return Ok(Outcome::Refused(Refusal::NoLines));
     }
+    // Other drafts may have taken the open quantity since this one was
+    // written: the cap is decided again at submit, under the company lock.
+    let lines: Vec<crate::delivery_types::NewDeliveryLine> = tx
+        .sql()
+        .query(
+            "SELECT order_line_id, quantity::text FROM supply_chain_purchasing_delivery_notice_lines \
+             WHERE tenant_id=$1 AND notice_id=$2 ORDER BY id",
+            &[&tenant, &notice_id],
+        )
+        .await?
+        .iter()
+        .map(|row| crate::delivery_types::NewDeliveryLine {
+            order_line_id: row.get(0),
+            quantity: row.get(1),
+        })
+        .collect();
+    if let Err(refusal) = validate_notice_lines(
+        tx.sql(),
+        tenant,
+        locked.company_id,
+        locked.order_id,
+        Some(notice_id),
+        &lines,
+    )
+    .await?
+    {
+        return Ok(Outcome::Refused(refusal));
+    }
     let company_id = locked.company_id;
     tx.mutate(move |sql| {
         Box::pin(async move {

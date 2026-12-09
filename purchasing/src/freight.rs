@@ -199,6 +199,7 @@ fn currency(value: &str) -> std::result::Result<String, FieldError> {
 
 pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
     tenant: i64,
     company_id: i64,
     forwarder_id: i64,
@@ -209,10 +210,22 @@ pub(crate) async fn create(
         Ok(amount) => amount,
         Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
     };
-    let currency_code = match currency(&input.currency_code) {
+    let mut currency_code = match currency(&input.currency_code) {
         Ok(code) => code,
         Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
     };
+    match crate::request_approval::currencies()?
+        .check(tx, scope, &currency_code)
+        .await?
+    {
+        Ok(currency) => currency_code = currency.code,
+        Err(_) => {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                "is invalid",
+            )])))
+        }
+    }
     let notice_id = input.notice_id;
     let notice = tx
         .sql()
@@ -297,6 +310,7 @@ pub(crate) async fn create(
 
 pub(crate) async fn update(
     tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
     tenant: i64,
     bill_id: i64,
     locked: &LockedBill,
@@ -330,6 +344,18 @@ pub(crate) async fn update(
         .as_deref()
         .map(|value| optional(value, 1000))
         .transpose();
+    if let Some(code) = &currency_code {
+        if crate::request_approval::currencies()?
+            .check(tx, scope, code)
+            .await?
+            .is_err()
+        {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                "is invalid",
+            )])));
+        }
+    }
     let (Ok(reference), Ok(notes)) = (reference, notes) else {
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
             "text",
