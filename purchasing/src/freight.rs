@@ -166,7 +166,7 @@ pub(crate) async fn lock(
                 status: status(row.try_get::<_, String>(1)?.as_str())?,
             })
         })
-        .transpose()?
+        .transpose()
 }
 
 pub(crate) fn transition_refusal(status: FreightStatus, target: &'static str) -> Refusal {

@@ -492,7 +492,7 @@ pub(crate) async fn lock_notice(
                 status: delivery_status(row.try_get::<_, String>(3)?.as_str())?,
             })
         })
-        .transpose()?
+        .transpose()
 }
 
 pub(crate) fn transition_refusal(
