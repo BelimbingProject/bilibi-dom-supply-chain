@@ -119,8 +119,11 @@ The Warehouse walkthrough (`fixtures/walkthrough/src/warehouse.rs` and `fixtures
 ```sh
 createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough
 export DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/bilibi_sc_walkthrough
-# The delivery-note proof signs a link; use the same key for the web run.
-export BILIBI_MEDIA_SIGNING_KEY=walkthrough-only-media-key
+# Development mode skips the step-up check when the fixture assigns roles.
+export BILIBI_ENV=development
+# The delivery-note proof signs a link; Media needs exactly 64 hex characters.
+# Use the same key for the web run.
+export BILIBI_MEDIA_SIGNING_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 cargo run -p bilibi-supply-chain-walkthrough
 APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```
