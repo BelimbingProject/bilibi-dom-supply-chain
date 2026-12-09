@@ -3,14 +3,14 @@
 //! keep its delivery note. The caller locks the notice first (`delivery`).
 use crate::validate::{date, optional_text, Checks};
 use crate::delivery::{
-    get_notice, load_notice_details, notice_from_row, notice_json, parse_quantity, transition_refusal,
+    get_notice, lock_notice, notice_from_row, notice_json, transition_refusal,
     validate_notice_lines, LockedNotice, NOTICE_SELECT,
 };
-use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus, NewDeliveryNotice};
+use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use rust_decimal::Decimal;
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio_postgres::GenericClient;
 
 /// Changes a draft notice's header and, when given, replaces its lines. The

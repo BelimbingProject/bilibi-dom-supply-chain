@@ -6,7 +6,7 @@
 //! further limited to the party ids its `PortalScope` binds (see
 //! `delivery_portal`), and a staff caller to the one company it authorized.
 use crate::delivery_types::{
-    DeliveryChanges, DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
+    DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
     NewDeliveryLine, NewDeliveryNotice,
 };
 use crate::validate::{date, optional_text, Checks, INVALID};
@@ -242,9 +242,9 @@ pub(crate) fn parse_quantity(line: usize, text: &str) -> std::result::Result<Dec
     Ok(quantity)
 }
 
-struct ValidNoticeLine {
-    order_line_id: i64,
-    quantity: Decimal,
+pub(crate) struct ValidNoticeLine {
+    pub(crate) order_line_id: i64,
+    pub(crate) quantity: Decimal,
 }
 
 /// Checks the notice's lines against the order's current lines and the open
