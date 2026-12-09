@@ -66,7 +66,7 @@ async fn customer(
         .execute(
             "INSERT INTO user_identities(id,kind,tenant_id,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
              VALUES($1,'customer',$2,$3,'not-a-sign-in',$2) ON CONFLICT DO NOTHING",
-            &[&identity, &email, &TENANT],
+            &[&identity, &TENANT, &email],
         )
         .await?;
     client
