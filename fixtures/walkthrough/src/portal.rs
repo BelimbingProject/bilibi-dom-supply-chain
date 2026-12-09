@@ -7,8 +7,9 @@
 //! rather than the page's. The same proof runs in the composed walkthrough and
 //! when only this Domain's modules are mounted (it uses Purchasing and Core
 //! services, nothing from another Domain).
-use crate::{
-    NewDeliveryLine, NewDeliveryNotice, NewOrder, Outcome, Purchasing, SERVICE,
+use bilibi_supply_chain_purchasing::{
+    DeliveryChanges, NewDeliveryLine, NewDeliveryNotice, NewOrder, NewOrderLine, Outcome,
+    Purchasing, SERVICE,
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -161,10 +162,10 @@ pub async fn run(
     .await?;
     let portal_a = seal(client, &authentication, USER_A).await?;
     let portal_b = seal(client, &authentication, USER_B).await?;
-    grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;
-    grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;
-    grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;
-    grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?
+    grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;;
+    grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;;
+    grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;;
+    grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?;
 
     // An open order of supplier A.
     let order = match client
@@ -182,14 +183,14 @@ pub async fn run(
             .ok_or(Error::Internal)?,
         None => {
             let new = NewOrder {
-                supplier_id: supplier_a,
+                supplier_id: Some(supplier_a),
                 currency_code: "MYR".into(),
-                lines: vec![crate::NewOrderLine {
+                lines: vec![NewOrderLine {
                     description: "Portal proof goods".into(),
                     quantity: "10".into(),
                     unit: "piece".into(),
                     unit_price: "5".into(),
-                    ..crate::NewOrderLine::default()
+                    ..NewOrderLine::default()
                 }],
                 ..NewOrder::default()
             };
@@ -199,7 +200,7 @@ pub async fn run(
             };
             let _ = purchasing.submit_order(db, admin, COMPANY, order.id).await?;
             let _ = purchasing
-                .approve_order(db, manager, COMPANY, order.id, None)
+                .approve_order(db, manager, COMPANY, order.id, "")
                 .await?;
             match purchasing.send_order(db, admin, COMPANY, order.id).await? {
                 Outcome::Saved(order) => order,
@@ -250,9 +251,9 @@ pub async fn run(
             .is_none(),
         "supplier B cannot read supplier A's delivery notice",
     )?;
-    let changes = crate::DeliveryChanges {
+    let changes = DeliveryChanges {
         notes: Some("changed by B".into()),
-        ..crate::DeliveryChanges::default()
+        ..DeliveryChanges::default()
     };
     check(
         matches!(
