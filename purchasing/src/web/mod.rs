@@ -501,9 +501,9 @@ pub(super) fn company_filter(
     ))
 }
 
-/// TODO(copy): a sentence for a new record whose company was not chosen.
 fn missing_company(flash: &mut Flash) {
-    flash.error("TODO(copy)");
+    // TODO(copy): a sentence for a new record whose company was not chosen.
+    flash.error("Choose a company first.");
 }
 
 #[cfg(test)]
