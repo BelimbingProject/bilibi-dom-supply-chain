@@ -126,26 +126,19 @@ pub(crate) async fn supplier_orders(
 ) -> Result<Vec<crate::Order>> {
     let tenant = portal.scope().tenant();
     let mut orders = Vec::new();
-    for (company, supplier) in party
-        .companies
-        .iter()
-        .flat_map(|company| {
-            party
-                .ids
-                .iter()
-                .map(move |supplier: &i64| (*company, *supplier))
-        })
-    {
-        for status in [
-            crate::OrderStatus::Sent,
-            crate::OrderStatus::PartiallyReceived,
-        ] {
-            let query = crate::OrderQuery {
-                status: Some(status),
-                supplier_id: Some(supplier),
-                limit: crate::MAX_LIMIT,
-            };
-            orders.extend(crate::orders::list(client, tenant, company, query).await?);
+    for company in &party.companies {
+        for supplier in &party.ids {
+            for status in [
+                crate::OrderStatus::Sent,
+                crate::OrderStatus::PartiallyReceived,
+            ] {
+                let query = crate::OrderQuery {
+                    status: Some(status),
+                    supplier_id: Some(*supplier),
+                    limit: crate::MAX_LIMIT,
+                };
+                orders.extend(crate::orders::list(client, tenant, *company, query).await?);
+            }
         }
     }
     orders.sort_by_key(|order| std::cmp::Reverse((order.inserted_at, order.id)));
