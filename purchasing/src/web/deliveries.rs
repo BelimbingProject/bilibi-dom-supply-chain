@@ -7,15 +7,15 @@
 use super::lists::{columns, table};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, Outcome,
-    Refusal, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
+    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, Outcome, Refusal,
+    APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field, FlexRow, FlashMap, Html,
+    Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field, FlashMap, FlexRow, Html,
     InputKind, ListColumns, ListSpec, ListState,
 };
 use serde_json::Value;
@@ -146,25 +146,26 @@ impl Deliveries {
         self.notice_list.to_params()
     }
 
-    async fn event(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        payload: &Value,
-    ) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
         match text(payload, "type") {
             "forwarders_grid" => {
                 if let ColumnsOutcome::Sort(column) = self.forwarder_columns.handle(
-                    &bilibi_ui::params::string_values_checked(payload, bilibi_ui::params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
                 ) {
                     let _ = column;
                 }
             }
             "notices_grid" => {
                 if let ColumnsOutcome::Sort(column) = self.notice_columns.handle(
-                    &bilibi_ui::params::string_values_checked(payload, bilibi_ui::params::FIELD_LIMIT)
-                        .map_err(Error::refused)?,
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
                 ) {
                     if !self.notice_list.next_sort(&column) {
                         return Err(Error::Invalid);
@@ -240,7 +241,8 @@ impl Deliveries {
                         self.forwarder_errors.clear();
                         self.forwarder_open = false;
                         self.rows_changed = true;
-                        self.flash.success(format!("Forwarder {} added.", saved.code));
+                        self.flash
+                            .success(format!("Forwarder {} added.", saved.code));
                     }
                     Outcome::Refused(Refusal::Invalid(errors)) => {
                         self.forwarder_form = form;
@@ -302,7 +304,8 @@ impl Deliveries {
         let reason = text(payload, "reason").to_owned();
         let reason = (!reason.trim().is_empty()).then_some(reason.as_str());
         let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
-            self.flash.error("That delivery notice is no longer available.");
+            self.flash
+                .error("That delivery notice is no longer available.");
             return Ok(());
         };
         let outcome = match text(payload, "type") {
@@ -330,7 +333,8 @@ impl Deliveries {
             }
             "accept_bill" | "reject_bill" => {
                 let Some(bill_id) = text(payload, "bill_id").parse::<i64>().ok() else {
-                    self.flash.error("That freight bill is no longer available.");
+                    self.flash
+                        .error("That freight bill is no longer available.");
                     return Ok(());
                 };
                 let accept = text(payload, "type") == "accept_bill";
@@ -424,21 +428,28 @@ impl Deliveries {
                     )
                     .slot(
                         "state",
-                        Html::text(if forwarder.active { "active" } else { "inactive" }),
+                        Html::text(if forwarder.active {
+                            "active"
+                        } else {
+                            "inactive"
+                        }),
                     );
-                row = row.slot("actions", render(&Button {
-                    id: &format!("forwarder-toggle-{}", forwarder.id),
-                    button_type: "button",
-                    event: "toggle_forwarder",
-                    name: "id",
-                    value: &forwarder.id.to_string(),
-                    body: Html::text(if forwarder.active {
-                        "Deactivate"
-                    } else {
-                        "Activate"
-                    }),
-                    ..Button::default()
-                })?);
+                row = row.slot(
+                    "actions",
+                    render(&Button {
+                        id: &format!("forwarder-toggle-{}", forwarder.id),
+                        button_type: "button",
+                        event: "toggle_forwarder",
+                        name: "id",
+                        value: &forwarder.id.to_string(),
+                        body: Html::text(if forwarder.active {
+                            "Deactivate"
+                        } else {
+                            "Activate"
+                        }),
+                        ..Button::default()
+                    })?,
+                );
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -476,15 +487,18 @@ impl Deliveries {
                         "expected",
                         Html::text(notice.expected_on.as_deref().unwrap_or("")),
                     );
-                row = row.slot("actions", render(&Button {
-                    id: &format!("notice-open-{}", notice.id),
-                    button_type: "button",
-                    event: "open_notice",
-                    name: "id",
-                    value: &notice.id.to_string(),
-                    body: Html::text("Open"),
-                    ..Button::default()
-                })?);
+                row = row.slot(
+                    "actions",
+                    render(&Button {
+                        id: &format!("notice-open-{}", notice.id),
+                        button_type: "button",
+                        event: "open_notice",
+                        name: "id",
+                        value: &notice.id.to_string(),
+                        body: Html::text("Open"),
+                        ..Button::default()
+                    })?,
+                );
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -496,7 +510,10 @@ impl Deliveries {
             &self.notice_list,
             rows,
             true,
-            EmptyState::missing("No delivery notices yet.", "Your suppliers create them on their portal."),
+            EmptyState::missing(
+                "No delivery notices yet.",
+                "Your suppliers create them on their portal.",
+            ),
         )
     }
 
@@ -507,12 +524,39 @@ impl Deliveries {
         let facts = render(&Facts {
             id: "notice-facts",
             items: vec![
-                Fact { title: "Order", id: "notice-order", value: Html::text(&notice.order_number.to_string()) },
-                Fact { title: "Supplier", id: "notice-supplier", value: Html::text(&notice.supplier_code) },
-                Fact { title: "Status", id: "notice-status", value: Html::text(notice.status.as_str()) },
-                Fact { title: "Forwarder", id: "notice-forwarder", value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")) },
-                Fact { title: "Expected", id: "notice-expected", value: Html::text(notice.expected_on.as_deref().unwrap_or("")) },
-                Fact { title: "Delivery note", id: "notice-document", value: Html::text(match notice.delivery_note_asset_id { Some(_) => "Uploaded", None => "None" }) },
+                Fact {
+                    title: "Order",
+                    id: "notice-order",
+                    value: Html::text(&notice.order_number.to_string()),
+                },
+                Fact {
+                    title: "Supplier",
+                    id: "notice-supplier",
+                    value: Html::text(&notice.supplier_code),
+                },
+                Fact {
+                    title: "Status",
+                    id: "notice-status",
+                    value: Html::text(notice.status.as_str()),
+                },
+                Fact {
+                    title: "Forwarder",
+                    id: "notice-forwarder",
+                    value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
+                },
+                Fact {
+                    title: "Expected",
+                    id: "notice-expected",
+                    value: Html::text(notice.expected_on.as_deref().unwrap_or("")),
+                },
+                Fact {
+                    title: "Delivery note",
+                    id: "notice-document",
+                    value: Html::text(match notice.delivery_note_asset_id {
+                        Some(_) => "Uploaded",
+                        None => "None",
+                    }),
+                },
             ],
         })?;
         let lines = notice
@@ -556,11 +600,13 @@ impl Deliveries {
                 .map(|forwarder| bilibi_ui::Choice::new(&forwarder.name, forwarder.id.to_string()))
                 .collect();
             if !choices.is_empty() {
-                actions.push(&render(&Field::named("forwarder_id")
-                    .id("notice-forwarder-choice")
-                    .label("Forwarder")
-                    .kind(InputKind::Select)
-                    .options(choices))?);
+                actions.push(&render(
+                    &Field::named("forwarder_id")
+                        .id("notice-forwarder-choice")
+                        .label("Forwarder")
+                        .kind(InputKind::Select)
+                        .options(choices),
+                )?);
                 actions.push(&render(&Button {
                     id: "notice-assign",
                     button_type: "button",
@@ -645,4 +691,3 @@ fn form_values(payload: &Value, namespace: &str, fields: &[&str]) -> HashMap<Str
         })
         .collect()
 }
-

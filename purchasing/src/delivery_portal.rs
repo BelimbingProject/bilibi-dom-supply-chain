@@ -9,9 +9,7 @@
 //! repeats that binding inside its mutation transaction after locking the
 //! buying company, so a changed affiliation or party row cannot slip between
 //! the page's check and the write.
-use crate::delivery_types::{
-    DeliveryChanges, DeliveryNotice, NewDeliveryNotice, NewFreightBill,
-};
+use crate::delivery_types::{DeliveryChanges, DeliveryNotice, NewDeliveryNotice, NewFreightBill};
 use crate::{Outcome, Purchasing};
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::PortalScope;
@@ -356,10 +354,16 @@ pub(crate) async fn create_supplier_notice(
     input: &NewDeliveryNotice,
 ) -> Result<Outcome<DeliveryNotice>> {
     let client = db.get_mut().await?;
-    let mut tx = begin(facade, client, portal, "supply_chain.purchasing.notice.create").await?;
+    let mut tx = begin(
+        facade,
+        client,
+        portal,
+        "supply_chain.purchasing.notice.create",
+    )
+    .await?;
     let party = recheck(&tx, portal, true).await?;
-    let Some(company) = crate::orders::company_of(tx.sql(), portal.scope().tenant(), input.order_id)
-        .await?
+    let Some(company) =
+        crate::orders::company_of(tx.sql(), portal.scope().tenant(), input.order_id).await?
     else {
         tx.rollback().await?;
         return Err(Error::NotFound);
@@ -385,9 +389,15 @@ pub(crate) async fn create_supplier_notice(
         tx.rollback().await?;
         return Ok(Outcome::CompanyArchived);
     }
-    let outcome =
-        crate::delivery::create_notice(&mut tx, portal.scope().tenant(), company, supplier_id, actor(portal), input)
-            .await?;
+    let outcome = crate::delivery::create_notice(
+        &mut tx,
+        portal.scope().tenant(),
+        company,
+        supplier_id,
+        actor(portal),
+        input,
+    )
+    .await?;
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
 }
@@ -399,7 +409,13 @@ pub(crate) async fn create_forwarder_bill(
     input: &NewFreightBill,
 ) -> Result<Outcome<crate::FreightBill>> {
     let client = db.get_mut().await?;
-    let mut tx = begin(facade, client, portal, "supply_chain.purchasing.freight_bill.create").await?;
+    let mut tx = begin(
+        facade,
+        client,
+        portal,
+        "supply_chain.purchasing.freight_bill.create",
+    )
+    .await?;
     let party = recheck(&tx, portal, false).await?;
     let Some(locked) = crate::delivery::lock_notice(
         &mut tx,
@@ -414,7 +430,10 @@ pub(crate) async fn create_forwarder_bill(
         tx.rollback().await?;
         return Err(Error::NotFound);
     };
-    if locked.forwarder_id.is_none_or(|id| !party.ids.contains(&id)) {
+    if locked
+        .forwarder_id
+        .is_none_or(|id| !party.ids.contains(&id))
+    {
         tx.rollback().await?;
         return Err(Error::NotFound);
     }
@@ -433,6 +452,47 @@ pub(crate) async fn create_forwarder_bill(
     .await?;
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
+}
+
+/// Stores a supplier's delivery note as a private Media asset and keeps its
+/// id on the supplier's own draft notice. The asset id is made here, never
+/// taken from a request, so a notice cannot point at another party's file.
+pub(crate) async fn upload_delivery_note(
+    facade: &Purchasing,
+    db: &mut Db,
+    portal: &PortalScope,
+    notice_id: i64,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<Outcome<DeliveryNotice>> {
+    let directory = format!("supply-chain/delivery-notes/{notice_id}");
+    let asset = facade
+        .media
+        .put_upload(
+            db,
+            portal.scope(),
+            "local",
+            &directory,
+            bilibi_media::Upload { filename, bytes },
+            Some(serde_json::json!({"notice_id": notice_id})),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let outcome = supplier_notice_write(
+        facade,
+        db,
+        portal,
+        notice_id,
+        NoticeAction::DeliveryNote(Some(asset.id)),
+    )
+    .await;
+    if !matches!(&outcome, Ok(Outcome::Saved(_))) {
+        let _ = facade
+            .media
+            .delete_asset(db, portal.scope(), asset.id)
+            .await;
+    }
+    outcome
 }
 
 pub(crate) enum NoticeAction<'a> {
@@ -548,9 +608,14 @@ pub(crate) async fn forwarder_bill_write(
     let name = action.name();
     let mut tx = begin(facade, client, portal, name).await?;
     let party = recheck(&tx, portal, false).await?;
-    let Some(locked) =
-        crate::freight::lock(&mut tx, portal.scope().tenant(), bill_id, None, Some(&party.ids))
-            .await?
+    let Some(locked) = crate::freight::lock(
+        &mut tx,
+        portal.scope().tenant(),
+        bill_id,
+        None,
+        Some(&party.ids),
+    )
+    .await?
     else {
         tx.rollback().await?;
         return Err(Error::NotFound);

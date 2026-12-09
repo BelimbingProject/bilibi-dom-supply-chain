@@ -66,7 +66,6 @@ pub(crate) fn notice_from_row(row: &Row) -> Result<DeliveryNotice> {
     })
 }
 
-
 pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
     json!({
         "id": notice.id, "company_id": notice.company_id,
@@ -79,7 +78,6 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
         "decision_reason": notice.decision_reason,
     })
 }
-
 
 /// Attaches lines, history and bills to notice headers, in a few reads for
 /// the whole page rather than a round trip per row.
@@ -116,7 +114,10 @@ pub(crate) async fn load_notice_details(
         .await?;
     let mut bills = client
         .query(
-            &format!("{} WHERE b.tenant_id=$1 AND b.notice_id = ANY($2) ORDER BY b.id", crate::freight::BILL_SELECT),
+            &format!(
+                "{} WHERE b.tenant_id=$1 AND b.notice_id = ANY($2) ORDER BY b.id",
+                crate::freight::BILL_SELECT
+            ),
             &[&tenant, &ids],
         )
         .await?
@@ -190,13 +191,7 @@ pub(crate) async fn list_notices(
                  AND ($3::text IS NULL OR n.status=$3) AND ($4::bigint IS NULL OR n.order_id=$4) \
                  ORDER BY n.notice_number DESC LIMIT $5"
             ),
-            &[
-                &tenant,
-                &company_id,
-                &status,
-                &query.order_id,
-                &query.limit,
-            ],
+            &[&tenant, &company_id, &status, &query.order_id, &query.limit],
         )
         .await?
         .iter()
@@ -225,21 +220,19 @@ pub(crate) async fn get_notice(
     Ok(notices.pop())
 }
 
-
-
-
 /// The 1-based line number of each input line that breaks a rule, so a
 /// refusal can name it.
 fn parse_quantity(line: usize, text: &str) -> std::result::Result<Decimal, FieldError> {
     let trimmed = text.trim();
-    let quantity = Decimal::from_str(trimmed).map_err(|_| {
-        FieldError {
-            field: "quantity",
-            line: Some(line),
-            message: INVALID.into(),
-        }
+    let quantity = Decimal::from_str(trimmed).map_err(|_| FieldError {
+        field: "quantity",
+        line: Some(line),
+        message: INVALID.into(),
     })?;
-    if quantity <= Decimal::ZERO || quantity.scale() > 4 || quantity >= Decimal::from(10_000_000_000_000_000i64) {
+    if quantity <= Decimal::ZERO
+        || quantity.scale() > 4
+        || quantity >= Decimal::from(10_000_000_000_000_000i64)
+    {
         return Err(FieldError {
             field: "quantity",
             line: Some(line),
@@ -334,7 +327,6 @@ async fn validate_notice_lines(
     Ok(Ok(valid))
 }
 
-
 /// Creates a draft notice for an order, from either the staff page (a
 /// checked scope) or the supplier portal (its bound party). The caller has
 /// already proved who may do it and locked the buying company.
@@ -383,8 +375,10 @@ pub(crate) async fn create_notice(
         Ok(lines) => lines,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let reference = optional_text("reference", &input.reference, 100).map_err(|_| Error::Internal)?;
-    let expected_on = optional_text("expected_on", &input.expected_on, 10).map_err(|_| Error::Internal)?;
+    let reference =
+        optional_text("reference", &input.reference, 100).map_err(|_| Error::Internal)?;
+    let expected_on =
+        optional_text("expected_on", &input.expected_on, 10).map_err(|_| Error::Internal)?;
     let notes = optional_text("notes", &input.notes, 1000).map_err(|_| Error::Internal)?;
     let order_id = input.order_id;
     let created = tx
@@ -447,7 +441,9 @@ pub(crate) async fn create_notice(
         })
         .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, company_id, created).await?.ok_or(Error::Internal)?,
+        get_notice(tx.sql(), tenant, company_id, created)
+            .await?
+            .ok_or(Error::Internal)?,
     ))
 }
 
@@ -472,8 +468,7 @@ pub(crate) async fn lock_notice(
 ) -> Result<Option<LockedNotice>> {
     let supplier: Option<Vec<i64>> = supplier_ids.map(<[i64]>::to_vec);
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
-    tx
-        .sql()
+    tx.sql()
         .query_opt(
             "SELECT company_id,forwarder_id,order_id,status \
              FROM supply_chain_purchasing_delivery_notices \
@@ -495,10 +490,7 @@ pub(crate) async fn lock_notice(
         .transpose()
 }
 
-pub(crate) fn transition_refusal(
-    status: DeliveryStatus,
-    target: &'static str,
-) -> Refusal {
+pub(crate) fn transition_refusal(status: DeliveryStatus, target: &'static str) -> Refusal {
     Refusal::InvalidTransition {
         status: status.as_str(),
         target,
@@ -849,13 +841,16 @@ pub(crate) async fn assign_forwarder(
     notice_id: i64,
     forwarder_id: i64,
 ) -> Result<Outcome<DeliveryNotice>> {
-    let Some(forwarder) = crate::forwarders::get(tx.sql(), tenant, company_id, forwarder_id).await? else {
+    let Some(forwarder) =
+        crate::forwarders::get(tx.sql(), tenant, company_id, forwarder_id).await?
+    else {
         return Ok(Outcome::Refused(Refusal::ForwarderNotFound));
     };
     if !forwarder.active {
         return Ok(Outcome::Refused(Refusal::ForwarderInactive));
     }
-    let Some(locked) = lock_notice(tx, tenant, notice_id, Some(company_id), None, None).await? else {
+    let Some(locked) = lock_notice(tx, tenant, notice_id, Some(company_id), None, None).await?
+    else {
         return Ok(Outcome::Refused(Refusal::DeliveryNotFound));
     };
     if matches!(
@@ -871,7 +866,9 @@ pub(crate) async fn assign_forwarder(
         Box::pin(async move {
             let before = sql
                 .query_one(
-                    &format!("{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"),
+                    &format!(
+                        "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"
+                    ),
                     &[&tenant, &company_id, &notice_id],
                 )
                 .await?;
@@ -920,7 +917,9 @@ pub(crate) async fn set_delivery_note(
         Box::pin(async move {
             let before = sql
                 .query_one(
-                    &format!("{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"),
+                    &format!(
+                        "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"
+                    ),
                     &[&tenant, &company_id, &notice_id],
                 )
                 .await?;

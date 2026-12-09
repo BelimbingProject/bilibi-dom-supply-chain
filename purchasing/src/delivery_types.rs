@@ -99,12 +99,7 @@ pub enum FreightStatus {
     Rejected,
 }
 impl FreightStatus {
-    pub const ALL: [Self; 4] = [
-        Self::Draft,
-        Self::Submitted,
-        Self::Accepted,
-        Self::Rejected,
-    ];
+    pub const ALL: [Self; 4] = [Self::Draft, Self::Submitted, Self::Accepted, Self::Rejected];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",

@@ -2,9 +2,7 @@
 //! (a Core organisation, a fixed code, deactivation only). Private to the
 //! facade.
 use crate::delivery_types::{Forwarder, ForwarderChanges, NewForwarder};
-use crate::validate::{
-    code, email as check_email, optional_text, required_text, Checks, TAKEN,
-};
+use crate::validate::{code, email as check_email, optional_text, required_text, Checks, TAKEN};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -88,7 +86,9 @@ struct ValidForwarder {
     phone: Option<String>,
 }
 
-fn validate_forwarder(input: &NewForwarder) -> std::result::Result<ValidForwarder, Vec<FieldError>> {
+fn validate_forwarder(
+    input: &NewForwarder,
+) -> std::result::Result<ValidForwarder, Vec<FieldError>> {
     let mut checks = Checks::default();
     let valid = ValidForwarder {
         code: checks.take(code("code", &input.code, 50)),
@@ -242,4 +242,3 @@ pub(crate) async fn update(
         .await?;
     Ok(Outcome::Saved(saved))
 }
-

@@ -7,13 +7,13 @@
 //! (`Refusal::text`), so pages do not word refusals themselves.
 mod calls;
 mod deliveries;
-pub(crate) mod portal;
 mod lists;
 mod order;
 mod order_amend;
 mod order_confirm;
 mod order_panels;
 mod orders;
+pub(crate) mod portal;
 mod prices;
 mod request;
 mod requests;

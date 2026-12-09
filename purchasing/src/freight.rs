@@ -11,7 +11,8 @@ use serde_json::json;
 use std::str::FromStr;
 use tokio_postgres::GenericClient;
 
-pub(crate) const BILL_SELECT: &str = "SELECT b.id,b.company_id,b.bill_number,b.notice_id,n.notice_number,\
+pub(crate) const BILL_SELECT: &str =
+    "SELECT b.id,b.company_id,b.bill_number,b.notice_id,n.notice_number,\
  b.forwarder_id,f.code,b.currency_code,b.amount,b.status,b.reference,b.notes,b.version,\
  b.submitted_at,b.decided_at,b.decision_reason,b.decided_by_user_id,b.created_by_user_id,\
  b.inserted_at,b.updated_at \
@@ -151,8 +152,7 @@ pub(crate) async fn lock(
     forwarder_ids: Option<&[i64]>,
 ) -> Result<Option<LockedBill>> {
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
-    tx
-        .sql()
+    tx.sql()
         .query_opt(
             "SELECT company_id,status FROM supply_chain_purchasing_freight_bills \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
@@ -177,7 +177,8 @@ pub(crate) fn transition_refusal(status: FreightStatus, target: &'static str) ->
 }
 
 fn parse_amount(text: &str) -> std::result::Result<Decimal, FieldError> {
-    let amount = Decimal::from_str(text.trim()).map_err(|_| FieldError::new("amount", "is invalid"))?;
+    let amount =
+        Decimal::from_str(text.trim()).map_err(|_| FieldError::new("amount", "is invalid"))?;
     if amount < Decimal::ZERO
         || amount.scale() > 4
         || amount >= Decimal::from(10_000_000_000_000_000i64)
@@ -306,7 +307,10 @@ pub(crate) async fn update(
     let (amount, currency_code) = match (amount, currency_code) {
         (Ok(amount), Ok(currency)) => (amount, currency),
         (amount, currency) => {
-            let errors = [amount.err(), currency.err()].into_iter().flatten().collect();
+            let errors = [amount.err(), currency.err()]
+                .into_iter()
+                .flatten()
+                .collect();
             return Ok(Outcome::Refused(Refusal::Invalid(errors)));
         }
     };
@@ -336,9 +340,15 @@ pub(crate) async fn update(
                    updated_at=now() AT TIME ZONE 'UTC' \
                  WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status='draft'",
                 &[
-                    &tenant, &company_id, &currency_code, &amount,
-                    &reference.is_some(), &reference,
-                    &notes.is_some(), &notes, &bill_id,
+                    &tenant,
+                    &company_id,
+                    &currency_code,
+                    &amount,
+                    &reference.is_some(),
+                    &reference,
+                    &notes.is_some(),
+                    &notes,
+                    &bill_id,
                 ],
             )
             .await?;

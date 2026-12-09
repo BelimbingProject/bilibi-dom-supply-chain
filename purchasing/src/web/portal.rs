@@ -11,7 +11,6 @@ use crate::{
     NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_media::Media;
 use bilibi_ui::{
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -28,19 +27,16 @@ const LIMIT: i64 = 200;
 
 pub(crate) struct PortalPages {
     purchasing: Purchasing,
-    media: std::sync::Arc<Media>,
     _display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
 }
 
 impl PortalPages {
     pub(crate) fn new(
         purchasing: Purchasing,
-        media: std::sync::Arc<Media>,
         display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
     ) -> Self {
         Self {
             purchasing,
-            media,
             _display: display,
         }
     }
@@ -54,12 +50,7 @@ fn t(value: impl ToString) -> Html {
     Html::text(&value.to_string())
 }
 
-fn table(
-    id: &str,
-    caption: &str,
-    columns: &[(&str, &str)],
-    rows: Vec<FlexRow>,
-) -> Result<Html> {
+fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) -> Result<Html> {
     let list = bilibi_ui::ListColumns::mount(
         id,
         columns
@@ -84,7 +75,6 @@ fn message(kind: StatusKind, text: impl Into<String>) -> (StatusKind, String) {
 
 struct PortalPage {
     purchasing: Purchasing,
-    media: std::sync::Arc<Media>,
     operation: &'static str,
     id: i64,
     orders: Vec<crate::Order>,
@@ -100,15 +90,9 @@ struct PortalPage {
 }
 
 impl PortalPage {
-    fn new(
-        purchasing: Purchasing,
-        media: std::sync::Arc<Media>,
-        operation: &'static str,
-        id: i64,
-    ) -> Self {
+    fn new(purchasing: Purchasing, operation: &'static str, id: i64) -> Self {
         Self {
             purchasing,
-            media,
             operation,
             id,
             orders: Vec::new(),
@@ -117,7 +101,10 @@ impl PortalPage {
             notice: None,
             bills: Vec::new(),
             shipments: Vec::new(),
-            uploads: Uploads::new([UploadSpec::new(DELIVERY_NOTE, bilibi_ui::upload::MAX_FILE_SIZE)]),
+            uploads: Uploads::new([UploadSpec::new(
+                DELIVERY_NOTE,
+                bilibi_ui::upload::MAX_FILE_SIZE,
+            )]),
             flash: None,
             form: HashMap::new(),
             line_errors: Vec::new(),
@@ -128,7 +115,10 @@ impl PortalPage {
         match self.operation {
             "orders" => {
                 self.orders = self.purchasing.portal_supplier_orders(db, portal).await?;
-                self.notices = self.purchasing.portal_supplier_notices(db, portal, LIMIT).await?;
+                self.notices = self
+                    .purchasing
+                    .portal_supplier_notices(db, portal, LIMIT)
+                    .await?;
             }
             "order" => {
                 self.order = self
@@ -195,7 +185,12 @@ impl PortalPage {
             .collect()
     }
 
-    async fn event(&mut self, db: &mut Db, portal: &PortalScope, payload: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        portal: &PortalScope,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
         let kind = payload
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -209,7 +204,10 @@ impl PortalPage {
                     notes: self.field("notes"),
                     lines: self.collected_lines(),
                 };
-                let outcome = self.purchasing.portal_create_notice(db, portal, &input).await?;
+                let outcome = self
+                    .purchasing
+                    .portal_create_notice(db, portal, &input)
+                    .await?;
                 self.report(outcome)?;
             }
             "save_notice" => {
@@ -226,11 +224,17 @@ impl PortalPage {
                 self.report(outcome)?;
             }
             "submit_notice" => {
-                let outcome = self.purchasing.portal_submit_notice(db, portal, self.id).await?;
+                let outcome = self
+                    .purchasing
+                    .portal_submit_notice(db, portal, self.id)
+                    .await?;
                 self.report(outcome)?;
             }
             "cancel_notice" => {
-                let outcome = self.purchasing.portal_cancel_notice(db, portal, self.id).await?;
+                let outcome = self
+                    .purchasing
+                    .portal_cancel_notice(db, portal, self.id)
+                    .await?;
                 self.report(outcome)?;
             }
             "upload_note" => {
@@ -239,26 +243,9 @@ impl PortalPage {
                     self.flash = Some(message(StatusKind::Error, "Choose a delivery note first."));
                     return Ok(());
                 };
-                let scope = portal.scope();
-                let upload = bilibi_media::Upload {
-                    filename: file.name,
-                    bytes: file.bytes,
-                };
-                let asset = self
-                    .media
-                    .put_upload(
-                        db,
-                        scope,
-                        "local",
-                        &format!("supply-chain/delivery-notes/{}", self.id),
-                        upload,
-                        None,
-                    )
-                    .await
-                    .map_err(|_| Error::Internal)?;
                 let outcome = self
                     .purchasing
-                    .portal_set_delivery_note(db, portal, self.id, Some(asset.id))
+                    .portal_upload_delivery_note(db, portal, self.id, file.name, file.bytes)
                     .await?;
                 self.report(outcome)?;
             }
@@ -286,7 +273,10 @@ impl PortalPage {
                     .and_then(serde_json::Value::as_str)
                     .and_then(|id| id.parse().ok())
                 else {
-                    self.flash = Some(message(StatusKind::Error, "That freight bill is no longer available."));
+                    self.flash = Some(message(
+                        StatusKind::Error,
+                        "That freight bill is no longer available.",
+                    ));
                     return Ok(());
                 };
                 let outcome = self
@@ -333,7 +323,10 @@ impl PortalPage {
                 self.flash = Some(message(StatusKind::Error, refusal.text()));
             }
             Outcome::CompanyArchived => {
-                self.flash = Some(message(StatusKind::Error, "This company is archived and read-only."));
+                self.flash = Some(message(
+                    StatusKind::Error,
+                    "This company is archived and read-only.",
+                ));
             }
         }
         Ok(())
@@ -430,10 +423,7 @@ impl PortalPage {
                     .slot("status", t(order.status.as_str()))
                     .slot("currency", t(&order.currency_code))
                     .slot("total", t(order.total.to_string()))
-                    .slot(
-                        "expected",
-                        t(order.expected_on.as_deref().unwrap_or("")),
-                    ))
+                    .slot("expected", t(order.expected_on.as_deref().unwrap_or(""))))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -465,7 +455,10 @@ impl PortalPage {
                     )
                     .slot("order", t(format!("PO-{}", notice.order_number)))
                     .slot("status", t(status_name(notice.status)))
-                    .slot("forwarder", t(notice.forwarder_code.as_deref().unwrap_or(""))))
+                    .slot(
+                        "forwarder",
+                        t(notice.forwarder_code.as_deref().unwrap_or("")),
+                    ))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -558,7 +551,10 @@ impl PortalPage {
                     &Field::named(format!("line[{}]", line.id))
                         .id(format!("notice-line-{}", line.id))
                         .label(format!("Line {} · {}", line.line_number, line.description))
-                        .hint(format!("Open quantity {}", line.quantity - line.received_quantity))
+                        .hint(format!(
+                            "Open quantity {}",
+                            line.quantity - line.received_quantity
+                        ))
                         .kind(InputKind::Text)
                         .value(self.field(&format!("line[{}]", line.id))),
                 )
@@ -568,9 +564,25 @@ impl PortalPage {
         for field in fields {
             form.push(&field);
         }
-        form.push(&render(&Field::named("reference").id("notice-reference").label("Reference").value(self.field("reference")))?);
-        form.push(&render(&Field::named("expected_on").id("notice-expected").label("Expected on").kind(InputKind::Date).value(self.field("expected_on")))?);
-        form.push(&render(&Field::named("notes").id("notice-notes").label("Notes").value(self.field("notes")))?);
+        form.push(&render(
+            &Field::named("reference")
+                .id("notice-reference")
+                .label("Reference")
+                .value(self.field("reference")),
+        )?);
+        form.push(&render(
+            &Field::named("expected_on")
+                .id("notice-expected")
+                .label("Expected on")
+                .kind(InputKind::Date)
+                .value(self.field("expected_on")),
+        )?);
+        form.push(&render(
+            &Field::named("notes")
+                .id("notice-notes")
+                .label("Notes")
+                .value(self.field("notes")),
+        )?);
         form.push(&render(&Button {
             id: "notice-create",
             button_type: "button",
@@ -663,9 +675,25 @@ impl PortalPage {
                         .value(self.field(&format!("line[{}]", line.order_line_id))),
                 )?);
             }
-            form.push(&render(&Field::named("reference").id("notice-reference").label("Reference").value(self.field("reference")))?);
-            form.push(&render(&Field::named("expected_on").id("notice-expected").label("Expected on").kind(InputKind::Date).value(self.field("expected_on")))?);
-            form.push(&render(&Field::named("notes").id("notice-notes").label("Notes").value(self.field("notes")))?);
+            form.push(&render(
+                &Field::named("reference")
+                    .id("notice-reference")
+                    .label("Reference")
+                    .value(self.field("reference")),
+            )?);
+            form.push(&render(
+                &Field::named("expected_on")
+                    .id("notice-expected")
+                    .label("Expected on")
+                    .kind(InputKind::Date)
+                    .value(self.field("expected_on")),
+            )?);
+            form.push(&render(
+                &Field::named("notes")
+                    .id("notice-notes")
+                    .label("Notes")
+                    .value(self.field("notes")),
+            )?);
             form.push(&render(&Button {
                 id: "notice-save",
                 button_type: "button",
@@ -732,7 +760,11 @@ impl PortalPage {
         body.push(&self.table_or_empty(
             "portal-shipments",
             "Assigned shipments",
-            &[("number", "Shipment"), ("order", "Order"), ("status", "Status")],
+            &[
+                ("number", "Shipment"),
+                ("order", "Order"),
+                ("status", "Status"),
+            ],
             rows,
             "No shipments assigned to you yet.",
         )?);
@@ -755,10 +787,30 @@ impl PortalPage {
                             .collect(),
                     ),
             )?);
-            bills_form.push(&render(&Field::named("currency_code").id("bill-currency").label("Currency").value(self.field("currency_code")))?);
-            bills_form.push(&render(&Field::named("amount").id("bill-amount").label("Amount").value(self.field("amount")))?);
-            bills_form.push(&render(&Field::named("reference").id("bill-reference").label("Reference").value(self.field("reference")))?);
-            bills_form.push(&render(&Field::named("notes").id("bill-notes").label("Notes").value(self.field("notes")))?);
+            bills_form.push(&render(
+                &Field::named("currency_code")
+                    .id("bill-currency")
+                    .label("Currency")
+                    .value(self.field("currency_code")),
+            )?);
+            bills_form.push(&render(
+                &Field::named("amount")
+                    .id("bill-amount")
+                    .label("Amount")
+                    .value(self.field("amount")),
+            )?);
+            bills_form.push(&render(
+                &Field::named("reference")
+                    .id("bill-reference")
+                    .label("Reference")
+                    .value(self.field("reference")),
+            )?);
+            bills_form.push(&render(
+                &Field::named("notes")
+                    .id("bill-notes")
+                    .label("Notes")
+                    .value(self.field("notes")),
+            )?);
             bills_form.push(&render(&Button {
                 id: "bill-create",
                 button_type: "button",
@@ -779,7 +831,10 @@ impl PortalPage {
                 let mut row = FlexRow::new(bill.id.to_string())
                     .slot("number", t(format!("FB-{}", bill.bill_number)))
                     .slot("shipment", t(format!("ASN-{}", bill.notice_number)))
-                    .slot("amount", t(format!("{} {}", bill.amount, bill.currency_code)))
+                    .slot(
+                        "amount",
+                        t(format!("{} {}", bill.amount, bill.currency_code)),
+                    )
                     .slot("status", t(bill.status.as_str()));
                 if bill.status == FreightStatus::Draft {
                     row = row.slot(
@@ -853,7 +908,6 @@ impl Page<PortalScope, Error> for PortalPages {
                 .unwrap_or(0);
             let mut page = PortalPage::new(
                 self.purchasing.clone(),
-                self.media.clone(),
                 operation_name(request.operation),
                 id,
             );
@@ -881,10 +935,10 @@ impl Page<PortalScope, Error> for PortalPages {
                 .unwrap_or(0);
             Ok(Some(Box::new(PortalPage::new(
                 self.purchasing.clone(),
-                self.media.clone(),
                 operation_name(request.operation),
                 id,
-            )) as Box<dyn LiveState<PortalScope, Error>>))
+            ))
+                as Box<dyn LiveState<PortalScope, Error>>))
         })
     }
 }

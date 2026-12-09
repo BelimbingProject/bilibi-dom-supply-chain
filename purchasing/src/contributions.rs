@@ -100,6 +100,7 @@ inventory::submit! {
                         events,
                         parties,
                         services.get("base/notifications.sink")?,
+                        services.get(bilibi_media::SERVICE)?,
                     )))
                 },
             },
@@ -112,6 +113,7 @@ inventory::submit! {
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
                         services.get("base/notifications.sink")?,
+                        services.get(bilibi_media::SERVICE)?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
                         crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?)
@@ -127,11 +129,11 @@ inventory::submit! {
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
                         services.get("base/notifications.sink")?,
+                        services.get(bilibi_media::SERVICE)?,
                     );
                     Ok(Arc::new(PageService::<bilibi_tenancy::PortalScope, bilibi_database::Error>(Arc::new(
                         crate::web::portal::PortalPages::new(
                             purchasing,
-                            services.get(bilibi_media::SERVICE)?,
                             services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
                         ),
                     ))))
@@ -396,19 +398,27 @@ inventory::submit! {
 
 bilibi_menu::contribute!(
     "supply_chain/purchasing",
-    MenuItem::page("supply_chain.deliveries", "Delivery notices", DELIVERIES_PATH)
-        .company_scoped()
-        .under("supply_chain")
-        .requires(Requirement::Capability(VIEW))
-        .order(70)
+    MenuItem::page(
+        "supply_chain.deliveries",
+        "Delivery notices",
+        DELIVERIES_PATH
+    )
+    .company_scoped()
+    .under("supply_chain")
+    .requires(Requirement::Capability(VIEW))
+    .order(70)
 );
 bilibi_menu::contribute!(
     "supply_chain/purchasing",
-    MenuItem::page("portal.supplier_orders", "Purchase orders", PORTAL_ORDERS_PATH)
-        .under(bilibi_menu::PORTAL_ROOT)
-        .icon("clipboard-document-list")
-        .requires(Requirement::Capability(PORTAL_SUPPLIER))
-        .order(100)
+    MenuItem::page(
+        "portal.supplier_orders",
+        "Purchase orders",
+        PORTAL_ORDERS_PATH
+    )
+    .under(bilibi_menu::PORTAL_ROOT)
+    .icon("clipboard-document-list")
+    .requires(Requirement::Capability(PORTAL_SUPPLIER))
+    .order(100)
 );
 bilibi_menu::contribute!(
     "supply_chain/purchasing",
