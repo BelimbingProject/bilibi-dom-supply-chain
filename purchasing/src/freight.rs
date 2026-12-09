@@ -75,7 +75,7 @@ pub(crate) async fn get(
         .iter()
         .map(from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_bill_events(client, tenant, &mut bills).await?;
+    crate::freight::load_events(client, tenant, &mut bills).await?;
     Ok(bills.pop())
 }
 
@@ -96,7 +96,7 @@ pub(crate) async fn list(
         .iter()
         .map(from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_bill_events(client, tenant, &mut bills).await?;
+    crate::freight::load_events(client, tenant, &mut bills).await?;
     Ok(bills)
 }
 

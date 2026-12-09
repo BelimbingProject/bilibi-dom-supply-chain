@@ -39,7 +39,7 @@ pub(crate) fn forwarder_json(forwarder: &Forwarder) -> Value {
     })
 }
 
-pub(crate) async fn list_forwarders(
+pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -60,7 +60,7 @@ pub(crate) async fn list_forwarders(
         .collect()
 }
 
-pub(crate) async fn get_forwarder(
+pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
