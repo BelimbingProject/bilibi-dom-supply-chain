@@ -26,6 +26,7 @@ mod companies;
 mod enhancements;
 mod order_events;
 mod parity;
+mod portal;
 mod receiving;
 mod rules_source;
 mod scm_pr2;
@@ -1682,5 +1683,6 @@ pub async fn run(url: &str) -> Result<()> {
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns and Suppliers, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD
     );
+    portal::run(db, &client, &services, &admin, &manager).await?;
     Ok(())
 }
