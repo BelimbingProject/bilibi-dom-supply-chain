@@ -1852,7 +1852,10 @@ impl Purchasing {
         };
         match notice.delivery_note_asset_id {
             Some(id) => Ok(Some(
-                self.media.stream_url(&**client, portal.scope(), id).await?,
+                self.media
+                    .stream_url(&**client, portal.scope(), id)
+                    .await
+                    .map_err(|_| Error::Internal)?,
             )),
             None => Ok(None),
         }
@@ -1874,7 +1877,12 @@ impl Purchasing {
             return Ok(None);
         };
         match notice.delivery_note_asset_id {
-            Some(id) => Ok(Some(self.media.stream_url(&**client, scope, id).await?)),
+            Some(id) => Ok(Some(
+                self.media
+                    .stream_url(&**client, scope, id)
+                    .await
+                    .map_err(|_| Error::Internal)?,
+            )),
             None => Ok(None),
         }
     }
