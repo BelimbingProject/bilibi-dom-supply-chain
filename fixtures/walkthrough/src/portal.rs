@@ -1,0 +1,341 @@
+//! The portal isolation proof: two supplier customer accounts, each affiliated
+//! with its own supplier company, see and change only their own purchase
+//! orders, delivery notices and delivery-note files.
+//!
+//! It runs through the same `Purchasing` facade the web portal calls, with the
+//! sealed `PortalScope` a portal session gets, so it proves the owner's checks
+//! rather than the page's. The same proof runs in the composed walkthrough and
+//! when only this Domain's modules are mounted (it uses Purchasing and Core
+//! services, nothing from another Domain).
+use crate::{
+    NewDeliveryLine, NewDeliveryNotice, NewOrder, Outcome, Purchasing, SERVICE,
+};
+use bilibi_authz::grants::Grants;
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_module_registry::Services;
+use bilibi_tenancy::{Authentication, PortalScope, Scope};
+
+const TENANT: i64 = 1;
+const COMPANY: i64 = 1;
+const PERSON_A: i64 = 101;
+const PERSON_B: i64 = 102;
+const USER_A: i64 = 101;
+const USER_B: i64 = 102;
+const IDENTITY_A: i64 = 101;
+const IDENTITY_B: i64 = 102;
+const AFFILIATION_A: i64 = 101;
+const AFFILIATION_B: i64 = 102;
+
+fn check(condition: bool, step: &str) -> Result<()> {
+    if condition {
+        println!("{step}: PASS");
+        Ok(())
+    } else {
+        println!("{step}: FAIL");
+        Err(Error::Internal)
+    }
+}
+
+/// Creates a customer of `organisation`: a Person, an affiliation there, a
+/// customer account and identity. No password is usable; the proof signs in
+/// through the sealed authentication, never a browser.
+async fn customer(
+    client: &tokio_postgres::Client,
+    person: i64,
+    user: i64,
+    identity: i64,
+    affiliation: i64,
+    organisation: i64,
+    name: &str,
+    email: &str,
+) -> Result<()> {
+    client
+        .execute(
+            "INSERT INTO persons(id,tenant_id,name,kind) VALUES($1,$2,$3,'human') ON CONFLICT DO NOTHING",
+            &[&person, &TENANT, &name],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            &[&affiliation, &TENANT, &person, &organisation],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+             VALUES($1,'customer',$2,'not-a-sign-in',$3) ON CONFLICT DO NOTHING",
+            &[&identity, &email, &TENANT],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO users(id,tenant_id,identity_id,kind,name,person_id,affiliation_id,organisation_id) \
+             VALUES($1,$2,$3,'customer',$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+            &[&user, &TENANT, &identity, &name, &person, &affiliation, &organisation],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn seal(
+    client: &tokio_postgres::Client,
+    authentication: &Authentication,
+    user: i64,
+) -> Result<PortalScope> {
+    let scope: Scope = authentication
+        .authenticate(client, TENANT, user, "walkthrough".into())
+        .await?;
+    PortalScope::seal(scope)
+}
+
+/// Gives the customer its portal role through Authz's portal-role seam.
+async fn grant(
+    db: &mut Db,
+    mutations: &MutationBoundary,
+    grants: &Grants,
+    portal: &PortalScope,
+    role: &str,
+) -> Result<()> {
+    let client = db.get_mut().await?;
+    let mut tx = mutations
+        .begin(client, portal.mutation_context("walkthrough.portal_role"))
+        .await?;
+    grants.assign_portal_role_in(&mut tx, portal, role).await?;
+    tx.commit().await
+}
+
+pub async fn run(
+    db: &mut Db,
+    client: &tokio_postgres::Client,
+    services: &Services,
+    admin: &Scope,
+    manager: &Scope,
+) -> Result<()> {
+    println!("portal proof: composed platform; the proof itself uses only Purchasing and Core");
+    let purchasing = services.get::<Purchasing>(SERVICE)?;
+    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
+
+    let mut supplier_row = |code: &str| {
+        let code = code.to_owned();
+        let client = client.clone();
+        async move {
+            client
+                .query_one(
+                    "SELECT s.id,s.party_id FROM supply_chain_purchasing_suppliers s \
+                     WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.code=$3",
+                    &[&TENANT, &COMPANY, &code],
+                )
+                .await
+                .map(|row| (row.get::<_, i64>(0), row.get::<_, Option<i64>>(1)))
+        }
+    };
+    let (supplier_a, organisation_a) = supplier_row("KEDAI-BESI").await?;
+    let (supplier_b, organisation_b) = supplier_row("PACK-CO").await?;
+    let organisation_a = organisation_a.ok_or(Error::Internal)?;
+    let organisation_b = organisation_b.ok_or(Error::Internal)?;
+
+    customer(
+        client,
+        PERSON_A,
+        USER_A,
+        IDENTITY_A,
+        AFFILIATION_A,
+        organisation_a,
+        "Supplier A customer",
+        "supplier-a@example.test",
+    )
+    .await?;
+    customer(
+        client,
+        PERSON_B,
+        USER_B,
+        IDENTITY_B,
+        AFFILIATION_B,
+        organisation_b,
+        "Supplier B customer",
+        "supplier-b@example.test",
+    )
+    .await?;
+    let portal_a = seal(client, &authentication, USER_A).await?;
+    let portal_b = seal(client, &authentication, USER_B).await?;
+    grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;
+    grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;
+    grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;
+    grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?
+
+    // An open order of supplier A.
+    let order = match client
+        .query_opt(
+            "SELECT id FROM supply_chain_purchasing_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
+               AND status IN ('sent','partially_received') ORDER BY id LIMIT 1",
+            &[&TENANT, &COMPANY, &supplier_a],
+        )
+        .await?
+    {
+        Some(row) => purchasing
+            .get_order(db, admin, COMPANY, row.get(0))
+            .await?
+            .ok_or(Error::Internal)?,
+        None => {
+            let new = NewOrder {
+                supplier_id: supplier_a,
+                currency_code: "MYR".into(),
+                lines: vec![crate::NewOrderLine {
+                    description: "Portal proof goods".into(),
+                    quantity: "10".into(),
+                    unit: "piece".into(),
+                    unit_price: "5".into(),
+                    ..crate::NewOrderLine::default()
+                }],
+                ..NewOrder::default()
+            };
+            let order = match purchasing.create_order(db, admin, COMPANY, &new).await? {
+                Outcome::Saved(order) => order,
+                _ => return Err(Error::Internal),
+            };
+            let _ = purchasing.submit_order(db, admin, COMPANY, order.id).await?;
+            let _ = purchasing
+                .approve_order(db, manager, COMPANY, order.id, None)
+                .await?;
+            match purchasing.send_order(db, admin, COMPANY, order.id).await? {
+                Outcome::Saved(order) => order,
+                _ => return Err(Error::Internal),
+            }
+        }
+    };
+    let line = order.lines.first().ok_or(Error::Internal)?.clone();
+
+    let orders_a = purchasing.portal_supplier_orders(db, &portal_a).await?;
+    let orders_b = purchasing.portal_supplier_orders(db, &portal_b).await?;
+    check(
+        orders_a.iter().any(|own| own.id == order.id),
+        "supplier A sees its own order",
+    )?;
+    check(
+        !orders_b.iter().any(|other| other.id == order.id),
+        "supplier B cannot see supplier A's order",
+    )?;
+    check(
+        purchasing
+            .portal_supplier_order(db, &portal_b, order.id)
+            .await?
+            .is_none(),
+        "supplier B cannot open supplier A's order",
+    )?;
+
+    let input = NewDeliveryNotice {
+        order_id: order.id,
+        reference: "PROOF-A".into(),
+        lines: vec![NewDeliveryLine {
+            order_line_id: line.id,
+            quantity: "1".into(),
+        }],
+        ..NewDeliveryNotice::default()
+    };
+    let notice = match purchasing.portal_create_notice(db, &portal_a, &input).await? {
+        Outcome::Saved(notice) => notice,
+        refusal => {
+            println!("supplier A could not create a notice: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    };
+    check(
+        purchasing
+            .portal_supplier_notice(db, &portal_b, notice.id)
+            .await?
+            .is_none(),
+        "supplier B cannot read supplier A's delivery notice",
+    )?;
+    let changes = crate::DeliveryChanges {
+        notes: Some("changed by B".into()),
+        ..crate::DeliveryChanges::default()
+    };
+    check(
+        matches!(
+            purchasing
+                .portal_update_notice(db, &portal_b, notice.id, &changes)
+                .await,
+            Err(Error::NotFound)
+        ),
+        "supplier B cannot change supplier A's delivery notice",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_submit_notice(db, &portal_b, notice.id)
+                .await,
+            Err(Error::NotFound)
+        ),
+        "supplier B cannot submit supplier A's delivery notice",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_upload_delivery_note(
+                    db,
+                    &portal_b,
+                    notice.id,
+                    "b.pdf".into(),
+                    b"supplier B's note".to_vec(),
+                )
+                .await,
+            Err(Error::NotFound)
+        ),
+        "supplier B cannot attach a delivery note to supplier A's notice",
+    )?;
+
+    match purchasing
+        .portal_upload_delivery_note(
+            db,
+            &portal_a,
+            notice.id,
+            "a.pdf".into(),
+            b"supplier A's delivery note".to_vec(),
+        )
+        .await?
+    {
+        Outcome::Saved(_) => {}
+        refusal => {
+            println!("supplier A could not upload a delivery note: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    }
+    check(
+        purchasing
+            .portal_delivery_note_url(db, &portal_a, notice.id)
+            .await?
+            .is_some(),
+        "supplier A reaches its own delivery note",
+    )?;
+    check(
+        purchasing
+            .portal_delivery_note_url(db, &portal_b, notice.id)
+            .await?
+            .is_none(),
+        "supplier B cannot reach supplier A's delivery note",
+    )?;
+    // The over-ship cap: a quantity above the open line quantity is refused.
+    let oversized = NewDeliveryNotice {
+        order_id: order.id,
+        lines: vec![NewDeliveryLine {
+            order_line_id: line.id,
+            quantity: "999999".into(),
+        }],
+        ..NewDeliveryNotice::default()
+    };
+    check(
+        matches!(
+            purchasing
+                .portal_create_notice(db, &portal_a, &oversized)
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "a notice above the open quantity is refused",
+    )?;
+    println!("portal proof: isolated mode is the same run with only this Domain mounted");
+    Ok(())
+}
