@@ -34,9 +34,13 @@ pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
 /// Records or reverses goods received against a sent order; Receiving's seam.
 pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
 /// A supplier's own portal: its open orders and its delivery notices.
-pub const PORTAL_SUPPLIER: &str = "supply-chain.purchasing.portal.supplier";
+pub const PORTAL_SUPPLIER_VIEW: &str = "supply-chain.purchasing.portal.supplier.view";
+/// A supplier's own writes: notices and their delivery notes.
+pub const PORTAL_SUPPLIER_MANAGE: &str = "supply-chain.purchasing.portal.supplier.manage";
 /// A forwarder's own portal: its assigned notices and freight bills.
-pub const PORTAL_FORWARDER: &str = "supply-chain.purchasing.portal.forwarder";
+pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarder.view";
+/// A forwarder's own writes: freight bills.
+pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
 /// Every Purchasing capability; the Tenant Owner role holds them all.
 pub const CAPABILITIES: [&str; 8] = [
     crate::follow_up::MANAGE,
@@ -152,7 +156,8 @@ inventory::submit! {
         capabilities: &[C::company(crate::follow_up::MANAGE),
             C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
             C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
-            C::portal(PORTAL_SUPPLIER), C::portal(PORTAL_FORWARDER),
+            C::portal(PORTAL_SUPPLIER_VIEW), C::portal(PORTAL_SUPPLIER_MANAGE),
+            C::portal(PORTAL_FORWARDER_VIEW), C::portal(PORTAL_FORWARDER_MANAGE),
         ],
         roles: &[RoleDefinition {
             code: "tenant_owner",
@@ -166,14 +171,14 @@ inventory::submit! {
             name: "Supplier portal",
             description: "A supplier's customer account: its own open purchase orders and delivery notices",
             grant_all: false,
-            capabilities: &[PORTAL_SUPPLIER],
+            capabilities: &[PORTAL_SUPPLIER_VIEW, PORTAL_SUPPLIER_MANAGE],
         },
         RoleDefinition {
             code: "forwarder_portal",
             name: "Forwarder portal",
             description: "A freight forwarder's customer account: its assigned shipments and freight bills",
             grant_all: false,
-            capabilities: &[PORTAL_FORWARDER],
+            capabilities: &[PORTAL_FORWARDER_VIEW, PORTAL_FORWARDER_MANAGE],
         }],
         system_principals: &[],
     })
@@ -374,25 +379,25 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.portal-orders", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: PORTAL_ORDERS_PATH, service: PORTAL_PAGES, operation: "orders",
-        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+        access: Access::Portal(PORTAL_SUPPLIER_VIEW), framed: false,
     })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.portal-order", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: PORTAL_ORDER_PATH, service: PORTAL_PAGES, operation: "order",
-        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+        access: Access::Portal(PORTAL_SUPPLIER_VIEW), framed: false,
     })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.portal-notice", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: PORTAL_NOTICE_PATH, service: PORTAL_PAGES, operation: "notice",
-        access: Access::Portal(PORTAL_SUPPLIER), framed: false,
+        access: Access::Portal(PORTAL_SUPPLIER_VIEW), framed: false,
     })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.portal-bills", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: PORTAL_BILLS_PATH, service: PORTAL_PAGES, operation: "bills",
-        access: Access::Portal(PORTAL_FORWARDER), framed: false,
+        access: Access::Portal(PORTAL_FORWARDER_VIEW), framed: false,
     })
 }
 
@@ -417,7 +422,7 @@ bilibi_menu::contribute!(
     )
     .under(bilibi_menu::PORTAL_ROOT)
     .icon("clipboard-document-list")
-    .requires(Requirement::Capability(PORTAL_SUPPLIER))
+    .requires(Requirement::Capability(PORTAL_SUPPLIER_VIEW))
     .order(100)
 );
 bilibi_menu::contribute!(
@@ -425,6 +430,6 @@ bilibi_menu::contribute!(
     MenuItem::page("portal.forwarder_bills", "Freight bills", PORTAL_BILLS_PATH)
         .under(bilibi_menu::PORTAL_ROOT)
         .icon("truck")
-        .requires(Requirement::Capability(PORTAL_FORWARDER))
+        .requires(Requirement::Capability(PORTAL_FORWARDER_VIEW))
         .order(100)
 );
