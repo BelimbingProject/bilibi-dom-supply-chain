@@ -137,6 +137,7 @@ pub async fn run(
     let organisation_a = organisation_a.ok_or(Error::Internal)?;
     let organisation_b = organisation_b.ok_or(Error::Internal)?;
 
+    println!("portal proof: creating supplier A customer");
     customer(
         client,
         PERSON_A,
@@ -148,6 +149,7 @@ pub async fn run(
         "supplier-a@example.test",
     )
     .await?;
+    println!("portal proof: creating supplier B customer");
     customer(
         client,
         PERSON_B,
@@ -159,13 +161,17 @@ pub async fn run(
         "supplier-b@example.test",
     )
     .await?;
+    println!("portal proof: sealing supplier A");
     let portal_a = seal(client, &authentication, USER_A).await?;
+    println!("portal proof: sealing supplier B");
     let portal_b = seal(client, &authentication, USER_B).await?;
+    println!("portal proof: granting roles");
     grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;
     grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;
     grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;
     grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?;
 
+    println!("portal proof: finding an open order");
     // An open order of supplier A.
     let order = match client
         .query_opt(
@@ -209,6 +215,7 @@ pub async fn run(
     };
     let line = order.lines.first().ok_or(Error::Internal)?.clone();
 
+    println!("portal proof: reading orders as each supplier");
     let orders_a = purchasing.portal_supplier_orders(db, &portal_a).await?;
     let orders_b = purchasing.portal_supplier_orders(db, &portal_b).await?;
     check(
@@ -227,6 +234,7 @@ pub async fn run(
         "supplier B cannot open supplier A's order",
     )?;
 
+    println!("portal proof: creating a notice as supplier A");
     let input = NewDeliveryNotice {
         order_id: order.id,
         reference: "PROOF-A".into(),
