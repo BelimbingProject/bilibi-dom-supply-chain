@@ -493,7 +493,7 @@ pub(crate) async fn lock_notice(
         .transpose()
 }
 
-pub(crate) pub(crate) fn transition_refusal(status: DeliveryStatus, target: &'static str) -> Refusal {
+pub(crate) fn transition_refusal(status: DeliveryStatus, target: &'static str) -> Refusal {
     Refusal::InvalidTransition {
         status: status.as_str(),
         target,
