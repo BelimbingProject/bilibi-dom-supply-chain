@@ -52,8 +52,8 @@ async fn customer(
 ) -> Result<()> {
     client
         .execute(
-            "INSERT INTO persons(id,tenant_id,name,kind) VALUES($1,$2,$3,'human') ON CONFLICT DO NOTHING",
-            &[&person, &TENANT, &name],
+            "INSERT INTO persons(id,tenant_id,name,kind,code) VALUES($1,$2,$3,'human',$4) ON CONFLICT DO NOTHING",
+            &[&person, &TENANT, &name, &format!("PORTAL-{person}")],
         )
         .await?;
     client
