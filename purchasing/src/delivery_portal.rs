@@ -398,215 +398,46 @@ pub(crate) async fn create_supplier_notice(
     Ok(outcome)
 }
 
-/// Locks one of the supplier's own notices and its company, then runs `body`.
-async fn supplier_notice_write<T, F>(
+pub(crate) enum NoticeAction<'a> {
+    Update(&'a DeliveryChanges),
+    Submit,
+    Cancel,
+    DeliveryNote(Option<i64>),
+}
+
+impl NoticeAction<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Update(_) => "supply_chain.purchasing.notice.update",
+            Self::Submit => "supply_chain.purchasing.notice.submit",
+            Self::Cancel => "supply_chain.purchasing.notice.cancel",
+            Self::DeliveryNote(_) => "supply_chain.purchasing.notice.delivery_note",
+        }
+    }
+}
+
+/// Locks one of the supplier's own notices and its company, runs the action,
+/// and commits only a saved outcome.
+pub(crate) async fn supplier_notice_write(
     facade: &Purchasing,
     db: &mut Db,
     portal: &PortalScope,
     notice_id: i64,
-    action: &str,
-    body: F,
-) -> Result<Outcome<T>>
-where
-    F: for<'a> FnOnce(
-        &'a mut MutationTransaction<'a>,
-        &'a crate::delivery::LockedNotice,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Outcome<T>>> + Send + 'a>>,
-{
+    action: NoticeAction<'_>,
+) -> Result<Outcome<DeliveryNotice>> {
     let client = db.get_mut().await?;
-    let mut tx = begin(facade, client, portal, action).await?;
+    let name = action.name();
+    let mut tx = begin(facade, client, portal, name).await?;
     let party = recheck(&tx, portal, true).await?;
-    let Some(locked) =
-        crate::delivery::lock_notice(&mut tx, portal.scope().tenant(), notice_id, None, Some(&party.ids), None)
-            .await?
-    else {
-        tx.rollback().await?;
-        return Err(Error::NotFound);
-    };
-    if !writable(&tx, portal, locked.company_id).await? {
-        tx.rollback().await?;
-        return Ok(Outcome::CompanyArchived);
-    }
-    let outcome = body(&mut tx, &locked).await?;
-    crate::finish(tx, &outcome).await?;
-    Ok(outcome)
-}
-
-pub(crate) async fn update_supplier_notice(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    notice_id: i64,
-    changes: &DeliveryChanges,
-) -> Result<Outcome<DeliveryNotice>> {
-    supplier_notice_write(
-        facade,
-        db,
-        portal,
-        notice_id,
-        "supply_chain.purchasing.notice.update",
-        |tx, locked| {
-            Box::pin(async move {
-                crate::delivery::update_notice(tx, portal.scope().tenant(), notice_id, locked, changes)
-                    .await
-            })
-        },
-    )
-    .await
-}
-
-pub(crate) async fn submit_supplier_notice(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    notice_id: i64,
-) -> Result<Outcome<DeliveryNotice>> {
-    supplier_notice_write(
-        facade,
-        db,
-        portal,
-        notice_id,
-        "supply_chain.purchasing.notice.submit",
-        |tx, locked| {
-            Box::pin(async move {
-                let outcome = crate::delivery::submit_notice(
-                    tx,
-                    portal.scope().tenant(),
-                    notice_id,
-                    locked,
-                    actor(portal),
-                )
-                .await?;
-                if let Outcome::Saved(notice) = &outcome {
-                    let holders = bilibi_authz::holders(
-                        tx.sql(),
-                        portal.scope().tenant(),
-                        crate::APPROVE_ORDERS,
-                        50,
-                    )
-                    .await?;
-                    facade
-                        .notifications
-                        .notify(
-                            tx,
-                            portal.scope(),
-                            &holders,
-                            &bilibi_notifications::Notice::new(format!(
-                                "Delivery notice {} was submitted.",
-                                notice.notice_number
-                            ))
-                            .url("/supply-chain/delivery-notices"),
-                        )
-                        .await?;
-                }
-                Ok(outcome)
-            })
-        },
-    )
-    .await
-}
-
-pub(crate) async fn cancel_supplier_notice(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    notice_id: i64,
-) -> Result<Outcome<DeliveryNotice>> {
-    supplier_notice_write(
-        facade,
-        db,
-        portal,
-        notice_id,
-        "supply_chain.purchasing.notice.cancel",
-        |tx, locked| {
-            Box::pin(async move {
-                crate::delivery::cancel_notice(tx, portal.scope().tenant(), notice_id, locked, actor(portal))
-                    .await
-            })
-        },
-    )
-    .await
-}
-
-pub(crate) async fn set_delivery_note(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    notice_id: i64,
-    asset_id: Option<i64>,
-) -> Result<Outcome<DeliveryNotice>> {
-    supplier_notice_write(
-        facade,
-        db,
-        portal,
-        notice_id,
-        "supply_chain.purchasing.notice.delivery_note",
-        |tx, locked| {
-            Box::pin(async move {
-                crate::delivery::set_delivery_note(tx, portal.scope().tenant(), notice_id, locked, asset_id)
-                    .await
-            })
-        },
-    )
-    .await
-}
-
-pub(crate) async fn create_forwarder_bill(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    input: &NewFreightBill,
-) -> Result<Outcome<crate::FreightBill>> {
-    let client = db.get_mut().await?;
-    let mut tx = begin(facade, client, portal, "supply_chain.purchasing.freight_bill.create").await?;
-    let party = recheck(&tx, portal, false).await?;
-    let Some(locked) =
-        crate::delivery::lock_notice(&mut tx, portal.scope().tenant(), input.notice_id, None, None, Some(&party.ids))
-            .await?
-    else {
-        tx.rollback().await?;
-        return Err(Error::NotFound);
-    };
-    if locked.forwarder_id.is_none_or(|id| !party.ids.contains(&id)) {
-        tx.rollback().await?;
-        return Err(Error::NotFound);
-    }
-    if !writable(&tx, portal, locked.company_id).await? {
-        tx.rollback().await?;
-        return Ok(Outcome::CompanyArchived);
-    }
-    let outcome = crate::freight::create(
+    let Some(locked) = crate::delivery::lock_notice(
         &mut tx,
         portal.scope().tenant(),
-        locked.company_id,
-        locked.forwarder_id.unwrap_or_default(),
-        actor(portal),
-        input,
+        notice_id,
+        None,
+        Some(&party.ids),
+        None,
     )
-    .await?;
-    crate::finish(tx, &outcome).await?;
-    Ok(outcome)
-}
-
-async fn forwarder_bill_write<T, F>(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    bill_id: i64,
-    action: &str,
-    body: F,
-) -> Result<Outcome<T>>
-where
-    F: for<'a> FnOnce(
-        &'a mut MutationTransaction<'a>,
-        &'a crate::freight::LockedBill,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Outcome<T>>> + Send + 'a>>,
-{
-    let client = db.get_mut().await?;
-    let mut tx = begin(facade, client, portal, action).await?;
-    let party = recheck(&tx, portal, false).await?;
-    let Some(locked) =
-        crate::freight::lock(&mut tx, portal.scope().tenant(), bill_id, None, Some(&party.ids)).await?
+    .await?
     else {
         tx.rollback().await?;
         return Err(Error::NotFound);
@@ -615,95 +446,110 @@ where
         tx.rollback().await?;
         return Ok(Outcome::CompanyArchived);
     }
-    let outcome = body(&mut tx, &locked).await?;
+    let tenant = portal.scope().tenant();
+    let outcome = match action {
+        NoticeAction::Update(changes) => {
+            crate::delivery::update_notice(&mut tx, tenant, notice_id, &locked, changes).await?
+        }
+        NoticeAction::Submit => {
+            let outcome =
+                crate::delivery::submit_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
+                    .await?;
+            if let Outcome::Saved(notice) = &outcome {
+                let holders =
+                    bilibi_authz::holders(tx.sql(), tenant, crate::APPROVE_ORDERS, 50).await?;
+                facade
+                    .notifications
+                    .notify(
+                        &mut tx,
+                        portal.scope(),
+                        &holders,
+                        &bilibi_notifications::Notice::new(format!(
+                            "Delivery notice {} was submitted.",
+                            notice.notice_number
+                        ))
+                        .url("/supply-chain/delivery-notices"),
+                    )
+                    .await?;
+            }
+            outcome
+        }
+        NoticeAction::Cancel => {
+            crate::delivery::cancel_notice(&mut tx, tenant, notice_id, &locked, actor(portal))
+                .await?
+        }
+        NoticeAction::DeliveryNote(asset) => {
+            crate::delivery::set_delivery_note(&mut tx, tenant, notice_id, &locked, asset).await?
+        }
+    };
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
 }
 
-pub(crate) async fn update_forwarder_bill(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    bill_id: i64,
-    changes: &crate::FreightChanges,
-) -> Result<Outcome<crate::FreightBill>> {
-    forwarder_bill_write(
-        facade,
-        db,
-        portal,
-        bill_id,
-        "supply_chain.purchasing.freight_bill.update",
-        |tx, locked| {
-            Box::pin(async move {
-                crate::freight::update(tx, portal.scope().tenant(), bill_id, locked, changes).await
-            })
-        },
-    )
-    .await
+pub(crate) enum BillAction<'a> {
+    Update(&'a crate::FreightChanges),
+    Submit,
 }
 
-pub(crate) async fn submit_forwarder_bill(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    bill_id: i64,
-) -> Result<Outcome<crate::FreightBill>> {
-    forwarder_bill_write(
-        facade,
-        db,
-        portal,
-        bill_id,
-        "supply_chain.purchasing.freight_bill.submit",
-        |tx, locked| {
-            Box::pin(async move {
-                let outcome = crate::freight::submit(
-                    tx,
-                    portal.scope().tenant(),
-                    bill_id,
-                    locked,
-                    actor(portal),
-                )
-                .await?;
-                if let Outcome::Saved(bill) = &outcome {
-                    let holders = bilibi_authz::holders(
-                        tx.sql(),
-                        portal.scope().tenant(),
-                        crate::APPROVE_ORDERS,
-                        50,
-                    )
-                    .await?;
-                    facade
-                        .notifications
-                        .notify(
-                            tx,
-                            portal.scope(),
-                            &holders,
-                            &bilibi_notifications::Notice::new(format!(
-                                "Freight bill {} was submitted.",
-                                bill.bill_number
-                            ))
-                            .url("/supply-chain/delivery-notices"),
-                        )
-                        .await?;
-                }
-                Ok(outcome)
-            })
-        },
-    )
-    .await
-}
-
-/// The staff list's filter, shared with the portal's own bounded reads.
-pub(crate) fn query(status: Option<&str>, order_id: Option<i64>) -> DeliveryQuery {
-    DeliveryQuery {
-        status: status.and_then(crate::DeliveryStatus::parse),
-        order_id,
-        limit: crate::DEFAULT_LIMIT,
+impl BillAction<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Update(_) => "supply_chain.purchasing.freight_bill.update",
+            Self::Submit => "supply_chain.purchasing.freight_bill.submit",
+        }
     }
 }
 
-/// The scope a portal write is attributed to; exposed for the facade's
-/// notification step.
-pub(crate) fn scope(portal: &PortalScope) -> &Scope {
-    portal.scope()
+pub(crate) async fn forwarder_bill_write(
+    facade: &Purchasing,
+    db: &mut Db,
+    portal: &PortalScope,
+    bill_id: i64,
+    action: BillAction<'_>,
+) -> Result<Outcome<crate::FreightBill>> {
+    let client = db.get_mut().await?;
+    let name = action.name();
+    let mut tx = begin(facade, client, portal, name).await?;
+    let party = recheck(&tx, portal, false).await?;
+    let Some(locked) =
+        crate::freight::lock(&mut tx, portal.scope().tenant(), bill_id, None, Some(&party.ids))
+            .await?
+    else {
+        tx.rollback().await?;
+        return Err(Error::NotFound);
+    };
+    if !writable(&tx, portal, locked.company_id).await? {
+        tx.rollback().await?;
+        return Ok(Outcome::CompanyArchived);
+    }
+    let tenant = portal.scope().tenant();
+    let outcome = match action {
+        BillAction::Update(changes) => {
+            crate::freight::update(&mut tx, tenant, bill_id, &locked, changes).await?
+        }
+        BillAction::Submit => {
+            let outcome =
+                crate::freight::submit(&mut tx, tenant, bill_id, &locked, actor(portal)).await?;
+            if let Outcome::Saved(bill) = &outcome {
+                let holders =
+                    bilibi_authz::holders(tx.sql(), tenant, crate::APPROVE_ORDERS, 50).await?;
+                facade
+                    .notifications
+                    .notify(
+                        &mut tx,
+                        portal.scope(),
+                        &holders,
+                        &bilibi_notifications::Notice::new(format!(
+                            "Freight bill {} was submitted.",
+                            bill.bill_number
+                        ))
+                        .url("/supply-chain/delivery-notices"),
+                    )
+                    .await?;
+            }
+            outcome
+        }
+    };
+    crate::finish(tx, &outcome).await?;
+    Ok(outcome)
 }

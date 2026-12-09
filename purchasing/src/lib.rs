@@ -1741,7 +1741,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER)
                 .await?;
         }
-        delivery_portal::update_supplier_notice(self, db, portal, notice_id, changes).await
+        delivery_portal::supplier_notice_write(
+            self,
+            db,
+            portal,
+            notice_id,
+            delivery_portal::NoticeAction::Update(changes),
+        )
+        .await
     }
 
     /// The supplier submits its own draft notice; staff are told.
@@ -1756,7 +1763,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER)
                 .await?;
         }
-        delivery_portal::submit_supplier_notice(self, db, portal, notice_id).await
+        delivery_portal::supplier_notice_write(
+            self,
+            db,
+            portal,
+            notice_id,
+            delivery_portal::NoticeAction::Submit,
+        )
+        .await
     }
 
     /// The supplier cancels its own draft notice.
@@ -1771,7 +1785,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER)
                 .await?;
         }
-        delivery_portal::cancel_supplier_notice(self, db, portal, notice_id).await
+        delivery_portal::supplier_notice_write(
+            self,
+            db,
+            portal,
+            notice_id,
+            delivery_portal::NoticeAction::Cancel,
+        )
+        .await
     }
 
     /// Keeps a delivery-note asset on the supplier's own draft notice.
@@ -1787,7 +1808,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER)
                 .await?;
         }
-        delivery_portal::set_delivery_note(self, db, portal, notice_id, asset_id).await
+        delivery_portal::supplier_notice_write(
+            self,
+            db,
+            portal,
+            notice_id,
+            delivery_portal::NoticeAction::DeliveryNote(asset_id),
+        )
+        .await
     }
 
     // -- Forwarder portal --------------------------------------------------
@@ -1862,7 +1890,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER)
                 .await?;
         }
-        delivery_portal::update_forwarder_bill(self, db, portal, bill_id, changes).await
+        delivery_portal::forwarder_bill_write(
+            self,
+            db,
+            portal,
+            bill_id,
+            delivery_portal::BillAction::Update(changes),
+        )
+        .await
     }
 
     /// The forwarder submits its own draft bill; staff are told.
@@ -1877,7 +1912,14 @@ impl Purchasing {
             bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER)
                 .await?;
         }
-        delivery_portal::submit_forwarder_bill(self, db, portal, bill_id).await
+        delivery_portal::forwarder_bill_write(
+            self,
+            db,
+            portal,
+            bill_id,
+            delivery_portal::BillAction::Submit,
+        )
+        .await
     }
 
     /// Bilimbi `write/4`: the capability for the target company, then the
