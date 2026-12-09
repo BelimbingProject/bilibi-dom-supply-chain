@@ -7,7 +7,7 @@
 //! the facade checks it once more and repeats the party binding inside the
 //! write's transaction.
 use crate::{
-    DeliveryNotice, DeliveryStatus, FieldError, Forwarder, FreightBill, FreightStatus, NewDeliveryLine,
+    DeliveryNotice, DeliveryStatus, FieldError, FreightBill, FreightStatus, NewDeliveryLine,
     NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
 };
 use bilibi_database::{Db, Error, Result};

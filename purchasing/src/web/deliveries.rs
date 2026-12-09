@@ -7,7 +7,7 @@
 use super::lists::{columns, table};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome,
+    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, Outcome,
     Refusal, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
 };
 use askama::Template;
@@ -16,7 +16,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field, FlexRow, FlashMap, Html,
-    InputKind, ListColumns, ListSpec, ListState, StatusKind,
+    InputKind, ListColumns, ListSpec, ListState,
 };
 use serde_json::Value;
 use std::{
@@ -48,6 +48,7 @@ pub(super) struct Deliveries {
     forwarder_errors: BTreeMap<String, Vec<String>>,
     forwarder_open: bool,
     can_configure: bool,
+    can_approve: bool,
     rows_changed: bool,
     forwarder_columns: ListColumns,
     notice_columns: ListColumns,
