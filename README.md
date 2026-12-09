@@ -108,14 +108,19 @@ The same run ends with the delivery portal proof: two supplier customer
 accounts are affiliated with two supplier companies, and through the
 Purchasing facade one sees and changes only its own order, delivery notice and
 delivery-note file while the other is refused on every one of them; an
-over-ship is refused. It uses only Purchasing and Core services, so it runs the
-same in a composed checkout and with only this Domain mounted.
+over-ship is refused. A forwarder then drafts, edits and submits a freight
+bill, staff reject it without a reason (refused) and with one, the decided bill
+is no longer editable, and a second bill is accepted. It uses only Purchasing
+and Core services, so it runs the same in a composed checkout and with only
+this Domain mounted.
 
 The Warehouse walkthrough (`fixtures/walkthrough/src/warehouse.rs` and `fixtures/walkthrough/src/warehouse_picking.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, plus outbound default picking location configuration, bin-ordered pick sequencing, lot-allocated partial and short picks, multi-package packing lists with weights and dimensions, `packing_list.complete` plan parity, and `packing_completed` v1 events, leaving an open in-transit order, a draft transfer order, and an in-progress picking list for browser checks.
 
 ```sh
 createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough
 export DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/bilibi_sc_walkthrough
+# The delivery-note proof signs a link; use the same key for the web run.
+export BILIBI_MEDIA_SIGNING_KEY=walkthrough-only-media-key
 cargo run -p bilibi-supply-chain-walkthrough
 APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```

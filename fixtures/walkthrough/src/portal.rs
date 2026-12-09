@@ -8,8 +8,8 @@
 //! when only this Domain's modules are mounted (it uses Purchasing and Core
 //! services, nothing from another Domain).
 use bilibi_supply_chain_purchasing::{
-    DeliveryChanges, NewDeliveryLine, NewDeliveryNotice, NewOrder, NewOrderLine, Outcome,
-    Purchasing, SERVICE,
+    DeliveryChanges, FreightChanges, FreightStatus, NewDeliveryLine, NewDeliveryNotice,
+    NewForwarder, NewFreightBill, NewOrder, NewOrderLine, Outcome, Purchasing, SERVICE,
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -26,6 +26,10 @@ const IDENTITY_A: i64 = 101;
 const IDENTITY_B: i64 = 102;
 const AFFILIATION_A: i64 = 101;
 const AFFILIATION_B: i64 = 102;
+const PERSON_F: i64 = 201;
+const USER_F: i64 = 201;
+const IDENTITY_F: i64 = 201;
+const AFFILIATION_F: i64 = 201;
 
 fn check(condition: bool, step: &str) -> Result<()> {
     if condition {
@@ -396,6 +400,212 @@ pub async fn run(
         ),
         "a notice above the open quantity is refused",
     )?;
+    println!("portal proof: submitting the notice");
+    match purchasing.portal_submit_notice(db, &portal_a, notice.id).await? {
+        Outcome::Saved(_) => {}
+        refusal => {
+            println!("supplier A could not submit its notice: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    }
+
+    println!("portal proof: forwarder and freight bill lifecycle");
+    let forwarder = match purchasing
+        .create_forwarder(
+            db,
+            admin,
+            COMPANY,
+            &NewForwarder {
+                code: "PROOF-FWD".into(),
+                name: "Proof Forwarder".into(),
+                ..NewForwarder::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(forwarder) => forwarder,
+        refusal => {
+            println!("staff could not create a forwarder: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    };
+    let forwarder_organisation = forwarder.party_id.ok_or(Error::Internal)?;
+    customer(
+        client,
+        PERSON_F,
+        USER_F,
+        IDENTITY_F,
+        AFFILIATION_F,
+        forwarder_organisation,
+        "Forwarder customer",
+        "forwarder@example.test",
+    )
+    .await?;
+    let portal_f = seal(client, &authentication, USER_F).await?;
+    grant(db, &mutations, &grants, &portal_f, "portal_customer").await?;
+    grant(db, &mutations, &grants, &portal_f, "forwarder_portal").await?;
+    check(
+        matches!(
+            purchasing
+                .assign_forwarder(db, admin, COMPANY, notice.id, forwarder.id)
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "staff assign the forwarder to the submitted notice",
+    )?;
+    let assigned = purchasing.portal_forwarder_notices(db, &portal_f, 10).await?;
+    check(
+        assigned.iter().any(|assigned| assigned.id == notice.id),
+        "the forwarder sees its assigned notice",
+    )?;
+    let bill = match purchasing
+        .portal_create_freight_bill(
+            db,
+            &portal_f,
+            &NewFreightBill {
+                notice_id: notice.id,
+                currency_code: "MYR".into(),
+                amount: "100.00".into(),
+                reference: "FWD-BILL-1".into(),
+                ..NewFreightBill::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(bill) => bill,
+        refusal => {
+            println!("the forwarder could not create a bill: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    };
+    check(
+        bill.status == FreightStatus::Draft,
+        "the forwarder drafts a bill for its assigned notice",
+    )?;
+    let edited = match purchasing
+        .portal_update_freight_bill(
+            db,
+            &portal_f,
+            bill.id,
+            &FreightChanges {
+                amount: Some("125.00".into()),
+                reference: Some("FWD-BILL-1-EDITED".into()),
+                ..FreightChanges::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(bill) => bill,
+        refusal => {
+            println!("the forwarder could not edit its bill: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    };
+    check(
+        edited.amount == "125.00".parse::<rust_decimal::Decimal>().unwrap_or_default()
+            && edited.reference.as_deref() == Some("FWD-BILL-1-EDITED"),
+        "the forwarder edits its own undecided bill",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_submit_freight_bill(db, &portal_f, bill.id)
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "the forwarder submits its bill",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .decide_freight_bill(db, admin, COMPANY, bill.id, false, None)
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "staff cannot reject a bill without a reason",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .decide_freight_bill(
+                    db,
+                    admin,
+                    COMPANY,
+                    bill.id,
+                    false,
+                    Some("Amount does not match the notice.")
+                )
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "staff reject a submitted bill with a reason",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_update_freight_bill(
+                    db,
+                    &portal_f,
+                    bill.id,
+                    &FreightChanges {
+                        notes: Some("edited after the decision".into()),
+                        ..FreightChanges::default()
+                    }
+                )
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "the forwarder cannot edit a decided bill",
+    )?;
+    let second = match purchasing
+        .portal_create_freight_bill(
+            db,
+            &portal_f,
+            &NewFreightBill {
+                notice_id: notice.id,
+                currency_code: "MYR".into(),
+                amount: "90.00".into(),
+                reference: "FWD-BILL-2".into(),
+                ..NewFreightBill::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(bill) => bill,
+        refusal => {
+            println!("the forwarder could not create a second bill: {refusal:?}");
+            return Err(Error::Internal);
+        }
+    };
+    check(
+        matches!(
+            purchasing
+                .portal_submit_freight_bill(db, &portal_f, second.id)
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "the forwarder submits its second bill",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .decide_freight_bill(db, admin, COMPANY, second.id, true, None)
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "staff accept a submitted bill",
+    )?;
+    let bills = purchasing.portal_forwarder_bills(db, &portal_f, 10).await?;
+    check(
+        bills
+            .iter()
+            .any(|saved| saved.id == bill.id && saved.status == FreightStatus::Rejected)
+            && bills
+                .iter()
+                .any(|saved| saved.id == second.id && saved.status == FreightStatus::Accepted),
+        "the forwarder sees its own decided bills",
+    )?;
+
     println!("portal proof: isolated mode is the same run with only this Domain mounted");
     Ok(())
 }
