@@ -162,7 +162,7 @@ pub(crate) async fn lock(
             &[&tenant, &bill_id, &company_id, &forwarder],
         )
         .await?
-        .map(|row| {
+        .map(|row| -> Result<LockedBill> {
             Ok(LockedBill {
                 company_id: row.try_get(0)?,
                 forwarder_id: row.try_get(1)?,
@@ -305,22 +305,15 @@ pub(crate) async fn update(
             "edited",
         )));
     }
-    let mut errors = Vec::new();
     let amount = changes.amount.as_deref().map(parse_amount).transpose();
     let currency_code = changes.currency_code.as_deref().map(currency).transpose();
-    match amount {
-        Ok(_) => {}
-        Err(error) => errors.push(error),
-    }
-    match currency_code {
-        Ok(_) => {}
-        Err(error) => errors.push(error),
-    }
-    if !errors.is_empty() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
-    }
-    let amount = amount.ok().flatten();
-    let currency_code = currency_code.ok().flatten();
+    let (amount, currency_code) = match (amount, currency_code) {
+        (Ok(amount), Ok(currency)) => (amount, currency),
+        (amount, currency) => {
+            let errors = [amount.err(), currency.err()].into_iter().flatten().collect();
+            return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+        }
+    };
     let reference = changes
         .reference
         .as_deref()

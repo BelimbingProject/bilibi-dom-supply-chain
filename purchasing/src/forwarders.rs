@@ -184,7 +184,7 @@ pub(crate) async fn update(
     forwarder_id: i64,
     changes: &ForwarderChanges,
 ) -> Result<Outcome<Forwarder>> {
-    let Some(before) = get_forwarder(tx.sql(), tenant, company_id, forwarder_id).await? else {
+    let Some(before) = get(tx.sql(), tenant, company_id, forwarder_id).await? else {
         return Ok(Outcome::Refused(Refusal::ForwarderNotFound));
     };
     let mut checks = Checks::default();

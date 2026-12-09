@@ -12,9 +12,9 @@
 use crate::delivery_types::{
     DeliveryChanges, DeliveryNotice, NewDeliveryNotice, NewFreightBill,
 };
-use crate::{DeliveryQuery, Outcome, Purchasing};
+use crate::{Outcome, Purchasing};
 use bilibi_database::{Db, Error, MutationTransaction, Result};
-use bilibi_tenancy::{PortalScope, Scope};
+use bilibi_tenancy::PortalScope;
 use tokio_postgres::GenericClient;
 
 /// One kind of party a customer signs in as, with every row of this tenant
@@ -394,6 +394,49 @@ pub(crate) async fn create_supplier_notice(
     let outcome =
         crate::delivery::create_notice(&mut tx, portal.scope().tenant(), company, supplier_id, actor(portal), input)
             .await?;
+    crate::finish(tx, &outcome).await?;
+    Ok(outcome)
+}
+
+pub(crate) async fn create_forwarder_bill(
+    facade: &Purchasing,
+    db: &mut Db,
+    portal: &PortalScope,
+    input: &NewFreightBill,
+) -> Result<Outcome<crate::FreightBill>> {
+    let client = db.get_mut().await?;
+    let mut tx = begin(facade, client, portal, "supply_chain.purchasing.freight_bill.create").await?;
+    let party = recheck(&tx, portal, false).await?;
+    let Some(locked) = crate::delivery::lock_notice(
+        &mut tx,
+        portal.scope().tenant(),
+        input.notice_id,
+        None,
+        None,
+        Some(&party.ids),
+    )
+    .await?
+    else {
+        tx.rollback().await?;
+        return Err(Error::NotFound);
+    };
+    if locked.forwarder_id.is_none_or(|id| !party.ids.contains(&id)) {
+        tx.rollback().await?;
+        return Err(Error::NotFound);
+    }
+    if !writable(&tx, portal, locked.company_id).await? {
+        tx.rollback().await?;
+        return Ok(Outcome::CompanyArchived);
+    }
+    let outcome = crate::freight::create(
+        &mut tx,
+        portal.scope().tenant(),
+        locked.company_id,
+        locked.forwarder_id.unwrap_or_default(),
+        actor(portal),
+        input,
+    )
+    .await?;
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
 }

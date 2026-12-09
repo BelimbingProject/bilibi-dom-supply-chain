@@ -1459,7 +1459,7 @@ impl Purchasing {
             company_id,
             CONFIGURE,
             "supply_chain.purchasing.forwarder.create",
-            |tx| forwarders::create(tx, scope, &self.parties, scope.tenant(), company_id, input)
+            |tx| forwarders::create(&mut tx, scope, &self.parties, scope.tenant(), company_id, input)
         )
     }
 
@@ -1479,7 +1479,7 @@ impl Purchasing {
             company_id,
             CONFIGURE,
             "supply_chain.purchasing.forwarder.update",
-            |tx| forwarders::update(tx, scope.tenant(), company_id, forwarder_id, changes)
+            |tx| forwarders::update(&mut tx, scope.tenant(), company_id, forwarder_id, changes)
         )
     }
 

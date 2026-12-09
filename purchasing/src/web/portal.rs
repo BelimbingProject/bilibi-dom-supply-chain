@@ -250,7 +250,8 @@ impl PortalPage {
                         upload,
                         None,
                     )
-                    .await?;
+                    .await
+                    .map_err(|_| Error::Internal)?;
                 let outcome = self
                     .purchasing
                     .portal_set_delivery_note(db, portal, self.id, Some(asset.id))
