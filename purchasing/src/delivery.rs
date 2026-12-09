@@ -6,8 +6,8 @@
 //! further limited to the party ids its `PortalScope` binds (see
 //! `delivery_portal`), and a staff caller to the one company it authorized.
 use crate::delivery_types::{
-    DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
-    NewDeliveryLine, NewDeliveryNotice,
+    DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus, NewDeliveryLine,
+    NewDeliveryNotice,
 };
 use crate::validate::{date, optional_text, Checks, INVALID};
 use crate::{FieldError, Outcome, Refusal};
@@ -499,4 +499,3 @@ pub(crate) fn transition_refusal(status: DeliveryStatus, target: &'static str) -
         target,
     }
 }
-

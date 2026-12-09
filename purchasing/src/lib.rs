@@ -22,8 +22,8 @@ mod contributions;
 mod custom;
 mod delivery;
 mod delivery_portal;
-mod delivery_writes;
 mod delivery_types;
+mod delivery_writes;
 mod follow_up;
 mod forwarders;
 mod freight;
@@ -1656,14 +1656,15 @@ impl Purchasing {
     // -- Supplier portal ---------------------------------------------------
 
     /// The supplier's own open purchase orders. Portal capability
-    /// `supply-chain.purchasing.portal.supplier`.
+    /// `supply-chain.purchasing.portal.supplier.view`.
     pub async fn portal_supplier_orders(
         &self,
         db: &Db,
         portal: &bilibi_tenancy::PortalScope,
     ) -> Result<Vec<Order>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            .await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         delivery_portal::supplier_orders(&**client, portal, &party).await
     }
@@ -1676,7 +1677,8 @@ impl Purchasing {
         order_id: i64,
     ) -> Result<Option<Order>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            .await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         delivery_portal::supplier_order(&**client, portal, &party, order_id).await
     }
@@ -1689,7 +1691,8 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            .await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         delivery_portal::supplier_notices(&**client, portal, &party, limit).await
     }
@@ -1702,7 +1705,8 @@ impl Purchasing {
         notice_id: i64,
     ) -> Result<Option<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            .await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await
     }
@@ -1716,8 +1720,12 @@ impl Purchasing {
     ) -> Result<Outcome<DeliveryNotice>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_SUPPLIER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::create_supplier_notice(self, db, portal, input).await
     }
@@ -1732,8 +1740,12 @@ impl Purchasing {
     ) -> Result<Outcome<DeliveryNotice>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_SUPPLIER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::supplier_notice_write(
             self,
@@ -1754,8 +1766,12 @@ impl Purchasing {
     ) -> Result<Outcome<DeliveryNotice>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_SUPPLIER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::supplier_notice_write(
             self,
@@ -1776,8 +1792,12 @@ impl Purchasing {
     ) -> Result<Outcome<DeliveryNotice>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_SUPPLIER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::supplier_notice_write(
             self,
@@ -1802,8 +1822,12 @@ impl Purchasing {
     ) -> Result<Outcome<DeliveryNotice>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_SUPPLIER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::upload_delivery_note(self, db, portal, notice_id, filename, bytes).await
     }
@@ -1817,7 +1841,8 @@ impl Purchasing {
         notice_id: i64,
     ) -> Result<Option<String>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            .await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         let Some(notice) =
             delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await?
@@ -1845,7 +1870,8 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW)
+            .await?;
         let party = delivery_portal::forwarder(&**client, portal).await?;
         delivery_portal::forwarder_notices(&**client, portal, &party, limit).await
     }
@@ -1858,7 +1884,8 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<FreightBill>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW).await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW)
+            .await?;
         let party = delivery_portal::forwarder(&**client, portal).await?;
         delivery_portal::forwarder_bills(&**client, portal, &party, limit).await
     }
@@ -1872,8 +1899,12 @@ impl Purchasing {
     ) -> Result<Outcome<FreightBill>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_FORWARDER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::create_forwarder_bill(self, db, portal, input).await
     }
@@ -1888,8 +1919,12 @@ impl Purchasing {
     ) -> Result<Outcome<FreightBill>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_FORWARDER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::forwarder_bill_write(
             self,
@@ -1910,8 +1945,12 @@ impl Purchasing {
     ) -> Result<Outcome<FreightBill>> {
         {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_MANAGE)
-                .await?;
+            bilibi_authz::authorize_portal(
+                &**client,
+                portal,
+                contributions::PORTAL_FORWARDER_MANAGE,
+            )
+            .await?;
         }
         delivery_portal::forwarder_bill_write(
             self,

@@ -8,7 +8,7 @@ Bilibi checkout; it does not build on its own.
 
 | Module | Descriptor ID | Crate | Owns |
 | --- | --- | --- | --- |
-| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages |
+| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages, Delivery notices, and the supplier and forwarder portal pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries, landed cost allocations and durable line events |
 | [`warehouse/`](warehouse/README.md) | `supply_chain/warehouse` | `bilibi-supply-chain-warehouse` | two-step inter-warehouse transfer orders through an in-transit location, partial shipments with per-line lot allocations, partial receipts, short-close transit variance, outbound picking lists and multi-package packing lists with PDF printing, confirmed sales order intake, durable v1 transfer and `packing_completed` events, and the Transfer orders, Picking lists and Packing lists pages |
 
@@ -43,7 +43,8 @@ After migrating, the Supply chain menu offers Purchase requests, Purchase
 orders, Price agreements, Purchase returns, Suppliers and Delivery notices to accounts holding
 `supply-chain.purchasing.view`, and Transfer orders, Picking lists and Packing
 lists to accounts holding `supply-chain.warehouse.view`; the Tenant Owner role
-holds every Purchasing, Receiving and Warehouse capability.
+holds every staff Purchasing, Receiving and Warehouse capability, while the
+portal roles hold the portal-audience ones.
 
 A supplier or forwarder signs in to the customer portal (`/portal/...`):
 `supplier_portal` and `forwarder_portal` accounts see only their own purchase

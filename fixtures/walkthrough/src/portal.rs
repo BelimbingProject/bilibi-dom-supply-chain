@@ -7,13 +7,13 @@
 //! rather than the page's. The same proof runs in the composed walkthrough and
 //! when only this Domain's modules are mounted (it uses Purchasing and Core
 //! services, nothing from another Domain).
+use bilibi_authz::grants::Grants;
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
     DeliveryChanges, FreightChanges, FreightStatus, NewDeliveryLine, NewDeliveryNotice,
     NewForwarder, NewFreightBill, NewOrder, NewOrderLine, Outcome, Purchasing, SERVICE,
 };
-use bilibi_authz::grants::Grants;
-use bilibi_database::{Db, Error, MutationBoundary, Result};
-use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, PortalScope, Scope};
 
 const TENANT: i64 = 1;
@@ -207,7 +207,9 @@ pub async fn run(
                 Outcome::Saved(order) => order,
                 _ => return Err(Error::Internal),
             };
-            let _ = purchasing.submit_order(db, admin, COMPANY, order.id).await?;
+            let _ = purchasing
+                .submit_order(db, admin, COMPANY, order.id)
+                .await?;
             let _ = purchasing
                 .approve_order(db, manager, COMPANY, order.id, "")
                 .await?;
@@ -300,7 +302,10 @@ pub async fn run(
         }],
         ..NewDeliveryNotice::default()
     };
-    let notice = match purchasing.portal_create_notice(db, &portal_a, &input).await? {
+    let notice = match purchasing
+        .portal_create_notice(db, &portal_a, &input)
+        .await?
+    {
         Outcome::Saved(notice) => notice,
         refusal => {
             println!("supplier A could not create a notice: {refusal:?}");
@@ -401,7 +406,10 @@ pub async fn run(
         "a notice above the open quantity is refused",
     )?;
     println!("portal proof: submitting the notice");
-    match purchasing.portal_submit_notice(db, &portal_a, notice.id).await? {
+    match purchasing
+        .portal_submit_notice(db, &portal_a, notice.id)
+        .await?
+    {
         Outcome::Saved(_) => {}
         refusal => {
             println!("supplier A could not submit its notice: {refusal:?}");
@@ -453,7 +461,9 @@ pub async fn run(
         ),
         "staff assign the forwarder to the submitted notice",
     )?;
-    let assigned = purchasing.portal_forwarder_notices(db, &portal_f, 10).await?;
+    let assigned = purchasing
+        .portal_forwarder_notices(db, &portal_f, 10)
+        .await?;
     check(
         assigned.iter().any(|assigned| assigned.id == notice.id),
         "the forwarder sees its assigned notice",
@@ -502,7 +512,10 @@ pub async fn run(
         }
     };
     check(
-        edited.amount == "125.00".parse::<rust_decimal::Decimal>().unwrap_or_default()
+        edited.amount
+            == "125.00"
+                .parse::<rust_decimal::Decimal>()
+                .unwrap_or_default()
             && edited.reference.as_deref() == Some("FWD-BILL-1-EDITED"),
         "the forwarder edits its own undecided bill",
     )?;

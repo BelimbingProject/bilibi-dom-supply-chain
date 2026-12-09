@@ -1,12 +1,12 @@
 //! The delivery notice's writes: a supplier edits, submits and cancels its
 //! own draft; staff accept or reject a submitted one, assign its forwarder and
 //! keep its delivery note. The caller locks the notice first (`delivery`).
-use crate::validate::{date, optional_text, Checks};
 use crate::delivery::{
     get_notice, lock_notice, notice_from_row, notice_json, transition_refusal,
     validate_notice_lines, LockedNotice, NOTICE_SELECT,
 };
 use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus};
+use crate::validate::{date, optional_text, Checks};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use rust_decimal::Decimal;

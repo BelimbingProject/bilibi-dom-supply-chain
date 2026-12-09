@@ -86,7 +86,8 @@ a code unique without a race and, later, keeps a supplier from being
 deactivated while an order names it and the gapless numbering safe. Every
 write records its actor and any impersonator from the scope through
 `MutationBoundary`; no function takes an actor or actor ID. The Tenant Owner
-role holds every capability:
+role holds every staff capability; the portal-audience ones belong to the
+portal roles described under [Delivery portal](#delivery-portal):
 
 | Capability | Verb |
 | --- | --- |
