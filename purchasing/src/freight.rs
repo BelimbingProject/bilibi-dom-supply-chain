@@ -236,8 +236,14 @@ pub(crate) async fn create(
             target: "billed",
         }));
     }
-    let reference = optional(input.reference.trim(), 100);
-    let notes = optional(input.notes.trim(), 1000);
+    let reference = match optional(&input.reference, 100) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
+    };
+    let notes = match optional(&input.notes, 1000) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
+    };
     let (actor, impersonator) = actor;
     let id = tx
         .mutate(move |sql| {
@@ -317,11 +323,19 @@ pub(crate) async fn update(
     let reference = changes
         .reference
         .as_deref()
-        .map(|value| optional(value.trim(), 100));
+        .map(|value| optional(value, 100))
+        .transpose();
     let notes = changes
         .notes
         .as_deref()
-        .map(|value| optional(value.trim(), 1000));
+        .map(|value| optional(value, 1000))
+        .transpose();
+    let (Ok(reference), Ok(notes)) = (reference, notes) else {
+        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+            "text",
+            "is too long",
+        )])));
+    };
     let company_id = locked.company_id;
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -513,7 +527,10 @@ pub(crate) async fn decide(
     ))
 }
 
-fn optional(text: &str, max: usize) -> Option<String> {
+fn optional(text: &str, max: usize) -> std::result::Result<Option<String>, FieldError> {
     let text = text.trim();
-    (!text.is_empty() && text.chars().count() <= max).then(|| text.to_owned())
+    if text.chars().count() > max {
+        return Err(FieldError::new("text", "is too long"));
+    }
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }

@@ -9,7 +9,7 @@ use crate::delivery_types::{
     DeliveryChanges, DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
     NewDeliveryLine, NewDeliveryNotice,
 };
-use crate::validate::{optional_text, INVALID};
+use crate::validate::{date, optional_text, Checks, INVALID};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use rust_decimal::Decimal;
@@ -341,8 +341,9 @@ pub(crate) async fn create_notice(
     let order = tx
         .sql()
         .query_opt(
-            "SELECT status FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-            &[&tenant, &company_id, &input.order_id],
+            "SELECT status FROM supply_chain_purchasing_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND supplier_id=$4",
+            &[&tenant, &company_id, &input.order_id, &supplier_id],
         )
         .await?;
     let Some(order) = order else {
@@ -375,11 +376,13 @@ pub(crate) async fn create_notice(
         Ok(lines) => lines,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let reference =
-        optional_text("reference", &input.reference, 100).map_err(|_| Error::Internal)?;
-    let expected_on =
-        optional_text("expected_on", &input.expected_on, 10).map_err(|_| Error::Internal)?;
-    let notes = optional_text("notes", &input.notes, 1000).map_err(|_| Error::Internal)?;
+    let mut checks = Checks::default();
+    let reference = checks.take(optional_text("reference", &input.reference, 100));
+    let expected_on = checks.take(date("expected_on", &input.expected_on));
+    let notes = checks.take(optional_text("notes", &input.notes, 1000));
+    if let Err(errors) = checks.finish() {
+        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+    }
     let order_id = input.order_id;
     let created = tx
         .mutate(move |sql| {
@@ -528,24 +531,22 @@ pub(crate) async fn update_notice(
         },
         None => None,
     };
+    let mut checks = Checks::default();
     let reference = changes
         .reference
         .as_deref()
-        .map(|value| optional_text("reference", value, 100))
-        .transpose()
-        .map_err(|_| Error::Internal)?;
+        .map(|value| checks.take(optional_text("reference", value, 100)));
     let expected_on = changes
         .expected_on
         .as_deref()
-        .map(|value| optional_text("expected_on", value, 10))
-        .transpose()
-        .map_err(|_| Error::Internal)?;
+        .map(|value| checks.take(date("expected_on", value)));
     let notes = changes
         .notes
         .as_deref()
-        .map(|value| optional_text("notes", value, 1000))
-        .transpose()
-        .map_err(|_| Error::Internal)?;
+        .map(|value| checks.take(optional_text("notes", value, 1000)));
+    if let Err(errors) = checks.finish() {
+        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+    }
     let company_id = locked.company_id;
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -572,11 +573,26 @@ pub(crate) async fn update_notice(
             .await?;
             let mut changes = Vec::new();
             if let Some(lines) = lines {
-                sql.execute(
-                    "DELETE FROM supply_chain_purchasing_delivery_notice_lines WHERE tenant_id=$1 AND notice_id=$2",
-                    &[&tenant, &notice_id],
-                )
-                .await?;
+                let removed = sql
+                    .query(
+                        "DELETE FROM supply_chain_purchasing_delivery_notice_lines \
+                         WHERE tenant_id=$1 AND notice_id=$2 \
+                         RETURNING id,order_line_id,quantity",
+                        &[&tenant, &notice_id],
+                    )
+                    .await?;
+                for row in removed {
+                    changes.push(Change {
+                        kind: "supply_chain.purchasing.delivery_notice_line".into(),
+                        id: row.get(0),
+                        old: json!({
+                            "notice_id": notice_id,
+                            "order_line_id": row.get::<_, i64>(1),
+                            "quantity": row.get::<_, Decimal>(2),
+                        }),
+                        new: json!({}),
+                    });
+                }
                 for line in lines {
                     let row = sql
                         .query_one(
@@ -779,6 +795,12 @@ pub(crate) async fn decide_notice(
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
             "reason",
             "can't be blank",
+        )])));
+    }
+    if reason.is_some_and(|reason| reason.chars().count() > 1000) {
+        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+            "reason",
+            "is too long",
         )])));
     }
     let company_id = locked.company_id;
