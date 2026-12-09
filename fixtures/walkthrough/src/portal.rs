@@ -119,9 +119,8 @@ pub async fn run(
     let grants = services.get::<Grants>("base/authz.grants")?;
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
 
-    let mut supplier_row = |code: &str| {
+    let supplier_row = |code: &str| {
         let code = code.to_owned();
-        let client = client.clone();
         async move {
             client
                 .query_one(
@@ -134,7 +133,7 @@ pub async fn run(
         }
     };
     let (supplier_a, organisation_a) = supplier_row("KEDAI-BESI").await?;
-    let (supplier_b, organisation_b) = supplier_row("PACK-CO").await?;
+    let (_, organisation_b) = supplier_row("PACK-CO").await?;
     let organisation_a = organisation_a.ok_or(Error::Internal)?;
     let organisation_b = organisation_b.ok_or(Error::Internal)?;
 
@@ -162,9 +161,9 @@ pub async fn run(
     .await?;
     let portal_a = seal(client, &authentication, USER_A).await?;
     let portal_b = seal(client, &authentication, USER_B).await?;
-    grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;;
-    grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;;
-    grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;;
+    grant(db, &mutations, &grants, &portal_a, "portal_customer").await?;
+    grant(db, &mutations, &grants, &portal_a, "supplier_portal").await?;
+    grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;
     grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?;
 
     // An open order of supplier A.
