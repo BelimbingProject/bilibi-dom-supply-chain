@@ -1,7 +1,6 @@
 //! The delivery portal's record types: forwarders, delivery notices (advance
 //! shipping notices) and freight bills. The facade re-exports them; the
 //! schema and SQL stay in `delivery`.
-use crate::Order;
 use rust_decimal::Decimal;
 use std::time::SystemTime;
 
@@ -286,10 +285,4 @@ impl Default for DeliveryQuery {
             limit: crate::DEFAULT_LIMIT,
         }
     }
-}
-
-/// A supplier's open purchase orders, as its portal page lists them.
-#[derive(Clone, Debug)]
-pub struct PortalOrders {
-    pub orders: Vec<Order>,
 }

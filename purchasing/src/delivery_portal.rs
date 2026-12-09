@@ -22,7 +22,6 @@ use tokio_postgres::GenericClient;
 /// row for the same supplier company: they are one party with several ids.
 #[derive(Clone, Debug)]
 pub(crate) struct PartyRows {
-    pub organisation: i64,
     pub ids: Vec<i64>,
     pub companies: Vec<i64>,
 }
@@ -35,11 +34,8 @@ impl PartyRows {
         ids.dedup();
         companies.sort_unstable();
         companies.dedup();
-        Self {
-            organisation,
-            ids,
-            companies,
-        }
+        let _ = organisation;
+        Self { ids, companies }
     }
 }
 

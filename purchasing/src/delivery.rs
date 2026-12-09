@@ -454,7 +454,6 @@ pub(crate) async fn create_notice(
 /// One notice row locked for a write, with the owning facts the write needs.
 pub(crate) struct LockedNotice {
     pub company_id: i64,
-    pub supplier_id: i64,
     pub forwarder_id: Option<i64>,
     pub order_id: i64,
     pub status: DeliveryStatus,
@@ -476,7 +475,7 @@ pub(crate) async fn lock_notice(
     Ok(tx
         .sql()
         .query_opt(
-            "SELECT company_id,supplier_id,forwarder_id,order_id,status \
+            "SELECT company_id,forwarder_id,order_id,status \
              FROM supply_chain_purchasing_delivery_notices \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR supplier_id = ANY($4)) \
@@ -488,10 +487,9 @@ pub(crate) async fn lock_notice(
         .map(|row| -> Result<LockedNotice> {
             Ok(LockedNotice {
                 company_id: row.try_get(0)?,
-                supplier_id: row.try_get(1)?,
-                forwarder_id: row.try_get(2)?,
-                order_id: row.try_get(3)?,
-                status: delivery_status(row.try_get::<_, String>(4)?.as_str())?,
+                forwarder_id: row.try_get(1)?,
+                order_id: row.try_get(2)?,
+                status: delivery_status(row.try_get::<_, String>(3)?.as_str())?,
             })
         })
         .transpose()?)

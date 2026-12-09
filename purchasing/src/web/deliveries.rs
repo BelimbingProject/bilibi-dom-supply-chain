@@ -32,7 +32,6 @@ const FORWARDER_FIELDS: [&str; 5] = ["code", "name", "contact_name", "email", "p
 struct View<'a> {
     flash: FlashMap<'a>,
     can_configure: bool,
-    can_approve: bool,
     forwarder_open: bool,
     forwarder_fields: Vec<Field>,
     forwarders: Html,
@@ -49,7 +48,6 @@ pub(super) struct Deliveries {
     forwarder_errors: BTreeMap<String, Vec<String>>,
     forwarder_open: bool,
     can_configure: bool,
-    can_approve: bool,
     rows_changed: bool,
     forwarder_columns: ListColumns,
     notice_columns: ListColumns,
@@ -401,7 +399,6 @@ impl Deliveries {
         View {
             flash: self.flash.map(),
             can_configure: self.can_configure,
-            can_approve: self.can_approve,
             forwarder_open: self.forwarder_open,
             forwarder_fields,
             forwarders: self.forwarders_table()?,
@@ -648,12 +645,3 @@ fn form_values(payload: &Value, namespace: &str, fields: &[&str]) -> HashMap<Str
         .collect()
 }
 
-#[allow(dead_code)]
-fn status_kind(status: FreightStatus) -> StatusKind {
-    match status {
-        FreightStatus::Draft => StatusKind::Info,
-        FreightStatus::Submitted => StatusKind::Warning,
-        FreightStatus::Accepted => StatusKind::Success,
-        FreightStatus::Rejected => StatusKind::Error,
-    }
-}

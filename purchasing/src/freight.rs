@@ -140,8 +140,6 @@ pub(crate) async fn load_events(
 /// One bill locked for a write, with the facts the reach check needs.
 pub(crate) struct LockedBill {
     pub company_id: i64,
-    pub forwarder_id: i64,
-    pub notice_id: i64,
     pub status: FreightStatus,
 }
 
@@ -156,7 +154,7 @@ pub(crate) async fn lock(
     Ok(tx
         .sql()
         .query_opt(
-            "SELECT company_id,forwarder_id,notice_id,status FROM supply_chain_purchasing_freight_bills \
+            "SELECT company_id,status FROM supply_chain_purchasing_freight_bills \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR forwarder_id = ANY($4)) FOR UPDATE",
             &[&tenant, &bill_id, &company_id, &forwarder],
@@ -165,9 +163,7 @@ pub(crate) async fn lock(
         .map(|row| -> Result<LockedBill> {
             Ok(LockedBill {
                 company_id: row.try_get(0)?,
-                forwarder_id: row.try_get(1)?,
-                notice_id: row.try_get(2)?,
-                status: status(row.try_get::<_, String>(3)?.as_str())?,
+                status: status(row.try_get::<_, String>(1)?.as_str())?,
             })
         })
         .transpose()?)

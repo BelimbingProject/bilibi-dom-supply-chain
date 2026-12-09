@@ -23,7 +23,6 @@ use bilibi_ui::{
 };
 use std::collections::HashMap;
 
-const DENIED: &str = "You do not have permission to do that.";
 const DELIVERY_NOTE: &str = "delivery_note";
 const LIMIT: i64 = 200;
 
@@ -94,7 +93,6 @@ struct PortalPage {
     notice: Option<DeliveryNotice>,
     bills: Vec<FreightBill>,
     shipments: Vec<DeliveryNotice>,
-    forwarders: Vec<Forwarder>,
     uploads: Uploads,
     flash: Option<(StatusKind, String)>,
     form: HashMap<String, String>,
@@ -119,7 +117,6 @@ impl PortalPage {
             notice: None,
             bills: Vec::new(),
             shipments: Vec::new(),
-            forwarders: Vec::new(),
             uploads: Uploads::new([UploadSpec::new(DELIVERY_NOTE, bilibi_ui::upload::MAX_FILE_SIZE)]),
             flash: None,
             form: HashMap::new(),
