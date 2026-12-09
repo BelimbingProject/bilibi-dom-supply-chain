@@ -234,7 +234,6 @@ impl PortalPage {
                     self.flash = Some(message(StatusKind::Error, "Choose a delivery note first."));
                     return Ok(());
                 };
-                let client = db.get().await?;
                 let scope = portal.scope();
                 let upload = bilibi_media::Upload {
                     filename: file.name,
@@ -256,7 +255,6 @@ impl PortalPage {
                     .purchasing
                     .portal_set_delivery_note(db, portal, self.id, Some(asset.id))
                     .await?;
-                let _ = client;
                 self.report(outcome)?;
             }
             "create_bill" => {

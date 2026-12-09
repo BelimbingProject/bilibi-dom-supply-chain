@@ -1530,13 +1530,12 @@ impl Purchasing {
             "supply_chain.purchasing.delivery_notice.decide",
             |tx| async {
                 let Some(locked) =
-                    delivery::lock_notice(tx, scope.tenant(), notice_id, Some(company_id), None, None)
+                    delivery::lock_notice(&mut tx, scope.tenant(), notice_id, Some(company_id), None, None)
                         .await?
                 else {
                     return Ok(Outcome::Refused(Refusal::DeliveryNotFound));
                 };
-                let outcome = delivery::decide_notice(
-                    tx,
+                let outcome = delivery::decide_notice(&mut tx,
                     scope.tenant(),
                     notice_id,
                     &locked,
@@ -1553,7 +1552,7 @@ impl Purchasing {
                     );
                     self.notifications
                         .notify(
-                            tx,
+                            &mut tx,
                             scope,
                             &[notice.created_by_user_id],
                             &bilibi_notifications::Notice::new(title)
@@ -1583,7 +1582,7 @@ impl Purchasing {
             company_id,
             MANAGE_ORDERS,
             "supply_chain.purchasing.delivery_notice.assign",
-            |tx| delivery::assign_forwarder(tx, scope.tenant(), company_id, notice_id, forwarder_id)
+            |tx| delivery::assign_forwarder(&mut tx, scope.tenant(), company_id, notice_id, forwarder_id)
         )
     }
 
@@ -1620,12 +1619,11 @@ impl Purchasing {
             "supply_chain.purchasing.freight_bill.decide",
             |tx| async {
                 let Some(locked) =
-                    freight::lock(tx, scope.tenant(), bill_id, Some(company_id), None).await?
+                    freight::lock(&mut tx, scope.tenant(), bill_id, Some(company_id), None).await?
                 else {
                     return Ok(Outcome::Refused(Refusal::FreightBillNotFound));
                 };
-                let outcome = freight::decide(
-                    tx,
+                let outcome = freight::decide(&mut tx,
                     scope.tenant(),
                     bill_id,
                     &locked,
@@ -1642,7 +1640,7 @@ impl Purchasing {
                     );
                     self.notifications
                         .notify(
-                            tx,
+                            &mut tx,
                             scope,
                             &[bill.created_by_user_id],
                             &bilibi_notifications::Notice::new(title)
