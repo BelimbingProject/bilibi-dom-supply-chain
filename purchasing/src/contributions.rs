@@ -251,7 +251,28 @@ inventory::submit! {
             ("post_return", crate::agent_contracts::RETURN_POST),
             ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
-        pending: Pending::None,
+        pending: Pending::Events {
+            events: &[
+                "save_forwarder", "toggle_forwarder", "assign_forwarder",
+                "accept_notice", "reject_notice", "accept_bill", "reject_bill",
+            ],
+            reason: "The delivery portal's writes have no AI Connect contract yet",
+        },
+    })
+}
+// The portal's own writes. A customer session is never an agent, so these
+// events are listed as pending until an operation contract exists.
+inventory::submit! {
+    Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
+        service: PORTAL_PAGES,
+        contracts: &[],
+        pending: Pending::Events {
+            events: &[
+                "create_notice", "save_notice", "submit_notice", "cancel_notice",
+                "upload_note", "create_bill", "submit_bill",
+            ],
+            reason: "The delivery portal's writes have no AI Connect contract yet",
+        },
     })
 }
 
