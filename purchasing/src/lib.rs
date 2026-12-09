@@ -1842,8 +1842,7 @@ impl Purchasing {
         notice_id: i64,
     ) -> Result<Option<String>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER)
-            .await?;
+        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER).await?;
         let party = delivery_portal::supplier(&**client, portal).await?;
         let Some(notice) =
             delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await?
