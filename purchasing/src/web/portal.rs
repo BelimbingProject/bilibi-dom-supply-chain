@@ -51,17 +51,25 @@ fn render(fragment: &impl askama::Template) -> Result<Html> {
     Html::render(fragment).map_err(|_| Error::Internal)
 }
 
+fn t(value: impl ToString) -> Html {
+    Html::text(&value.to_string())
+}
+
 fn table(
     id: &str,
     caption: &str,
     columns: &[(&str, &str)],
     rows: Vec<FlexRow>,
 ) -> Result<Html> {
-    let columns = columns
-        .iter()
-        .map(|(id, label)| BuiltinColumn::new(id, label))
-        .collect();
-    let mut table = FlexTable::new(id, columns, rows);
+    let list = bilibi_ui::ListColumns::mount(
+        id,
+        columns
+            .iter()
+            .map(|(id, label)| BuiltinColumn::new(id, label))
+            .collect(),
+    )
+    .map_err(|_| Error::Internal)?;
+    let mut table = FlexTable::new(id, list.flex_columns(), rows);
     table.caption = caption;
     table.framed = false;
     render(&table)
@@ -391,7 +399,7 @@ impl PortalPage {
         };
         if let Some((kind, text)) = &self.flash {
             let _ = kind;
-            body.push(&Html::text(text));
+            body.push(&t(text));
         }
         render(&bilibi_ui::Page {
             id: "portal-supply-chain-page",
@@ -404,7 +412,7 @@ impl PortalPage {
 
     fn orders_view(&self) -> Result<Html> {
         let mut body = render(&Header {
-            title: Html::text("Purchase orders"),
+            title: t("Purchase orders"),
             subtitle: "Your open purchase orders, and the delivery notices you sent.",
             ..Header::default()
         })?;
@@ -417,17 +425,17 @@ impl PortalPage {
                         "number",
                         Html::render(&Button {
                             href: &format!("/portal/supply-chain/orders/{}", order.id),
-                            body: Html::text(format!("PO-{}", order.order_number)),
+                            body: t(format!("PO-{}", order.order_number)),
                             ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?,
                     )
-                    .slot("status", Html::text(order.status.as_str()))
-                    .slot("currency", Html::text(&order.currency_code))
-                    .slot("total", Html::text(order.total.to_string()))
+                    .slot("status", t(order.status.as_str()))
+                    .slot("currency", t(&order.currency_code))
+                    .slot("total", t(order.total.to_string()))
                     .slot(
                         "expected",
-                        Html::text(order.expected_on.as_deref().unwrap_or("")),
+                        t(order.expected_on.as_deref().unwrap_or("")),
                     ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -453,14 +461,14 @@ impl PortalPage {
                         "number",
                         Html::render(&Button {
                             href: &format!("/portal/supply-chain/notices/{}", notice.id),
-                            body: Html::text(format!("ASN-{}", notice.notice_number)),
+                            body: t(format!("ASN-{}", notice.notice_number)),
                             ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?,
                     )
-                    .slot("order", Html::text(format!("PO-{}", notice.order_number)))
-                    .slot("status", Html::text(status_name(notice.status)))
-                    .slot("forwarder", Html::text(notice.forwarder_code.as_deref().unwrap_or(""))))
+                    .slot("order", t(format!("PO-{}", notice.order_number)))
+                    .slot("status", t(status_name(notice.status)))
+                    .slot("forwarder", t(notice.forwarder_code.as_deref().unwrap_or(""))))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -486,7 +494,7 @@ impl PortalPage {
             ));
         };
         let mut body = render(&Header {
-            title: Html::text(format!("Purchase order {}", order.order_number)),
+            title: t(format!("Purchase order {}", order.order_number)),
             subtitle: "What this order expects, and what you have noticed.",
             ..Header::default()
         })?;
@@ -496,22 +504,22 @@ impl PortalPage {
                 Fact {
                     title: "Status",
                     id: "portal-order-status",
-                    value: Html::text(order.status.as_str()),
+                    value: t(order.status.as_str()),
                 },
                 Fact {
                     title: "Currency",
                     id: "portal-order-currency",
-                    value: Html::text(&order.currency_code),
+                    value: t(&order.currency_code),
                 },
                 Fact {
                     title: "Total",
                     id: "portal-order-total",
-                    value: Html::text(order.total.to_string()),
+                    value: t(order.total.to_string()),
                 },
                 Fact {
                     title: "Expected",
                     id: "portal-order-expected",
-                    value: Html::text(order.expected_on.as_deref().unwrap_or("")),
+                    value: t(order.expected_on.as_deref().unwrap_or("")),
                 },
             ],
         })?);
@@ -521,12 +529,12 @@ impl PortalPage {
             .map(|line| {
                 let open = line.quantity - line.received_quantity;
                 FlexRow::new(line.id.to_string())
-                    .slot("number", Html::text(line.line_number.to_string()))
-                    .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(line.quantity.to_string()))
-                    .slot("received", Html::text(line.received_quantity.to_string()))
-                    .slot("open", Html::text(open.max(rust_decimal::Decimal::ZERO).to_string()))
-                    .slot("unit", Html::text(&line.unit))
+                    .slot("number", t(line.line_number.to_string()))
+                    .slot("description", t(&line.description))
+                    .slot("quantity", t(line.quantity.to_string()))
+                    .slot("received", t(line.received_quantity.to_string()))
+                    .slot("open", t(open.max(rust_decimal::Decimal::ZERO).to_string()))
+                    .slot("unit", t(&line.unit))
             })
             .collect::<Vec<_>>();
         body.push(&self.table_or_empty(
@@ -570,7 +578,7 @@ impl PortalPage {
             id: "notice-create",
             button_type: "button",
             event: "create_notice",
-            body: Html::text("Create draft notice"),
+            body: t("Create draft notice"),
             ..Button::default()
         })?);
         body.push(&render(&Card {
@@ -589,7 +597,7 @@ impl PortalPage {
             ));
         };
         let mut body = render(&Header {
-            title: Html::text(format!("Delivery notice {}", notice.notice_number)),
+            title: t(format!("Delivery notice {}", notice.notice_number)),
             subtitle: "Your advance shipping notice for one purchase order.",
             ..Header::default()
         })?;
@@ -599,22 +607,22 @@ impl PortalPage {
                 Fact {
                     title: "Order",
                     id: "portal-notice-order",
-                    value: Html::text(format!("PO-{}", notice.order_number)),
+                    value: t(format!("PO-{}", notice.order_number)),
                 },
                 Fact {
                     title: "Status",
                     id: "portal-notice-status",
-                    value: Html::text(status_name(notice.status)),
+                    value: t(status_name(notice.status)),
                 },
                 Fact {
                     title: "Forwarder",
                     id: "portal-notice-forwarder",
-                    value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
+                    value: t(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
                 },
                 Fact {
                     title: "Delivery note",
                     id: "portal-notice-document",
-                    value: Html::text(if notice.delivery_note_asset_id.is_some() {
+                    value: t(if notice.delivery_note_asset_id.is_some() {
                         "Uploaded"
                     } else {
                         "None"
@@ -627,11 +635,11 @@ impl PortalPage {
             .iter()
             .map(|line| {
                 FlexRow::new(line.id.to_string())
-                    .slot("number", Html::text(line.line_number.to_string()))
-                    .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(line.quantity.to_string()))
-                    .slot("open", Html::text(line.open.to_string()))
-                    .slot("unit", Html::text(&line.unit))
+                    .slot("number", t(line.line_number.to_string()))
+                    .slot("description", t(&line.description))
+                    .slot("quantity", t(line.quantity.to_string()))
+                    .slot("open", t(line.open.to_string()))
+                    .slot("unit", t(&line.unit))
             })
             .collect::<Vec<_>>();
         body.push(&self.table_or_empty(
@@ -665,14 +673,14 @@ impl PortalPage {
                 id: "notice-save",
                 button_type: "button",
                 event: "save_notice",
-                body: Html::text("Save lines"),
+                body: t("Save lines"),
                 ..Button::default()
             })?);
             form.push(&render(&Button {
                 id: "notice-submit",
                 button_type: "button",
                 event: "submit_notice",
-                body: Html::text("Submit"),
+                body: t("Submit"),
                 ..Button::default()
             })?);
             form.push(&render(&Button {
@@ -680,7 +688,7 @@ impl PortalPage {
                 button_type: "button",
                 variant: ButtonVariant::Danger,
                 event: "cancel_notice",
-                body: Html::text("Cancel notice"),
+                body: t("Cancel notice"),
                 ..Button::default()
             })?);
             body.push(&render(&Card {
@@ -696,7 +704,7 @@ impl PortalPage {
                 id: "notice-upload",
                 button_type: "button",
                 event: "upload_note",
-                body: Html::text("Upload delivery note"),
+                body: t("Upload delivery note"),
                 ..Button::default()
             })?);
             body.push(&render(&Card {
@@ -710,7 +718,7 @@ impl PortalPage {
 
     fn bills_view(&self) -> Result<Html> {
         let mut body = render(&Header {
-            title: Html::text("Freight bills"),
+            title: t("Freight bills"),
             subtitle: "The shipments assigned to you, and the bills you raised.",
             ..Header::default()
         })?;
@@ -719,9 +727,9 @@ impl PortalPage {
             .iter()
             .map(|notice| {
                 FlexRow::new(notice.id.to_string())
-                    .slot("number", Html::text(format!("ASN-{}", notice.notice_number)))
-                    .slot("order", Html::text(format!("PO-{}", notice.order_number)))
-                    .slot("status", Html::text(status_name(notice.status)))
+                    .slot("number", t(format!("ASN-{}", notice.notice_number)))
+                    .slot("order", t(format!("PO-{}", notice.order_number)))
+                    .slot("status", t(status_name(notice.status)))
             })
             .collect::<Vec<_>>();
         body.push(&self.table_or_empty(
@@ -758,7 +766,7 @@ impl PortalPage {
                 id: "bill-create",
                 button_type: "button",
                 event: "create_bill",
-                body: Html::text("Create draft bill"),
+                body: t("Create draft bill"),
                 ..Button::default()
             })?);
             body.push(&render(&Card {
@@ -772,10 +780,10 @@ impl PortalPage {
             .iter()
             .map(|bill| {
                 let mut row = FlexRow::new(bill.id.to_string())
-                    .slot("number", Html::text(format!("FB-{}", bill.bill_number)))
-                    .slot("shipment", Html::text(format!("ASN-{}", bill.notice_number)))
-                    .slot("amount", Html::text(format!("{} {}", bill.amount, bill.currency_code)))
-                    .slot("status", Html::text(bill.status.as_str()));
+                    .slot("number", t(format!("FB-{}", bill.bill_number)))
+                    .slot("shipment", t(format!("ASN-{}", bill.notice_number)))
+                    .slot("amount", t(format!("{} {}", bill.amount, bill.currency_code)))
+                    .slot("status", t(bill.status.as_str()));
                 if bill.status == FreightStatus::Draft {
                     row = row.slot(
                         "actions",
@@ -785,7 +793,7 @@ impl PortalPage {
                             event: "submit_bill",
                             name: "bill_id",
                             value: &bill.id.to_string(),
-                            body: Html::text("Submit"),
+                            body: t("Submit"),
                             ..Button::default()
                         })
                         .unwrap_or(Html::EMPTY),

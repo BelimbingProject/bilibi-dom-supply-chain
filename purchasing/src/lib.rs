@@ -1533,7 +1533,7 @@ impl Purchasing {
                     delivery::lock_notice(&mut tx, scope.tenant(), notice_id, Some(company_id), None, None)
                         .await?
                 else {
-                    return Ok(Outcome::Refused(Refusal::DeliveryNotFound));
+                    return Ok::<_, Error>(Outcome::Refused(Refusal::DeliveryNotFound));
                 };
                 let outcome = delivery::decide_notice(&mut tx,
                     scope.tenant(),
@@ -1621,7 +1621,7 @@ impl Purchasing {
                 let Some(locked) =
                     freight::lock(&mut tx, scope.tenant(), bill_id, Some(company_id), None).await?
                 else {
-                    return Ok(Outcome::Refused(Refusal::FreightBillNotFound));
+                    return Ok::<_, Error>(Outcome::Refused(Refusal::FreightBillNotFound));
                 };
                 let outcome = freight::decide(&mut tx,
                     scope.tenant(),
