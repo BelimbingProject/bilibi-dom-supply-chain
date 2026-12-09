@@ -6,7 +6,7 @@ use crate::validate::{
     code, email as check_email, optional_text, required_text, Checks, TAKEN,
 };
 use crate::{FieldError, Outcome, Refusal};
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{Change, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};

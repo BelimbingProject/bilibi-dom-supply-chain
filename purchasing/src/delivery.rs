@@ -12,7 +12,6 @@ use crate::delivery_types::{
 use crate::validate::{optional_text, INVALID};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -486,7 +485,7 @@ pub(crate) async fn lock_notice(
             &[&tenant, &notice_id, &company_id, &supplier, &forwarder],
         )
         .await?
-        .map(|row| {
+        .map(|row| -> Result<LockedNotice> {
             Ok(LockedNotice {
                 company_id: row.try_get(0)?,
                 supplier_id: row.try_get(1)?,

@@ -188,7 +188,7 @@ async fn notices(
                 "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.notice_number DESC LIMIT $3",
                 crate::delivery::NOTICE_SELECT
             ),
-            &[&tenant, ids, &limit],
+            &[&tenant, &ids, &limit],
         )
         .await?
         .iter()
@@ -243,7 +243,7 @@ async fn notice(
                 "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) AND n.id=$3",
                 crate::delivery::NOTICE_SELECT
             ),
-            &[&tenant, ids, &notice_id],
+            &[&tenant, &ids, &notice_id],
         )
         .await?
         .iter()
