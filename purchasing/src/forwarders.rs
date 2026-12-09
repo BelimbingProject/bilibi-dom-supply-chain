@@ -114,7 +114,7 @@ async fn forwarder_code_taken(
         .is_some())
 }
 
-pub(crate) async fn create_forwarder(
+pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     parties: &bilibi_tenancy::PartyProofs,
@@ -177,7 +177,7 @@ pub(crate) async fn create_forwarder(
     Ok(Outcome::Saved(created))
 }
 
-pub(crate) async fn update_forwarder(
+pub(crate) async fn update(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     company_id: i64,
