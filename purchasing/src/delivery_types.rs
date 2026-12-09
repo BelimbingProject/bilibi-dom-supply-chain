@@ -255,7 +255,7 @@ pub struct NewFreightBill {
     pub notes: String,
 }
 
-/// A change to a draft freight bill; only the fields given change.
+/// A change to an undecided freight bill; only the fields given change.
 #[derive(Clone, Debug, Default)]
 pub struct FreightChanges {
     pub currency_code: Option<String>,

@@ -271,7 +271,7 @@ with the supplier's or forwarder's company.
   is refused by field.
 - **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
   assigned to the forwarder and its own freight bills. It drafts a bill against
-  one assigned notice, edits it, and submits it.
+  one assigned notice, edits it while it is undecided, and submits it.
 - **Staff** see the same records on **Delivery notices**
   (`/supply-chain/delivery-notices`): forwarders (add, deactivate), every
   notice with its lines, history and bills, the forwarder assignment, and

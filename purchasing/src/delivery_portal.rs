@@ -111,6 +111,17 @@ fn actor(portal: &PortalScope) -> (i64, Option<i64>) {
     (portal.scope().user(), None)
 }
 
+/// The order statuses the supplier portal shows: an open order is one the
+/// supplier can still ship against.
+const OPEN: [crate::OrderStatus; 2] = [
+    crate::OrderStatus::Sent,
+    crate::OrderStatus::PartiallyReceived,
+];
+
+fn open(status: crate::OrderStatus) -> bool {
+    OPEN.contains(&status)
+}
+
 /// The supplier's own open purchase orders (sent or partially received),
 /// across every buying company that keeps a supplier row for it.
 pub(crate) async fn supplier_orders(
@@ -122,10 +133,7 @@ pub(crate) async fn supplier_orders(
     let mut orders = Vec::new();
     for company in &party.companies {
         for supplier in &party.ids {
-            for status in [
-                crate::OrderStatus::Sent,
-                crate::OrderStatus::PartiallyReceived,
-            ] {
+            for status in OPEN {
                 let query = crate::OrderQuery {
                     status: Some(status),
                     supplier_id: Some(*supplier),
@@ -158,7 +166,7 @@ pub(crate) async fn supplier_order(
     let Some(order) = crate::orders::get(client, tenant, company, order_id).await? else {
         return Ok(None);
     };
-    if !party.ids.contains(&order.supplier_id) {
+    if !party.ids.contains(&order.supplier_id) || !open(order.status) {
         return Ok(None);
     }
     Ok(Some(order))
@@ -255,22 +263,6 @@ pub(crate) async fn supplier_notice(
         client,
         portal.scope().tenant(),
         "supplier_id",
-        &party.ids,
-        notice_id,
-    )
-    .await
-}
-
-pub(crate) async fn forwarder_notice(
-    client: &(impl GenericClient + Sync),
-    portal: &PortalScope,
-    party: &PartyRows,
-    notice_id: i64,
-) -> Result<Option<DeliveryNotice>> {
-    notice(
-        client,
-        portal.scope().tenant(),
-        "forwarder_id",
         &party.ids,
         notice_id,
     )
@@ -375,7 +367,9 @@ pub(crate) async fn create_supplier_notice(
     let supplier_id = tx
         .sql()
         .query_opt(
-            "SELECT supplier_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            "SELECT supplier_id FROM supply_chain_purchasing_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 \
+               AND status IN ('sent','partially_received')",
             &[&portal.scope().tenant(), &company, &input.order_id],
         )
         .await?

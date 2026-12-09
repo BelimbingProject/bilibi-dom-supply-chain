@@ -18,7 +18,7 @@ use bilibi_ui::{
     },
     upload::{UploadSpec, Uploads},
     BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field, FlexRow, FlexTable,
-    Header, Html, InputKind, StatusKind,
+    Form, Header, Html, InputKind, StatusKind,
 };
 use std::collections::HashMap;
 
@@ -48,6 +48,14 @@ fn render(fragment: &impl askama::Template) -> Result<Html> {
 
 fn t(value: impl ToString) -> Html {
     Html::text(&value.to_string())
+}
+
+fn posted(payload: &serde_json::Value, key: &str) -> String {
+    payload
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) -> Result<Html> {
@@ -85,6 +93,7 @@ struct PortalPage {
     shipments: Vec<DeliveryNotice>,
     uploads: Uploads,
     flash: Option<(StatusKind, String)>,
+    delivery_note_url: Option<String>,
     form: HashMap<String, String>,
     line_errors: Vec<FieldError>,
 }
@@ -106,6 +115,7 @@ impl PortalPage {
                 bilibi_ui::upload::MAX_FILE_SIZE,
             )]),
             flash: None,
+            delivery_note_url: None,
             form: HashMap::new(),
             line_errors: Vec::new(),
         }
@@ -156,6 +166,17 @@ impl PortalPage {
                         );
                     }
                 }
+                let has_note = self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.delivery_note_asset_id.is_some());
+                self.delivery_note_url = if has_note {
+                    self.purchasing
+                        .portal_delivery_note_url(db, portal, self.id)
+                        .await?
+                } else {
+                    None
+                };
             }
             "bills" => {
                 self.shipments = self
@@ -282,6 +303,30 @@ impl PortalPage {
                 let outcome = self
                     .purchasing
                     .portal_submit_freight_bill(db, portal, id)
+                    .await?;
+                self.report(outcome)?;
+            }
+            "update_bill" => {
+                let Some(id) = payload
+                    .get("bill_id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| id.parse().ok())
+                else {
+                    self.flash = Some(message(
+                        StatusKind::Error,
+                        "That freight bill is no longer available.",
+                    ));
+                    return Ok(());
+                };
+                let changes = crate::FreightChanges {
+                    currency_code: Some(posted(payload, "currency_code")),
+                    amount: Some(posted(payload, "amount")),
+                    reference: Some(posted(payload, "reference")),
+                    notes: Some(posted(payload, "notes")),
+                };
+                let outcome = self
+                    .purchasing
+                    .portal_update_freight_bill(db, portal, id, &changes)
                     .await?;
                 self.report(outcome)?;
             }
@@ -631,11 +676,18 @@ impl PortalPage {
                 Fact {
                     title: "Delivery note",
                     id: "portal-notice-document",
-                    value: t(if notice.delivery_note_asset_id.is_some() {
-                        "Uploaded"
-                    } else {
-                        "None"
-                    }),
+                    value: match &self.delivery_note_url {
+                        Some(url) => render(&Button {
+                            href: url,
+                            body: t("Open delivery note"),
+                            ..Button::default()
+                        })?,
+                        None => t(if notice.delivery_note_asset_id.is_some() {
+                            "Uploaded"
+                        } else {
+                            "None"
+                        }),
+                    },
                 },
             ],
         })?);
@@ -867,6 +919,58 @@ impl PortalPage {
             rows,
             "No freight bills yet.",
         )?);
+        let mut editors = Html::EMPTY;
+        for bill in &self.bills {
+            if !matches!(bill.status, FreightStatus::Draft | FreightStatus::Submitted) {
+                continue;
+            }
+            let prefix = format!("bill-edit-{}", bill.id);
+            let mut fields = Html::EMPTY;
+            fields.push(&render(
+                &Field::named("bill_id")
+                    .id(format!("{prefix}-id"))
+                    .kind(InputKind::Hidden)
+                    .value(bill.id.to_string()),
+            )?);
+            for (key, label, value) in [
+                ("currency_code", "Currency", bill.currency_code.clone()),
+                ("amount", "Amount", bill.amount.to_string()),
+                (
+                    "reference",
+                    "Reference",
+                    bill.reference.clone().unwrap_or_default(),
+                ),
+                ("notes", "Notes", bill.notes.clone().unwrap_or_default()),
+            ] {
+                fields.push(&render(
+                    &Field::named(key)
+                        .id(format!("{prefix}-{key}"))
+                        .label(label)
+                        .value(value),
+                )?);
+            }
+            let form = format!("{prefix}-form");
+            let editor = render(&Form {
+                id: form.as_str(),
+                event: "update_bill",
+                body: fields,
+                actions: render(&Button {
+                    id: &format!("{prefix}-save"),
+                    button_type: "submit",
+                    body: t("Save bill"),
+                    ..Button::default()
+                })?,
+                ..Form::default()
+            })?;
+            editors.push(&editor);
+        }
+        if !editors.is_empty() {
+            body.push(&render(&Card {
+                id: "portal-bill-edit",
+                body: editors,
+                ..Card::default()
+            })?);
+        }
         Ok(body)
     }
 

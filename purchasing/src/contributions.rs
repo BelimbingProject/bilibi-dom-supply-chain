@@ -255,6 +255,7 @@ inventory::submit! {
             events: &[
                 "save_forwarder", "toggle_forwarder", "assign_forwarder",
                 "accept_notice", "reject_notice", "accept_bill", "reject_bill",
+                "confirm_decision",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",
         },
@@ -269,7 +270,7 @@ inventory::submit! {
         pending: Pending::Events {
             events: &[
                 "create_notice", "save_notice", "submit_notice", "cancel_notice",
-                "upload_note", "create_bill", "submit_bill",
+                "upload_note", "create_bill", "update_bill", "submit_bill",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",
         },

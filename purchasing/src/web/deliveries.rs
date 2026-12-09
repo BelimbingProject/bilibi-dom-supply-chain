@@ -7,16 +7,16 @@
 use super::lists::{columns, table};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, Outcome, Refusal,
-    APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
+    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome,
+    Refusal, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, ColumnsOutcome, EmptyState, Fact, Facts, Field, FlashMap, FlexRow, Html,
-    InputKind, ListColumns, ListSpec, ListState,
+    Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
+    FlexRow, Form, Html, InputKind, ListColumns, ListSpec, ListState,
 };
 use serde_json::Value;
 use std::{
@@ -37,6 +37,17 @@ struct View<'a> {
     forwarders: Html,
     notices: Html,
     selected: Html,
+    dialog: Html,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rejection {
+    Notice(i64),
+    Bill(i64),
+}
+struct PendingRejection {
+    target: Rejection,
+    reason: String,
 }
 
 pub(super) struct Deliveries {
@@ -53,6 +64,7 @@ pub(super) struct Deliveries {
     forwarder_columns: ListColumns,
     notice_columns: ListColumns,
     notice_list: ListState,
+    pending: Option<PendingRejection>,
     flash: Flash,
 }
 
@@ -106,6 +118,7 @@ impl Deliveries {
                 ListSpec::default().shared().map_err(|_| Error::Internal)?,
             )
             .map_err(|_| Error::Internal)?,
+            pending: None,
             flash: Flash::default(),
         })
     }
@@ -199,8 +212,7 @@ impl Deliveries {
                     self.flash.error(DENIED);
                 }
             }
-            "assign_forwarder" | "accept_notice" | "reject_notice" | "accept_bill"
-            | "reject_bill" => {
+            "assign_forwarder" | "accept_notice" | "accept_bill" => {
                 let capability = if text(payload, "type") == "assign_forwarder" {
                     MANAGE_ORDERS
                 } else {
@@ -210,8 +222,39 @@ impl Deliveries {
                     self.flash.error(DENIED);
                     return Ok(());
                 }
-                self.write_notice(db, scope, capability, payload).await?;
+                self.write_notice(db, scope, payload).await?;
             }
+            "reject_notice" | "reject_bill" => {
+                if !can(db, &self.core, scope, APPROVE_ORDERS).await? {
+                    self.flash.error(DENIED);
+                    return Ok(());
+                }
+                let reason = text(payload, "reason").trim().to_owned();
+                if reason.is_empty() {
+                    self.flash.error("Enter a reason before rejecting.");
+                    return Ok(());
+                }
+                let target = if text(payload, "type") == "reject_notice" {
+                    text(payload, "notice_id")
+                        .parse()
+                        .ok()
+                        .map(Rejection::Notice)
+                } else {
+                    text(payload, "bill_id").parse().ok().map(Rejection::Bill)
+                };
+                let Some(target) = target else {
+                    self.flash
+                        .error("That delivery record is no longer available.");
+                    return Ok(());
+                };
+                self.pending = Some(PendingRejection { target, reason });
+            }
+            "confirm_decision" => {
+                if let Some(pending) = self.pending.take() {
+                    self.reject(db, scope, pending).await?;
+                }
+            }
+            "dismiss_decision" => self.pending = None,
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -293,23 +336,15 @@ impl Deliveries {
         Ok(())
     }
 
-    async fn write_notice(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        capability: &str,
-        payload: &Value,
-    ) -> Result<()> {
+    async fn write_notice(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
         let company = company_id(scope)?;
-        let reason = text(payload, "reason").to_owned();
-        let reason = (!reason.trim().is_empty()).then_some(reason.as_str());
-        let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
-            self.flash
-                .error("That delivery notice is no longer available.");
-            return Ok(());
-        };
         let outcome = match text(payload, "type") {
             "assign_forwarder" => {
+                let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
+                    self.flash
+                        .error("That delivery notice is no longer available.");
+                    return Ok(());
+                };
                 let Some(forwarder_id) = text(payload, "forwarder_id").parse::<i64>().ok() else {
                     self.flash.error("Choose a forwarder first.");
                     return Ok(());
@@ -320,64 +355,76 @@ impl Deliveries {
                     .await?
             }
             "accept_notice" => {
+                let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
+                    self.flash
+                        .error("That delivery notice is no longer available.");
+                    return Ok(());
+                };
                 self.core
                     .purchasing
                     .decide_delivery_notice(db, scope, company, notice_id, true, None)
                     .await?
             }
-            "reject_notice" => {
-                self.core
-                    .purchasing
-                    .decide_delivery_notice(db, scope, company, notice_id, false, reason)
-                    .await?
-            }
-            "accept_bill" | "reject_bill" => {
+            "accept_bill" => {
                 let Some(bill_id) = text(payload, "bill_id").parse::<i64>().ok() else {
                     self.flash
                         .error("That freight bill is no longer available.");
                     return Ok(());
                 };
-                let accept = text(payload, "type") == "accept_bill";
-                match self
+                let outcome = self
                     .core
                     .purchasing
-                    .decide_freight_bill(db, scope, company, bill_id, accept, reason)
-                    .await?
-                {
-                    Outcome::Saved(_) => {
-                        self.rows_changed = true;
-                        self.flash.success(if accept {
-                            "Freight bill accepted."
-                        } else {
-                            "Freight bill rejected."
-                        });
-                        let _ = capability;
-                        return Ok(());
-                    }
-                    Outcome::Refused(refusal) => {
-                        self.flash.error(refusal.text());
-                        return Ok(());
-                    }
-                    Outcome::CompanyArchived => {
-                        self.flash.error("This company is archived and read-only.");
-                        return Ok(());
-                    }
-                }
+                    .decide_freight_bill(db, scope, company, bill_id, true, None)
+                    .await?;
+                self.report(outcome, "Freight bill accepted.");
+                return Ok(());
             }
             _ => return Err(Error::Invalid),
         };
+        let saved = match text(payload, "type") {
+            "assign_forwarder" => "Forwarder assigned.",
+            "accept_notice" => "Delivery notice accepted.",
+            _ => "Saved.",
+        };
+        self.report(outcome, saved);
+        Ok(())
+    }
+
+    fn report<T>(&mut self, outcome: Outcome<T>, saved: &str) {
         match outcome {
             Outcome::Saved(_) => {
                 self.rows_changed = true;
-                self.flash.success(match text(payload, "type") {
-                    "assign_forwarder" => "Forwarder assigned.",
-                    "accept_notice" => "Delivery notice accepted.",
-                    "reject_notice" => "Delivery notice rejected.",
-                    _ => "Saved.",
-                });
+                self.flash.success(saved);
             }
             Outcome::Refused(refusal) => self.flash.error(refusal.text()),
             Outcome::CompanyArchived => self.flash.error("This company is archived and read-only."),
+        }
+    }
+
+    async fn reject(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        pending: PendingRejection,
+    ) -> Result<()> {
+        let company = company_id(scope)?;
+        match pending.target {
+            Rejection::Notice(id) => {
+                let outcome = self
+                    .core
+                    .purchasing
+                    .decide_delivery_notice(db, scope, company, id, false, Some(&pending.reason))
+                    .await?;
+                self.report(outcome, "Delivery notice rejected.");
+            }
+            Rejection::Bill(id) => {
+                let outcome = self
+                    .core
+                    .purchasing
+                    .decide_freight_bill(db, scope, company, id, false, Some(&pending.reason))
+                    .await?;
+                self.report(outcome, "Freight bill rejected.");
+            }
         }
         Ok(())
     }
@@ -409,6 +456,7 @@ impl Deliveries {
             forwarders: self.forwarders_table()?,
             notices: self.notices_table()?,
             selected: self.selected_card()?,
+            dialog: self.dialog()?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -581,16 +629,12 @@ impl Deliveries {
                 body: Html::text("Accept"),
                 ..Button::default()
             })?);
-            actions.push(&render(&Button {
-                id: "notice-reject",
-                button_type: "button",
-                variant: ButtonVariant::Danger,
-                event: "reject_notice",
-                name: "notice_id",
-                value: &notice.id.to_string(),
-                body: Html::text("Reject"),
-                ..Button::default()
-            })?);
+            actions.push(&self.rejection_form(
+                "reject_notice",
+                "notice_id",
+                notice.id,
+                "notice",
+            )?);
         }
         if self.can_configure && !self.forwarders.is_empty() {
             let choices: Vec<bilibi_ui::Choice> = self
@@ -618,28 +662,98 @@ impl Deliveries {
                 })?);
             }
         }
-        let bills = notice
-            .bills
-            .iter()
-            .map(|bill| {
-                format!(
-                    "Bill {} {} {} [{}]",
-                    bill.bill_number,
-                    bill.amount,
-                    bill.currency_code,
-                    bill.status.as_str()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut bills = Html::EMPTY;
+        for bill in &notice.bills {
+            bills.push(&Html::text(&format!(
+                "Bill {} {} {} [{}] ",
+                bill.bill_number,
+                bill.amount,
+                bill.currency_code,
+                bill.status.as_str()
+            )));
+            if bill.status == FreightStatus::Submitted && self.can_approve {
+                bills.push(&render(&Button {
+                    id: &format!("bill-accept-{}", bill.id),
+                    button_type: "button",
+                    event: "accept_bill",
+                    name: "bill_id",
+                    value: &bill.id.to_string(),
+                    body: Html::text("Accept"),
+                    ..Button::default()
+                })?);
+                bills.push(&self.rejection_form(
+                    "reject_bill",
+                    "bill_id",
+                    bill.id,
+                    &format!("bill-{}", bill.id),
+                )?);
+            }
+        }
         let mut body = facts;
         body.push(&Html::text(&format!("Lines: {lines}")));
-        body.push(&Html::text(&format!("Freight bills: {bills}")));
+        body.push(&bills);
         body.push(&actions);
         render(&bilibi_ui::Card {
             id: "notice-detail",
             body,
             ..bilibi_ui::Card::default()
+        })
+    }
+
+    fn rejection_form(
+        &self,
+        event: &'static str,
+        id_name: &str,
+        id: i64,
+        prefix: &str,
+    ) -> Result<Html> {
+        let mut body = Html::EMPTY;
+        body.push(&render(
+            &Field::named(id_name)
+                .id(format!("{prefix}-id"))
+                .kind(InputKind::Hidden)
+                .value(id.to_string()),
+        )?);
+        body.push(&render(
+            &Field::named("reason")
+                .id(format!("{prefix}-reason"))
+                .label("Reason")
+                .required()
+                .attr("maxlength", "1000"),
+        )?);
+        let form = format!("{prefix}-reject");
+        render(&Form {
+            id: form.as_str(),
+            event,
+            body,
+            actions: render(&Button {
+                id: &format!("{prefix}-reject-submit"),
+                button_type: "submit",
+                variant: ButtonVariant::Danger,
+                body: Html::text("Reject"),
+                ..Button::default()
+            })?,
+            ..Form::default()
+        })
+    }
+
+    fn dialog(&self) -> Result<Html> {
+        let Some(pending) = &self.pending else {
+            return Ok(Html::EMPTY);
+        };
+        let (subject, confirm) = match pending.target {
+            Rejection::Notice(_) => ("delivery notice", "Reject notice"),
+            Rejection::Bill(_) => ("freight bill", "Reject bill"),
+        };
+        let consequence = format!("This {subject} will be rejected.");
+        render(&ConfirmDialog {
+            id: "delivery-reject-confirm",
+            consequence: &consequence,
+            detail: "Your reason is recorded and shown to the party that submitted it. This cannot be undone.",
+            confirm,
+            working: "Rejecting…",
+            confirm_event: "confirm_decision",
+            cancel_event: "dismiss_decision",
         })
     }
 }

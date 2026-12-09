@@ -233,6 +233,58 @@ pub async fn run(
             .is_none(),
         "supplier B cannot open supplier A's order",
     )?;
+    println!("portal proof: a non-open order is not the supplier's");
+    let draft = match purchasing
+        .create_order(
+            db,
+            admin,
+            COMPANY,
+            &NewOrder {
+                supplier_id: Some(supplier_a),
+                currency_code: "MYR".into(),
+                lines: vec![NewOrderLine {
+                    description: "Portal proof draft".into(),
+                    quantity: "1".into(),
+                    unit: "piece".into(),
+                    unit_price: "1".into(),
+                    ..NewOrderLine::default()
+                }],
+                ..NewOrder::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(draft) => draft,
+        _ => return Err(Error::Internal),
+    };
+    check(
+        purchasing
+            .portal_supplier_order(db, &portal_a, draft.id)
+            .await?
+            .is_none(),
+        "supplier A cannot open its own non-open order",
+    )?;
+    let draft_line = draft.lines.first().ok_or(Error::Internal)?.id;
+    check(
+        matches!(
+            purchasing
+                .portal_create_notice(
+                    db,
+                    &portal_a,
+                    &NewDeliveryNotice {
+                        order_id: draft.id,
+                        lines: vec![NewDeliveryLine {
+                            order_line_id: draft_line,
+                            quantity: "1".into(),
+                        }],
+                        ..NewDeliveryNotice::default()
+                    },
+                )
+                .await,
+            Err(Error::NotFound)
+        ),
+        "supplier A cannot notice a non-open order",
+    )?;
 
     println!("portal proof: creating a notice as supplier A");
     let input = NewDeliveryNotice {

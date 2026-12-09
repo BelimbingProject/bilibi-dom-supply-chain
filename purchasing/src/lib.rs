@@ -1509,19 +1509,6 @@ impl Purchasing {
         delivery::list_notices(&**client, scope.tenant(), company_id, query).await
     }
 
-    /// One delivery notice of the company. Capability [`VIEW`].
-    pub async fn get_delivery_notice(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        notice_id: i64,
-    ) -> Result<Option<DeliveryNotice>> {
-        let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        delivery::get_notice(&**client, scope.tenant(), company_id, notice_id).await
-    }
-
     /// Staff accept or reject a submitted notice; a rejection needs a reason.
     /// Capability [`APPROVE_ORDERS`]. The supplier who submitted it is told.
     pub async fn decide_delivery_notice(
@@ -1609,19 +1596,6 @@ impl Purchasing {
                 forwarder_id
             )
         )
-    }
-
-    /// The company's freight bills, newest number first. Capability [`VIEW`].
-    pub async fn list_freight_bills(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        limit: i64,
-    ) -> Result<Vec<FreightBill>> {
-        let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        freight::list(&**client, scope.tenant(), company_id, limit).await
     }
 
     /// Staff accept or reject a submitted freight bill; a rejection needs a
@@ -1861,32 +1835,6 @@ impl Purchasing {
         }
     }
 
-    /// The same signed link for staff who may view the company's notices.
-    pub async fn delivery_note_url(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        notice_id: i64,
-    ) -> Result<Option<String>> {
-        let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        let Some(notice) =
-            delivery::get_notice(&**client, scope.tenant(), company_id, notice_id).await?
-        else {
-            return Ok(None);
-        };
-        match notice.delivery_note_asset_id {
-            Some(id) => Ok(Some(
-                self.media
-                    .stream_url(&**client, scope, id)
-                    .await
-                    .map_err(|_| Error::Internal)?,
-            )),
-            None => Ok(None),
-        }
-    }
-
     // -- Forwarder portal --------------------------------------------------
 
     /// The notices assigned to the forwarder.
@@ -1900,19 +1848,6 @@ impl Purchasing {
         bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW).await?;
         let party = delivery_portal::forwarder(&**client, portal).await?;
         delivery_portal::forwarder_notices(&**client, portal, &party, limit).await
-    }
-
-    /// One notice assigned to the forwarder, or `None`.
-    pub async fn portal_forwarder_notice(
-        &self,
-        db: &Db,
-        portal: &bilibi_tenancy::PortalScope,
-        notice_id: i64,
-    ) -> Result<Option<DeliveryNotice>> {
-        let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW).await?;
-        let party = delivery_portal::forwarder(&**client, portal).await?;
-        delivery_portal::forwarder_notice(&**client, portal, &party, notice_id).await
     }
 
     /// The forwarder's own freight bills.
@@ -1943,7 +1878,7 @@ impl Purchasing {
         delivery_portal::create_forwarder_bill(self, db, portal, input).await
     }
 
-    /// The forwarder edits its own draft bill.
+    /// The forwarder edits its own undecided bill.
     pub async fn portal_update_freight_bill(
         &self,
         db: &mut Db,

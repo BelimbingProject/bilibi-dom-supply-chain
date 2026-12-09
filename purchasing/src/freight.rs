@@ -80,27 +80,6 @@ pub(crate) async fn get(
     Ok(bills.pop())
 }
 
-pub(crate) async fn list(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    company_id: i64,
-    limit: i64,
-) -> Result<Vec<FreightBill>> {
-    let mut bills = client
-        .query(
-            &format!(
-                "{BILL_SELECT} WHERE b.tenant_id=$1 AND b.company_id=$2 ORDER BY b.bill_number DESC LIMIT $3"
-            ),
-            &[&tenant, &company_id, &limit],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect::<Result<Vec<_>>>()?;
-    crate::freight::load_events(client, tenant, &mut bills).await?;
-    Ok(bills)
-}
-
 pub(crate) async fn load_events(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -316,7 +295,10 @@ pub(crate) async fn update(
     locked: &LockedBill,
     changes: &FreightChanges,
 ) -> Result<Outcome<FreightBill>> {
-    if locked.status != FreightStatus::Draft {
+    if !matches!(
+        locked.status,
+        FreightStatus::Draft | FreightStatus::Submitted
+    ) {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
             "edited",
@@ -378,7 +360,7 @@ pub(crate) async fn update(
                    reference=CASE WHEN $5 THEN $6 ELSE reference END, \
                    notes=CASE WHEN $7 THEN $8 ELSE notes END, version=version+1, \
                    updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status='draft'",
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status IN ('draft','submitted')",
                 &[
                     &tenant,
                     &company_id,
