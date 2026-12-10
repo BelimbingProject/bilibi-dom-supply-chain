@@ -86,7 +86,8 @@ a code unique without a race and, later, keeps a supplier from being
 deactivated while an order names it and the gapless numbering safe. Every
 write records its actor and any impersonator from the scope through
 `MutationBoundary`; no function takes an actor or actor ID. The Tenant Owner
-role holds every capability:
+role holds every staff capability; the portal-audience ones belong to the
+portal roles described under [Delivery portal](#delivery-portal):
 
 | Capability | Verb |
 | --- | --- |
@@ -237,6 +238,63 @@ request an order was made from; a request may be ordered more than once.
   `tax_amount` that total times the rate over 100, unrounded; an order's
   `subtotal`, `tax_total` and `total` sum its current lines.
 
+## Delivery portal
+
+Suppliers and freight forwarders sign in to the tenant's customer portal
+(`core/portal`, ADR 16) and see only their own records. The module adds no
+second login: a portal customer is a Person invited by Core Portal, affiliated
+with the supplier's or forwarder's company.
+
+- **Binding.** A customer is bound by what its sealed `PortalScope` proves,
+  never by an id in the request: its affiliation company is matched against
+  this tenant's `suppliers` and `forwarders` rows. Exactly one kind must match.
+  No company, no row, or a company that is both supplier and forwarder is
+  refused (`Error::Forbidden`). Several buying companies may each keep a row
+  for the same party; they are one party with several row ids. Every read
+  carries the tenant predicate and the bound party ids, and every write
+  repeats the binding inside its mutation transaction after locking the buying
+  company. A row of another party is answered as not found, never as a
+  refusal that reveals it exists.
+- **Capabilities.** `supply-chain.purchasing.portal.supplier.view` and
+  `.manage`, and `supply-chain.purchasing.portal.forwarder.view` and
+  `.manage`, are portal-audience keys. The `supplier_portal` and
+  `forwarder_portal` roles hold them; staff grant a role to a customer account
+  on Core Portal's Customer portal page. Staff capabilities never open a
+  portal page, and a portal capability never opens a staff page (Authz
+  refuses a mixed role or route at boot).
+- **Supplier pages** (`/portal/supply-chain/orders`, `.../orders/{id}`,
+  `.../notices/{id}`): the supplier's open purchase orders (sent or partially
+  received), one order with its lines and open quantities, and its delivery
+  notices (advance shipping notices). It creates and edits a draft notice,
+  submits or cancels it, and uploads a delivery note. A notice's line quantity
+  is capped at the open quantity: ordered, minus received, minus what the
+  supplier's other submitted or accepted notices already claim. An over-ship
+  is refused by field.
+- **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
+  assigned to the forwarder and its own freight bills. It drafts a bill against
+  one assigned notice, edits it while it is undecided, and submits it.
+- **Staff** see the same records on **Delivery notices**
+  (`/supply-chain/delivery-notices`): forwarders (add, deactivate), every
+  notice with its lines, history and bills, the forwarder assignment, and
+  Accept/Reject for a submitted notice or bill. A rejection needs a reason.
+  Accepting or rejecting needs `supply-chain.purchasing.orders.approve`;
+  assigning a forwarder needs `.orders.manage`; forwarder configuration needs
+  `.configuration.manage`. Each decision writes a history row and an audited
+  change in the same transaction, and tells the supplier or forwarder account
+  that submitted the record; a submission tells the accounts holding the
+  approve capability.
+- **Delivery notes** are private Media assets stored by the facade itself
+  (`Media::put_upload`) and referenced by id from the notice. The asset id is
+  never taken from a request, and its short-lived signed link is made only
+  after the caller's party or staff capability is checked, so another party
+  cannot reach the file.
+
+Migration `supply-chain-purchasing-008-delivery-portal` creates
+`supply_chain_purchasing_forwarders`, `_delivery_notices`, `_delivery_notice_lines`,
+`_delivery_notice_events`, `_freight_bills` and `_freight_bill_events`. Notices,
+lines, bills and history are never deleted; a notice's lines are fixed once it
+leaves draft, and a decided notice or bill keeps its status.
+
 ## Database
 
 Migration `supply-chain-purchasing-001-suppliers-tax-codes` creates
@@ -379,9 +437,9 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/purchase-requests`), Purchase orders
 (`/supply-chain/purchase-orders`), Price agreements
 (`/supply-chain/price-agreements`), Purchase returns
-(`/supply-chain/purchase-returns`) and Suppliers (`/supply-chain/suppliers`)
-to accounts holding `supply-chain.purchasing.view`; the root stays hidden
-from everyone else. Approved and sent orders offer **Amend** on the order
+(`/supply-chain/purchase-returns`), Suppliers (`/supply-chain/suppliers`)
+and Delivery notices (`/supply-chain/delivery-notices`) to accounts holding
+`supply-chain.purchasing.view`; the root stays hidden from everyone else. Approved and sent orders offer **Amend** on the order
 detail. A partially received or closed order offers **Return goods**, which
 opens the purchase-return form for that order. The module contributes these
 pages through service `supply_chain/purchasing.pages`, each behind

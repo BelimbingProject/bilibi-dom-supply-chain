@@ -1,0 +1,283 @@
+//! The delivery portal's record types: forwarders, delivery notices (advance
+//! shipping notices) and freight bills. The facade re-exports them; the
+//! schema and SQL stay in `delivery`.
+use rust_decimal::Decimal;
+use std::time::SystemTime;
+
+/// A party the company ships through. Like a supplier it is deactivated,
+/// never deleted, and its code is fixed for good.
+#[derive(Clone, Debug)]
+pub struct Forwarder {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub contact_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub active: bool,
+    pub party_kind: Option<String>,
+    pub party_id: Option<i64>,
+    pub inserted_at: SystemTime,
+    pub updated_at: SystemTime,
+}
+
+/// A forwarder as a form submits it; texts are trimmed and a blank optional
+/// text is stored as absent.
+#[derive(Clone, Debug)]
+pub struct NewForwarder {
+    pub code: String,
+    pub name: String,
+    pub contact_name: String,
+    pub email: String,
+    pub phone: String,
+    pub active: bool,
+}
+impl Default for NewForwarder {
+    fn default() -> Self {
+        Self {
+            code: String::new(),
+            name: String::new(),
+            contact_name: String::new(),
+            email: String::new(),
+            phone: String::new(),
+            active: true,
+        }
+    }
+}
+
+/// A change to a forwarder: only the fields given change, and its code never
+/// does. A blank optional text clears it.
+#[derive(Clone, Debug, Default)]
+pub struct ForwarderChanges {
+    pub name: Option<String>,
+    pub contact_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub active: Option<bool>,
+}
+
+/// The statuses a delivery notice moves through. The supplier owns it until
+/// it submits; staff then accept or reject it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryStatus {
+    Draft,
+    Submitted,
+    Accepted,
+    Rejected,
+    Cancelled,
+}
+impl DeliveryStatus {
+    pub const ALL: [Self; 5] = [
+        Self::Draft,
+        Self::Submitted,
+        Self::Accepted,
+        Self::Rejected,
+        Self::Cancelled,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Submitted => "submitted",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Cancelled => "cancelled",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+}
+
+/// The statuses a freight bill moves through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreightStatus {
+    Draft,
+    Submitted,
+    Accepted,
+    Rejected,
+}
+impl FreightStatus {
+    pub const ALL: [Self; 4] = [Self::Draft, Self::Submitted, Self::Accepted, Self::Rejected];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Submitted => "submitted",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+}
+
+/// One line of a delivery notice, against one current order line. `open` is
+/// what the supplier may still notice: the ordered quantity, minus what was
+/// received, minus what other open notices already claim.
+#[derive(Clone, Debug)]
+pub struct DeliveryLine {
+    pub id: i64,
+    pub order_line_id: i64,
+    pub line_number: i32,
+    pub description: String,
+    pub unit: String,
+    pub ordered: Decimal,
+    pub received: Decimal,
+    pub noticed_elsewhere: Decimal,
+    pub open: Decimal,
+    pub quantity: Decimal,
+}
+
+/// One append-only history row of a delivery notice.
+#[derive(Clone, Debug)]
+pub struct DeliveryEvent {
+    pub id: i64,
+    pub from_status: Option<DeliveryStatus>,
+    pub to_status: DeliveryStatus,
+    pub actor_user_id: i64,
+    pub actor_impersonator_id: Option<i64>,
+    pub reason: Option<String>,
+    pub occurred_at: SystemTime,
+}
+
+/// A supplier's advance shipping notice for one purchase order, its lines,
+/// history and the freight bills raised against it.
+#[derive(Clone, Debug)]
+pub struct DeliveryNotice {
+    pub id: i64,
+    pub company_id: i64,
+    pub notice_number: i64,
+    pub order_id: i64,
+    pub order_number: i64,
+    pub supplier_id: i64,
+    pub supplier_code: String,
+    pub forwarder_id: Option<i64>,
+    pub forwarder_code: Option<String>,
+    pub forwarder_name: Option<String>,
+    pub status: DeliveryStatus,
+    pub reference: Option<String>,
+    /// An ISO date (`YYYY-MM-DD`).
+    pub expected_on: Option<String>,
+    pub notes: Option<String>,
+    /// A private Media asset; a signed link is made only for a reader who may
+    /// see this notice.
+    pub delivery_note_asset_id: Option<i64>,
+    pub version: i64,
+    pub submitted_at: Option<SystemTime>,
+    pub decided_at: Option<SystemTime>,
+    pub decision_reason: Option<String>,
+    pub decided_by_user_id: Option<i64>,
+    pub created_by_user_id: i64,
+    pub created_by_impersonator_id: Option<i64>,
+    pub inserted_at: SystemTime,
+    pub updated_at: SystemTime,
+    pub lines: Vec<DeliveryLine>,
+    pub events: Vec<DeliveryEvent>,
+    pub bills: Vec<FreightBill>,
+}
+
+/// One line a supplier notices, as text typed into the form.
+#[derive(Clone, Debug, Default)]
+pub struct NewDeliveryLine {
+    pub order_line_id: i64,
+    pub quantity: String,
+}
+
+/// A new delivery notice for one open purchase order.
+#[derive(Clone, Debug, Default)]
+pub struct NewDeliveryNotice {
+    pub order_id: i64,
+    pub reference: String,
+    pub expected_on: String,
+    pub notes: String,
+    pub lines: Vec<NewDeliveryLine>,
+}
+
+/// A change to a draft delivery notice; only the fields given change, and
+/// `lines`, when given, replaces every line.
+#[derive(Clone, Debug, Default)]
+pub struct DeliveryChanges {
+    pub reference: Option<String>,
+    pub expected_on: Option<String>,
+    pub notes: Option<String>,
+    pub lines: Option<Vec<NewDeliveryLine>>,
+}
+
+/// One append-only history row of a freight bill.
+#[derive(Clone, Debug)]
+pub struct FreightEvent {
+    pub id: i64,
+    pub from_status: Option<FreightStatus>,
+    pub to_status: FreightStatus,
+    pub actor_user_id: i64,
+    pub actor_impersonator_id: Option<i64>,
+    pub reason: Option<String>,
+    pub occurred_at: SystemTime,
+}
+
+/// A forwarder's charge for one assigned delivery notice.
+#[derive(Clone, Debug)]
+pub struct FreightBill {
+    pub id: i64,
+    pub company_id: i64,
+    pub bill_number: i64,
+    pub notice_id: i64,
+    pub notice_number: i64,
+    pub forwarder_id: i64,
+    pub forwarder_code: String,
+    pub currency_code: String,
+    pub amount: Decimal,
+    pub status: FreightStatus,
+    pub reference: Option<String>,
+    pub notes: Option<String>,
+    pub version: i64,
+    pub submitted_at: Option<SystemTime>,
+    pub decided_at: Option<SystemTime>,
+    pub decision_reason: Option<String>,
+    pub decided_by_user_id: Option<i64>,
+    pub created_by_user_id: i64,
+    pub inserted_at: SystemTime,
+    pub updated_at: SystemTime,
+    pub events: Vec<FreightEvent>,
+}
+
+/// A new freight bill against one assigned notice; `amount` is the text typed.
+#[derive(Clone, Debug, Default)]
+pub struct NewFreightBill {
+    pub notice_id: i64,
+    pub currency_code: String,
+    pub amount: String,
+    pub reference: String,
+    pub notes: String,
+}
+
+/// A change to an undecided freight bill; only the fields given change.
+#[derive(Clone, Debug, Default)]
+pub struct FreightChanges {
+    pub currency_code: Option<String>,
+    pub amount: Option<String>,
+    pub reference: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Which delivery notices a staff list returns: one status or all of them,
+/// one order or every order, and at most `limit`.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliveryQuery {
+    pub status: Option<DeliveryStatus>,
+    pub order_id: Option<i64>,
+    pub limit: i64,
+}
+impl Default for DeliveryQuery {
+    fn default() -> Self {
+        Self {
+            status: None,
+            order_id: None,
+            limit: crate::DEFAULT_LIMIT,
+        }
+    }
+}

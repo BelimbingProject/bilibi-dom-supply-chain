@@ -8,7 +8,7 @@ Bilibi checkout; it does not build on its own.
 
 | Module | Descriptor ID | Crate | Owns |
 | --- | --- | --- | --- |
-| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages |
+| [`purchasing/`](purchasing/README.md) | `supply_chain/purchasing` | `bilibi-supply-chain-purchasing` | each company's suppliers, tax codes, supplier price agreements, purchase requests and purchase orders with lines, approval, amendments, goods received, purchase returns and an audited status history; opt-in custom fields on requests and orders; the `supply_chain/purchasing.order_line` port; the Suppliers, Purchase requests, Purchase orders, Price agreements, Purchase returns and order detail pages, Delivery notices, and the supplier and forwarder portal pages |
 | [`receiving/`](receiving/README.md) | `supply_chain/receiving` | `bilibi-supply-chain-receiving` | goods receipt drafts, posting, cancellation and reversal, tolerance, immutable line snapshots, net summaries, landed cost allocations and durable line events |
 | [`warehouse/`](warehouse/README.md) | `supply_chain/warehouse` | `bilibi-supply-chain-warehouse` | two-step inter-warehouse transfer orders through an in-transit location, partial shipments with per-line lot allocations, partial receipts, short-close transit variance, outbound picking lists and multi-package packing lists with PDF printing, confirmed sales order intake, durable v1 transfer and `packing_completed` events, and the Transfer orders, Picking lists and Packing lists pages |
 
@@ -40,10 +40,16 @@ Platform's `apps/domains/Cargo.toml`, `apps/domains/src/lib.rs` and
 `Cargo.lock` change while mounted and are never committed there.
 
 After migrating, the Supply chain menu offers Purchase requests, Purchase
-orders, Price agreements, Purchase returns and Suppliers to accounts holding
+orders, Price agreements, Purchase returns, Suppliers and Delivery notices to accounts holding
 `supply-chain.purchasing.view`, and Transfer orders, Picking lists and Packing
 lists to accounts holding `supply-chain.warehouse.view`; the Tenant Owner role
-holds every Purchasing, Receiving and Warehouse capability.
+holds every staff Purchasing, Receiving and Warehouse capability, while the
+portal roles hold the portal-audience ones.
+
+A supplier or forwarder signs in to the customer portal (`/portal/...`):
+`supplier_portal` and `forwarder_portal` accounts see only their own purchase
+orders, delivery notices and freight bills, bound to their company by the
+sealed portal proof. See [Purchasing](purchasing/README.md#delivery-portal).
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 
@@ -58,6 +64,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirmed submit, approve, return, send, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
 | Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to submit, post or cancel |
+| Delivery notices | `/supply-chain/delivery-notices` | forwarders, suppliers' advance shipping notices and freight bills; assign a forwarder, accept or reject |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
 | Picking lists | `/supply-chain/picking-lists` | Picking lists and Confirmed sales orders tabs, create draft modal and default picking location modal |
@@ -98,17 +105,32 @@ The S5 continuation uses the Receiving facade for mixed accepted/rejected delive
 
 The S7 continuation prints the Purchasing outbox after approval, header-only and changed-line amendments, reapproval, sending and closing; checks retained/superseded facts, empty-line cancellation, receipt close/reopen snapshots and unchanged-status receipt/return snapshots; and forces both a later-part insert failure and an application-level idempotency conflict to show that order, history, audit and outbox roll back together even if a caller catches the error and attempts commit. The existing H7 and S5 continuations also exercise order publication from real agent plans and Receiving-owned transactions. All fixture data stays in the disposable walkthrough database.
 
+The same run ends with the delivery portal proof: two supplier customer
+accounts are affiliated with two supplier companies, and through the
+Purchasing facade one sees and changes only its own order, delivery notice and
+delivery-note file while the other is refused on every one of them; an
+over-ship is refused. A forwarder then drafts, edits and submits a freight
+bill, staff reject it without a reason (refused) and with one, the decided bill
+is no longer editable, and a second bill is accepted. It uses only Purchasing
+and Core services, so it runs the same in a composed checkout and with only
+this Domain mounted.
+
 The Warehouse walkthrough (`fixtures/walkthrough/src/warehouse.rs` and `fixtures/walkthrough/src/warehouse_picking.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, plus outbound default picking location configuration, bin-ordered pick sequencing, lot-allocated partial and short picks, multi-package packing lists with weights and dimensions, `packing_list.complete` plan parity, and `packing_completed` v1 events, leaving an open in-transit order, a draft transfer order, and an in-progress picking list for browser checks.
 
 ```sh
 createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough
 export DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/bilibi_sc_walkthrough
+# Development mode skips the step-up check when the fixture assigns roles.
+export BILIBI_ENV=development
+# The delivery-note proof signs a link; Media needs exactly 64 hex characters.
+# Use the same key for the web run.
+export BILIBI_MEDIA_SIGNING_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 cargo run -p bilibi-supply-chain-walkthrough
 APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```
 
 Sign in at <http://localhost:3000> as `manager@example.test` (password
-`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Transfer orders, Picking lists, Packing lists and Suppliers.
+`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Delivery notices, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
 deactivate one. On Purchase requests, save a draft with lines, submit it
 (confirmed), try to approve it yourself (refused), approve Forklift service
