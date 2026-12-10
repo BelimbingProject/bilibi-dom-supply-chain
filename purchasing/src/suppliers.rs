@@ -280,14 +280,39 @@ async fn link_company(
     company_id: i64,
     valid: &Valid,
 ) -> Result<std::result::Result<i64, Vec<FieldError>>> {
+    link_party_company(
+        tx,
+        scope,
+        parties,
+        company_id,
+        &valid.code,
+        &valid.name,
+        valid.email.as_deref(),
+        valid.phone.as_deref(),
+    )
+    .await
+}
+
+/// Creates the Core organisation for a trading party and points the buying
+/// company's vendor relationship at it. Shared by suppliers and forwarders.
+pub(crate) async fn link_party_company(
+    tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    company_id: i64,
+    code: &str,
+    name: &str,
+    email: Option<&str>,
+    phone: Option<&str>,
+) -> Result<std::result::Result<i64, Vec<FieldError>>> {
     let created = match bilibi_company::create(
         tx,
         scope,
         &bilibi_company::NewCompany {
-            name: valid.name.clone(),
-            code: Some(valid.code.clone()),
-            email: valid.email.clone(),
-            phone: valid.phone.clone(),
+            name: name.to_owned(),
+            code: Some(code.to_owned()),
+            email: email.map(str::to_owned),
+            phone: phone.map(str::to_owned),
             status: Some("active".into()),
             ..bilibi_company::NewCompany::default()
         },

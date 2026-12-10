@@ -1,0 +1,36 @@
+{#- The company's forwarders, delivery notices and freight bills. Tables come
+    from src/web/deliveries.rs through the shared FlexTable. -#}
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "feedback.html" as feedback -%}
+{%- import "dialog.html" as dialog -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="purchasing-deliveries") %}
+{% call ui::header(subtitle="The forwarders this company ships through, the notices its suppliers send, and their freight bills.") %}Delivery notices{% endcall %}
+{%- if can_configure %}
+<div class="mt-5">
+{% call ui::button(button_type="button", event="open_forwarder") %}Add forwarder{% endcall %}
+</div>
+{%- endif %}
+{%- if forwarder_open %}
+{% call dialog::modal(id="forwarder-editor", title="New forwarder", cancel_event="close_forwarder", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
+<form id="forwarder-form" data-event="save_forwarder" class="p-4">
+<div class="grid gap-x-4 sm:grid-cols-2">
+{%- for field in forwarder_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
+</div>
+<div class="flex items-center gap-4 pt-2">
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Add forwarder{% endcall %}
+{% call ui::button(button_type="button", event="close_forwarder") %}Cancel{% endcall %}
+</div>
+</form>
+{% endcall %}
+{%- endif %}
+{% call ui::card(id="forwarders", inner_class="p-0", class="mt-5") %}{{ forwarders }}{% endcall %}
+{% call ui::card(id="delivery-notices", inner_class="p-0", class="mt-5") %}{{ notices }}{% endcall %}
+{%- if !selected.is_empty() %}
+<div class="mt-5">{{ selected }}</div>
+{%- endif %}
+{{ dialog }}
+{% endcall %}
+</div>

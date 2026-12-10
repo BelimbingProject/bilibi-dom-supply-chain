@@ -7,12 +7,14 @@
 //! operation returns Bilimbi's sentence (`Refusal::text`), so pages do not
 //! word refusals themselves.
 mod calls;
+mod deliveries;
 mod lists;
 mod order;
 mod order_amend;
 mod order_confirm;
 mod order_panels;
 mod orders;
+pub(crate) mod portal;
 mod prices;
 mod request;
 mod requests;
@@ -115,6 +117,7 @@ impl Page<Scope, Error> for Pages {
             "prices" => Some("Price agreements"),
             "returns" => Some("Purchase returns"),
             "return" => Some("Purchase return"),
+            "deliveries" => Some("Delivery notices"),
             _ => None,
         }
     }
@@ -171,6 +174,11 @@ impl Page<Scope, Error> for Pages {
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
+                "deliveries" => {
+                    let mut page = deliveries::Deliveries::new(self.0.clone(), request.query)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -207,6 +215,9 @@ impl Page<Scope, Error> for Pages {
                     request.framed,
                 )?),
                 "return" => Box::new(returns::ReturnPage::new(self.0.clone(), request.path)),
+                "deliveries" => {
+                    Box::new(deliveries::Deliveries::new(self.0.clone(), request.query)?)
+                }
                 _ => return Ok(None),
             };
             Ok(Some(state))
@@ -499,6 +510,18 @@ pub(super) fn company_filter(
             company_choices(companies, search, picked.value.parse().ok(), false, true),
         )],
     ))
+}
+
+/// The session's current company, for a page that still works one company at
+/// a time (delivery notices, landed costs). A missing current company is not
+/// company 0: that id fails company proof as invalid input and the page becomes
+/// a 400.
+fn company_id(scope: &Scope) -> Result<i64> {
+    scope
+        .current_company()
+        .map(|id| id.get())
+        .filter(|id| *id > 0)
+        .ok_or(Error::NotFound)
 }
 
 fn missing_company(flash: &mut Flash) {
