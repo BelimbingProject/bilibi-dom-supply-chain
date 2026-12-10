@@ -251,7 +251,7 @@ inventory::submit! {
             ("post_return", crate::agent_contracts::RETURN_POST),
             ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
-        pending: Pending::Events {
+        pending: Pending::HumanOnly {
             events: &[
                 "save_forwarder", "toggle_forwarder", "assign_forwarder",
                 "accept_notice", "reject_notice", "accept_bill", "reject_bill",
@@ -267,7 +267,7 @@ inventory::submit! {
     Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
         service: PORTAL_PAGES,
         contracts: &[],
-        pending: Pending::Events {
+        pending: Pending::HumanOnly {
             events: &[
                 "create_notice", "save_notice", "submit_notice", "cancel_notice",
                 "upload_note", "create_bill", "update_bill", "submit_bill",
