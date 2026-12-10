@@ -2,7 +2,7 @@
 //! stays the only menu item; this page is where search and the list open a
 //! request, including its custom field values.
 use super::lists::{columns, table};
-use super::{company_id, render, Core, Flash};
+use super::{render, Core, Flash};
 use crate::{Request, RequestLine, RequestStatus};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -47,11 +47,16 @@ impl RequestPage {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.request = self
+        self.request = match self
             .core
             .purchasing
-            .get_request(db, scope, company_id(scope)?, self.id)
-            .await?;
+            .get_request_in_tenant(db, scope, self.id)
+            .await
+        {
+            Ok(request) => request,
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
         let fields = self
             .request
             .as_ref()

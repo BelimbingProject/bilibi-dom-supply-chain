@@ -19,7 +19,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
-const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields,currency_code,category,version,approval_request_id";
+const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields,currency_code,category,version,approval_request_id,company_id";
 const LINE_COLUMNS: &str =
     "id,line_number,description,external_item_ref,quantity,unit,estimated_unit_price";
 const EVENT_COLUMNS: &str =
@@ -51,6 +51,7 @@ fn from_row(row: &Row) -> Result<Request> {
         custom_fields: crate::custom::object(row.try_get(15)?)?,
         inserted_at: row.try_get(13)?,
         updated_at: row.try_get(14)?,
+        company_id: row.try_get(20)?,
         lines: Vec::new(),
         events: Vec::new(),
     })
@@ -188,6 +189,63 @@ pub(crate) async fn list(
     Ok(requests)
 }
 
+/// Requests in every positive `companies` id, newest first. An empty slice
+/// reads nothing. Company 0 is never queried.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    query: RequestQuery,
+) -> Result<Vec<Request>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let status = query.status.map(RequestStatus::as_str);
+    let mut requests = client
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests \
+                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
+                 AND ($3::text IS NULL OR status=$3) \
+                 ORDER BY inserted_at DESC, id DESC LIMIT $4"
+            ),
+            &[&tenant, &companies, &status, &query.limit],
+        )
+        .await?
+        .iter()
+        .map(from_row)
+        .collect::<Result<Vec<_>>>()?;
+    let ids: Vec<i64> = requests.iter().map(|request| request.id).collect();
+    if ids.is_empty() {
+        return Ok(requests);
+    }
+    let rows = client
+        .query(
+            &format!("SELECT request_id,{LINE_COLUMNS} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number"),
+            &[&ids],
+        )
+        .await?;
+    for row in &rows {
+        let request_id: i64 = row.try_get(0)?;
+        let line = RequestLine {
+            id: row.try_get(1)?,
+            line_number: row.try_get(2)?,
+            description: row.try_get(3)?,
+            external_item_ref: row.try_get(4)?,
+            quantity: row.try_get(5)?,
+            unit: row.try_get(6)?,
+            estimated_unit_price: row.try_get(7)?,
+        };
+        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
+            request.lines.push(line);
+        }
+    }
+    Ok(requests)
+}
+
 /// The header only, `FOR UPDATE` when `lock`: a write reads its request
 /// locked, so a transition is judged on the status it will change.
 async fn header(
@@ -268,6 +326,7 @@ pub(crate) async fn load_by_id(
         category: row.try_get(18)?,
         version: row.try_get(19)?,
         approval_request_id: row.try_get(20)?,
+        company_id,
         lines: Vec::new(),
         events: Vec::new(),
     };

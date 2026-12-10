@@ -613,17 +613,30 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     );
-    show(
-        &format!("manager has no desk at company {OTHER_COMPANY}, so a supplier there is refused"),
-        purchasing
-            .create_supplier(
-                db,
-                &manager,
-                OTHER_COMPANY,
-                &supplier("ELSEWHERE", "Elsewhere"),
-            )
-            .await,
-    );
+    match purchasing
+        .create_supplier(
+            db,
+            &manager,
+            OTHER_COMPANY,
+            &supplier("ELSEWHERE", "Elsewhere"),
+        )
+        .await?
+    {
+        Outcome::Saved(_) => {
+            println!("manager reaches company {OTHER_COMPANY} without a desk there: supplier saved")
+        }
+        Outcome::Refused(refusal) => {
+            eprintln!(
+                "manager was refused at company {OTHER_COMPANY} without a desk: {}",
+                refusal.text()
+            );
+            return Err(Error::Internal);
+        }
+        Outcome::CompanyArchived => {
+            eprintln!("company {OTHER_COMPANY} was archived");
+            return Err(Error::Internal);
+        }
+    }
     match purchasing.list_suppliers(db, &viewer, COMPANY, false).await {
         Ok(found) => println!(
             "viewer lists company {COMPANY}'s suppliers: {} found",

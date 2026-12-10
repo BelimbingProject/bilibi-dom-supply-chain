@@ -1,6 +1,8 @@
-//! No current company: purchase orders and goods receipts follow the companies
-//! where the actor has a desk. A missing company is never company 0, and a
-//! trading partner or a company with no desk is not a work target.
+//! No current company: reach follows the role, not a desk. The manager's
+//! tenant-wide role reaches every operating company of the tenant, so another
+//! operating company is a work target without a desk. A trading partner is
+//! refused, another tenant's company and a soft-deleted one are not found, and
+//! a missing company is never company 0.
 use bilibi_database::{Error, Result};
 use bilibi_supply_chain_purchasing::{NewOrder, NewOrderLine, OrderQuery, Outcome, VIEW};
 use bilibi_supply_chain_receiving::ReceiptQuery;
@@ -35,7 +37,7 @@ pub async fn run(
     };
     let held_ids: Vec<i64> = held.iter().map(|company| company.id.get()).collect();
     if !held_ids.contains(&COMPANY)
-        || held_ids.contains(&OTHER_COMPANY)
+        || !held_ids.contains(&OTHER_COMPANY)
         || held_ids.contains(&party)
     {
         eprintln!("no-company proof: companies_holding was {held_ids:?}, vendor {party}");
@@ -70,6 +72,31 @@ pub async fn run(
         .await?;
     if opened.as_ref().map(|order| order.company_id) != Some(COMPANY) {
         eprintln!("no-company proof: opening an order used the missing current company");
+        return Err(Error::Internal);
+    }
+    let elsewhere = purchasing
+        .list_orders_in(
+            db,
+            &open,
+            &[OTHER_COMPANY],
+            OrderQuery {
+                limit: 100,
+                ..OrderQuery::default()
+            },
+        )
+        .await?;
+    if elsewhere
+        .iter()
+        .any(|order| order.company_id != OTHER_COMPANY)
+    {
+        eprintln!("no-company proof: the other company's orders came from another company");
+        return Err(Error::Internal);
+    }
+    let nothing = purchasing
+        .list_orders_in(db, &open, &[], OrderQuery::default())
+        .await?;
+    if !nothing.is_empty() {
+        eprintln!("no-company proof: an empty company list returned rows");
         return Err(Error::Internal);
     }
     expect(
@@ -137,21 +164,6 @@ pub async fn run(
             .await,
     )?;
     expect(
-        "company with no desk",
-        Error::Forbidden,
-        purchasing
-            .list_orders_in(
-                db,
-                &open,
-                &[OTHER_COMPANY],
-                OrderQuery {
-                    limit: 10,
-                    ..OrderQuery::default()
-                },
-            )
-            .await,
-    )?;
-    expect(
         "trading partner",
         Error::Forbidden,
         purchasing
@@ -210,13 +222,13 @@ pub async fn run(
         return Err(Error::Internal);
     }
     expect(
-        "receipt at a company with no desk",
+        "receipt at a company the role reaches",
         Error::Forbidden,
         receiving
             .list_receipts_in(
                 db,
-                &open,
-                &[OTHER_COMPANY],
+                &viewer,
+                &[COMPANY],
                 ReceiptQuery {
                     limit: 10,
                     ..ReceiptQuery::default()
@@ -224,7 +236,25 @@ pub async fn run(
             )
             .await,
     )?;
-    println!("no current company: listed the desk, and refused the other companies");
+    let other_receipts = receiving
+        .list_receipts_in(
+            db,
+            &open,
+            &[OTHER_COMPANY],
+            ReceiptQuery {
+                limit: 10,
+                ..ReceiptQuery::default()
+            },
+        )
+        .await?;
+    if other_receipts
+        .iter()
+        .any(|receipt| receipt.company_id != OTHER_COMPANY)
+    {
+        eprintln!("no-company proof: the other company's receipts came from another company");
+        return Err(Error::Internal);
+    }
+    println!("no current company: reached both operating companies, and refused the party");
     Ok(())
 }
 

@@ -9,7 +9,7 @@
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{capabilities, company_id, id, or_empty, render, text, Core, Flash};
+use super::{capabilities, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
@@ -57,6 +57,7 @@ const TABS: [&str; 6] = [
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: BTreeMap::from([
+            ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
             ("title".into(), SortDir::Asc),
             ("lines".into(), SortDir::Desc),
@@ -102,6 +103,8 @@ struct View<'a> {
     justification: Field,
     custom: Vec<Field>,
     lines: Vec<[Field; 5]>,
+    company: Html,
+    company_filter: Html,
     tabs: Html,
     requests: Html,
     dialog: Html,
@@ -139,6 +142,11 @@ pub(super) struct Requests {
     custom_controls: Vec<Field>,
     requests: Vec<Request>,
     suppliers: Vec<Supplier>,
+    companies: Vec<super::CompanyName>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company. Never stores company 0.
+    company_query: Option<String>,
+    company_search: String,
     pending: Option<Pending>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -158,6 +166,7 @@ impl Requests {
             "requests-table",
             columns(
                 &[
+                    ("company", "Company"),
                     ("number", "Number"),
                     ("title", "Title"),
                     ("lines", "Lines"),
@@ -184,6 +193,9 @@ impl Requests {
             custom_controls: Vec::new(),
             requests: Vec::new(),
             suppliers: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
+            company_search: String::new(),
             pending: None,
             flash: Flash::default(),
             redirect: None,
@@ -205,18 +217,42 @@ impl Requests {
         self.can_order = granted.contains(MANAGE_ORDERS);
         (self.definitions, self.custom_controls) =
             crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
+        let purchasing = &self.core.purchasing;
+        let reached = super::reach(
+            purchasing,
+            db,
+            scope,
+            crate::VIEW,
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+        )
+        .await?;
+        self.company_query = Some(
+            reached
+                .selected
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
+        let listed = super::listed_ids(&reached);
+        self.companies = reached.companies;
+        if self.creating {
+            super::ensure_form_company(
+                &mut self.form,
+                "request[company_id]",
+                &self.companies,
+                scope.current_company().map(|id| id.get()),
+            );
+        }
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope)?;
-        let purchasing = &self.core.purchasing;
         let query = RequestQuery {
             status: RequestStatus::parse(self.tab()),
             ..RequestQuery::default()
         };
-        self.requests = or_empty(purchasing.list_requests(db, scope, company, query).await)?;
+        self.requests = or_empty(purchasing.list_requests_in(db, scope, &listed, query).await)?;
         self.suppliers = if self.can_order {
-            or_empty(purchasing.list_suppliers(db, scope, company, true).await)?
+            or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
         } else {
             Vec::new()
         };
@@ -251,6 +287,17 @@ impl Requests {
             "clear-flash" => {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
+            }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
+                self.list.apply_filters(&posted);
             }
             "open_request" | "close_request" => {
                 let granted = capabilities(db, &self.core, scope).await?;
@@ -396,6 +443,16 @@ impl Requests {
             lines,
             custom_fields: crate::custom::patch(&form, "request", &self.definitions),
         };
+        let company = super::chosen_company(
+            &self.companies,
+            form.get("request[company_id]").map(String::as_str),
+        );
+        let Some(company) = company else {
+            self.form = form;
+            self.creating = true;
+            super::missing_company(&mut self.flash);
+            return Ok(());
+        };
         match super::calls::submit(
             db,
             &self.core,
@@ -403,7 +460,7 @@ impl Requests {
             credential,
             "save_request",
             crate::agent_operations::requests::CREATE,
-            super::calls::request(company_id(scope)?, &request),
+            super::calls::request(company, &request),
         )
         .await?
         {
@@ -441,6 +498,11 @@ impl Requests {
             currency_code: text(payload, "currency_code").to_owned(),
             ..OrderFromRequest::default()
         };
+        let Some(company) = self.company_of(request_id) else {
+            self.flash
+                .error("That purchase request is no longer available.");
+            return Ok(());
+        };
         match super::calls::submit(
             db,
             &self.core,
@@ -448,7 +510,7 @@ impl Requests {
             credential,
             "create_order",
             crate::agent_operations::orders::CREATE_FROM_REQUEST,
-            super::calls::from_request(company_id(scope)?, request_id, &order),
+            super::calls::from_request(company, request_id, &order),
         )
         .await?
         {
@@ -475,8 +537,12 @@ impl Requests {
         credential: &str,
         pending: Pending,
     ) -> Result<()> {
-        let company = company_id(scope)?;
         let id = pending.request_id;
+        let Some(company) = self.company_of(id) else {
+            self.flash
+                .error("That purchase request is no longer available.");
+            return Ok(());
+        };
         let (contract, reason, message) = match pending.action {
             Action::Submit => (SUBMIT, None, "Request submitted for approval."),
             Action::Approve => (APPROVE, Some(pending.reason.as_str()), "Request approved."),
@@ -522,6 +588,18 @@ impl Requests {
             .label("Justification")
             .kind(InputKind::Textarea)
             .value(value("request[justification]"));
+        let company = super::company_combobox(
+            "request-company",
+            "request[company_id]",
+            &self.companies,
+            &value("request[company_id]"),
+        )?;
+        let company_filter = super::company_filter(
+            "request-company-filter",
+            &self.companies,
+            self.company_query.as_deref().unwrap_or(""),
+            &self.company_search,
+        )?;
         let lines = (0..LINE_ROWS)
             .map(|row| {
                 LINE_FIELDS.map(|field| {
@@ -567,6 +645,8 @@ impl Requests {
             justification,
             custom: self.custom_controls.clone(),
             lines,
+            company,
+            company_filter,
             tabs: self.tabs()?,
             requests: self.table()?,
             dialog: self.dialog()?,
@@ -579,10 +659,11 @@ impl Requests {
         let hrefs: Vec<String> = TABS
             .iter()
             .map(|tab| {
-                params::address(
-                    REQUESTS_PATH,
-                    &HashMap::from([("status".to_owned(), (*tab).to_owned())]),
-                )
+                let mut query = HashMap::from([("status".to_owned(), (*tab).to_owned())]);
+                if let Some(company) = &self.company_query {
+                    query.insert("company".to_owned(), company.clone());
+                }
+                params::address(REQUESTS_PATH, &query)
             })
             .collect();
         let ids: Vec<String> = TABS
@@ -620,6 +701,8 @@ impl Requests {
             &mut requests,
             &self.list,
             |a: &&Request, b: &&Request, column| match column {
+                "company" => super::company_name(&self.companies, a.company_id)
+                    .cmp(&super::company_name(&self.companies, b.company_id)),
                 "title" => a.title.cmp(&b.title),
                 "lines" => a.lines.len().cmp(&b.lines.len()),
                 "needed_by" => a.needed_on.cmp(&b.needed_on),
@@ -635,6 +718,10 @@ impl Requests {
                 second: request.decision_reason.as_deref().filter(|_| !compact),
             })?;
             let mut row = FlexRow::new(request.id.to_string())
+                .slot(
+                    "company",
+                    Html::text(&super::company_name(&self.companies, request.company_id)),
+                )
                 .slot("number", super::request::number_link(self.framed, request)?)
                 .slot("title", title)
                 .slot("lines", Html::text(&request.lines.len().to_string()))
@@ -742,6 +829,7 @@ impl Requests {
                     .options(
                         self.suppliers
                             .iter()
+                            .filter(|supplier| supplier.company_id == request.company_id)
                             .map(|supplier| Choice::new(&supplier.name, supplier.id.to_string()))
                             .collect(),
                     )
@@ -836,6 +924,7 @@ impl LiveState<Scope, Error> for Requests {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     // Bilimbi's `handle_params`: another tab drops a held action.
+                    self.company_query = values.get("company").cloned();
                     self.list = parse(values)?;
                     self.pending = None;
                 }
@@ -851,15 +940,29 @@ impl LiveState<Scope, Error> for Requests {
                 .map_or((None, None), |(path, message)| {
                     (Some(path), Some((bilibi_ui::StatusKind::Success, message)))
                 });
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.requests.len(),
                 redirect,
                 flash,
                 ..LiveBody::default()
             })
         })
+    }
+}
+
+impl Requests {
+    fn company_of(&self, id: i64) -> Option<i64> {
+        self.requests
+            .iter()
+            .find(|request| request.id == id)
+            .map(|request| request.company_id)
+            .filter(|company| *company > 0)
     }
 }
 

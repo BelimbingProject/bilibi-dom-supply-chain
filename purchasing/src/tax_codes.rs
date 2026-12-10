@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,code,name,rate,active";
+const COLUMNS: &str = "id,code,name,rate,active,company_id";
 
 fn from_row(row: &Row) -> Result<TaxCode> {
     Ok(TaxCode {
@@ -18,6 +18,7 @@ fn from_row(row: &Row) -> Result<TaxCode> {
         name: row.try_get(2)?,
         rate: row.try_get(3)?,
         active: row.try_get(4)?,
+        company_id: row.try_get(5)?,
     })
 }
 
@@ -40,6 +41,33 @@ pub(crate) async fn list(
     );
     client
         .query(&sql, &[&tenant, &company_id])
+        .await?
+        .iter()
+        .map(from_row)
+        .collect()
+}
+
+/// Tax codes in every positive `companies` id. An empty slice reads nothing.
+/// Company 0 is never queried.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    active_only: bool,
+) -> Result<Vec<TaxCode>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM supply_chain_purchasing_tax_codes \
+         WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0{} ORDER BY code",
+        if active_only { " AND active" } else { "" }
+    );
+    client
+        .query(&sql, &[&tenant, &companies])
         .await?
         .iter()
         .map(from_row)

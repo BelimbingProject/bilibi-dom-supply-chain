@@ -3,7 +3,7 @@
 //! `supply-chain.purchasing.view`. Adding and the active switch need
 //! `supply-chain.purchasing.configuration.manage`, read again on every write.
 use super::lists::{columns, sort, table};
-use super::{can, company_id, id, or_empty, render, text, Core, Flash};
+use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::{PriceAgreement, Supplier, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -24,7 +24,7 @@ const DENIED: &str = "You do not have permission to configure purchasing.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: [
-            "supplier", "item", "currency", "minimum", "price", "from", "until", "state",
+            "company", "supplier", "item", "currency", "minimum", "price", "from", "until", "state",
         ]
         .into_iter()
         .map(|column| (column.to_owned(), SortDir::Asc))
@@ -50,6 +50,8 @@ struct View<'a> {
     creating: bool,
     fields: Vec<Field>,
     active: Field,
+    company: Html,
+    company_filter: Html,
     agreements: Html,
 }
 
@@ -60,6 +62,9 @@ pub(super) struct Prices {
     form: HashMap<String, String>,
     agreements: Vec<PriceAgreement>,
     suppliers: Vec<Supplier>,
+    companies: Vec<super::CompanyName>,
+    company_query: Option<String>,
+    company_search: String,
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
@@ -75,11 +80,15 @@ impl Prices {
             form: HashMap::new(),
             agreements: Vec::new(),
             suppliers: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
+            company_search: String::new(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount(
                 "price-agreements-table",
                 columns(
                     &[
+                        ("company", "Company"),
                         ("supplier", "Supplier"),
                         ("item", "Item"),
                         ("currency", "Currency"),
@@ -100,17 +109,59 @@ impl Prices {
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        let purchasing = &self.core.purchasing;
+        let reached = super::reach(
+            purchasing,
+            db,
+            scope,
+            crate::VIEW,
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+        )
+        .await?;
+        self.company_query = Some(
+            reached
+                .selected
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
+        let listed = super::listed_ids(&reached);
+        self.companies = reached.companies;
+        if self.creating {
+            super::ensure_form_company(
+                &mut self.form,
+                "agreement[company_id]",
+                &self.companies,
+                scope.current_company().map(|id| id.get()),
+            );
+            if let Some(company) = super::chosen_company(
+                &self.companies,
+                self.form.get("agreement[company_id]").map(String::as_str),
+            ) {
+                if !self
+                    .suppliers
+                    .iter()
+                    .any(|supplier| supplier.company_id == company)
+                {
+                    let extra =
+                        or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
+                    self.suppliers.extend(extra);
+                }
+            }
+        }
         if !self.rows_changed {
             return Ok(());
         }
-        let company = company_id(scope)?;
-        let purchasing = &self.core.purchasing;
         self.agreements = or_empty(
             purchasing
-                .list_price_agreements(db, scope, company, None, 0)
+                .list_price_agreements_in(db, scope, &listed, None, 0)
                 .await,
         )?;
-        self.suppliers = or_empty(purchasing.list_suppliers(db, scope, company, false).await)?;
+        self.suppliers = or_empty(
+            purchasing
+                .list_suppliers_in(db, scope, &listed, false)
+                .await,
+        )?;
         self.columns
             .load(&self.agreements, |agreement| agreement.id.to_string());
         Ok(())
@@ -147,6 +198,25 @@ impl Prices {
                 self.rows_changed = false;
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
+                if let Some(value) = posted.get("company_search") {
+                    self.company_search = value.clone();
+                }
+            }
+            "agreement_form" => {
+                self.rows_changed = false;
+                let previous = self.form.get("agreement[company_id]").cloned();
+                self.form = form_fields(payload);
+                if previous.as_deref() != self.form.get("agreement[company_id]").map(String::as_str)
+                {
+                    self.form.remove("agreement[supplier_id]");
+                }
+            }
             "open_agreement" | "close_agreement" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 self.rows_changed = false;
@@ -181,16 +251,17 @@ impl Prices {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        self.form = payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.starts_with("agreement["))
-            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-            .take(32)
-            .collect();
+        self.form = form_fields(payload);
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let company = company_id(scope)?;
+        let company = super::chosen_company(
+            &self.companies,
+            self.form.get("agreement[company_id]").map(String::as_str),
+        );
+        let Some(company) = company else {
+            self.creating = true;
+            super::missing_company(&mut self.flash);
+            return Ok(());
+        };
         let mut body = json!({
             "company_id": company,
             "external_item_ref": value("agreement[external_item_ref]"),
@@ -252,7 +323,17 @@ impl Prices {
                 .error("That price agreement is no longer available.");
             return Ok(());
         };
-        let company = company_id(scope)?;
+        let Some(company) = self
+            .agreements
+            .iter()
+            .find(|agreement| agreement.id == agreement_id)
+            .map(|agreement| agreement.company_id)
+            .filter(|company| *company > 0)
+        else {
+            self.flash
+                .error("That price agreement is no longer available.");
+            return Ok(());
+        };
         match super::calls::submit(
             db,
             &self.core,
@@ -285,6 +366,22 @@ impl Prices {
                 .label(title)
                 .value(value(&format!("agreement[{name}]")))
         };
+        let form_company = value("agreement[company_id]")
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0);
+        let company = super::company_combobox(
+            "agreement-company",
+            "agreement[company_id]",
+            &self.companies,
+            &value("agreement[company_id]"),
+        )?;
+        let company_filter = super::company_filter(
+            "agreement-company-filter",
+            &self.companies,
+            self.company_query.as_deref().unwrap_or(""),
+            &self.company_search,
+        )?;
         let fields = vec![
             field("supplier_id", "Supplier")
                 .required()
@@ -293,7 +390,10 @@ impl Prices {
                 .options(
                     self.suppliers
                         .iter()
-                        .filter(|supplier| supplier.active)
+                        .filter(|supplier| {
+                            supplier.active
+                                && form_company.is_none_or(|company| supplier.company_id == company)
+                        })
                         .map(|supplier| {
                             bilibi_ui::Choice::new(&supplier.name, supplier.id.to_string())
                         })
@@ -335,6 +435,8 @@ impl Prices {
         sort(&mut agreements, &self.list, |a, b, column| {
             let name = |agreement: &PriceAgreement| self.supplier_name(agreement.supplier_id);
             match column {
+                "company" => super::company_name(&self.companies, a.company_id)
+                    .cmp(&super::company_name(&self.companies, b.company_id)),
                 "item" => a.external_item_ref.cmp(&b.external_item_ref),
                 "currency" => a.currency_code.cmp(&b.currency_code),
                 "minimum" => a.min_quantity.cmp(&b.min_quantity),
@@ -363,6 +465,10 @@ impl Prices {
                     Html::text(if agreement.active { "On" } else { "Off" })
                 };
                 Ok(FlexRow::new(id_text)
+                    .slot(
+                        "company",
+                        Html::text(&super::company_name(&self.companies, agreement.company_id)),
+                    )
                     .slot(
                         "supplier",
                         Html::text(&self.supplier_name(agreement.supplier_id)),
@@ -403,11 +509,24 @@ impl Prices {
             creating: self.creating,
             fields,
             active,
+            company,
+            company_filter,
             agreements,
         }
         .render()
         .map_err(|_| Error::Internal)
     }
+}
+
+fn form_fields(payload: &Value) -> HashMap<String, String> {
+    payload
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.starts_with("agreement["))
+        .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+        .take(32)
+        .collect()
 }
 
 impl LiveState<Scope, Error> for Prices {
@@ -417,6 +536,7 @@ impl LiveState<Scope, Error> for Prices {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
+                    self.company_query = query.get("company").cloned();
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?
                 }
@@ -426,9 +546,13 @@ impl LiveState<Scope, Error> for Prices {
                 }
             }
             self.load(request.db, request.scope).await?;
+            let mut query = self.list.to_params();
+            if let Some(company) = &self.company_query {
+                query.insert("company".into(), company.clone());
+            }
             Ok(LiveBody {
                 html: self.render()?,
-                query: self.list.to_params(),
+                query,
                 rows: self.agreements.len(),
                 ..LiveBody::default()
             })

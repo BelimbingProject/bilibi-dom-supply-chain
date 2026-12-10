@@ -2,9 +2,9 @@
 //! functions, so a return follows one set of rules.
 
 use super::{
-    from_row, insert_event, insert_lines, line_from_row, line_json, list, load, to_json,
-    validate_lines, GoodsReturn, NewGoodsReturn, Posted, ReturnQuery, ReturnStatus, COLUMNS,
-    LINE_COLUMNS,
+    company_of, from_row, insert_event, insert_lines, line_from_row, line_json, list, list_in,
+    load, to_json, validate_lines, GoodsReturn, NewGoodsReturn, Posted, ReturnQuery, ReturnStatus,
+    COLUMNS, LINE_COLUMNS,
 };
 use crate::order_events::{self, before};
 use crate::orders::{self, actor, locked, set_received, transition_in, Stamps};
@@ -416,6 +416,24 @@ impl Purchasing {
         list(&**client, scope.tenant(), company_id, query).await
     }
 
+    /// Purchase returns in each company of `companies`. An empty slice returns
+    /// no rows. Company 0 is not found. Every id must be an operating company
+    /// where the actor holds [`VIEW`]. A current company is not required.
+    pub async fn list_returns_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        query: ReturnQuery,
+    ) -> Result<Vec<GoodsReturn>> {
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = db.get().await?;
+        crate::prove_companies(&**client, scope, companies, VIEW).await?;
+        list_in(&**client, scope.tenant(), companies, query).await
+    }
+
     pub async fn get_return(
         &self,
         db: &Db,
@@ -426,6 +444,25 @@ impl Purchasing {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
         load(&**client, scope.tenant(), company_id, return_id, false).await
+    }
+
+    /// One return in the tenant, authorized against the company that owns it.
+    /// A missing return is `Ok(None)`. A desk is not required.
+    pub async fn get_return_in_tenant(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        return_id: i64,
+    ) -> Result<Option<GoodsReturn>> {
+        if return_id < 1 {
+            return Ok(None);
+        }
+        let client = db.get().await?;
+        let Some(company) = company_of(&**client, scope.tenant(), return_id).await? else {
+            return Ok(None);
+        };
+        authorize(&**client, scope, company, VIEW).await?;
+        load(&**client, scope.tenant(), company, return_id, false).await
     }
 
     pub async fn create_return(

@@ -755,11 +755,8 @@ pub(super) async fn run(
         "cross-tenant company remains hidden even with Receiving grants",
     )?;
     check(
-        matches!(
-            r.get_receipt(db, manager, 2, posted.id).await,
-            Err(Error::Forbidden)
-        ),
-        "sibling company cannot read another company's receipt",
+        matches!(r.get_receipt(db, manager, 2, posted.id).await, Ok(None)),
+        "a sibling company is reached without a desk there, but the receipt stays in its own company",
     )?;
 
     let page1 = r
