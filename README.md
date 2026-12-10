@@ -130,7 +130,7 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 ```
 
 Sign in at <http://localhost:3000> as `manager@example.test` (password
-`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Transfer orders, Picking lists, Packing lists and Suppliers.
+`bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Delivery notices, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
 deactivate one. On Purchase requests, save a draft with lines, submit it
 (confirmed), try to approve it yourself (refused), approve Forklift service

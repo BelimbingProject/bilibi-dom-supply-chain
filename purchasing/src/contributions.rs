@@ -1,7 +1,7 @@
 //! What Purchasing adds to the shared catalogs (Bilimbi
 //! `Bilimbi.SupplyChain.Purchasing.Contributions`): the module descriptor
-//! with its migrations and facade service, the capability vocabulary with the
-//! `tenant_owner` grants, and the Supply chain menu.
+//! with its migrations and facade service, the capability vocabulary with its
+//! role grants, and the Supply chain menu.
 use crate::port::{OrderLinePort, ORDER_LINE};
 use crate::{Purchasing, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
@@ -41,7 +41,7 @@ pub const PORTAL_SUPPLIER_MANAGE: &str = "supply-chain.purchasing.portal.supplie
 pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarder.view";
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
-/// Every Purchasing capability; the Tenant Owner role holds them all.
+/// Every staff Purchasing capability; the Tenant Owner role holds them all.
 pub const CAPABILITIES: [&str; 8] = [
     crate::follow_up::MANAGE,
     VIEW,
