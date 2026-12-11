@@ -8,8 +8,7 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, BuiltinColumn, Button, ButtonVariant, Choice, Fact, Facts, Field, FlexRow, FlexTable,
-    Form, Html, InputKind, InstanceBanner, ListColumns, Modal, ModalWidth, RowMode, SectionHeading,
-    StatusKind,
+    Form, Html, InputKind, ListColumns, Modal, ModalWidth, RowMode, SectionHeading,
 };
 use serde_json::{json, Value};
 
@@ -212,20 +211,6 @@ impl Editor {
     pub(super) fn render(&self) -> Result<Html> {
         let parts = if let Some(review) = &self.review {
             let response = &review.response;
-            let instance = &response["instance"];
-            let banner = render(&InstanceBanner {
-                id: "amend-instance",
-                role: instance["role"].as_str().unwrap_or_default(),
-                label: instance["label"].as_str().unwrap_or_default(),
-                message: &format!(
-                    "{} · {} · {}",
-                    display(&instance["role"]),
-                    display(&instance["origin"]),
-                    display(&instance["notice"])
-                ),
-                tone: StatusKind::Warning,
-                ..InstanceBanner::default()
-            })?;
             let preview = &response["results"][0]["preview"]["result"];
             let summary = facts(
                 "amend-review-summary",
@@ -236,7 +221,6 @@ impl Editor {
                 None,
             )?;
             vec![
-                banner,
                 summary,
                 render(&SectionHeading {
                     title: "Current order",
