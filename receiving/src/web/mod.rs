@@ -76,6 +76,18 @@ pub(crate) struct Core {
     panels: Vec<RecordPanel>,
 }
 
+impl Core {
+    pub(super) async fn display_context(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<bilibi_datetime::DisplayContext> {
+        let client = db.get().await?;
+        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+        self.display.display(&**client, scope, None, locale).await
+    }
+}
+
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
@@ -260,6 +272,46 @@ impl Flash {
 
 fn render(fragment: &impl askama::Template) -> Result<Html> {
     Html::render(fragment).map_err(|_| Error::Internal)
+}
+
+pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
+    let normalized = value.normalize();
+    let digits = normalized.abs().to_string();
+    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
+    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
+    if normalized.is_sign_negative() && !normalized.is_zero() {
+        out.push('-');
+    }
+    for (i, digit) in whole.char_indices() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
+}
+
+pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {
+    raw.parse::<jiff::civil::Date>()
+        .map(|d| display.render_date(d))
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
+pub(super) fn date_cell(
+    display: &bilibi_datetime::DisplayContext,
+    raw: Option<&str>,
+) -> bilibi_ui::Cell {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(iso) => match iso.parse::<jiff::civil::Date>() {
+            Ok(date) => bilibi_ui::Cell::date(iso, &display.render_date(date)),
+            Err(_) => bilibi_ui::Cell::text(iso),
+        },
+        None => bilibi_ui::Cell::text("—"),
+    }
 }
 
 /// A string value of a live event payload.

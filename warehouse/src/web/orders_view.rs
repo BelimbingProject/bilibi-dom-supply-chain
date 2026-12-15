@@ -178,13 +178,13 @@ pub(super) fn render_orders_table(
                         record_id: &o.id.to_string(),
                         href: &address(o.id),
                         class: "text-link hover:underline",
-                        body: Html::text(&format!("TO {}", o.transfer_number)),
+                        body: Html::text(&format!("TO #{}", o.transfer_number)),
                     })?,
                 )
                 .slot("route", route)
                 .slot("expected", Html::text(&expected))
                 .slot("lines", Html::text(&o.lines.len().to_string()))
-                .slot("in_transit", Html::text(&in_transit.to_string()))
+                .slot("in_transit", Html::text(&super::format_qty(in_transit)))
                 .slot("status", badge(o.status)?))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -288,7 +288,7 @@ pub(super) fn render_in_transit_table(
                         record_id: &r.transfer_order_id.to_string(),
                         href: &address(r.transfer_order_id),
                         class: "text-link hover:underline",
-                        body: Html::text(&format!("TO {}", r.transfer_number)),
+                        body: Html::text(&format!("TO #{}", r.transfer_number)),
                     })?,
                 )
                 .slot(
@@ -310,9 +310,18 @@ pub(super) fn render_in_transit_table(
                         r.destination_location_code
                     )),
                 )
-                .slot("shipped", Html::text(&r.shipped_quantity.to_string()))
-                .slot("received", Html::text(&r.received_quantity.to_string()))
-                .slot("in_transit", Html::text(&r.in_transit_quantity.to_string())))
+                .slot(
+                    "shipped",
+                    Html::text(&super::format_qty(r.shipped_quantity)),
+                )
+                .slot(
+                    "received",
+                    Html::text(&super::format_qty(r.received_quantity)),
+                )
+                .slot(
+                    "in_transit",
+                    Html::text(&super::format_qty(r.in_transit_quantity)),
+                ))
         })
         .collect::<Result<Vec<_>>>()?;
 

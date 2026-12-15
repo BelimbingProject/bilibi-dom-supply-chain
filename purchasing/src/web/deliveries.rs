@@ -518,22 +518,23 @@ impl Deliveries {
     }
 
     fn notices_table(&self) -> Result<Html> {
+        let display = bilibi_datetime::DisplayContext::anonymous();
         let rows = self
             .notices
             .iter()
             .map(|notice| {
                 let mut row = FlexRow::new(notice.id.to_string())
-                    .slot("number", Html::text(&notice.notice_number.to_string()))
-                    .slot("order", Html::text(&notice.order_number.to_string()))
+                    .slot("number", Html::text(&format!("#{}", notice.notice_number)))
+                    .slot("order", Html::text(&format!("PO #{}", notice.order_number)))
                     .slot("supplier", Html::text(&notice.supplier_code))
                     .slot("status", Html::text(notice.status.as_str()))
                     .slot(
                         "forwarder",
                         Html::text(notice.forwarder_code.as_deref().unwrap_or("")),
                     )
-                    .slot(
+                    .cell(
                         "expected",
-                        Html::text(notice.expected_on.as_deref().unwrap_or("")),
+                        super::date_cell(&display, notice.expected_on.as_deref()),
                     );
                 row = row.slot(
                     "actions",
@@ -569,13 +570,14 @@ impl Deliveries {
         let Some(notice) = &self.selected else {
             return Ok(Html::EMPTY);
         };
+        let display = bilibi_datetime::DisplayContext::anonymous();
         let facts = render(&Facts {
             id: "notice-facts",
             items: vec![
                 Fact {
                     title: "Order",
                     id: "notice-order",
-                    value: Html::text(&notice.order_number.to_string()),
+                    value: Html::text(&format!("PO #{}", notice.order_number)),
                 },
                 Fact {
                     title: "Supplier",
@@ -595,7 +597,12 @@ impl Deliveries {
                 Fact {
                     title: "Expected",
                     id: "notice-expected",
-                    value: Html::text(notice.expected_on.as_deref().unwrap_or("")),
+                    value: Html::text(
+                        &notice
+                            .expected_on
+                            .as_deref()
+                            .map_or("—".into(), |d| super::format_date(&display, d)),
+                    ),
                 },
                 Fact {
                     title: "Delivery note",
@@ -613,7 +620,11 @@ impl Deliveries {
             .map(|line| {
                 format!(
                     "{} {} of {} {} (open {})",
-                    line.line_number, line.quantity, line.ordered, line.unit, line.open
+                    line.line_number,
+                    super::format_qty(line.quantity),
+                    super::format_qty(line.ordered),
+                    line.unit,
+                    super::format_qty(line.open)
                 )
             })
             .collect::<Vec<_>>()
@@ -665,9 +676,9 @@ impl Deliveries {
         let mut bills = Html::EMPTY;
         for bill in &notice.bills {
             bills.push(&Html::text(&format!(
-                "Bill {} {} {} [{}] ",
+                "Bill #{} {} {} [{}] ",
                 bill.bill_number,
-                bill.amount,
+                bilibi_locale::money(bill.amount, 2),
                 bill.currency_code,
                 bill.status.as_str()
             )));

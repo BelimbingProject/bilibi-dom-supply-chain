@@ -301,6 +301,27 @@ fn format_date(display: &DisplayContext, raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_owned())
 }
 
+pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
+    let normalized = value.normalize();
+    let digits = normalized.abs().to_string();
+    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
+    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
+    if normalized.is_sign_negative() && !normalized.is_zero() {
+        out.push('-');
+    }
+    for (i, digit) in whole.char_indices() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
+}
+
 #[derive(Clone)]
 pub(super) struct CompanyName {
     pub id: i64,

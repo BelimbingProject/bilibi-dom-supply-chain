@@ -638,7 +638,7 @@ impl Suppliers {
                 )
                 .slot("code", Html::text(&tax_code.code))
                 .slot("name", Html::text(&tax_code.name))
-                .slot("rate", Html::text(&tax_code.rate.to_string()))
+                .slot("rate", Html::text(&super::format_qty(tax_code.rate)))
                 .slot("state", bilibi_ui::active_badge(tax_code.active));
             if self.can_configure {
                 row.actions = toggle(

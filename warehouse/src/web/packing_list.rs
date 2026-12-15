@@ -345,7 +345,7 @@ impl PackingListPage {
                 render(&ConfirmDialog {
                     id: "complete-packing-dialog",
                     consequence: &consequence,
-                    detail: "Packages become immutable and a packing_completed event is emitted for downstream delivery.",
+                    detail: "Lock these packages and mark the packing list ready for dispatch?",
                     confirm: "Complete packing",
                     working: "Completing…",
                     confirm_event: "confirm_complete_packing",

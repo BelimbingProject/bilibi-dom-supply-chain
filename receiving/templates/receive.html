@@ -16,7 +16,7 @@
 </form>
 {% endcall %}
 {%- if let Some(order) = order %}
-{% call ui::card(id="receipt-editor", title=format!("Goods received against PO {}", order.order_number)) %}
+{% call ui::card(id="receipt-editor", title=format!("Goods received against PO #{}", order.order_number)) %}
 <form id="receipt-form" data-event="save_receipt" class="p-4">
 <div class="grid gap-x-4 sm:grid-cols-3">
 {% call forms::input(field=received_on) %}{% endcall %}

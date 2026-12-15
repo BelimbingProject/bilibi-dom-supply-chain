@@ -184,7 +184,7 @@ impl OrderPage {
     }
     pub(super) fn title(&self) -> String {
         self.order.as_ref().map_or("Purchase order".into(), |o| {
-            format!("Purchase order {}", o.order_number)
+            format!("Purchase order #{}", o.order_number)
         })
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
@@ -526,7 +526,7 @@ impl OrderPage {
                 supplier: supplier(o),
                 currency: &o.currency_code,
             })?;
-            let money = |v| format!("{v} {}", o.currency_code);
+            let money = |v| format!("{} {}", bilibi_locale::money(v, 2), o.currency_code);
             let charges_line = if o.charges.is_empty() {
                 "—".into()
             } else {
@@ -537,7 +537,7 @@ impl OrderPage {
                             "{} ({} {}, by {})",
                             c.description,
                             c.currency_code,
-                            c.amount,
+                            bilibi_locale::money(c.amount, 2),
                             c.allocation_method.as_str()
                         )
                     })
@@ -554,12 +554,14 @@ impl OrderPage {
                     ),
                     (
                         "Expected delivery",
-                        o.expected_on.clone().unwrap_or("—".into()),
+                        o.expected_on
+                            .as_deref()
+                            .map_or("—".into(), |d| super::format_date(&self.display, d)),
                     ),
                     (
                         "From request",
                         o.purchase_request_number
-                            .map_or("—".into(), |v| v.to_string()),
+                            .map_or("—".into(), |v| format!("PR #{v}")),
                     ),
                     ("Subtotal", money(o.subtotal)),
                     ("Tax", money(o.tax_total)),
@@ -602,15 +604,18 @@ impl OrderPage {
                         )
                         .slot(
                             "quantity",
-                            Html::text(&format!("{} {}", l.quantity, l.unit)),
+                            Html::text(&format!("{} {}", super::format_qty(l.quantity), l.unit)),
                         )
-                        .slot("price", Html::text(&l.unit_price.to_string()))
+                        .slot("price", Html::text(&bilibi_locale::money(l.unit_price, 2)))
                         .slot(
                             "tax",
-                            Html::text(&l.tax_rate.map_or("—".into(), |v| v.to_string())),
+                            Html::text(&l.tax_rate.map_or("—".into(), super::format_qty)),
                         )
-                        .slot("total", Html::text(&l.line_total.to_string()))
-                        .slot("received", Html::text(&l.received_quantity.to_string())))
+                        .slot("total", Html::text(&bilibi_locale::money(l.line_total, 2)))
+                        .slot(
+                            "received",
+                            Html::text(&super::format_qty(l.received_quantity)),
+                        ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             view.lines = self.lines.table(

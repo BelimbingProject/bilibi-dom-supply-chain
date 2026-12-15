@@ -162,7 +162,7 @@ pub(super) fn render_dialog(o: &TransferOrder, pending: Option<&PendingConfirm>)
     let (consequence, detail, confirm, working) = match pending.action {
         Action::Cancel => (
             format!(
-                "Draft transfer order {} will be cancelled.",
+                "Draft transfer order #{} will be cancelled.",
                 o.transfer_number
             ),
             "It keeps its number and history and can never be shipped. This cannot be undone."
@@ -171,10 +171,11 @@ pub(super) fn render_dialog(o: &TransferOrder, pending: Option<&PendingConfirm>)
             "Cancelling…",
         ),
         Action::Close => (
-            format!("Transfer order {} will be closed.", o.transfer_number),
+            format!("Transfer order #{} will be closed.", o.transfer_number),
             if in_transit > Decimal::ZERO {
                 format!(
-                    "Remaining in-transit quantity ({in_transit}) will be posted as transit variance so nothing remains in transit. This cannot be undone."
+                    "Remaining in-transit quantity ({}) will be posted as transit variance so nothing remains in transit. This cannot be undone.",
+                    super::format_qty(in_transit)
                 )
             } else {
                 "Any unshipped quantity will stop here. This cannot be undone.".to_owned()
@@ -302,16 +303,25 @@ pub(super) fn render_lines_table(grid: &Grid, o: &TransferOrder) -> Result<Html>
                     Html::text(l.description.as_deref().unwrap_or("—")),
                 )
                 .slot("unit", Html::text(&l.unit))
-                .slot("ordered", Html::text(&l.ordered_quantity.to_string()))
-                .slot("shipped", Html::text(&l.shipped_quantity.to_string()))
-                .slot("received", Html::text(&l.received_quantity.to_string()))
+                .slot(
+                    "ordered",
+                    Html::text(&super::format_qty(l.ordered_quantity)),
+                )
+                .slot(
+                    "shipped",
+                    Html::text(&super::format_qty(l.shipped_quantity)),
+                )
+                .slot(
+                    "received",
+                    Html::text(&super::format_qty(l.received_quantity)),
+                )
                 .slot(
                     "in_transit",
-                    Html::text(&l.in_transit_quantity().to_string()),
+                    Html::text(&super::format_qty(l.in_transit_quantity())),
                 )
                 .slot(
                     "variance",
-                    Html::text(&l.transit_variance_quantity.to_string()),
+                    Html::text(&super::format_qty(l.transit_variance_quantity)),
                 ))
         })
         .collect::<Result<Vec<_>>>()?;

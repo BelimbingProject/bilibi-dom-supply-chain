@@ -261,9 +261,9 @@ impl Receive {
                         number: line.line_number,
                         description: &line.description,
                         reference: line.external_item_ref.as_deref(),
-                        ordered: format!("{} {}", line.quantity, line.unit),
-                        received: line.received_quantity.to_string(),
-                        outstanding: (line.quantity - line.received_quantity).to_string(),
+                        ordered: format!("{} {}", super::format_qty(line.quantity), line.unit),
+                        received: super::format_qty(line.received_quantity),
+                        outstanding: super::format_qty(line.quantity - line.received_quantity),
                         inputs: LINE_FIELDS.map(|name| {
                             let control =
                                 Field::named(format!("receipt[lines][{}][{name}]", line.id))
@@ -368,7 +368,7 @@ fn chosen(query: &HashMap<String, String>) -> Option<i64> {
 }
 fn order_label(order: &Order) -> String {
     format!(
-        "PO {} · {} · {}",
+        "PO #{} · {} · {}",
         order.order_number,
         order
             .supplier

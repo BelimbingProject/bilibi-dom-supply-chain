@@ -6,7 +6,7 @@
 {% call ui::page(id="purchasing-return", variant=bilibi_ui::PageVariant::Detail) %}
 {% if let Some(goods) = goods %}
 <div class="space-y-5">
-{% call ui::header(subtitle="Posting reduces what the order still counts as received. The person who submitted it does not post it.", actions=back) %}Return {{ goods.return_number }}{% endcall %}
+{% call ui::header(subtitle="Posting reduces what the order still counts as received. The person who submitted it does not post it.", actions=back) %}Return #{{ goods.return_number }}{% endcall %}
 {% call ui::card(id="return-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="return-details-heading", title="Details") %}{% endcall %}{{ facts }}{% endcall %}
 {% call ui::card(id="return-lines", inner_class="p-0") %}{{ lines }}{% endcall %}
 {% call ui::card(id="return-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="return-actions-heading", title="Actions") %}{% endcall %}{{ actions }}{% endcall %}

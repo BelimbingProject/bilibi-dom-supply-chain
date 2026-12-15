@@ -78,6 +78,7 @@ pub(super) struct LandedCosts {
     selected_receipts: HashSet<i64>,
     items: Vec<LandedCost>,
     eligible_receipts: Vec<Receipt>,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -122,6 +123,7 @@ impl LandedCosts {
             selected_receipts,
             items: Vec::new(),
             eligible_receipts: Vec::new(),
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
             redirect: None,
         })
@@ -137,6 +139,7 @@ impl LandedCosts {
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, scope).await?;
         self.can_manage = granted.contains(MANAGE_RECEIPTS);
+        self.display = self.core.display_context(db, scope).await?;
         let company = company_id(scope)?;
         let query = LandedCostQuery {
             status: LandedCostStatus::parse(self.tab()),
@@ -326,8 +329,11 @@ impl LandedCosts {
                     .id(format!("lc-receipt-{}", r.id))
                     .kind(InputKind::Checkbox)
                     .label(format!(
-                        "GR {} (PO {}, {} {})",
-                        r.receipt_number, r.order_number, r.received_on, curr
+                        "GR #{} (PO #{}, {} {})",
+                        r.receipt_number,
+                        r.order_number,
+                        super::format_date(&self.display, &r.received_on),
+                        curr
                     ));
                 if self.selected_receipts.contains(&r.id) {
                     f = f.checked(true);
@@ -459,7 +465,7 @@ impl LandedCosts {
                 record_id: &id_str,
                 href: &href,
                 class: "text-link hover:underline",
-                body: Html::text(&format!("LC {}", lc.landed_cost_number)),
+                body: Html::text(&format!("LC #{}", lc.landed_cost_number)),
             })?;
             let kind_text = match lc.kind {
                 LandedCostKind::Allocation => "Allocation",
@@ -471,7 +477,11 @@ impl LandedCosts {
                 LandedCostStatus::Cancelled => BadgeKind::Danger,
             };
             let total_text = if lc.status == LandedCostStatus::Posted {
-                format!("{} {}", lc.currency_code, lc.total_allocated())
+                format!(
+                    "{} {}",
+                    lc.currency_code,
+                    bilibi_locale::money(lc.total_allocated(), 2)
+                )
             } else {
                 "—".into()
             };
@@ -479,7 +489,10 @@ impl LandedCosts {
                 FlexRow::new(id_str)
                     .slot("number", link)
                     .slot("kind", Html::text(kind_text))
-                    .slot("effective_on", Html::text(&lc.effective_on))
+                    .cell(
+                        "effective_on",
+                        super::date_cell(&self.display, Some(lc.effective_on.as_str())),
+                    )
                     .slot("currency", Html::text(&lc.currency_code))
                     .slot("charges", Html::text(&lc.charges.len().to_string()))
                     .slot("total", Html::text(&total_text))

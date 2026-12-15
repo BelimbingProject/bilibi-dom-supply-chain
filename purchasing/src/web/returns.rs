@@ -461,7 +461,7 @@ impl Returns {
                             record_id: &goods.id.to_string(),
                             href: &href,
                             class: "text-link hover:underline",
-                            body: Html::text(&format!("Return {}", goods.return_number)),
+                            body: Html::text(&format!("Return #{}", goods.return_number)),
                         })?,
                     )
                     .slot(
@@ -472,7 +472,7 @@ impl Returns {
                             record_id: &goods.order_id.to_string(),
                             href: &order_href,
                             class: "text-link hover:underline",
-                            body: Html::text(&format!("PO {}", goods.order_number)),
+                            body: Html::text(&format!("PO #{}", goods.order_number)),
                         })?,
                     )
                     .slot("status", Html::text(label(goods.status)))
@@ -694,7 +694,7 @@ impl ReturnPage {
                         record_id: &goods.order_id.to_string(),
                         href: &order_href,
                         class: "text-link hover:underline",
-                        body: Html::text(&format!("Purchase order {}", goods.order_number)),
+                        body: Html::text(&format!("Purchase order #{}", goods.order_number)),
                     })?,
                     ..Fact::default()
                 },
@@ -716,11 +716,14 @@ impl ReturnPage {
             .map(|line| {
                 Ok(FlexRow::new(line.id.to_string())
                     .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(&line.quantity.to_string()))
-                    .slot("price", Html::text(&line.unit_price.to_string()))
+                    .slot("quantity", Html::text(&super::format_qty(line.quantity)))
+                    .slot(
+                        "price",
+                        Html::text(&bilibi_locale::money(line.unit_price, 2)),
+                    )
                     .slot(
                         "amount",
-                        Html::text(&(line.quantity * line.unit_price).to_string()),
+                        Html::text(&bilibi_locale::money(line.quantity * line.unit_price, 2)),
                     ))
             })
             .collect::<Result<Vec<_>>>()?;

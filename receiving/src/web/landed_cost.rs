@@ -78,6 +78,7 @@ pub(super) struct LandedCostPage {
     can_manage: bool,
     can_post: bool,
     pending: Option<Pending>,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
     redirect: Option<(String, String)>,
     charges: Grid,
@@ -98,6 +99,7 @@ impl LandedCostPage {
             can_manage: false,
             can_post: false,
             pending: None,
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
             redirect: None,
             charges: Grid::new(
@@ -143,7 +145,7 @@ impl LandedCostPage {
 
     pub(super) fn title(&self) -> String {
         match &self.item {
-            Some(lc) => format!("Landed cost {}", lc.landed_cost_number),
+            Some(lc) => format!("Landed cost #{}", lc.landed_cost_number),
             None => "Landed cost".into(),
         }
     }
@@ -152,6 +154,7 @@ impl LandedCostPage {
         let granted = capabilities(db, scope).await?;
         self.can_manage = granted.contains(MANAGE_RECEIPTS);
         self.can_post = granted.contains(POST_RECEIPTS);
+        self.display = self.core.display_context(db, scope).await?;
         if !rows_changed {
             return Ok(());
         }
@@ -294,7 +297,7 @@ impl LandedCostPage {
         let mut fact_items = vec![
             Fact {
                 title: "Effective on",
-                value: Html::text(&lc.effective_on),
+                value: Html::text(&super::format_date(&self.display, &lc.effective_on)),
                 ..Fact::default()
             },
             Fact {
@@ -305,7 +308,11 @@ impl LandedCostPage {
             Fact {
                 title: "Total allocated",
                 value: Html::text(&if lc.status == LandedCostStatus::Posted {
-                    format!("{} {}", lc.currency_code, lc.total_allocated())
+                    format!(
+                        "{} {}",
+                        lc.currency_code,
+                        bilibi_locale::money(lc.total_allocated(), 2)
+                    )
                 } else {
                     "Calculated on post".into()
                 }),
@@ -343,14 +350,14 @@ impl LandedCostPage {
         if let Some(orig_num) = lc.reverses_landed_cost_number {
             fact_items.push(Fact {
                 title: "Reverses",
-                value: Html::text(&format!("Landed cost {orig_num}")),
+                value: Html::text(&format!("Landed cost #{orig_num}")),
                 ..Fact::default()
             });
         }
         if let Some(rev_num) = lc.reversed_by_landed_cost_number {
             fact_items.push(Fact {
                 title: "Reversed by",
-                value: Html::text(&format!("Landed cost {rev_num}")),
+                value: Html::text(&format!("Landed cost #{rev_num}")),
                 ..Fact::default()
             });
         }
@@ -381,13 +388,17 @@ impl LandedCostPage {
                     .slot("type", Html::text(c.charge_type.as_deref().unwrap_or("—")))
                     .slot(
                         "source",
-                        Html::text(&format!("{} {}", c.currency_code, c.amount)),
+                        Html::text(&format!(
+                            "{} {}",
+                            c.currency_code,
+                            bilibi_locale::money(c.amount, 2)
+                        )),
                     )
                     .slot(
                         "rate",
                         Html::text(
                             &c.exchange_rate
-                                .map(|r| r.to_string())
+                                .map(super::format_qty)
                                 .unwrap_or_else(|| "—".into()),
                         ),
                     )
@@ -395,7 +406,9 @@ impl LandedCostPage {
                         "allocated",
                         Html::text(
                             &c.allocated_amount
-                                .map(|a| format!("{} {a}", lc.currency_code))
+                                .map(|a| {
+                                    format!("{} {}", lc.currency_code, bilibi_locale::money(a, 2))
+                                })
                                 .unwrap_or_else(|| "—".into()),
                         ),
                     )
@@ -438,14 +451,22 @@ impl LandedCostPage {
                     Ok(FlexRow::new(a.id.to_string())
                         .slot("receipt", link)
                         .slot("order_line", Html::text(&format!("#{}", a.order_line_id)))
-                        .slot("basis", Html::text(&a.basis_value.to_string()))
+                        .slot("basis", Html::text(&super::format_qty(a.basis_value)))
                         .slot(
                             "allocated",
-                            Html::text(&format!("{} {}", lc.currency_code, a.allocated_amount)),
+                            Html::text(&format!(
+                                "{} {}",
+                                lc.currency_code,
+                                bilibi_locale::money(a.allocated_amount, 2)
+                            )),
                         )
                         .slot(
                             "delta",
-                            Html::text(&format!("{} {}", lc.currency_code, a.unit_cost_delta)),
+                            Html::text(&format!(
+                                "{} {}",
+                                lc.currency_code,
+                                bilibi_locale::money(a.unit_cost_delta, 2)
+                            )),
                         ))
                 })
                 .collect::<Result<Vec<_>>>()?;

@@ -148,7 +148,7 @@ impl ReceiptPage {
     }
     pub(super) fn title(&self) -> String {
         self.receipt.as_ref().map_or("Goods receipt".into(), |r| {
-            format!("Goods receipt {}", r.receipt_number)
+            format!("Goods receipt #{}", r.receipt_number)
         })
     }
     async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
@@ -368,14 +368,14 @@ impl ReceiptPage {
                 value: link(
                     "receipt-order-link",
                     &format!("/supply-chain/purchase-orders/{}", r.order_id),
-                    format!("PO {}", r.order_number),
+                    format!("PO #{}", r.order_number),
                     Html::EMPTY,
                 )?,
                 ..Fact::default()
             },
             Fact {
                 title: "Received on",
-                value: Html::text(&r.received_on),
+                value: Html::text(&super::format_date(&self.display, &r.received_on)),
                 ..Fact::default()
             },
             Fact {
@@ -413,7 +413,7 @@ impl ReceiptPage {
             }
             let text_val = by_curr
                 .into_iter()
-                .map(|(c, a)| format!("{c} {a}"))
+                .map(|(c, a)| format!("{c} {}", bilibi_locale::money(a, 2)))
                 .collect::<Vec<_>>()
                 .join(", ");
             items.push(Fact {
@@ -428,7 +428,7 @@ impl ReceiptPage {
                 value: link(
                     "receipt-reverses-link",
                     &address(original),
-                    format!("GR {}", r.reverses_receipt_number.unwrap_or_default()),
+                    format!("GR #{}", r.reverses_receipt_number.unwrap_or_default()),
                     Html::text(r.reason.as_deref().unwrap_or_default()),
                 )?,
                 ..Fact::default()
@@ -440,7 +440,7 @@ impl ReceiptPage {
                 value: link(
                     "receipt-reversed-by-link",
                     &address(reversal),
-                    format!("GR {}", r.reversed_by_receipt_number.unwrap_or_default()),
+                    format!("GR #{}", r.reversed_by_receipt_number.unwrap_or_default()),
                     Html::EMPTY,
                 )?,
                 ..Fact::default()
@@ -628,10 +628,20 @@ impl ReceiptPage {
                     .slot("description", Html::text(&l.description))
                     .slot(
                         "ordered",
-                        Html::text(&format!("{} {}", l.ordered_quantity, l.unit)),
+                        Html::text(&format!(
+                            "{} {}",
+                            super::format_qty(l.ordered_quantity),
+                            l.unit
+                        )),
                     )
-                    .slot("accepted", Html::text(&l.received_quantity.to_string()))
-                    .slot("rejected", Html::text(&l.rejected_quantity.to_string()))
+                    .slot(
+                        "accepted",
+                        Html::text(&super::format_qty(l.received_quantity)),
+                    )
+                    .slot(
+                        "rejected",
+                        Html::text(&super::format_qty(l.rejected_quantity)),
+                    )
                     .slot(
                         "reason",
                         Html::text(l.rejection_reason.as_deref().unwrap_or("—")),

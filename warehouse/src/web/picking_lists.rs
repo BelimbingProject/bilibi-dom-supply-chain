@@ -278,7 +278,7 @@ impl PickingLists {
                 Tab {
                     id: "picking-tab-lists",
                     count: self.picking_lists.len().to_string(),
-                    ..Tab::patch(&lists_addr, "Picking lists", self.tab() == "lists")
+                    ..Tab::patch(&lists_addr, "All lists", self.tab() == "lists")
                 },
                 Tab {
                     id: "picking-tab-orders",

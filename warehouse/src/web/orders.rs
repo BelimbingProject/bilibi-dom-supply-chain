@@ -561,7 +561,7 @@ impl Orders {
             tabs: vec![
                 Tab {
                     id: "warehouse-tab-orders",
-                    ..Tab::patch(&orders_href, "Transfer orders", self.view() == "orders")
+                    ..Tab::patch(&orders_href, "All orders", self.view() == "orders")
                 },
                 Tab {
                     id: "warehouse-tab-in-transit",
