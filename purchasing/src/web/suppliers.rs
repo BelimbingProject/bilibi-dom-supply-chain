@@ -109,8 +109,7 @@ pub(super) struct Suppliers {
     tax_code_list: ListState,
     supplier_columns: ListColumns,
     tax_code_columns: ListColumns,
-    /// Whether this update read the rows anew, so the columns forget an
-    /// unfinished add box.
+    /// Whether this update needs fresh supplier and tax code rows.
     rows_changed: bool,
     flash: Flash,
 }
@@ -229,10 +228,6 @@ impl Suppliers {
                     .list_tax_codes_in(db, scope, &listed, false)
                     .await,
             )?;
-            self.supplier_columns
-                .load(&self.suppliers, |supplier| supplier.id.to_string());
-            self.tax_code_columns
-                .load(&self.tax_codes, |tax_code| tax_code.id.to_string());
         }
         self.shared = match super::chosen_company(
             &self.companies,
