@@ -195,7 +195,6 @@ pub(super) fn render_orders_table(
     table.sort_event = "sort";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Transfer orders";
     table.framed = false;
     table.actions = false;
@@ -323,7 +322,6 @@ pub(super) fn render_in_transit_table(
     table.sort_event = "sort";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "In transit";
     table.framed = false;
     table.actions = false;

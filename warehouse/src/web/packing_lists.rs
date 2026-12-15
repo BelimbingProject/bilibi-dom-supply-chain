@@ -308,7 +308,6 @@ impl PackingLists {
         table.sort_event = "sort";
         table.zoom = self.table_columns.zoom;
         table.suggestions = self.table_columns.flex_suggestions();
-        table.add_query = &self.table_columns.add_query;
         table.caption = "Packing lists";
         table.framed = false;
         table.actions = false;
