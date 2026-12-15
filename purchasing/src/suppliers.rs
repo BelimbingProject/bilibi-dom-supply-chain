@@ -362,7 +362,9 @@ pub(crate) async fn link_party_company(
     Ok(Ok(created.id))
 }
 
-fn company_errors(errors: Vec<bilibi_company::FieldError>) -> Vec<FieldError> {
+fn company_errors(
+    errors: Vec<bilibi_agent_api::FieldError<std::borrow::Cow<'static, str>>>,
+) -> Vec<FieldError> {
     errors
         .into_iter()
         .map(|error| {
