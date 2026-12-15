@@ -119,6 +119,7 @@ pub(super) struct Orders {
     company_search: String,
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -160,6 +161,7 @@ impl Orders {
             company_search: String::new(),
             suppliers: vec![],
             taxes: vec![],
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
             redirect: None,
         })
@@ -172,6 +174,7 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        self.display = self.core.display_context(db, scope).await?;
         self.definitions = if self.can_manage {
             crate::custom::definitions(db, scope, crate::custom::ORDER).await?
         } else {
@@ -538,7 +541,7 @@ impl Orders {
                             record_id: &o.id.to_string(),
                             href: &address(o.id),
                             class: "text-link hover:underline",
-                            body: Html::text(&format!("PO {}", o.order_number)),
+                            body: Html::text(&format!("PO #{}", o.order_number)),
                         })?,
                     )
                     .slot(
@@ -548,11 +551,15 @@ impl Orders {
                     .slot("lines", Html::text(&o.lines.len().to_string()))
                     .slot(
                         "total",
-                        Html::text(&format!("{} {}", o.total, o.currency_code)),
+                        Html::text(&format!(
+                            "{} {}",
+                            bilibi_locale::money(o.total, 2),
+                            o.currency_code
+                        )),
                     )
-                    .slot(
+                    .cell(
                         "expected",
-                        Html::text(o.expected_on.as_deref().unwrap_or("—")),
+                        super::date_cell(&self.display, o.expected_on.as_deref()),
                     )
                     .slot("status", badge(o.status)?))
             })

@@ -81,6 +81,7 @@ pub(super) struct Receipts {
     /// The company whose tolerance is loaded. `None` is every company, and
     /// the tolerance form stays hidden.
     settings_for: Option<i64>,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
 }
 impl Receipts {
@@ -119,6 +120,7 @@ impl Receipts {
             company_query: query.get("company").cloned(),
             company_search: String::new(),
             settings_for: None,
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
         })
     }
@@ -136,6 +138,7 @@ impl Receipts {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
+        self.display = self.core.display_context(db, scope).await?;
         if !self.rows_changed {
             return Ok(());
         }
@@ -330,11 +333,11 @@ impl Receipts {
             .map(|r| {
                 let of = r
                     .reverses_receipt_number
-                    .map(|n| format!("of GR {n}"))
+                    .map(|n| format!("of GR #{n}"))
                     .filter(|_| !compact);
                 let by = r
                     .reversed_by_receipt_number
-                    .map(|n| format!("reversed by GR {n}"))
+                    .map(|n| format!("reversed by GR #{n}"))
                     .filter(|_| !compact);
                 Ok(FlexRow::new(r.id.to_string())
                     .slot("company", Html::text(company_name(r)))
@@ -346,7 +349,7 @@ impl Receipts {
                             record_id: &r.id.to_string(),
                             href: &super::address(r.id),
                             class: "text-link hover:underline",
-                            body: Html::text(&format!("GR {}", r.receipt_number)),
+                            body: Html::text(&format!("GR #{}", r.receipt_number)),
                         })?,
                     )
                     .slot(
@@ -356,8 +359,11 @@ impl Receipts {
                             second: of.as_deref(),
                         })?,
                     )
-                    .slot("order", Html::text(&format!("PO {}", r.order_number)))
-                    .slot("received", Html::text(&r.received_on))
+                    .slot("order", Html::text(&format!("PO #{}", r.order_number)))
+                    .cell(
+                        "received",
+                        super::date_cell(&self.display, Some(r.received_on.as_str())),
+                    )
                     .slot("lines", Html::text(&r.lines.len().to_string()))
                     .slot(
                         "status",

@@ -6,7 +6,7 @@
 {% call ui::page(id="receiving-landed-cost", variant=bilibi_ui::PageVariant::Detail) %}
 {% if let Some(lc) = landed_cost %}
 <div class="space-y-5">
-{% call ui::header(subtitle_html=status_line, actions=back) %}Landed cost {{ lc.landed_cost_number }}{% endcall %}
+{% call ui::header(subtitle_html=status_line, actions=back) %}Landed cost #{{ lc.landed_cost_number }}{% endcall %}
 {% call ui::card(id="landed-cost-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="landed-cost-details-heading", title="Details") %}{% endcall %}{{ facts }}{% endcall %}
 {% call ui::card(id="landed-cost-charges", inner_class="p-0") %}{{ charges }}{% endcall %}
 {% if !allocations.is_empty() %}{% call ui::card(id="landed-cost-allocations", inner_class="p-0") %}{{ allocations }}{% endcall %}{% endif %}

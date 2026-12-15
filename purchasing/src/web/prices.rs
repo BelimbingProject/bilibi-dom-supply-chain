@@ -68,6 +68,7 @@ pub(super) struct Prices {
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
 }
 
@@ -103,12 +104,14 @@ impl Prices {
             )
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
         })
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        self.display = self.core.display_context(db, scope).await?;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
             purchasing,
@@ -475,12 +478,21 @@ impl Prices {
                     )
                     .slot("item", Html::text(&agreement.external_item_ref))
                     .slot("currency", Html::text(&agreement.currency_code))
-                    .slot("minimum", Html::text(&agreement.min_quantity.to_string()))
-                    .slot("price", Html::text(&agreement.unit_price.to_string()))
-                    .slot("from", Html::text(&agreement.effective_on))
                     .slot(
+                        "minimum",
+                        Html::text(&super::format_qty(agreement.min_quantity)),
+                    )
+                    .slot(
+                        "price",
+                        Html::text(&bilibi_locale::money(agreement.unit_price, 2)),
+                    )
+                    .cell(
+                        "from",
+                        super::date_cell(&self.display, Some(agreement.effective_on.as_str())),
+                    )
+                    .cell(
                         "until",
-                        Html::text(agreement.effective_until.as_deref().unwrap_or("—")),
+                        super::date_cell(&self.display, agreement.effective_until.as_deref()),
                     )
                     .slot("state", state))
             })

@@ -725,9 +725,12 @@ impl Requests {
                 .slot("number", super::request::number_link(self.framed, request)?)
                 .slot("title", title)
                 .slot("lines", Html::text(&request.lines.len().to_string()))
-                .slot(
+                .cell(
                     "needed_by",
-                    Html::text(request.needed_on.as_deref().unwrap_or("—")),
+                    super::date_cell(
+                        &bilibi_datetime::DisplayContext::anonymous(),
+                        request.needed_on.as_deref(),
+                    ),
                 )
                 .slot(
                     "status",

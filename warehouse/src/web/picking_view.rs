@@ -215,7 +215,7 @@ pub(super) fn render_sales_orders_table(
                     Html::text(o.customer_code.as_deref().unwrap_or("—")),
                 )
                 .slot("lines", Html::text(&o.lines.len().to_string()))
-                .slot("open_qty", Html::text(&open_total.to_string()))
+                .slot("open_qty", Html::text(&super::format_qty(open_total)))
                 .slot("action", action))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -309,7 +309,14 @@ pub(super) fn render_picking_lists_table(
                     Html::text(p.sales_order_number.as_deref().unwrap_or("—")),
                 )
                 .slot("lines", Html::text(&p.lines.len().to_string()))
-                .slot("progress", Html::text(&format!("{picked} / {req}")))
+                .slot(
+                    "progress",
+                    Html::text(&format!(
+                        "{} / {}",
+                        super::format_qty(picked),
+                        super::format_qty(req)
+                    )),
+                )
                 .slot("status", picking_badge(p.status)?))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -374,10 +381,16 @@ pub(super) fn render_detail_tables(
                 .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
                 .slot("item", Html::text(&item))
                 .slot("unit", Html::text(&l.unit))
-                .slot("requested", Html::text(&l.requested_quantity.to_string()))
-                .slot("picked", Html::text(&l.picked_quantity.to_string()))
-                .slot("short", Html::text(&l.short_quantity.to_string()))
-                .slot("remaining", Html::text(&l.remaining_quantity().to_string()))
+                .slot(
+                    "requested",
+                    Html::text(&super::format_qty(l.requested_quantity)),
+                )
+                .slot("picked", Html::text(&super::format_qty(l.picked_quantity)))
+                .slot("short", Html::text(&super::format_qty(l.short_quantity)))
+                .slot(
+                    "remaining",
+                    Html::text(&super::format_qty(l.remaining_quantity())),
+                )
                 .slot(
                     "short_reason",
                     Html::text(l.short_reason.as_deref().unwrap_or("—")),
@@ -409,9 +422,12 @@ pub(super) fn render_detail_tables(
                 .slot("pick", Html::text(&format!("#{}", a.pick_number)))
                 .slot("item", Html::text(&format!("{} ({})", a.item_ref, a.unit)))
                 .slot("lot", Html::text(a.lot_code.as_deref().unwrap_or("—")))
-                .slot("picked", Html::text(&a.picked_quantity.to_string()))
-                .slot("packed", Html::text(&a.packed_quantity.to_string()))
-                .slot("unpacked", Html::text(&a.unpacked_quantity().to_string()))
+                .slot("picked", Html::text(&super::format_qty(a.picked_quantity)))
+                .slot("packed", Html::text(&super::format_qty(a.packed_quantity)))
+                .slot(
+                    "unpacked",
+                    Html::text(&super::format_qty(a.unpacked_quantity())),
+                )
         })
         .collect();
     let allocations_table = allocs_grid.table(
@@ -595,7 +611,7 @@ pub(super) fn render_packing_tables(
                 .slot("pkg", Html::text(&pkg.package_number.to_string()))
                 .slot("item", Html::text(&item))
                 .slot("lot", Html::text(line.lot_code.as_deref().unwrap_or("—")))
-                .slot("qty", Html::text(&line.quantity.to_string()))
+                .slot("qty", Html::text(&super::format_qty(line.quantity)))
                 .slot("unit", Html::text(&line.unit))
         })
         .collect();

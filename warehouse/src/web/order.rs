@@ -180,7 +180,7 @@ impl OrderPage {
 
     pub(super) fn title(&self) -> String {
         self.order.as_ref().map_or("Transfer order".into(), |o| {
-            format!("Transfer order {}", o.transfer_number)
+            format!("Transfer order #{}", o.transfer_number)
         })
     }
 

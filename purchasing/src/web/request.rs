@@ -32,6 +32,7 @@ pub(super) struct RequestPage {
     id: i64,
     request: Option<Request>,
     custom_line: String,
+    display: bilibi_datetime::DisplayContext,
     flash: Flash,
 }
 
@@ -42,11 +43,13 @@ impl RequestPage {
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             request: None,
             custom_line: String::new(),
+            display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
         }
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.display = self.core.display_context(db, scope).await?;
         self.request = match self
             .core
             .purchasing
@@ -115,7 +118,10 @@ impl RequestPage {
             ("Status", status_label(request.status.as_str())),
             (
                 "Needed by",
-                request.needed_on.clone().unwrap_or_else(|| "—".into()),
+                request
+                    .needed_on
+                    .as_deref()
+                    .map_or_else(|| "—".into(), |d| super::format_date(&self.display, d)),
             ),
             (
                 "Justification",
@@ -128,7 +134,10 @@ impl RequestPage {
         if let Some(curr) = &request.currency_code {
             items.push((
                 "Estimated total",
-                format!("{curr} {}", request.estimated_total()),
+                format!(
+                    "{curr} {}",
+                    bilibi_locale::money(request.estimated_total(), 2)
+                ),
             ));
         }
         if let Some(aid) = request.approval_request_id {
@@ -175,14 +184,14 @@ impl RequestPage {
                 Ok(FlexRow::new(line.id.to_string())
                     .slot("number", Html::text(&line.line_number.to_string()))
                     .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(&line.quantity.to_string()))
+                    .slot("quantity", Html::text(&super::format_qty(line.quantity)))
                     .slot("unit", Html::text(&line.unit))
                     .slot(
                         "estimated_unit_price",
                         Html::text(
                             &line
                                 .estimated_unit_price
-                                .map(|p| p.to_string())
+                                .map(|p| bilibi_locale::money(p, 2))
                                 .unwrap_or_else(|| "—".into()),
                         ),
                     )
@@ -228,7 +237,7 @@ pub(super) fn number_link(framed: bool, request: &Request) -> Result<Html> {
         record_id: &id,
         href: &href,
         class: "text-link hover:underline",
-        body: Html::text(&format!("PR {}", request.request_number)),
+        body: Html::text(&format!("PR #{}", request.request_number)),
     })
 }
 

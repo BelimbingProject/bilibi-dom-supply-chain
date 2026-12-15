@@ -11,14 +11,15 @@ use crate::{
     NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
 };
 use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
     upload::{UploadSpec, Uploads},
-    BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field, FlexRow, FlexTable,
-    Form, Header, Html, InputKind, StatusKind,
+    Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field,
+    FlashGroup, FlexRow, FlexTable, Form, Header, Html, InputKind,
 };
 use std::collections::HashMap;
 
@@ -73,12 +74,24 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
     render(&table)
 }
 
-fn status_name(status: DeliveryStatus) -> &'static str {
-    status.as_str()
+fn delivery_badge(status: DeliveryStatus) -> Result<Html> {
+    let kind = match status {
+        DeliveryStatus::Submitted => BadgeKind::Warning,
+        DeliveryStatus::Accepted => BadgeKind::Success,
+        DeliveryStatus::Rejected | DeliveryStatus::Cancelled => BadgeKind::Danger,
+        DeliveryStatus::Draft => BadgeKind::Neutral,
+    };
+    render(&Badge::status(kind, &super::orders::label(status.as_str())))
 }
 
-fn message(kind: StatusKind, text: impl Into<String>) -> (StatusKind, String) {
-    (kind, text.into())
+fn freight_badge(status: FreightStatus) -> Result<Html> {
+    let kind = match status {
+        FreightStatus::Submitted => BadgeKind::Warning,
+        FreightStatus::Accepted => BadgeKind::Success,
+        FreightStatus::Rejected => BadgeKind::Danger,
+        FreightStatus::Draft => BadgeKind::Neutral,
+    };
+    render(&Badge::status(kind, &super::orders::label(status.as_str())))
 }
 
 struct PortalPage {
@@ -92,7 +105,7 @@ struct PortalPage {
     bills: Vec<FreightBill>,
     shipments: Vec<DeliveryNotice>,
     uploads: Uploads,
-    flash: Option<(StatusKind, String)>,
+    flash: super::Flash,
     delivery_note_url: Option<String>,
     form: HashMap<String, String>,
     line_errors: Vec<FieldError>,
@@ -114,7 +127,7 @@ impl PortalPage {
                 DELIVERY_NOTE,
                 bilibi_ui::upload::MAX_FILE_SIZE,
             )]),
-            flash: None,
+            flash: super::Flash::default(),
             delivery_note_url: None,
             form: HashMap::new(),
             line_errors: Vec::new(),
@@ -261,7 +274,7 @@ impl PortalPage {
             "upload_note" => {
                 let files = self.uploads.consume(DELIVERY_NOTE);
                 let Some(file) = files.into_iter().next() else {
-                    self.flash = Some(message(StatusKind::Error, "Choose a delivery note first."));
+                    self.flash.error("Choose a delivery note first.");
                     return Ok(());
                 };
                 let outcome = self
@@ -294,10 +307,8 @@ impl PortalPage {
                     .and_then(serde_json::Value::as_str)
                     .and_then(|id| id.parse().ok())
                 else {
-                    self.flash = Some(message(
-                        StatusKind::Error,
-                        "That freight bill is no longer available.",
-                    ));
+                    self.flash
+                        .error("That freight bill is no longer available.");
                     return Ok(());
                 };
                 let outcome = self
@@ -312,10 +323,8 @@ impl PortalPage {
                     .and_then(serde_json::Value::as_str)
                     .and_then(|id| id.parse().ok())
                 else {
-                    self.flash = Some(message(
-                        StatusKind::Error,
-                        "That freight bill is no longer available.",
-                    ));
+                    self.flash
+                        .error("That freight bill is no longer available.");
                     return Ok(());
                 };
                 let changes = crate::FreightChanges {
@@ -339,6 +348,9 @@ impl PortalPage {
                     }
                 }
             }
+            "clear-flash" => self
+                .flash
+                .clear(payload.get("key").and_then(serde_json::Value::as_str)),
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -354,25 +366,16 @@ impl PortalPage {
     {
         match outcome {
             Outcome::Saved(value) => {
-                self.flash = Some(message(
-                    StatusKind::Success,
-                    format!("{} {} saved.", value.noun(), value.number()),
-                ));
+                self.flash
+                    .success(format!("{} #{} saved.", value.noun(), value.number()));
                 self.line_errors.clear();
             }
             Outcome::Refused(Refusal::Invalid(errors)) => {
                 self.line_errors = errors;
-                self.flash = Some(message(StatusKind::Error, "Check the values entered."));
+                self.flash.error("Check the values entered.");
             }
-            Outcome::Refused(refusal) => {
-                self.flash = Some(message(StatusKind::Error, refusal.text()));
-            }
-            Outcome::CompanyArchived => {
-                self.flash = Some(message(
-                    StatusKind::Error,
-                    "This company is archived and read-only.",
-                ));
-            }
+            Outcome::Refused(refusal) => self.flash.error(refusal.text()),
+            Outcome::CompanyArchived => self.flash.error("This company is archived and read-only."),
         }
         Ok(())
     }
@@ -409,10 +412,8 @@ impl LiveState<PortalScope, Error> for PortalPage {
                 LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
             }
             self.load(request.db, request.scope).await?;
-            let flash = self.flash.take();
             Ok(LiveBody {
                 html: self.render()?,
-                flash,
                 ..LiveBody::default()
             })
         })
@@ -425,17 +426,17 @@ impl LiveState<PortalScope, Error> for PortalPage {
 
 impl PortalPage {
     fn render(&self) -> Result<String> {
-        let mut body = match self.operation {
+        let mut body = render(&FlashGroup {
+            id: "portal-flash-group",
+            flash: self.flash.map(),
+        })?;
+        body.push(&match self.operation {
             "orders" => self.orders_view()?,
             "order" => self.order_view()?,
             "notice" => self.notice_view()?,
             "bills" => self.bills_view()?,
             _ => return Err(Error::NotFound),
-        };
-        if let Some((kind, text)) = &self.flash {
-            let _ = kind;
-            body.push(&t(text));
-        }
+        });
         render(&bilibi_ui::Page {
             id: "portal-supply-chain-page",
             variant: bilibi_ui::PageVariant::Detail,
@@ -451,6 +452,7 @@ impl PortalPage {
             subtitle: "Your open purchase orders, and the delivery notices you sent.",
             ..Header::default()
         })?;
+        let display = DisplayContext::anonymous();
         let rows = self
             .orders
             .iter()
@@ -460,15 +462,18 @@ impl PortalPage {
                         "number",
                         Html::render(&Button {
                             href: &format!("/portal/supply-chain/orders/{}", order.id),
-                            body: t(format!("PO-{}", order.order_number)),
+                            body: t(format!("PO #{}", order.order_number)),
                             ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?,
                     )
-                    .slot("status", t(order.status.as_str()))
+                    .slot("status", super::orders::badge(order.status)?)
                     .slot("currency", t(&order.currency_code))
-                    .slot("total", t(order.total.to_string()))
-                    .slot("expected", t(order.expected_on.as_deref().unwrap_or(""))))
+                    .slot("total", t(bilibi_locale::money(order.total, 2)))
+                    .cell(
+                        "expected",
+                        super::date_cell(&display, order.expected_on.as_deref()),
+                    ))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -498,8 +503,8 @@ impl PortalPage {
                         })
                         .map_err(|_| Error::Internal)?,
                     )
-                    .slot("order", t(format!("PO-{}", notice.order_number)))
-                    .slot("status", t(status_name(notice.status)))
+                    .slot("order", t(format!("PO #{}", notice.order_number)))
+                    .slot("status", delivery_badge(notice.status)?)
                     .slot(
                         "forwarder",
                         t(notice.forwarder_code.as_deref().unwrap_or("")),
@@ -528,8 +533,9 @@ impl PortalPage {
                 "It may belong to another supplier, or the link is out of date.",
             ));
         };
+        let display = DisplayContext::anonymous();
         let mut body = render(&Header {
-            title: t(format!("Purchase order {}", order.order_number)),
+            title: t(format!("Purchase order #{}", order.order_number)),
             subtitle: "What this order expects, and what you have noticed.",
             ..Header::default()
         })?;
@@ -539,7 +545,7 @@ impl PortalPage {
                 Fact {
                     title: "Status",
                     id: "portal-order-status",
-                    value: t(order.status.as_str()),
+                    value: super::orders::badge(order.status)?,
                 },
                 Fact {
                     title: "Currency",
@@ -549,12 +555,15 @@ impl PortalPage {
                 Fact {
                     title: "Total",
                     id: "portal-order-total",
-                    value: t(order.total.to_string()),
+                    value: t(bilibi_locale::money(order.total, 2)),
                 },
                 Fact {
                     title: "Expected",
                     id: "portal-order-expected",
-                    value: t(order.expected_on.as_deref().unwrap_or("")),
+                    value: t(order
+                        .expected_on
+                        .as_deref()
+                        .map_or("—".into(), |d| super::format_date(&display, d))),
                 },
             ],
         })?);
@@ -562,13 +571,14 @@ impl PortalPage {
             .lines
             .iter()
             .map(|line| {
-                let open = line.quantity - line.received_quantity;
+                let open =
+                    (line.quantity - line.received_quantity).max(rust_decimal::Decimal::ZERO);
                 FlexRow::new(line.id.to_string())
                     .slot("number", t(line.line_number.to_string()))
                     .slot("description", t(&line.description))
-                    .slot("quantity", t(line.quantity.to_string()))
-                    .slot("received", t(line.received_quantity.to_string()))
-                    .slot("open", t(open.max(rust_decimal::Decimal::ZERO).to_string()))
+                    .slot("quantity", t(super::format_qty(line.quantity)))
+                    .slot("received", t(super::format_qty(line.received_quantity)))
+                    .slot("open", t(super::format_qty(open)))
                     .slot("unit", t(&line.unit))
             })
             .collect::<Vec<_>>();
@@ -598,7 +608,7 @@ impl PortalPage {
                         .label(format!("Line {} · {}", line.line_number, line.description))
                         .hint(format!(
                             "Open quantity {}",
-                            line.quantity - line.received_quantity
+                            super::format_qty(line.quantity - line.received_quantity)
                         ))
                         .kind(InputKind::Text)
                         .value(self.field(&format!("line[{}]", line.id))),
@@ -651,7 +661,7 @@ impl PortalPage {
             ));
         };
         let mut body = render(&Header {
-            title: t(format!("Delivery notice {}", notice.notice_number)),
+            title: t(format!("Delivery notice #{}", notice.notice_number)),
             subtitle: "Your advance shipping notice for one purchase order.",
             ..Header::default()
         })?;
@@ -661,12 +671,12 @@ impl PortalPage {
                 Fact {
                     title: "Order",
                     id: "portal-notice-order",
-                    value: t(format!("PO-{}", notice.order_number)),
+                    value: t(format!("PO #{}", notice.order_number)),
                 },
                 Fact {
                     title: "Status",
                     id: "portal-notice-status",
-                    value: t(status_name(notice.status)),
+                    value: delivery_badge(notice.status)?,
                 },
                 Fact {
                     title: "Forwarder",
@@ -698,8 +708,8 @@ impl PortalPage {
                 FlexRow::new(line.id.to_string())
                     .slot("number", t(line.line_number.to_string()))
                     .slot("description", t(&line.description))
-                    .slot("quantity", t(line.quantity.to_string()))
-                    .slot("open", t(line.open.to_string()))
+                    .slot("quantity", t(super::format_qty(line.quantity)))
+                    .slot("open", t(super::format_qty(line.open)))
                     .slot("unit", t(&line.unit))
             })
             .collect::<Vec<_>>();
@@ -723,7 +733,7 @@ impl PortalPage {
                     &Field::named(format!("line[{}]", line.order_line_id))
                         .id(format!("notice-line-{}", line.order_line_id))
                         .label(format!("Line {} · {}", line.line_number, line.description))
-                        .hint(format!("Open quantity {}", line.open))
+                        .hint(format!("Open quantity {}", super::format_qty(line.open)))
                         .value(self.field(&format!("line[{}]", line.order_line_id))),
                 )?);
             }
@@ -803,12 +813,12 @@ impl PortalPage {
             .shipments
             .iter()
             .map(|notice| {
-                FlexRow::new(notice.id.to_string())
+                Ok(FlexRow::new(notice.id.to_string())
                     .slot("number", t(format!("ASN-{}", notice.notice_number)))
-                    .slot("order", t(format!("PO-{}", notice.order_number)))
-                    .slot("status", t(status_name(notice.status)))
+                    .slot("order", t(format!("PO #{}", notice.order_number)))
+                    .slot("status", delivery_badge(notice.status)?))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
             "portal-shipments",
             "Assigned shipments",
@@ -885,9 +895,13 @@ impl PortalPage {
                     .slot("shipment", t(format!("ASN-{}", bill.notice_number)))
                     .slot(
                         "amount",
-                        t(format!("{} {}", bill.amount, bill.currency_code)),
+                        t(format!(
+                            "{} {}",
+                            bilibi_locale::money(bill.amount, 2),
+                            bill.currency_code
+                        )),
                     )
-                    .slot("status", t(bill.status.as_str()));
+                    .slot("status", freight_badge(bill.status)?);
                 if bill.status == FreightStatus::Draft {
                     row = row.slot(
                         "actions",
@@ -903,9 +917,9 @@ impl PortalPage {
                         .unwrap_or(Html::EMPTY),
                     );
                 }
-                row
+                Ok(row)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
             "portal-bills",
             "Your freight bills",
