@@ -229,7 +229,6 @@ pub(super) fn render_sales_orders_table(
     table.sort_event = "sort";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Confirmed sales orders";
     table.framed = false;
     table.actions = false;
@@ -324,7 +323,6 @@ pub(super) fn render_picking_lists_table(
     table.sort_event = "sort";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Picking lists";
     table.framed = false;
     table.actions = false;
