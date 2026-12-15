@@ -202,9 +202,17 @@ pub(crate) async fn controls(
                 } else {
                     vec![value.as_str()]
                 };
+                // A dependent field offers only the choices under the
+                // controlling field's value on this form.
+                let parent = definition
+                    .parent_field
+                    .as_deref()
+                    .and_then(|key| posted.get(&format!("{form}[cf_{key}]")))
+                    .map(String::as_str)
+                    .filter(|code| !code.is_empty());
                 let connection = client.ok_or(Error::Internal)?;
                 let options = service()?
-                    .choice_options(&**connection, scope, definition, &held)
+                    .choice_options(&**connection, scope, definition, &held, parent)
                     .await?;
                 control
                     .kind(InputKind::Select)
