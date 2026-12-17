@@ -6,7 +6,7 @@ use bilibi_custom_fields::{CustomFields, Definition, Kind};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_tenancy::Scope;
-use bilibi_ui::InputKind;
+use bilibi_ui::{Html, InputKind, MultiSelect};
 use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
@@ -152,9 +152,39 @@ fn kind_hint(kind: Kind) -> &'static str {
         Kind::Link => "An absolute http or https address.",
         Kind::Phone => "A phone number.",
         Kind::Email => "An email address.",
-        Kind::Choices => "Pick-list codes separated by commas, in the order to keep.",
+        Kind::Choices => "Choose one or more options from this field's pick-list.",
         Kind::Reference => "The id of the record this field points at.",
     }
+}
+
+/// Captures prefixed form fields from a live event payload. Array fields
+/// (`prefix...[]`, such as `MultiSelect`) are stored under the stripped key
+/// joined by commas with the empty hidden sentinel removed.
+pub(crate) fn capture_form(payload: &Value, prefix: &str) -> HashMap<String, String> {
+    payload
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .filter_map(|(key, value)| {
+            // The write validates codepoint limits. Dropping a long field here
+            // would silently save an absent justification or line instead.
+            if let Some(stripped) = key.strip_suffix("[]") {
+                let items = value.as_array()?;
+                let joined = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|code| !code.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Some((stripped.to_owned(), joined))
+            } else {
+                let text = value.as_str()?;
+                Some((key.clone(), text.to_owned()))
+            }
+        })
+        .take(160)
+        .collect()
 }
 
 /// The tenant's active fields as form controls. `form` is the form prefix
@@ -165,10 +195,10 @@ pub(crate) async fn controls(
     form: &str,
     posted: &HashMap<String, String>,
     definitions: &[Definition],
-) -> Result<Vec<bilibi_ui::Field>> {
+) -> Result<Vec<Html>> {
     let needs_choices = definitions
         .iter()
-        .any(|definition| definition.kind == Kind::Choice);
+        .any(|definition| matches!(definition.kind, Kind::Choice | Kind::Choices));
     let client = if needs_choices {
         Some(db.get().await?)
     } else {
@@ -184,6 +214,33 @@ pub(crate) async fn controls(
             .clone()
             .filter(|help| !help.trim().is_empty())
             .unwrap_or_else(|| kind_hint(definition.kind).to_owned());
+        if definition.kind == Kind::Choices {
+            let parent = definition
+                .parent_field
+                .as_deref()
+                .and_then(|key| posted.get(&format!("{form}[cf_{key}]")))
+                .map(String::as_str)
+                .filter(|code| !code.is_empty());
+            let connection = client.ok_or(Error::Internal)?;
+            let options = service()?
+                .choice_options(&**connection, scope, definition, &[], parent)
+                .await?;
+            let mut codes: Vec<String> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|code| !code.is_empty())
+                .map(str::to_owned)
+                .collect();
+            codes.retain(|code| options.iter().any(|option| &option.value == code));
+            let select = MultiSelect::in_form(form, &name)
+                .label(&definition.label)
+                .hint(hint)
+                .options(options)
+                .values(codes)
+                .wrap_chips();
+            controls.push(Html::render(&select).map_err(|_| Error::Internal)?);
+            continue;
+        }
         let mut control = bilibi_ui::Field::in_form(form, &name)
             .label(definition.label.clone())
             .hint(hint)
@@ -221,7 +278,7 @@ pub(crate) async fn controls(
             }
             Kind::Choices | Kind::Text | Kind::Reference => control,
         };
-        controls.push(control);
+        controls.push(Html::render(&control).map_err(|_| Error::Internal)?);
     }
     Ok(controls)
 }
@@ -232,7 +289,7 @@ pub(crate) async fn request_form(
     scope: &Scope,
     can_manage: bool,
     posted: &HashMap<String, String>,
-) -> Result<(Vec<Definition>, Vec<bilibi_ui::Field>)> {
+) -> Result<(Vec<Definition>, Vec<Html>)> {
     let definitions = if can_manage {
         definitions(db, scope, REQUEST).await?
     } else {
