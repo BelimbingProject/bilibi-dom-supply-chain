@@ -15,8 +15,8 @@ use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, BadgeKind, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Field,
-    Filter, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink,
-    SortDir, Tab, Tabs,
+    Filter, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, MultiSelect,
+    RecordLink, SortDir, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -61,7 +61,7 @@ struct View<'a> {
     creating: bool,
     header_fields: Vec<Field>,
     notes: Field,
-    receipt_checks: Vec<Field>,
+    receipts: Html,
     charge_rows: Vec<[Field; 5]>,
     tabs: Html,
     table: Html,
@@ -211,24 +211,27 @@ impl LandedCosts {
         }
         let mut form: HashMap<String, String> = HashMap::new();
         let mut receipt_ids: Vec<i64> = Vec::new();
+        let mut seen_receipts: HashSet<i64> = HashSet::new();
         if let Some(map) = payload.as_object() {
             for (k, v) in map {
-                if let Some(s) = v.as_str() {
-                    if let Some(rest) = k.strip_prefix("receipt[") {
-                        if let Some(id_str) = rest.strip_suffix(']') {
-                            if s == "true" {
-                                if let Ok(rid) = id_str.parse::<i64>() {
+                if k == "receipt_ids[]" {
+                    if let Some(items) = v.as_array() {
+                        for item in items {
+                            if let Some(rid) = params::positive_id(item.as_str()) {
+                                if seen_receipts.insert(rid) {
                                     receipt_ids.push(rid);
                                 }
                             }
                         }
-                    } else if k.starts_with("lc[") {
+                    }
+                } else if k.starts_with("lc[") {
+                    if let Some(s) = v.as_str() {
                         form.insert(k.clone(), s.to_owned());
                     }
                 }
             }
         }
-        self.selected_receipts = receipt_ids.iter().copied().collect();
+        self.selected_receipts = seen_receipts;
         let val = |k: &str| form.get(k).cloned().unwrap_or_default();
         let mut charges = Vec::new();
         for row in 0..CHARGE_ROWS {
@@ -320,27 +323,44 @@ impl LandedCosts {
             .label("Notes")
             .kind(InputKind::Textarea)
             .value(val("lc[notes]"));
-        let receipt_checks = self
-            .eligible_receipts
-            .iter()
-            .map(|r| {
-                let curr = r.currency_code.as_deref().unwrap_or("");
-                let mut f = Field::named(format!("receipt[{}]", r.id))
-                    .id(format!("lc-receipt-{}", r.id))
-                    .kind(InputKind::Checkbox)
-                    .label(format!(
-                        "GR #{} (PO #{}, {} {})",
-                        r.receipt_number,
-                        r.order_number,
-                        super::format_date(&self.display, &r.received_on),
-                        curr
-                    ));
-                if self.selected_receipts.contains(&r.id) {
-                    f = f.checked(true);
-                }
-                f
-            })
-            .collect();
+        let receipts = if self.eligible_receipts.is_empty() {
+            Html::EMPTY
+        } else {
+            let options = self
+                .eligible_receipts
+                .iter()
+                .map(|r| {
+                    let date = super::format_date(&self.display, &r.received_on);
+                    let label = match r.currency_code.as_deref().filter(|c| !c.is_empty()) {
+                        Some(curr) => {
+                            format!(
+                                "GR #{} (PO #{}, {date} {curr})",
+                                r.receipt_number, r.order_number
+                            )
+                        }
+                        None => {
+                            format!("GR #{} (PO #{}, {date})", r.receipt_number, r.order_number)
+                        }
+                    };
+                    Choice::new(label, r.id.to_string())
+                })
+                .collect();
+            let values = self
+                .eligible_receipts
+                .iter()
+                .filter(|r| self.selected_receipts.contains(&r.id))
+                .map(|r| r.id.to_string())
+                .collect();
+            render(
+                &MultiSelect::new("lc-receipts", "receipt_ids[]")
+                    .label("Posted goods receipts to allocate onto")
+                    .placeholder("Choose posted goods receipts…")
+                    .selection_label(":count receipt selected|:count receipts selected")
+                    .wrap_chips()
+                    .options(options)
+                    .values(values),
+            )?
+        };
         let charge_rows = (0..CHARGE_ROWS)
             .map(|row| {
                 let name = |f: &str| format!("lc[charges][{row}][{f}]");
@@ -396,7 +416,7 @@ impl LandedCosts {
             creating: self.creating && self.can_manage,
             header_fields,
             notes,
-            receipt_checks,
+            receipts,
             charge_rows,
             tabs: self.tabs()?,
             table: self.table()?,

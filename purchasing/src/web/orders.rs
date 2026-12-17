@@ -93,7 +93,7 @@ struct View<'a> {
     creating: bool,
     fields: Vec<Field>,
     notes: Field,
-    custom: Vec<Field>,
+    custom: Vec<Html>,
     lines: Vec<[Field; 6]>,
     company: Html,
     company_filter: Html,
@@ -110,7 +110,7 @@ pub(super) struct Orders {
     framed: bool,
     form: HashMap<String, String>,
     definitions: Vec<bilibi_custom_fields::Definition>,
-    custom_controls: Vec<Field>,
+    custom_controls: Vec<Html>,
     orders: Vec<Order>,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -671,13 +671,6 @@ fn line_name(row: usize, field: &str) -> String {
 
 impl Orders {
     fn capture_order(&mut self, payload: &Value) {
-        self.form = payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.starts_with("order["))
-            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-            .take(160)
-            .collect();
+        self.form = crate::custom::capture_form(payload, "order[");
     }
 }

@@ -13,16 +13,14 @@
 {%- for field in header_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
 {% call forms::input(field=notes) %}{% endcall %}
+{%- if receipts.is_empty() %}
 <div class="mb-4">
-<p class="mb-2 text-xs font-medium text-ink-muted">Posted goods receipts to allocate onto</p>
-{%- if receipt_checks.is_empty() %}
+<p class="mb-1 text-xs font-medium text-ink-muted">Posted goods receipts to allocate onto</p>
 <p class="text-sm text-ink-muted">No posted, unreversed goods receipts are available yet.</p>
+</div>
 {%- else %}
-<div class="grid gap-2 sm:grid-cols-2">
-{%- for field in receipt_checks %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
-</div>
+{{ receipts }}
 {%- endif %}
-</div>
 <div class="overflow-x-auto">
 <table id="landed-cost-charges-form" class="w-full text-left text-sm">
 <thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Description</th><th class="px-1 py-1">Type</th><th class="px-1 py-1">Currency</th><th class="px-1 py-1">Amount</th><th class="px-1 py-1">Method</th></tr></thead>

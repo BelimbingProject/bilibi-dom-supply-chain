@@ -101,7 +101,7 @@ struct View<'a> {
     creating: bool,
     header_fields: Vec<Field>,
     justification: Field,
-    custom: Vec<Field>,
+    custom: Vec<Html>,
     lines: Vec<[Field; 5]>,
     company: Html,
     company_filter: Html,
@@ -139,7 +139,7 @@ pub(super) struct Requests {
     /// The draft form's header values and its line rows, as last posted.
     form: HashMap<String, String>,
     definitions: Vec<bilibi_custom_fields::Definition>,
-    custom_controls: Vec<Field>,
+    custom_controls: Vec<Html>,
     requests: Vec<Request>,
     suppliers: Vec<Supplier>,
     companies: Vec<super::CompanyName>,
@@ -409,19 +409,7 @@ impl Requests {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        let form: HashMap<String, String> = payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.starts_with("request["))
-            .filter_map(|(key, value)| {
-                // The write validates codepoint limits. Dropping a long field here
-                // would silently save an absent justification or line instead.
-                let value = value.as_str()?;
-                Some((key.clone(), value.to_owned()))
-            })
-            .take(160)
-            .collect();
+        let form = crate::custom::capture_form(payload, "request[");
         let value = |key: &str| form.get(key).cloned().unwrap_or_default();
         // Rows without a description are ignored, as the form says.
         let lines = (0..LINE_ROWS)
