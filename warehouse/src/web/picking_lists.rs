@@ -50,7 +50,6 @@ struct View<'a> {
     tabs: Html,
     toolbar: Html,
     table: Html,
-    pager: Html,
 }
 
 pub(super) struct PickingLists {
@@ -351,7 +350,7 @@ impl PickingLists {
                 .map(|c| c.name.clone())
                 .unwrap_or_default()
         };
-        let (table, pager) = if self.tab() == "orders" {
+        let table = if self.tab() == "orders" {
             render_sales_orders_table(
                 &mut self.list,
                 &self.order_columns,
@@ -408,7 +407,6 @@ impl PickingLists {
             tabs,
             toolbar,
             table,
-            pager,
         }
         .render()
         .map_err(|_| Error::Internal)

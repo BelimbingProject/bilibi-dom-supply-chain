@@ -69,7 +69,6 @@ struct View<'a> {
     actions: Html,
     toolbar: Html,
     table: Html,
-    pager: Html,
 }
 
 pub(super) struct PackingLists {
@@ -303,7 +302,8 @@ impl PackingLists {
             self.table_columns.flex_columns(),
             rows,
         )
-        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+        .pagination(Pagination::new("packing-pager", page.counts, &PAGE_SIZES));
         table.event = "packing_grid";
         table.sort_event = "sort";
         table.zoom = self.table_columns.zoom;
@@ -317,14 +317,12 @@ impl PackingLists {
                 "Open a picked picking list and choose Create packing list to pack goods into packages.",
             )));
         }
-        let pager = render(&Pagination::new("packing-pager", page.counts, &PAGE_SIZES))?;
 
         View {
             flash: self.flash.map(),
             actions,
             toolbar,
             table: render(&table)?,
-            pager,
         }
         .render()
         .map_err(|_| Error::Internal)

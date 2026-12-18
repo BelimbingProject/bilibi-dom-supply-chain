@@ -163,7 +163,7 @@ pub(super) fn render_sales_orders_table(
     needle: &str,
     can_manage: bool,
     company_name: impl Fn(i64) -> String,
-) -> Result<(Html, Html)> {
+) -> Result<Html> {
     let mut filtered: Vec<&ConfirmedSalesOrder> = orders
         .iter()
         .filter(|o| {
@@ -224,7 +224,8 @@ pub(super) fn render_sales_orders_table(
         columns.flex_columns(),
         rows,
     )
-    .sorted(list.sort_by.as_deref(), list.sort_dir);
+    .sorted(list.sort_by.as_deref(), list.sort_dir)
+    .pagination(Pagination::new("picking-pager", page.counts, &PAGE_SIZES));
     table.event = "picking_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -238,10 +239,7 @@ pub(super) fn render_sales_orders_table(
             "Confirmed sales orders from Commerce appear here automatically once received.",
         )));
     }
-    Ok((
-        render(&table)?,
-        render(&Pagination::new("picking-pager", page.counts, &PAGE_SIZES))?,
-    ))
+    render(&table)
 }
 
 pub(super) fn render_picking_lists_table(
@@ -251,7 +249,7 @@ pub(super) fn render_picking_lists_table(
     needle: &str,
     framed: bool,
     company_name: impl Fn(i64) -> String,
-) -> Result<(Html, Html)> {
+) -> Result<Html> {
     let mut filtered: Vec<&PickingList> = lists
         .iter()
         .filter(|p| {
@@ -325,7 +323,8 @@ pub(super) fn render_picking_lists_table(
         columns.flex_columns(),
         rows,
     )
-    .sorted(list.sort_by.as_deref(), list.sort_dir);
+    .sorted(list.sort_by.as_deref(), list.sort_dir)
+    .pagination(Pagination::new("picking-pager", page.counts, &PAGE_SIZES));
     table.event = "picking_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -339,10 +338,7 @@ pub(super) fn render_picking_lists_table(
             "Create a picking list from a confirmed sales order or enter lines manually.",
         )));
     }
-    Ok((
-        render(&table)?,
-        render(&Pagination::new("picking-pager", page.counts, &PAGE_SIZES))?,
-    ))
+    render(&table)
 }
 
 pub(super) fn render_detail_tables(
