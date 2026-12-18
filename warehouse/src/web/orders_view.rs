@@ -106,7 +106,7 @@ pub(super) fn render_orders_table(
     ctx: &mut ListViewContext<'_>,
     columns: &ListColumns,
     orders: &[TransferOrder],
-) -> Result<(Html, Html)> {
+) -> Result<Html> {
     let compact = columns.mode() == RowMode::Compact;
     let needle = ctx.needle;
     let mut filtered: Vec<&TransferOrder> = orders
@@ -190,7 +190,8 @@ pub(super) fn render_orders_table(
         .collect::<Result<Vec<_>>>()?;
 
     let mut table = FlexTable::new("warehouse-orders-table", columns.flex_columns(), rows)
-        .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir);
+        .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir)
+        .pagination(Pagination::new("warehouse-pager", page.counts, &PAGE_SIZES));
     table.event = "orders_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -232,19 +233,14 @@ pub(super) fn render_orders_table(
         }
         table.empty = Some(TableEmpty::State(empty));
     }
-    let pager = render(&Pagination::new(
-        "warehouse-pager",
-        page.counts,
-        &PAGE_SIZES,
-    ))?;
-    Ok((render(&table)?, pager))
+    render(&table)
 }
 
 pub(super) fn render_in_transit_table(
     ctx: &mut ListViewContext<'_>,
     columns: &ListColumns,
     in_transit: &[InTransitLot],
-) -> Result<(Html, Html)> {
+) -> Result<Html> {
     let needle = ctx.needle;
     let mut filtered: Vec<&InTransitLot> = in_transit
         .iter()
@@ -326,7 +322,8 @@ pub(super) fn render_in_transit_table(
         .collect::<Result<Vec<_>>>()?;
 
     let mut table = FlexTable::new("warehouse-in-transit-table", columns.flex_columns(), rows)
-        .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir);
+        .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir)
+        .pagination(Pagination::new("warehouse-pager", page.counts, &PAGE_SIZES));
     table.event = "orders_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -340,10 +337,5 @@ pub(super) fn render_in_transit_table(
             "Shipped transfer quantities waiting for receipt appear here.",
         )));
     }
-    let pager = render(&Pagination::new(
-        "warehouse-pager",
-        page.counts,
-        &PAGE_SIZES,
-    ))?;
-    Ok((render(&table)?, pager))
+    render(&table)
 }

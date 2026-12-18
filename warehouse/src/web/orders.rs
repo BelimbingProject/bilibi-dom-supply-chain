@@ -49,7 +49,6 @@ struct View<'a> {
     tabs: Html,
     toolbar: Html,
     table: Html,
-    pager: Html,
 }
 
 pub(super) struct Orders {
@@ -629,7 +628,7 @@ impl Orders {
                 .map(|c| c.name.as_str())
                 .unwrap_or("")
         };
-        let (table, pager) = {
+        let table = {
             let mut ctx = ListViewContext {
                 list: &mut self.list,
                 display: &self.display,
@@ -679,7 +678,6 @@ impl Orders {
             tabs,
             toolbar,
             table,
-            pager,
         }
         .render()
         .map_err(|_| Error::Internal)
