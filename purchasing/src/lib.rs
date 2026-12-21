@@ -639,24 +639,38 @@ impl Purchasing {
         party_id: i64,
         supplier: &NewSupplier,
     ) -> Result<Outcome<Supplier>> {
-        write!(
-            self,
-            db,
-            scope,
-            company_id,
-            CONFIGURE,
-            "supply_chain.purchasing.supplier.create_for_party",
-            |tx| suppliers::create_for_party(
-                &mut tx,
+        let client = db.get_mut().await?;
+        let Some(mut tx) = self
+            .begin(
+                client,
                 scope,
-                &self.parties,
-                &self.events,
-                scope.tenant(),
                 company_id,
-                party_id,
-                supplier
+                CONFIGURE,
+                "supply_chain.purchasing.supplier.create_for_party",
             )
+            .await?
+        else {
+            return Ok(Outcome::CompanyArchived);
+        };
+        if let Some(existing) =
+            suppliers::get_by_party(tx.sql(), scope.tenant(), company_id, party_id).await?
+        {
+            tx.rollback().await?;
+            return Ok(Outcome::Saved(existing));
+        }
+        let outcome = suppliers::create_for_party(
+            &mut tx,
+            scope,
+            &self.parties,
+            &self.events,
+            scope.tenant(),
+            company_id,
+            party_id,
+            supplier,
         )
+        .await?;
+        finish(tx, &outcome).await?;
+        Ok(outcome)
     }
 
     /// One supplier of the company. Capability [`VIEW`].

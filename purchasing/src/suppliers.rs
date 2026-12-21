@@ -229,8 +229,6 @@ pub(crate) async fn create(
 }
 
 /// Adds a supplier for a Core company that already exists, never creating one.
-/// The same party in the same buying company is one supplier: a second call
-/// returns the stored row unchanged, before any input is checked.
 pub(crate) async fn create_for_party(
     tx: &mut MutationTransaction<'_>,
     scope: &bilibi_tenancy::Scope,
@@ -241,19 +239,10 @@ pub(crate) async fn create_for_party(
     party_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
-    if let Some(existing) = get_by_party(tx.sql(), tenant, company_id, party_id).await? {
-        return Ok(Outcome::Saved(existing));
-    }
     let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    if !party_exists(tx.sql(), tenant, party_id).await? {
-        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
-            "party_id",
-            "does not exist",
-        )])));
-    }
     let active = input.active;
     match link_existing_party(tx, scope, parties, company_id, party_id).await? {
         Ok(()) => {}
@@ -343,7 +332,7 @@ async fn insert(
 }
 
 /// The buying company's supplier already bound to this Core company, if any.
-async fn get_by_party(
+pub(crate) async fn get_by_party(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -411,10 +400,11 @@ async fn link_existing_party(
 ) -> Result<std::result::Result<(), Vec<FieldError>>> {
     let source = bilibi_party_ids::OrganisationId::new(company_id)
         .map_err(|_| bilibi_database::Error::Invalid)?;
-    let Some(role) = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor")
-        .await?
-        .filter(|role| !role.retired())
-    else {
+    let role = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor").await?;
+    if !party_exists(tx.sql(), scope.tenant(), party_id).await? {
+        return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+    }
+    let Some(role) = role.filter(|role| !role.retired()) else {
         // TODO(copy): a missing vendor role has no sentence of its own.
         return Ok(Err(vec![FieldError::new("record", INVALID)]));
     };

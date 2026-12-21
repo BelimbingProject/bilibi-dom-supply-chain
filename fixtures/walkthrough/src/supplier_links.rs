@@ -95,6 +95,16 @@ pub async fn run(
     )?;
 
     // Running it again finds the row by its party and changes nothing.
+    let audit_before: (i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT (SELECT count(*) FROM base_audit_mutations), \
+                        (SELECT count(*) FROM base_audit_actions)",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
     let again = saved(
         purchasing
             .create_supplier_for_party(
@@ -106,9 +116,21 @@ pub async fn run(
             )
             .await?,
     )?;
+    let audit_after: (i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT (SELECT count(*) FROM base_audit_mutations), \
+                        (SELECT count(*) FROM base_audit_actions)",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
     check(
-        again.id == linked.id && company_count(client).await? == after,
-        "a second call returns the same supplier and adds no row",
+        again.id == linked.id
+            && company_count(client).await? == after
+            && audit_before == audit_after,
+        "a second call returns the same supplier and records no change",
     )?;
     let rows: i64 = client
         .query_one(
