@@ -338,6 +338,9 @@ pub(crate) async fn get_by_party(
     company_id: i64,
     party_id: i64,
 ) -> Result<Option<Supplier>> {
+    if party_id < 1 {
+        return Ok(None);
+    }
     client
         .query_opt(
             &format!(
@@ -389,8 +392,9 @@ async fn link_existing_party(
     // Core proves the company is live, unarchived and reachable by this actor;
     // a number alone is never taken as one, and an existing relationship does
     // not stand in for that proof.
-    let target_id = bilibi_party_ids::OrganisationId::new(party_id)
-        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let Ok(target_id) = bilibi_party_ids::OrganisationId::new(party_id) else {
+        return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+    };
     match parties.organisation(tx.sql(), scope, target_id).await {
         Ok(_) => {}
         Err(bilibi_database::Error::NotFound) => {
@@ -408,10 +412,7 @@ async fn link_existing_party(
         // TODO(copy): a missing vendor role has no sentence of its own.
         return Ok(Err(vec![FieldError::new("record", INVALID)]));
     };
-    let target = bilibi_party::PartyId::Organisation(
-        bilibi_party_ids::OrganisationId::new(party_id)
-            .map_err(|_| bilibi_database::Error::Invalid)?,
-    );
+    let target = bilibi_party::PartyId::Organisation(target_id);
     if bilibi_company::current_relationship(tx.sql(), scope, source, target, role.id)
         .await?
         .is_some()

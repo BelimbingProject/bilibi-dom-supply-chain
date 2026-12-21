@@ -5,7 +5,9 @@
 use crate::{COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
-use bilibi_supply_chain_purchasing::{NewSupplier, Outcome, Purchasing, Supplier, SERVICE};
+use bilibi_supply_chain_purchasing::{
+    FieldError, NewSupplier, Outcome, Purchasing, Refusal, Supplier, SERVICE,
+};
 use bilibi_tenancy::Scope;
 
 fn check(holds: bool, label: &str) -> Result<()> {
@@ -261,6 +263,26 @@ pub async fn run(
         .await?
         .get(0);
     check(leaked == 0, "no supplier is bound to the archived vendor")?;
+
+    for missing in [0, -1] {
+        match purchasing
+            .create_supplier_for_party(
+                db,
+                manager,
+                COMPANY,
+                missing,
+                &supplier("BAD-PARTY", "Bad party"),
+            )
+            .await?
+        {
+            Outcome::Refused(Refusal::Invalid(errors))
+                if errors == [FieldError::new("party_id", "does not exist")] => {}
+            other => {
+                eprintln!("manager links non-positive party {missing}: {other:?}");
+                return Err(Error::Internal);
+            }
+        }
+    }
 
     // Creating a supplier still mints its Core company.
     let before = company_count(client).await?;
