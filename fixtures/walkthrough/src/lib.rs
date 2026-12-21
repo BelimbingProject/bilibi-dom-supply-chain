@@ -30,6 +30,7 @@ mod portal;
 mod receiving;
 mod rules_source;
 mod scm_pr2;
+mod supplier_links;
 pub use rules_source::prepare_rules;
 
 mod receiving_pages;
@@ -1697,5 +1698,6 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_walkthrough_fixture::PASSWORD
     );
     portal::run(db, &client, &services, &admin, &manager).await?;
+    supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     Ok(())
 }

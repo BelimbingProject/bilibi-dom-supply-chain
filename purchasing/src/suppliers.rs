@@ -214,7 +214,68 @@ pub(crate) async fn create(
         Ok(id) => id,
         Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
     };
-    let party_kind = "company".to_owned();
+    let created = insert(
+        tx,
+        events,
+        tenant,
+        company_id,
+        "company".to_owned(),
+        organisation,
+        active,
+        valid,
+    )
+    .await?;
+    Ok(Outcome::Saved(created))
+}
+
+/// Adds a supplier for a Core company that already exists, never creating one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_for_party(
+    tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    events: &bilibi_events::Events,
+    tenant: i64,
+    company_id: i64,
+    party_id: i64,
+    input: &NewSupplier,
+) -> Result<Outcome<Supplier>> {
+    let valid = match prepare_create(tx.sql(), company_id, input).await? {
+        Ok(valid) => valid,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let active = input.active;
+    match link_existing_party(tx, scope, parties, company_id, party_id).await? {
+        Ok(()) => {}
+        Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),
+    }
+    let created = insert(
+        tx,
+        events,
+        tenant,
+        company_id,
+        "company".to_owned(),
+        party_id,
+        active,
+        valid,
+    )
+    .await?;
+    Ok(Outcome::Saved(created))
+}
+
+/// Stores one supplier row for an already-proven Core party and records its
+/// registration event in the same mutation.
+#[allow(clippy::too_many_arguments)]
+async fn insert(
+    tx: &mut MutationTransaction<'_>,
+    events: &bilibi_events::Events,
+    tenant: i64,
+    company_id: i64,
+    party_kind: String,
+    party_id: i64,
+    active: bool,
+    valid: Valid,
+) -> Result<Supplier> {
     let created = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -228,7 +289,7 @@ pub(crate) async fn create(
                             &tenant, &company_id, &valid.code, &valid.name, &valid.contact_name,
                             &valid.email, &valid.phone, &valid.address_line1, &valid.address_line2,
                             &valid.address_line3, &valid.locality, &valid.postcode, &valid.country_iso,
-                            &valid.admin1_code, &active, &party_kind, &organisation,
+                            &valid.admin1_code, &active, &party_kind, &party_id,
                         ],
                     )
                     .await?;
@@ -268,7 +329,31 @@ pub(crate) async fn create(
             },
         )
         .await?;
-    Ok(Outcome::Saved(created))
+    Ok(created)
+}
+
+/// The buying company's supplier already bound to this Core company, if any.
+pub(crate) async fn get_by_party(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    party_id: i64,
+) -> Result<Option<Supplier>> {
+    if party_id < 1 {
+        return Ok(None);
+    }
+    client
+        .query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_suppliers \
+                 WHERE tenant_id=$1 AND company_id=$2 AND party_kind='company' AND party_id=$3"
+            ),
+            &[&tenant, &company_id, &party_id],
+        )
+        .await?
+        .as_ref()
+        .map(from_row)
+        .transpose()
 }
 
 /// The buying company's vendor relationship points at a new organisation that
@@ -291,6 +376,67 @@ async fn link_company(
         valid.phone.as_deref(),
     )
     .await
+}
+
+/// Points the buying company's vendor relationship at a Core company that
+/// already exists. Unlike [`link_party_company`] it never creates one.
+async fn link_existing_party(
+    tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    company_id: i64,
+    party_id: i64,
+) -> Result<std::result::Result<(), Vec<FieldError>>> {
+    let source = bilibi_party_ids::OrganisationId::new(company_id)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let role = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor").await?;
+    // Core proves the company is live, unarchived and reachable by this actor;
+    // a number alone is never taken as one, and an existing relationship does
+    // not stand in for that proof.
+    let Ok(target_id) = bilibi_party_ids::OrganisationId::new(party_id) else {
+        return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+    };
+    match parties.organisation(tx.sql(), scope, target_id).await {
+        Ok(_) => {}
+        Err(bilibi_database::Error::NotFound) => {
+            return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+        }
+        Err(bilibi_database::Error::Forbidden) => {
+            return Ok(Err(vec![FieldError::new(
+                "party_id",
+                "is archived or not available",
+            )]));
+        }
+        Err(error) => return Err(error),
+    }
+    let Some(role) = role.filter(|role| !role.retired()) else {
+        // TODO(copy): a missing vendor role has no sentence of its own.
+        return Ok(Err(vec![FieldError::new("record", INVALID)]));
+    };
+    let target = bilibi_party::PartyId::Organisation(target_id);
+    if bilibi_company::current_relationship(tx.sql(), scope, source, target, role.id)
+        .await?
+        .is_some()
+    {
+        return Ok(Ok(()));
+    }
+    let input = bilibi_party::RelationshipInput {
+        source_organisation_id: source,
+        target,
+        role_id: role.id,
+        dates: bilibi_party::EffectiveDates::new(None, None)
+            .map_err(|_| bilibi_database::Error::Invalid)?,
+    };
+    match bilibi_company::assign_relationship(tx, scope, parties, &input).await {
+        Ok(bilibi_company::TypeOutcome::Saved(_)) => Ok(Ok(())),
+        Ok(bilibi_company::TypeOutcome::Refused(errors)) => Ok(Err(company_errors(errors))),
+        Err(bilibi_company::WriteError::Access(bilibi_database::Error::Forbidden)) => {
+            Err(bilibi_database::Error::Forbidden)
+        }
+        Err(bilibi_company::WriteError::Invalid(errors)) => Ok(Err(company_errors(errors))),
+        Err(bilibi_company::WriteError::Access(error)) => Err(error),
+        Err(_) => Err(bilibi_database::Error::Internal),
+    }
 }
 
 /// Creates the Core organisation for a trading party and points the buying
