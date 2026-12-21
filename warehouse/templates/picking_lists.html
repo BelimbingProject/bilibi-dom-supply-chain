@@ -5,7 +5,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="warehouse-picking-lists") %}
-{% call ui::header(subtitle="Pick confirmed sales orders by bin sequence with lot traceability.", actions=actions) %}Picking lists{% endcall %}
+{% call ui::header(actions=actions) %}Picking lists{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="picking-list-editor", title="New picking list", cancel_event="close_picking", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="picking-list-form" data-event="picking_form" data-submit-event="save_picking_list" data-change class="p-4">
@@ -43,7 +43,7 @@
 {% endcall %}
 {%- endif %}
 {%- if configuring %}
-{% call dialog::modal(id="picking-settings-editor", title="Default picking location", cancel_event="close_settings", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Narrow, description="Set the default warehouse location code for new outbound picking lists.") %}
+{% call dialog::modal(id="picking-settings-editor", title="Default picking location", cancel_event="close_settings", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Narrow) %}
 <form id="picking-settings-form" data-event="settings_form" data-submit-event="save_picking_settings" data-change class="p-4">
 {{ settings_company|safe }}
 {% call forms::input(field=settings_location) %}{% endcall %}

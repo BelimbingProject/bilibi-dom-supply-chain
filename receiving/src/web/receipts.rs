@@ -431,7 +431,7 @@ impl Receipts {
                 .required()
                 .value(&self.percent)
                 .attr("inputmode", "decimal")
-                .hint("0 to 100, up to four decimal places. Each change is kept as history."),
+                .hint("0 to 100, up to four decimal places."),
             tabs,
             receipts,
         }

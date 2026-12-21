@@ -6,7 +6,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-returns") %}
-{% call ui::header(subtitle="Goods sent back against a received purchase order, and the amount to debit the supplier.", actions=actions) %}Purchase returns{% endcall %}
+{% call ui::header(actions=actions) %}Purchase returns{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="return-editor", title="New purchase return", cancel_event="close_return", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="return-form" data-event="return_form" data-submit-event="save_return" data-change class="p-4">

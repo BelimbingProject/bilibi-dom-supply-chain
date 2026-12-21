@@ -47,7 +47,7 @@
 {% endcall %}
 {%- endif %}
 {%- if shipping %}
-{% call dialog::modal(id="transfer-ship-dialog", title="Ship transfer goods", cancel_event="close_ship", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Move stock from the source location into the in-transit location. Split a line to record multiple lots.") %}
+{% call dialog::modal(id="transfer-ship-dialog", title="Ship transfer goods", cancel_event="close_ship", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Split a line to ship multiple lots into the in-transit location.") %}
 <form id="transfer-ship-form" data-event="ship_form" data-submit-event="save_shipment" data-change class="p-4">
 <div class="grid gap-x-4 sm:grid-cols-2">
 {% call forms::input(field=ship_date) %}{% endcall %}
@@ -81,7 +81,7 @@
 {% endcall %}
 {%- endif %}
 {%- if receiving %}
-{% call dialog::modal(id="transfer-receive-dialog", title="Receive transfer goods", cancel_event="close_receive", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Move in-transit stock into the destination location against its shipped lot allocations.") %}
+{% call dialog::modal(id="transfer-receive-dialog", title="Receive transfer goods", cancel_event="close_receive", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="transfer-receive-form" data-event="receive_form" data-submit-event="save_receipt" data-change class="p-4">
 {% call forms::input(field=receive_date) %}{% endcall %}
 {% call forms::input(field=receive_notes) %}{% endcall %}

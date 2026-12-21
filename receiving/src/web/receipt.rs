@@ -320,7 +320,7 @@ impl ReceiptPage {
             Ok(saved) => match pending.action {
                 Action::Post => self
                     .flash
-                    .success("Receipt posted; the order's received quantities are updated."),
+                    .success("Receipt posted, and received quantities on the order are updated."),
                 Action::Cancel => self.flash.success("Draft receipt cancelled."),
                 Action::Reverse => {
                     self.redirect = Some((

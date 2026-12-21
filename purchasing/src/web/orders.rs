@@ -423,7 +423,7 @@ impl Orders {
             );
         if self.suppliers.is_empty() {
             supplier_field =
-                supplier_field.hint("No active supplier yet; add one under Suppliers.");
+                supplier_field.hint("No active supplier yet, so add one in Suppliers.");
         }
         let fields = vec![
             supplier_field,

@@ -304,8 +304,7 @@ impl Receive {
                 .required()
                 .kind(InputKind::Date)
                 .value(value("received_on").unwrap_or_else(today)),
-            supplier_reference: field("supplier_reference", "Delivery note")
-                .hint("The supplier's reference for this delivery."),
+            supplier_reference: field("supplier_reference", "Delivery note"),
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             lines,
             unavailable: if self.order_id.is_some() && self.order.is_none() {

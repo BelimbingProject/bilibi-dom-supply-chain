@@ -49,7 +49,7 @@
 {% endcall %}
 {%- endif %}
 {%- if picking %}
-{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Record picked quantities and lots. Partial picks are allowed; enter a short quantity and reason to close a shortage.") %}
+{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="For partial picks, enter a short quantity and reason to close the shortage.") %}
 <form id="picking-confirm-form" data-event="pick_form" data-submit-event="save_pick" data-change class="p-4">
 <div class="overflow-x-auto">
 <table id="picking-confirm-lines" class="w-full text-left text-sm">
@@ -80,7 +80,7 @@
 {% endcall %}
 {%- endif %}
 {%- if packing %}
-{% call dialog::modal(id="create-packing-dialog", title="Create packing list", cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Group picked lot allocations into numbered packages with weights and dimensions.") %}
+{% call dialog::modal(id="create-packing-dialog", title="Create packing list", cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="create-packing-form" data-event="pack_form" data-submit-event="save_packing_list" data-change class="p-4">
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in pack_header_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}

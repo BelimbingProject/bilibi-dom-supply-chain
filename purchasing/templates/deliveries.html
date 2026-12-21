@@ -7,7 +7,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-deliveries") %}
-{% call ui::header(subtitle="The forwarders this company ships through, the notices its suppliers send, and their freight bills.") %}Delivery notices{% endcall %}
+{% call ui::header() %}Delivery notices{% endcall %}
 {%- if can_configure %}
 <div class="mt-5">
 {% call ui::button(button_type="button", event="open_forwarder") %}Add forwarder{% endcall %}

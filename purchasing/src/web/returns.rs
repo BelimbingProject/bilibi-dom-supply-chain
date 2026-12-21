@@ -386,7 +386,7 @@ impl Returns {
                     "Lines below are the ones this order has received."
                 }
                 Some(_) => "Only a partially received or closed order can be returned.",
-                None => "Open Return goods on the purchase order to list its received lines.",
+                None => "Open Return goods on the purchase order to list received lines.",
             });
         let company = super::company_combobox(
             "return-company",
@@ -406,8 +406,7 @@ impl Returns {
                 .label("Reason")
                 .required()
                 .kind(InputKind::Textarea)
-                .value(value("return[reason]"))
-                .hint("Why these goods are going back."),
+                .value(value("return[reason]")),
         ];
         let lines = (0..5)
             .map(|row| {
@@ -429,7 +428,7 @@ impl Returns {
                     .aria_label(format!("Line {} quantity", row + 1))
                     .attr("inputmode", "decimal")
                     .value(value(&quantity_name))
-                    .hint("How many to send back. It cannot pass what was received.");
+                    .hint("Up to the quantity already received.");
                 [line, quantity]
             })
             .collect();
@@ -621,8 +620,8 @@ impl ReturnPage {
             return Ok(());
         }
         let message = match kind {
-            "submit_return" => "Return submitted. Someone else posts it.",
-            "post_return" => "Return posted. Received quantities now exclude these goods.",
+            "submit_return" => "Return submitted, and someone else posts it.",
+            "post_return" => "Return posted, and received quantities now exclude these goods.",
             _ => "Return cancelled.",
         };
         let Some(company) = self
@@ -793,9 +792,9 @@ impl ReturnPage {
                 "Someone other than the person who submitted this return posts it."
             }
             ReturnStatus::Posted => {
-                "This return is posted. The order's received quantities already exclude these goods."
+                "Return posted, so received quantities on the order exclude these goods."
             }
-            ReturnStatus::Cancelled => "This return is cancelled. It keeps its number and lines.",
+            ReturnStatus::Cancelled => "Return cancelled, keeping the number and lines.",
             ReturnStatus::Draft => "",
         };
         let actions = render(&Actions { buttons, note })?;

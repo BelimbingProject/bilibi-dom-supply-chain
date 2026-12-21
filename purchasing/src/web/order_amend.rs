@@ -340,7 +340,7 @@ impl Editor {
             cancel_event: "amend_cancel",
             width: ModalWidth::Wide,
             description:
-                "Every current line is replaced. Changed lines require fresh approval and sending.",
+                "Replaces every current line, and changed lines need fresh approval and sending.",
             flash: Some(self.flash.map()),
             body: render(&Body { parts })?,
             ..Modal::default()
