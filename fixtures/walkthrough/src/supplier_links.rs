@@ -216,6 +216,52 @@ pub async fn run(
         }
     }
 
+    // An archived vendor that already has a vendor relationship is still not a
+    // company to link: the relationship does not stand in for Core's proof.
+    let retired: i64 = client
+        .query_one(
+            "INSERT INTO companies (tenant_id,name,code,status) \
+             VALUES ($1,'Archived vendor','archived-vendor-proof','archived') RETURNING id",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO company_relationships \
+               (tenant_id,source_organisation_id,target_organisation_id,role_id) \
+             SELECT $1,$2,$3,id FROM company_relationship_roles WHERE tenant_id=$1 AND code='vendor'",
+            &[&TENANT, &COMPANY, &retired],
+        )
+        .await?;
+    match purchasing
+        .create_supplier_for_party(
+            db,
+            manager,
+            COMPANY,
+            retired,
+            &supplier("RETIRED-VENDOR", "Archived vendor"),
+        )
+        .await?
+    {
+        Outcome::Refused(_) => {
+            println!("manager links an archived vendor with an existing relationship: refused")
+        }
+        other => {
+            eprintln!("manager links an archived vendor: {other:?}");
+            return Err(Error::Internal);
+        }
+    }
+    let leaked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM supply_chain_purchasing_suppliers \
+             WHERE tenant_id=$1 AND party_kind='company' AND party_id=$2",
+            &[&TENANT, &retired],
+        )
+        .await?
+        .get(0);
+    check(leaked == 0, "no supplier is bound to the archived vendor")?;
+
     // Creating a supplier still mints its Core company.
     let before = company_count(client).await?;
     let minted = saved(

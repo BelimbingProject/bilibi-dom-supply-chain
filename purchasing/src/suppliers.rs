@@ -352,21 +352,6 @@ pub(crate) async fn get_by_party(
         .transpose()
 }
 
-/// A live Core company of this tenant. A number alone is never taken as one.
-async fn party_exists(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    party_id: i64,
-) -> Result<bool> {
-    Ok(client
-        .query_opt(
-            "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-            &[&tenant, &party_id],
-        )
-        .await?
-        .is_some())
-}
-
 /// The buying company's vendor relationship points at a new organisation that
 /// carries this supplier's name and code. Finance reads that same relationship.
 async fn link_company(
@@ -401,8 +386,23 @@ async fn link_existing_party(
     let source = bilibi_party_ids::OrganisationId::new(company_id)
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let role = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor").await?;
-    if !party_exists(tx.sql(), scope.tenant(), party_id).await? {
-        return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+    // Core proves the company is live, unarchived and reachable by this actor;
+    // a number alone is never taken as one, and an existing relationship does
+    // not stand in for that proof.
+    let target_id = bilibi_party_ids::OrganisationId::new(party_id)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    match parties.organisation(tx.sql(), scope, target_id).await {
+        Ok(_) => {}
+        Err(bilibi_database::Error::NotFound) => {
+            return Ok(Err(vec![FieldError::new("party_id", "does not exist")]));
+        }
+        Err(bilibi_database::Error::Forbidden) => {
+            return Ok(Err(vec![FieldError::new(
+                "party_id",
+                "is archived or not available",
+            )]));
+        }
+        Err(error) => return Err(error),
     }
     let Some(role) = role.filter(|role| !role.retired()) else {
         // TODO(copy): a missing vendor role has no sentence of its own.
