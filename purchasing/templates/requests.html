@@ -10,7 +10,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-requests") %}
-{% call ui::header(subtitle="What the company needs to buy, before a purchase order is raised.", actions=actions) %}Purchase requests{% endcall %}
+{% call ui::header(actions=actions) %}Purchase requests{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="request-editor", title="New purchase request", cancel_event="close_request", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="request-form" data-event="save_request" class="p-4">

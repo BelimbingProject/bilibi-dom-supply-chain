@@ -5,7 +5,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="receiving-receive", variant=bilibi_ui::PageVariant::Detail) %}
-{% call ui::header(subtitle="Record what arrived against a sent purchase order; the draft is posted from its page.", actions=back) %}Receive goods{% endcall %}
+{% call ui::header(actions=back) %}Receive goods{% endcall %}
 {%- if !can_manage %}
 <div class="mt-5">{{ forbidden }}</div>
 {%- else %}
@@ -33,7 +33,7 @@
 </tbody>
 </table>
 </div>
-<p class="mb-3 mt-1 text-xs text-ink-muted">Lines with no accepted or rejected quantity are left out. Accepted goods count against the order; rejected goods need a reason.</p>
+<p class="mb-3 mt-1 text-xs text-ink-muted">Empty lines are skipped, and rejected quantities need a reason.</p>
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft receipt{% endcall %}
 </form>
 {% endcall %}

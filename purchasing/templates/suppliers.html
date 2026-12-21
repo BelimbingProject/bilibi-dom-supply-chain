@@ -9,7 +9,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-suppliers") %}
-{% call ui::header(subtitle="The parties this company buys from, and the tax codes its orders price with.", actions=actions) %}Suppliers{% endcall %}
+{% call ui::header(actions=actions) %}Suppliers{% endcall %}
 {%- if supplier_open %}
 {% call dialog::modal(id="supplier-editor", title="New supplier", cancel_event="close_supplier", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 <form id="supplier-form" data-event="save_supplier" class="p-4">

@@ -210,7 +210,7 @@ inventory::submit! {
             editor: Some(Editor {
                 group: "Supply chain",
                 label: "Default in-transit location",
-                help: "Location code where shipped transfer order goods sit until received. Example: IN-TRANSIT.",
+                help: "Location code holding shipped transfer goods until received (for example IN-TRANSIT).",
                 capability: Some(CONFIGURE),
                 reveal_duration_ms: 5_000,
             }),
@@ -239,7 +239,7 @@ inventory::submit! {
             editor: Some(Editor {
                 group: "Supply chain",
                 label: "Default picking location",
-                help: "Default warehouse location code for new outbound picking lists. Example: MAIN-WH.",
+                help: "Location code used on new outbound picking lists (for example MAIN-WH).",
                 capability: Some(CONFIGURE),
                 reveal_duration_ms: 5_000,
             }),

@@ -401,8 +401,7 @@ impl Prices {
                             bilibi_ui::Choice::new(&supplier.name, supplier.id.to_string())
                         })
                         .collect(),
-                )
-                .hint("The supplier this price belongs to."),
+                ),
             field("external_item_ref", "Item reference")
                 .required()
                 .hint("The same reference a purchase order line uses."),
@@ -413,18 +412,16 @@ impl Prices {
             field("min_quantity", "Minimum quantity")
                 .required()
                 .attr("inputmode", "decimal")
-                .hint("The price applies when the ordered quantity is at least this. Use 0 for any quantity."),
+                .hint("Applies at or above this ordered quantity, or use 0 for any quantity."),
             field("unit_price", "Unit price")
                 .required()
-                .attr("inputmode", "decimal")
-                .hint("The price for one unit."),
+                .attr("inputmode", "decimal"),
             field("effective_on", "Effective from")
                 .required()
-                .kind(InputKind::Date)
-                .hint("The first day this price can fill a blank order line."),
+                .kind(InputKind::Date),
             field("effective_until", "Effective until")
                 .kind(InputKind::Date)
-                .hint("The last day, or leave blank to keep the price open."),
+                .hint("Leave blank to keep open."),
         ];
         let active = field("active", "Active")
             .kind(InputKind::Switch)
