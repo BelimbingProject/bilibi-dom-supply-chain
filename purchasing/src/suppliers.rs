@@ -229,6 +229,7 @@ pub(crate) async fn create(
 }
 
 /// Adds a supplier for a Core company that already exists, never creating one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_for_party(
     tx: &mut MutationTransaction<'_>,
     scope: &bilibi_tenancy::Scope,

@@ -116,8 +116,10 @@ and Core services, so it runs the same in a composed checkout and with only
 this Domain mounted. It ends with the supplier-link proof: a second buying
 company links an existing Core vendor with `create_supplier_for_party` without
 creating a duplicate Core company, a repeated call returns the same supplier
-without recording an audit change, a missing capability and an archived company
-are refused, and `create_supplier` still creates its own Core company.
+without recording an audit change, a missing capability, an archived buying
+company, an archived vendor with an existing relationship and non-positive
+party IDs are refused, and `create_supplier` still creates its own Core
+company.
 
 The Warehouse walkthrough (`fixtures/walkthrough/src/warehouse.rs` and `fixtures/walkthrough/src/warehouse_picking.rs`, runnable standalone with `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin warehouse`) checks viewer access denial, default and draft-overridden in-transit location resolution, partial shipments with per-line lot splits, partial receipts, short-close transit variance with SQL commit enforcement, v1 `base_events` emission, SQL retention triggers, and AI Connect plan preview, commit, and stale `expected_revision` conflict handling, plus outbound default picking location configuration, bin-ordered pick sequencing, lot-allocated partial and short picks, multi-package packing lists with weights and dimensions, `packing_list.complete` plan parity, and `packing_completed` v1 events, leaving an open in-transit order, a draft transfer order, and an in-progress picking list for browser checks.
 

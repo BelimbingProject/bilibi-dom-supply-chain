@@ -1,7 +1,9 @@
 //! Linking a supplier to a Core company that already exists: the second buying
 //! company shares the vendor instead of minting a duplicate Core company, a
-//! second call returns the same supplier, a denied capability and an archived
-//! company are refused, and `create_supplier` still creates its own company.
+//! second call returns the same supplier, a denied capability, an archived
+//! buying company, an archived vendor with an existing relationship and
+//! non-positive party IDs are refused, and `create_supplier` still creates its
+//! own company.
 use crate::{COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;

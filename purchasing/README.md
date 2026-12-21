@@ -125,14 +125,17 @@ when one is missing. The create needs `admin.company.view`,
 `supply-chain.purchasing.configuration.manage`.
 
 When the vendor already exists in Core, `create_supplier_for_party` links it
-instead: `party_id` is that company, the same vendor relationship and
-registration event are recorded, and no Core company is created. A supplier
-row is per buying company, bound by `(company_id, party_kind, party_id)`, so
-the same vendor in two buying companies is two rows (each with its own code)
-and one portal party. Calling it again for a linked party returns the stored
-supplier unchanged, before it checks the input; a missing `party_id` or a
-code already used by another supplier of the buying company is refused as
-usual. It needs `admin.company.view` and `admin.company.update` as well as
+instead: `party_id` is proven through Core as a live, available company
+(even when a vendor relationship already exists), the vendor relationship
+and registration event are recorded, and no Core company is created. A
+supplier row is per buying company, bound by
+`(company_id, party_kind, party_id)`, so the same vendor in two buying
+companies is two rows (each with its own code) and one portal party.
+Calling it again for a linked party returns the stored supplier unchanged,
+before it checks the input; a missing, non-positive, archived or unavailable
+`party_id`, or a code already used by another supplier of the buying
+company, is refused as usual. It needs `admin.company.view` and
+`admin.company.update` as well as
 `supply-chain.purchasing.configuration.manage`.
 
 `update_supplier` edits a linked supplier the same way as any other: only the
