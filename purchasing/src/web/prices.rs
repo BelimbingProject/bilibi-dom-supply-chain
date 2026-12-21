@@ -270,6 +270,7 @@ impl Prices {
             "external_item_ref": value("agreement[external_item_ref]"),
             "currency_code": value("agreement[currency_code]"),
             "min_quantity": value("agreement[min_quantity]"),
+            "max_quantity": value("agreement[max_quantity]"),
             "unit_price": value("agreement[unit_price]"),
             "effective_on": value("agreement[effective_on]"),
             "effective_until": value("agreement[effective_until]"),
@@ -413,6 +414,9 @@ impl Prices {
                 .required()
                 .attr("inputmode", "decimal")
                 .hint("Applies at or above this ordered quantity, or use 0 for any quantity."),
+            field("max_quantity", "Maximum quantity")
+                .attr("inputmode", "decimal")
+                .hint("The price applies below this quantity. Leave blank for no ceiling."),
             field("unit_price", "Unit price")
                 .required()
                 .attr("inputmode", "decimal"),

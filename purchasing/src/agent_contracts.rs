@@ -85,6 +85,7 @@ impl WriteHandler for PriceSave {
                     id,
                     &PriceAgreementChanges {
                         min_quantity: text_opt(input, "min_quantity"),
+                        max_quantity: text_opt(input, "max_quantity"),
                         unit_price: text_opt(input, "unit_price"),
                         effective_on: text_opt(input, "effective_on"),
                         effective_until: text_opt(input, "effective_until"),
@@ -102,6 +103,7 @@ impl WriteHandler for PriceSave {
                         external_item_ref: bilibi_agent_api::text_field(input, "external_item_ref"),
                         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
                         min_quantity: bilibi_agent_api::text_field(input, "min_quantity"),
+                        max_quantity: bilibi_agent_api::text_field(input, "max_quantity"),
                         unit_price: bilibi_agent_api::text_field(input, "unit_price"),
                         effective_on: bilibi_agent_api::text_field(input, "effective_on"),
                         effective_until: bilibi_agent_api::text_field(input, "effective_until"),
@@ -293,6 +295,7 @@ fn price_input() -> Value {
         "external_item_ref":{"type":"string","maxLength":100},
         "currency_code":{"type":"string","maxLength":3,"description":"Three letters."},
         "min_quantity":{"type":"string"},
+        "max_quantity":{"type":"string","description":"Exclusive ceiling: the price applies below this quantity. Blank or omitted on create is no ceiling. On update, omit to keep it; a blank value removes it."},
         "unit_price":{"type":"string"},
         "effective_on":{"type":"string","description":"YYYY-MM-DD"},
         "effective_until":{"type":"string","description":"YYYY-MM-DD. On update, omit to keep the stored date; a blank value clears it. On create, blank or omitted is open-ended."},
@@ -315,6 +318,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.enh
         summary: "Supplier prices fill a blank order line. Returns send received goods back. Custom fields belong to the tenant.",
         keywords: &["price", "return", "custom"],
         capability: VIEW,
-        body: "Leave a purchase order line unit_price blank to take the supplier price agreement: the active price for that supplier, item reference, currency and date whose minimum quantity is the greatest one still at or below the ordered quantity. A typed price, including zero, is kept. Save agreements with supply_chain.purchasing.price_agreement.save. List them with supply_chain.purchasing.price_agreement.list and read one with supply_chain.purchasing.price_agreement.get. Read one price with supply_chain.purchasing.price.lookup. Omit `on` to use today (UTC). On an update, omit effective_until to keep the stored end date; send a blank value to leave the agreement open-ended.\n\nA purchase return names current lines of a partially received or closed order. The quantity plus other draft and submitted returns cannot pass the received quantity. Save it with supply_chain.purchasing.return.save, submit it, then someone other than the submitter posts it. List returns with supply_chain.purchasing.return.list and read one, including its lines, with supply_chain.purchasing.return.get. Posting reduces received quantity. A closed order reopens to partially received. A posted return is final.\n\ncustom_fields on supply_chain.purchasing.request.create and supply_chain.purchasing.order.create is a patch for record types purchase_request and purchase_order. Omit it or send an empty object to store nothing. A null value clears one key. Unknown keys are refused. An order created from a request starts with an empty custom_fields object. Do not invent keys.",
+        body: "Leave a purchase order line unit_price blank to take the supplier price agreement: the active price for that supplier, item reference, currency and date whose minimum quantity is the greatest one still at or below the ordered quantity and whose maximum quantity, when set, is above it. A typed price, including zero, is kept. Save agreements with supply_chain.purchasing.price_agreement.save. List them with supply_chain.purchasing.price_agreement.list and read one with supply_chain.purchasing.price_agreement.get. Read one price with supply_chain.purchasing.price.lookup. Omit `on` to use today (UTC). On an update, omit effective_until to keep the stored end date; send a blank value to leave the agreement open-ended.\n\nA purchase return names current lines of a partially received or closed order. The quantity plus other draft and submitted returns cannot pass the received quantity. Save it with supply_chain.purchasing.return.save, submit it, then someone other than the submitter posts it. List returns with supply_chain.purchasing.return.list and read one, including its lines, with supply_chain.purchasing.return.get. Posting reduces received quantity. A closed order reopens to partially received. A posted return is final.\n\ncustom_fields on supply_chain.purchasing.request.create and supply_chain.purchasing.order.create is a patch for record types purchase_request and purchase_order. Omit it or send an empty object to store nothing. A null value clears one key. Unknown keys are refused. An order created from a request starts with an empty custom_fields object. Do not invent keys.",
     }],
 }) }

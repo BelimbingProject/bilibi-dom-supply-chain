@@ -27,6 +27,7 @@ mod enhancements;
 mod order_events;
 mod parity;
 mod portal;
+mod price_limits;
 mod receiving;
 mod rules_source;
 mod scm_pr2;
@@ -1692,6 +1693,7 @@ pub async fn run(url: &str) -> Result<()> {
     })?;
     enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
+    price_limits::run(db, &services, &manager, &viewer, &client).await?;
     warehouse::run(&services, db, &manager, &admin, &viewer).await?;
     println!(
         "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns, Suppliers and Delivery notices, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
