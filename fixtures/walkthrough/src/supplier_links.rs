@@ -1,0 +1,218 @@
+//! Linking a supplier to a Core company that already exists: the second buying
+//! company shares the vendor instead of minting a duplicate Core company, a
+//! second call returns the same supplier, a denied capability and an archived
+//! company are refused, and `create_supplier` still creates its own company.
+use crate::{COMPANY, OTHER_COMPANY, TENANT};
+use bilibi_database::{Error, Result};
+use bilibi_module_registry::Services;
+use bilibi_supply_chain_purchasing::{NewSupplier, Outcome, Purchasing, Supplier, SERVICE};
+use bilibi_tenancy::Scope;
+
+fn check(holds: bool, label: &str) -> Result<()> {
+    if holds {
+        Ok(())
+    } else {
+        eprintln!("supplier link proof: {label}");
+        Err(Error::Internal)
+    }
+}
+
+fn supplier(code: &str, name: &str) -> NewSupplier {
+    NewSupplier {
+        code: code.into(),
+        name: name.into(),
+        ..NewSupplier::default()
+    }
+}
+
+fn saved(outcome: Outcome<Supplier>) -> Result<Supplier> {
+    match outcome {
+        Outcome::Saved(supplier) => Ok(supplier),
+        Outcome::Refused(refusal) => {
+            eprintln!("supplier link proof: refused ({})", refusal.text());
+            Err(Error::Internal)
+        }
+        Outcome::CompanyArchived => {
+            eprintln!("supplier link proof: refused (company archived)");
+            Err(Error::Internal)
+        }
+    }
+}
+
+async fn company_count(client: &tokio_postgres::Client) -> Result<i64> {
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM companies WHERE tenant_id=$1",
+            &[&TENANT],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn run(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    viewer: &Scope,
+    client: &tokio_postgres::Client,
+) -> Result<()> {
+    let purchasing = services.get::<Purchasing>(SERVICE)?;
+    let kedai = purchasing
+        .list_suppliers(db, manager, COMPANY, false)
+        .await?
+        .into_iter()
+        .find(|supplier| supplier.code == "KEDAI-BESI")
+        .ok_or(Error::NotFound)?;
+    let party = kedai.party_id.ok_or(Error::Internal)?;
+    check(
+        kedai.party_kind.as_deref() == Some("company"),
+        "KEDAI-BESI is bound to a Core company",
+    )?;
+
+    // The same vendor, sold to by a second buying company: its own supplier
+    // row and its own vendor relationship, no second Core company. The code is
+    // the one company 1 already uses, which a tenant-wide Core company code
+    // would have made impossible.
+    let before = company_count(client).await?;
+    let linked = saved(
+        purchasing
+            .create_supplier_for_party(
+                db,
+                manager,
+                OTHER_COMPANY,
+                party,
+                &supplier("KEDAI-BESI", "Kedai Besi (second buying company)"),
+            )
+            .await?,
+    )?;
+    let after = company_count(client).await?;
+    check(before == after, "linking mints no Core company")?;
+    check(
+        linked.company_id == OTHER_COMPANY
+            && linked.party_kind.as_deref() == Some("company")
+            && linked.party_id == Some(party),
+        "the second company's row is bound to the same Core company",
+    )?;
+
+    // Running it again finds the row by its party and changes nothing.
+    let again = saved(
+        purchasing
+            .create_supplier_for_party(
+                db,
+                manager,
+                OTHER_COMPANY,
+                party,
+                &supplier("KEDAI-BESI", "Kedai Besi (second buying company)"),
+            )
+            .await?,
+    )?;
+    check(
+        again.id == linked.id && company_count(client).await? == after,
+        "a second call returns the same supplier and adds no row",
+    )?;
+    let rows: i64 = client
+        .query_one(
+            "SELECT count(*) FROM supply_chain_purchasing_suppliers \
+             WHERE tenant_id=$1 AND party_kind='company' AND party_id=$2 AND company_id IN ($3,$4)",
+            &[&TENANT, &party, &COMPANY, &OTHER_COMPANY],
+        )
+        .await?
+        .get(0);
+    let sources: i64 = client
+        .query_one(
+            "SELECT count(DISTINCT r.source_organisation_id) FROM company_relationships r \
+             JOIN company_relationship_roles role \
+               ON role.tenant_id=r.tenant_id AND role.id=r.role_id AND role.code='vendor' \
+             WHERE r.tenant_id=$1 AND r.target_organisation_id=$2 AND r.unlinked_at IS NULL \
+               AND r.source_organisation_id IN ($3,$4)",
+            &[&TENANT, &party, &COMPANY, &OTHER_COMPANY],
+        )
+        .await?
+        .get(0);
+    check(
+        rows == 2 && sources == 2,
+        "two buying companies keep one supplier each for the same Core company",
+    )?;
+    let registered: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_events \
+             WHERE tenant_id=$1 AND publisher='supply_chain/purchasing' \
+               AND name='supply_chain/purchasing.supplier_registered' \
+               AND (payload->>'supplier_id')::bigint=$2",
+            &[&TENANT, &linked.id],
+        )
+        .await?
+        .get(0);
+    check(
+        registered == 1,
+        "the linked supplier records one registration event",
+    )?;
+
+    // A caller without the capability changes nothing.
+    match purchasing
+        .create_supplier_for_party(
+            db,
+            viewer,
+            COMPANY,
+            party,
+            &supplier("VIEWER-LINK", "Viewer link"),
+        )
+        .await
+    {
+        Err(Error::Forbidden) => println!("viewer links a supplier: refused (forbidden)"),
+        other => {
+            eprintln!("viewer links a supplier: {other:?}");
+            return Err(Error::Internal);
+        }
+    }
+
+    // A read-only buying company refuses the link.
+    let archived: i64 = client
+        .query_one(
+            "INSERT INTO companies (tenant_id,name,code,status) \
+             VALUES ($1,'Archived buying company','archived-link-proof','archived') RETURNING id",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    match purchasing
+        .create_supplier_for_party(
+            db,
+            manager,
+            archived,
+            party,
+            &supplier("ARCHIVED-LINK", "Archived link"),
+        )
+        .await?
+    {
+        Outcome::CompanyArchived => {
+            println!("manager links a supplier in an archived company: refused (company archived)")
+        }
+        other => {
+            eprintln!("manager links a supplier in an archived company: {other:?}");
+            return Err(Error::Internal);
+        }
+    }
+
+    // Creating a supplier still mints its Core company.
+    let before = company_count(client).await?;
+    let minted = saved(
+        purchasing
+            .create_supplier(db, manager, COMPANY, &supplier("MINTED-CO", "Minted Co."))
+            .await?,
+    )?;
+    check(
+        company_count(client).await? == before + 1,
+        "create_supplier still creates its Core company",
+    )?;
+    check(
+        minted.party_id.is_some_and(|id| id != party),
+        "the minted supplier is a different Core company",
+    )?;
+    println!(
+        "supplier link proof: existing Core company linked, second call idempotent, \
+         two buying companies share it, capability and archived company refused, \
+         create_supplier unchanged"
+    );
+    Ok(())
+}

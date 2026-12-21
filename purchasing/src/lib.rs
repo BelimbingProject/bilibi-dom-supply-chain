@@ -627,6 +627,38 @@ impl Purchasing {
         )
     }
 
+    /// Adds a supplier for a Core company that already exists: `party_id` is
+    /// the company the supplier is, and no Core company is created. When the
+    /// buying company already has a supplier for that party, returns it
+    /// unchanged. Capability [`CONFIGURE`].
+    pub async fn create_supplier_for_party(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        party_id: i64,
+        supplier: &NewSupplier,
+    ) -> Result<Outcome<Supplier>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            CONFIGURE,
+            "supply_chain.purchasing.supplier.create_for_party",
+            |tx| suppliers::create_for_party(
+                &mut tx,
+                scope,
+                &self.parties,
+                &self.events,
+                scope.tenant(),
+                company_id,
+                party_id,
+                supplier
+            )
+        )
+    }
+
     /// One supplier of the company. Capability [`VIEW`].
     pub async fn get_supplier(
         &self,

@@ -20,7 +20,8 @@ records; the schema is private.
 | --- | --- | --- |
 | `list_suppliers` | `supply-chain.purchasing.view` | The company's suppliers by code; `active_only` keeps active ones |
 | `get_supplier` | `supply-chain.purchasing.view` | One supplier, or `None` |
-| `create_supplier` | `supply-chain.purchasing.configuration.manage` | Adds a supplier (`code`, `name`, contact and address facts) |
+| `create_supplier` | `supply-chain.purchasing.configuration.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
+| `create_supplier_for_party` | `supply-chain.purchasing.configuration.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
 | `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag (`SupplierChanges`); the code never changes |
 | `list_tax_codes` | `supply-chain.purchasing.view` | The company's tax codes by code: `code`, `name`, `rate` (a percentage), `active` |
 | `create_tax_code` | `supply-chain.purchasing.configuration.manage` | Adds a tax code |
@@ -122,6 +123,22 @@ yet. A `finance/payables.vendor_registered` event inserts the purchasing row
 when one is missing. The create needs `admin.company.view`,
 `admin.company.create` and `admin.company.update` as well as
 `supply-chain.purchasing.configuration.manage`.
+
+When the vendor already exists in Core, `create_supplier_for_party` links it
+instead: `party_id` is that company, the same vendor relationship and
+registration event are recorded, and no Core company is created. A supplier
+row is per buying company, bound by `(company_id, party_kind, party_id)`, so
+the same vendor in two buying companies is two rows (each with its own code)
+and one portal party. Calling it again for a linked party returns the stored
+supplier unchanged, before it checks the input; a code already used by
+another supplier of the buying company is refused as usual. It needs
+`admin.company.view` and `admin.company.update` as well as
+`supply-chain.purchasing.configuration.manage`.
+
+`update_supplier` edits a linked supplier the same way as any other: only the
+fields in `SupplierChanges` change (contact facts, address, `active`), so a
+field a person changed stays until a later call names it. Its code and Core
+party never change.
 
 A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to
