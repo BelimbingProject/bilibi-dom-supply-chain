@@ -130,15 +130,15 @@ registration event are recorded, and no Core company is created. A supplier
 row is per buying company, bound by `(company_id, party_kind, party_id)`, so
 the same vendor in two buying companies is two rows (each with its own code)
 and one portal party. Calling it again for a linked party returns the stored
-supplier unchanged, before it checks the input; a code already used by
-another supplier of the buying company is refused as usual. It needs
-`admin.company.view` and `admin.company.update` as well as
+supplier unchanged, before it checks the input; a missing `party_id` or a
+code already used by another supplier of the buying company is refused as
+usual. It needs `admin.company.view` and `admin.company.update` as well as
 `supply-chain.purchasing.configuration.manage`.
 
 `update_supplier` edits a linked supplier the same way as any other: only the
-fields in `SupplierChanges` change (contact facts, address, `active`), so a
-field a person changed stays until a later call names it. Its code and Core
-party never change.
+fields in `SupplierChanges` change (`name`, contact facts, address, `active`),
+so a field a person changed stays until a later call names it. Its code and
+Core party never change.
 
 A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to
