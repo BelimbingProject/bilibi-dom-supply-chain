@@ -268,7 +268,8 @@ request an order was made from; a request may be ordered more than once.
   - An order that had already left draft when this rule arrived keeps the
     figures shown then: lines and totals at two decimals, with the totals
     saved by migration 010, which may differ from the sum of the rounded
-    lines. They change only when an amendment changes its lines.
+    lines. They last until the order goes back to draft or is submitted again,
+    as an amendment that changes its lines does.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
