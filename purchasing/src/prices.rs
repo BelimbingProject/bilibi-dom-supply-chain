@@ -197,6 +197,7 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
     checks.finish().map(|()| valid)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn overlaps(
     client: &(impl GenericClient + Sync),
     company_id: i64,

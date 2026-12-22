@@ -1,7 +1,8 @@
 //! `/supply-chain/price-agreements`: effective-dated unit prices by supplier,
-//! item, currency and minimum quantity. Viewing needs
-//! `supply-chain.purchasing.view`. Adding and the active switch need
-//! `supply-chain.purchasing.configuration.manage`, read again on every write.
+//! item, currency and quantity tier (minimum and optional exclusive maximum).
+//! Viewing needs `supply-chain.purchasing.view`. Adding and the active switch
+//! need `supply-chain.purchasing.configuration.manage`, read again on every
+//! write.
 use super::lists::{columns, sort, table};
 use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::{PriceAgreement, Supplier, CONFIGURE};

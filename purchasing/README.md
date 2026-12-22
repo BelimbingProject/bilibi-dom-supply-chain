@@ -196,7 +196,8 @@ naming an active tax code, whose rate the line snapshots. Draft orders also
 accept optional expected `charges` (`NewOrderCharge`). A blank `unit_price` on create, update or
 amendment is filled from the active agreement for that supplier, item
 reference, currency and date whose minimum quantity is the greatest one at
-or below the line quantity, then the latest effective date. Lookup
+or below the line quantity and whose maximum quantity, when set, is above
+it, then the latest effective date. Lookup
 trims the currency, requires three letters and compares it upper-case, and
 trims the item reference, so `myr` matches a stored `MYR` and a padded item
 reference matches the stored one. A typed
@@ -348,6 +349,9 @@ item and currency. A return keeps its company, number, order and creator,
 and its lines change only while it is a draft. Whether two agreements
 overlap is the facade check on `create_price_agreement` and
 `update_price_agreement`, under the company lock, not a table constraint.
+Migration `supply-chain-purchasing-009-price-agreement-max-quantity` adds the
+optional `max_quantity` exclusive ceiling (checked above `min_quantity`) and
+the ordering index for paged reads.
 
 ## Seams
 
@@ -508,7 +512,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
 - **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable newest number first, and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
-- **Price agreements**: one list of effective-dated unit prices. The form asks for supplier, item reference, currency, minimum quantity, unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new agreement for the same supplier, item, currency, minimum quantity and dates. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
+- **Price agreements**: one list of effective-dated unit prices (showing minimum and optional maximum quantity). The form asks for supplier, item reference, currency, minimum quantity, optional maximum quantity (exclusive ceiling), unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new overlapping agreement. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
 - **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list and one return page. The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
 - **Purchase request**: the record search and the request number open. It shows the title, status, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
 - **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
