@@ -1,5 +1,5 @@
-//! Configure, save, post, cancel and reverse. Each calls the private
-//! lifecycle write on the plan's transaction.
+//! Configure, save, record opening receipts, post, cancel and reverse. Each
+//! calls the private write on the plan's transaction.
 use super::support::agent_handler;
 use super::support::{company_write, db, id, review, review_record};
 use super::{reads, service};
