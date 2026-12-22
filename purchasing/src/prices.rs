@@ -19,7 +19,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,to_char(effective_on,'YYYY-MM-DD'),to_char(effective_until,'YYYY-MM-DD'),active,inserted_at,updated_at,company_id,max_quantity";
+const COLUMNS: &str = "id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on::text AS effective_on_text,effective_until::text AS effective_until_text,active,inserted_at,updated_at,company_id,max_quantity";
 
 /// One supplier price agreement.
 #[derive(Clone, Debug)]
