@@ -9,6 +9,7 @@ pub(crate) mod allocate;
 pub(crate) mod records;
 pub mod types;
 
+pub(crate) use allocate::currency_units;
 pub(crate) use records::{get, has_active_for_receipt, list, receipt_line_summaries};
 
 use crate::records::change;
@@ -248,6 +249,19 @@ pub(crate) async fn create(
                     message: r.message().into(),
                 }])));
             }
+        }
+        let units = currency_units(tx.sql(), &service.currencies, scope, &c.currency_code).await?;
+        if c.amount.round_dp(units) != c.amount {
+            let (typed, code) = (c.amount.normalize(), &c.currency_code);
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError {
+                field: "amount",
+                line: Some(idx + 1),
+                message: match units {
+                    0 => format!("{typed} must be a whole number in {code}"),
+                    1 => format!("{typed} has more than the 1 decimal place {code} allows"),
+                    _ => format!("{typed} has more than the {units} decimal places {code} allows"),
+                },
+            }])));
         }
     }
 

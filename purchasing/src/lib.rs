@@ -26,6 +26,7 @@ mod delivery_writes;
 mod follow_up;
 mod forwarders;
 mod freight;
+mod money;
 mod order_changes;
 mod order_events;
 mod order_lifecycle;
@@ -382,6 +383,8 @@ pub struct Request {
     pub justification: Option<String>,
     pub needed_on: Option<String>,
     pub currency_code: Option<String>,
+    /// The decimals its estimate is rounded to and shown with.
+    pub minor_units: u32,
     pub category: Option<String>,
     pub version: i64,
     pub approval_request_id: Option<i64>,
@@ -402,15 +405,14 @@ pub struct Request {
     pub events: Vec<RequestEvent>,
 }
 impl Request {
-    /// Sum of `quantity * estimated_unit_price` across lines with a price.
+    /// The sum of the priced lines, each rounded to the currency's decimals.
     pub fn estimated_total(&self) -> Decimal {
-        self.lines
-            .iter()
-            .filter_map(|line| line.estimated_unit_price.map(|p| (line.quantity, p)))
-            .try_fold(Decimal::ZERO, |acc, (qty, price)| {
-                qty.checked_mul(price).and_then(|v| acc.checked_add(v))
-            })
-            .unwrap_or(Decimal::MAX)
+        let mut totals = money::Totals::default();
+        for line in &self.lines {
+            let price = line.estimated_unit_price.unwrap_or_default();
+            totals.add(line.quantity, price, None, self.minor_units);
+        }
+        money::round(totals.total, self.minor_units)
     }
 }
 
@@ -814,7 +816,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        requests::list(&**client, scope.tenant(), company_id, query).await
+        requests::list(&**client, scope, company_id, query).await
     }
 
     /// Purchase requests in each company of `companies`. An empty slice returns
@@ -835,7 +837,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         prove_companies(&**client, scope, companies, VIEW).await?;
-        requests::list_in(&**client, scope.tenant(), companies, query).await
+        requests::list_in(&**client, scope, companies, query).await
     }
 
     /// One purchase request with its lines and its status history, oldest
@@ -849,7 +851,7 @@ impl Purchasing {
     ) -> Result<Option<Request>> {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        requests::get(&**client, scope.tenant(), company_id, request_id).await
+        requests::get(&**client, scope, company_id, request_id).await
     }
 
     /// One purchase request in the tenant, authorized against the company that
@@ -870,7 +872,7 @@ impl Purchasing {
             return Ok(None);
         };
         authorize(&**client, scope, company, VIEW).await?;
-        requests::get(&**client, scope.tenant(), company, request_id).await
+        requests::get(&**client, scope, company, request_id).await
     }
 
     /// Creates a draft purchase request: `title`, optional `justification`
@@ -1057,7 +1059,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        orders::list(&**client, scope.tenant(), company_id, query).await
+        orders::list(&**client, scope, company_id, query).await
     }
 
     /// Purchase orders in each company of `companies`. An empty slice returns
@@ -1079,7 +1081,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         prove_companies(&**client, scope, companies, VIEW).await?;
-        orders::list_in(&**client, scope.tenant(), companies, query).await
+        orders::list_in(&**client, scope, companies, query).await
     }
 
     /// Operating companies where `scope` holds `key`, named by Core Company's
@@ -1157,7 +1159,7 @@ impl Purchasing {
         order_id: i64,
     ) -> Result<Option<Order>> {
         authorize(client, scope, company_id, VIEW).await?;
-        orders::get(client, scope.tenant(), company_id, order_id).await
+        orders::get(client, scope, company_id, order_id).await
     }
 
     /// The order's status and current lines' received quantities in the
@@ -1185,7 +1187,7 @@ impl Purchasing {
     ) -> Result<Option<Order>> {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        orders::find_by_number(&**client, scope.tenant(), company_id, order_number).await
+        orders::find_by_number(&**client, scope, company_id, order_number).await
     }
 
     /// One current or superseded order line with the facts another module
@@ -1628,7 +1630,7 @@ impl Purchasing {
     ) -> Result<Vec<DeliveryNotice>> {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        delivery::list_notices(&**client, scope.tenant(), company_id, query).await
+        delivery::list_notices(&**client, scope, company_id, query).await
     }
 
     /// Staff accept or reject a submitted notice; a rejection needs a reason.
@@ -1664,7 +1666,7 @@ impl Purchasing {
                 };
                 let outcome = delivery_writes::decide_notice(
                     &mut tx,
-                    scope.tenant(),
+                    scope,
                     notice_id,
                     &locked,
                     accept,
@@ -1712,7 +1714,7 @@ impl Purchasing {
             "supply_chain.purchasing.delivery_notice.assign",
             |tx| delivery_writes::assign_forwarder(
                 &mut tx,
-                scope.tenant(),
+                scope,
                 company_id,
                 notice_id,
                 forwarder_id
@@ -1746,7 +1748,7 @@ impl Purchasing {
                 };
                 let outcome = freight::decide(
                     &mut tx,
-                    scope.tenant(),
+                    scope,
                     bill_id,
                     &locked,
                     accept,
@@ -2166,7 +2168,7 @@ async fn order_line(
     line_id: i64,
 ) -> Result<Option<OrderLineFacts>> {
     authorize(client, scope, company_id, VIEW).await?;
-    orders::line_facts(client, scope.tenant(), company_id, line_id).await
+    orders::line_facts(client, scope, company_id, line_id).await
 }
 
 pub(crate) async fn finish<T>(tx: MutationTransaction<'_>, outcome: &Outcome<T>) -> Result<()> {

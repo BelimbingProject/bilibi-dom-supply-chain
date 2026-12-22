@@ -405,15 +405,17 @@ impl ReceiptPage {
             });
         }
         if !self.landed_summaries.is_empty() {
-            let mut by_curr: std::collections::BTreeMap<&str, rust_decimal::Decimal> =
+            let mut by_curr: std::collections::BTreeMap<(&str, u32), rust_decimal::Decimal> =
                 std::collections::BTreeMap::new();
             for s in &self.landed_summaries {
-                let entry = by_curr.entry(s.currency_code.as_str()).or_default();
+                let entry = by_curr
+                    .entry((s.currency_code.as_str(), s.minor_units))
+                    .or_default();
                 *entry = entry.saturating_add(s.allocated_amount);
             }
             let text_val = by_curr
                 .into_iter()
-                .map(|(c, a)| format!("{c} {}", bilibi_locale::money(a, 2)))
+                .map(|((c, units), a)| format!("{c} {}", bilibi_locale::money(a, units)))
                 .collect::<Vec<_>>()
                 .join(", ");
             items.push(Fact {

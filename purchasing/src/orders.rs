@@ -6,7 +6,7 @@
 //! an amendment or a receipt, and refuses a commit without the history or
 //! amendment row (migration 002). Private to the facade.
 use crate::{
-    suppliers, AllocationMethod, Amendment, Order, OrderCharge, OrderEvent, OrderLine,
+    money, suppliers, AllocationMethod, Amendment, Order, OrderCharge, OrderEvent, OrderLine,
     OrderLineFacts, OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus, Outcome,
     Refusal, Supplier,
 };
@@ -26,8 +26,6 @@ const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
 const AMENDMENT_COLUMNS: &str =
     "id,amendment_number,reason,amended_by_user_id,amended_by_impersonator_id,occurred_at";
-
-const HUNDRED: Decimal = Decimal::ONE_HUNDRED;
 
 mod writes;
 pub(crate) use writes::*;
@@ -51,6 +49,7 @@ fn from_row(row: &Row) -> Result<Order> {
         supplier_id: row.try_get(5)?,
         supplier: None,
         currency_code: row.try_get(6)?,
+        minor_units: money::DEFAULT_MINOR_UNITS,
         reference: row.try_get(7)?,
         notes: row.try_get(8)?,
         expected_on: row.try_get(9)?,
@@ -77,37 +76,26 @@ fn from_row(row: &Row) -> Result<Order> {
     })
 }
 
-/// A line read from `offset` on, with its total and tax worked out as
-/// Bilimbi's `line_view/1` does. The facade bounds a line's total when it is
-/// written, so the arithmetic only saturates on rows no facade wrote.
+/// A line read from `offset` on. Its total and tax stay zero until `money`
+/// sets them, which needs the order's currency.
 fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
-    let quantity: Decimal = row.try_get(offset + 4)?;
-    let unit_price: Decimal = row.try_get(offset + 6)?;
-    let tax_rate: Option<Decimal> = row.try_get(offset + 8)?;
-    let line_total = quantity.saturating_mul(unit_price);
-    let tax_amount = tax_rate.map_or(Decimal::ZERO, |rate| {
-        line_total
-            .saturating_mul(rate)
-            .checked_div(HUNDRED)
-            .unwrap_or(Decimal::MAX)
-    });
     Ok(OrderLine {
         id: row.try_get(offset)?,
         line_number: row.try_get(offset + 1)?,
         description: row.try_get(offset + 2)?,
         external_item_ref: row.try_get(offset + 3)?,
-        quantity,
+        quantity: row.try_get(offset + 4)?,
         unit: row.try_get(offset + 5)?,
-        unit_price,
+        unit_price: row.try_get(offset + 6)?,
         unit_weight: row.try_get(offset + 13)?,
         tax_code_id: row.try_get(offset + 7)?,
-        tax_rate,
+        tax_rate: row.try_get(offset + 8)?,
         received_quantity: row.try_get(offset + 9)?,
         amendment_id: row.try_get(offset + 10)?,
         superseded_by_amendment_id: row.try_get(offset + 11)?,
         price_agreement_id: row.try_get(offset + 12)?,
-        line_total,
-        tax_amount,
+        line_total: Decimal::ZERO,
+        tax_amount: Decimal::ZERO,
     })
 }
 
@@ -156,6 +144,14 @@ pub(crate) fn line_json(order_id: i64, line: &OrderLine) -> Value {
     })
 }
 
+/// [`line_json`] with the line's money, for a reader rather than the audit.
+pub(crate) fn priced_line_json(order_id: i64, line: &OrderLine) -> Value {
+    let mut value = line_json(order_id, line);
+    value["line_total"] = json!(line.line_total.to_string());
+    value["tax_amount"] = json!(line.tax_amount.to_string());
+    value
+}
+
 pub(crate) fn line_change(order_id: i64, old: Option<&OrderLine>, new: &OrderLine) -> Change {
     Change {
         kind: "supply_chain.purchasing.order_line".into(),
@@ -163,23 +159,6 @@ pub(crate) fn line_change(order_id: i64, old: Option<&OrderLine>, new: &OrderLin
         old: old.map_or_else(|| json!({}), |line| line_json(order_id, line)),
         new: line_json(order_id, new),
     }
-}
-
-/// Sets the order's totals from its current lines.
-fn total(order: &mut Order) {
-    let (subtotal, tax_total) =
-        order
-            .lines
-            .iter()
-            .fold((Decimal::ZERO, Decimal::ZERO), |(sub, tax), line| {
-                (
-                    sub.saturating_add(line.line_total),
-                    tax.saturating_add(line.tax_amount),
-                )
-            });
-    order.subtotal = subtotal;
-    order.tax_total = tax_total;
-    order.total = subtotal.saturating_add(tax_total);
 }
 
 /// The current lines (not superseded) of each order in `ids`, by line number.
@@ -216,6 +195,7 @@ fn charge_at(row: &Row, offset: usize) -> Result<OrderCharge> {
         supplier_id: row.try_get(offset + 4)?,
         currency_code: row.try_get(offset + 5)?,
         amount: row.try_get(offset + 6)?,
+        minor_units: money::DEFAULT_MINOR_UNITS,
         allocation_method: AllocationMethod::parse(method).ok_or(Error::Internal)?,
     })
 }
@@ -256,7 +236,7 @@ async fn order_charges(
 /// as Bilimbi's `order_view/5` does for a list or one order.
 async fn complete(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     orders: &mut [Order],
 ) -> Result<()> {
@@ -265,7 +245,7 @@ async fn complete(
     let mut charges = order_charges(client, &ids).await?;
     let supplier_ids: Vec<i64> = orders.iter().map(|order| order.supplier_id).collect();
     let suppliers: HashMap<i64, Supplier> =
-        suppliers::by_ids(client, tenant, company_id, &supplier_ids)
+        suppliers::by_ids(client, scope.tenant(), company_id, &supplier_ids)
             .await?
             .into_iter()
             .map(|supplier| (supplier.id, supplier))
@@ -277,27 +257,26 @@ async fn complete(
     let numbers: HashMap<i64, i64> = client
         .query(
             "SELECT id,request_number FROM supply_chain_purchasing_requests WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3)",
-            &[&tenant, &company_id, &request_ids],
+            &[&scope.tenant(), &company_id, &request_ids],
         )
         .await?
         .iter()
         .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
         .collect::<Result<_>>()?;
-    for order in orders {
+    for order in orders.iter_mut() {
         order.lines = lines.remove(&order.id).unwrap_or_default();
         order.charges = charges.remove(&order.id).unwrap_or_default();
         order.supplier = suppliers.get(&order.supplier_id).cloned();
         order.purchase_request_number = order
             .purchase_request_id
             .and_then(|id| numbers.get(&id).copied());
-        total(order);
     }
-    Ok(())
+    money::price_orders(client, scope, orders).await
 }
 
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     query: OrderQuery,
 ) -> Result<Vec<Order>> {
@@ -310,7 +289,7 @@ pub(crate) async fn list(
                  AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY order_number DESC LIMIT $5"
             ),
             &[
-                &tenant,
+                &scope.tenant(),
                 &company_id,
                 &status,
                 &query.supplier_id,
@@ -321,7 +300,7 @@ pub(crate) async fn list(
         .iter()
         .map(from_row)
         .collect::<Result<Vec<_>>>()?;
-    complete(client, tenant, company_id, &mut orders).await?;
+    complete(client, scope, company_id, &mut orders).await?;
     Ok(orders)
 }
 
@@ -329,7 +308,7 @@ pub(crate) async fn list(
 /// highest id. An empty slice reads nothing. Company 0 is never queried.
 pub(crate) async fn list_in(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     companies: &[i64],
     query: OrderQuery,
 ) -> Result<Vec<Order>> {
@@ -349,7 +328,7 @@ pub(crate) async fn list_in(
                  AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY inserted_at DESC, id DESC LIMIT $5"
             ),
             &[
-                &tenant,
+                &scope.tenant(),
                 &companies,
                 &status,
                 &query.supplier_id,
@@ -366,7 +345,7 @@ pub(crate) async fn list_in(
     }
     let mut listed = Vec::new();
     for (company, mut group) in grouped {
-        complete(client, tenant, company, &mut group).await?;
+        complete(client, scope, company, &mut group).await?;
         listed.extend(group);
     }
     listed.sort_by_key(|order| std::cmp::Reverse((order.inserted_at, order.id)));
@@ -435,7 +414,7 @@ async fn history(client: &(impl GenericClient + Sync), order: &mut Order) -> Res
         order.amendments = Vec::new();
         return Ok(());
     }
-    let lines = client
+    let mut lines = client
         .query(
             &format!(
                 "SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_order_lines WHERE order_id=$1 \
@@ -447,6 +426,7 @@ async fn history(client: &(impl GenericClient + Sync), order: &mut Order) -> Res
         .iter()
         .map(|row| line_at(row, 0))
         .collect::<Result<Vec<_>>>()?;
+    money::price_lines(&mut lines, order.minor_units);
     order.amendments = amendments
         .iter()
         .map(|row| {
@@ -478,16 +458,16 @@ async fn history(client: &(impl GenericClient + Sync), order: &mut Order) -> Res
 /// totals, history and amendments.
 async fn full(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     filter: &str,
     key: i64,
 ) -> Result<Option<Order>> {
-    let Some(order) = header(client, tenant, company_id, filter, key, false).await? else {
+    let Some(order) = header(client, scope.tenant(), company_id, filter, key, false).await? else {
         return Ok(None);
     };
     let mut orders = [order];
-    complete(client, tenant, company_id, &mut orders).await?;
+    complete(client, scope, company_id, &mut orders).await?;
     let [mut order] = orders;
     history(client, &mut order).await?;
     Ok(Some(order))
@@ -495,20 +475,20 @@ async fn full(
 
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     order_id: i64,
 ) -> Result<Option<Order>> {
-    full(client, tenant, company_id, "id", order_id).await
+    full(client, scope, company_id, "id", order_id).await
 }
 
 pub(crate) async fn find_by_number(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     order_number: i64,
 ) -> Result<Option<Order>> {
-    full(client, tenant, company_id, "order_number", order_number).await
+    full(client, scope, company_id, "order_number", order_number).await
 }
 
 /// The order's status and current lines' received quantities in the company.
@@ -553,36 +533,64 @@ pub(crate) async fn receipt_state(
 /// order's facts.
 pub(crate) async fn line_facts(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     line_id: i64,
 ) -> Result<Option<OrderLineFacts>> {
-    let columns = LINE_COLUMNS
-        .split(',')
-        .map(|column| format!("l.{column}"))
-        .collect::<Vec<_>>()
-        .join(",");
     let Some(row) = client
         .query_opt(
             &format!(
-                "SELECT {columns},o.id,o.order_number,o.status,o.supplier_id,o.currency_code \
-                 FROM supply_chain_purchasing_order_lines l JOIN supply_chain_purchasing_orders o ON o.id=l.order_id \
-                 WHERE l.tenant_id=$1 AND o.tenant_id=$1 AND o.company_id=$2 AND l.id=$3"
+                "SELECT {LINE_COLUMNS},order_id FROM supply_chain_purchasing_order_lines \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
             ),
-            &[&tenant, &company_id, &line_id],
+            &[&scope.tenant(), &company_id, &line_id],
         )
         .await?
     else {
         return Ok(None);
     };
+    let order_id: i64 = row.try_get(LINE_COUNT)?;
+    let Some(mut order) = header(client, scope.tenant(), company_id, "id", order_id, false).await?
+    else {
+        return Ok(None);
+    };
+    order.lines = vec![line_at(&row, 0)?];
+    let mut priced = [order];
+    money::price_orders(client, scope, &mut priced).await?;
+    let [mut order] = priced;
     Ok(Some(OrderLineFacts {
-        line: line_at(&row, 0)?,
-        order_id: row.try_get(LINE_COUNT)?,
-        order_number: row.try_get(LINE_COUNT + 1)?,
-        order_status: status(row.try_get(LINE_COUNT + 2)?)?,
-        supplier_id: row.try_get(LINE_COUNT + 3)?,
-        currency_code: row.try_get(LINE_COUNT + 4)?,
+        line: order.lines.remove(0),
+        order_id: order.id,
+        order_number: order.order_number,
+        order_status: order.status,
+        supplier_id: order.supplier_id,
+        currency_code: order.currency_code,
     }))
+}
+
+/// The order `FOR UPDATE` with its current lines, charges and money.
+async fn current(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    order_id: i64,
+) -> Result<Option<Order>> {
+    let Some(mut order) = header(client, scope.tenant(), company_id, "id", order_id, true).await?
+    else {
+        return Ok(None);
+    };
+    order.lines = current_lines(client, &[order.id])
+        .await?
+        .remove(&order.id)
+        .unwrap_or_default();
+    order.charges = order_charges(client, &[order.id])
+        .await?
+        .remove(&order.id)
+        .unwrap_or_default();
+    let mut priced = [order];
+    money::price_orders(client, scope, &mut priced).await?;
+    let [order] = priced;
+    Ok(Some(order))
 }
 
 /// The locked order with its current lines, or the refusal a missing one is.
@@ -592,53 +600,33 @@ pub(crate) async fn locked(
     company_id: i64,
     order_id: i64,
 ) -> Result<std::result::Result<Order, Refusal>> {
-    let Some(mut order) =
-        header(tx.sql(), scope.tenant(), company_id, "id", order_id, true).await?
-    else {
-        return Ok(Err(Refusal::OrderNotFound));
-    };
-    order.lines = current_lines(tx.sql(), &[order.id])
+    Ok(current(tx.sql(), scope, company_id, order_id)
         .await?
-        .remove(&order.id)
-        .unwrap_or_default();
-    order.charges = order_charges(tx.sql(), &[order.id])
-        .await?
-        .remove(&order.id)
-        .unwrap_or_default();
-    Ok(Ok(order))
+        .ok_or(Refusal::OrderNotFound))
 }
 
 /// Amendment review on the plan's own connection. The caller holds the company
 /// lock, so current lines and active tax rates cannot change before execution.
 pub(crate) async fn amendment_current(
     client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     order_id: i64,
 ) -> Result<Option<Order>> {
-    let Some(row) = client.query_opt(
-        &format!("SELECT {COLUMNS} FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"),
-        &[&tenant, &company_id, &order_id],
-    ).await? else {
-        return Ok(None);
-    };
-    let mut order = from_row(&row)?;
-    order.lines = client.query(
-        &format!("SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_order_lines WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND superseded_by_amendment_id IS NULL ORDER BY line_number"),
-        &[&tenant, &company_id, &order_id],
-    ).await?.iter().map(|row| line_at(row, 0)).collect::<Result<_>>()?;
-    total(&mut order);
-    Ok(Some(order))
+    match client.transaction() {
+        Some(tx) => current(tx, scope, company_id, order_id).await,
+        None => current(client.sql_client().await?, scope, company_id, order_id).await,
+    }
 }
 
 /// The saved order as `get` reads it inside the write's transaction.
 pub(crate) async fn saved(
     tx: &MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     order_id: i64,
 ) -> Result<Outcome<Order>> {
-    get(tx.sql(), tenant, company_id, order_id)
+    get(tx.sql(), scope, company_id, order_id)
         .await?
         .map(Outcome::Saved)
         .ok_or(Error::Internal)

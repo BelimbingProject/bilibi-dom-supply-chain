@@ -553,7 +553,7 @@ impl Orders {
                         "total",
                         Html::text(&format!(
                             "{} {}",
-                            bilibi_locale::money(o.total, 2),
+                            bilibi_locale::money(o.total, o.minor_units),
                             o.currency_code
                         )),
                     )

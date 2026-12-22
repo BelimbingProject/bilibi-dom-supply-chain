@@ -9,7 +9,7 @@ use crate::validate::{
     Checks, LINE_TOTAL_LIMIT,
 };
 use crate::{
-    FieldError, NewRequest, NewRequestLine, Outcome, Refusal, Request, RequestChanges,
+    money, FieldError, NewRequest, NewRequestLine, Outcome, Refusal, Request, RequestChanges,
     RequestEvent, RequestLine, RequestQuery, RequestStatus,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -38,6 +38,7 @@ fn from_row(row: &Row) -> Result<Request> {
         justification: row.try_get(4)?,
         needed_on: row.try_get(5)?,
         currency_code: row.try_get(16)?,
+        minor_units: money::DEFAULT_MINOR_UNITS,
         category: row.try_get(17)?,
         version: row.try_get(18)?,
         approval_request_id: row.try_get(19)?,
@@ -146,7 +147,7 @@ async fn events(
 
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     query: RequestQuery,
 ) -> Result<Vec<Request>> {
@@ -158,7 +159,7 @@ pub(crate) async fn list(
                  WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
                  ORDER BY request_number DESC LIMIT $4"
             ),
-            &[&tenant, &company_id, &status, &query.limit],
+            &[&scope.tenant(), &company_id, &status, &query.limit],
         )
         .await?
         .iter()
@@ -186,6 +187,7 @@ pub(crate) async fn list(
             request.lines.push(line);
         }
     }
+    money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }
 
@@ -193,7 +195,7 @@ pub(crate) async fn list(
 /// reads nothing. Company 0 is never queried.
 pub(crate) async fn list_in(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     companies: &[i64],
     query: RequestQuery,
 ) -> Result<Vec<Request>> {
@@ -212,7 +214,7 @@ pub(crate) async fn list_in(
                  AND ($3::text IS NULL OR status=$3) \
                  ORDER BY inserted_at DESC, id DESC LIMIT $4"
             ),
-            &[&tenant, &companies, &status, &query.limit],
+            &[&scope.tenant(), &companies, &status, &query.limit],
         )
         .await?
         .iter()
@@ -243,6 +245,7 @@ pub(crate) async fn list_in(
             request.lines.push(line);
         }
     }
+    money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }
 
@@ -271,20 +274,23 @@ async fn header(
 
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
 ) -> Result<Option<Request>> {
-    let Some(mut request) = header(client, tenant, company_id, request_id, false).await? else {
+    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, false).await?
+    else {
         return Ok(None);
     };
     request.lines = lines(client, request.id).await?;
     request.events = events(client, request.id).await?;
+    money::price_requests(client, scope, std::slice::from_mut(&mut request)).await?;
     Ok(Some(request))
 }
 
 /// Loads one request by tenant and ID (with its company ID and lines) for
-/// Workflow's subject and approval adapters.
+/// Workflow's subject and approval adapters. An adapter that reads its amount
+/// calls `money::price_requests` first.
 pub(crate) async fn load_by_id(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -323,6 +329,7 @@ pub(crate) async fn load_by_id(
         updated_at: row.try_get(15)?,
         custom_fields: crate::custom::object(row.try_get(16)?)?,
         currency_code: row.try_get(17)?,
+        minor_units: money::DEFAULT_MINOR_UNITS,
         category: row.try_get(18)?,
         version: row.try_get(19)?,
         approval_request_id: row.try_get(20)?,
@@ -341,20 +348,22 @@ pub(crate) async fn locked(
     company_id: i64,
     request_id: i64,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    load_request(tx.sql(), scope.tenant(), company_id, request_id, true).await
+    load_request(tx.sql(), scope, company_id, request_id, true).await
 }
 
 async fn load_request(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
     lock: bool,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    let Some(mut request) = header(client, tenant, company_id, request_id, lock).await? else {
+    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, lock).await?
+    else {
         return Ok(Err(Refusal::RequestNotFound));
     };
     request.lines = lines(client, request.id).await?;
+    money::price_requests(client, scope, std::slice::from_mut(&mut request)).await?;
     Ok(Ok(request))
 }
 
@@ -513,11 +522,11 @@ async fn insert_event(
 /// the caller sees its lines and history at once.
 async fn saved(
     tx: &MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
 ) -> Result<Outcome<Request>> {
-    get(tx.sql(), tenant, company_id, request_id)
+    get(tx.sql(), scope, company_id, request_id)
         .await?
         .map(Outcome::Saved)
         .ok_or(Error::Internal)
@@ -652,7 +661,7 @@ pub(crate) async fn create(
             })
         })
         .await?;
-    saved(tx, tenant, company_id, id).await
+    saved(tx, scope, company_id, id).await
 }
 
 pub(crate) async fn update(
@@ -765,7 +774,7 @@ pub(crate) async fn update(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, request_id).await
+    saved(tx, scope, company_id, request_id).await
 }
 
 /// One status transition and its history row, in one mutation. `stamps`
@@ -836,7 +845,7 @@ async fn transition(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, request_id).await
+    saved(tx, scope, company_id, request_id).await
 }
 
 pub(crate) async fn prepare_submit(
@@ -847,11 +856,7 @@ pub(crate) async fn prepare_submit(
     lock: bool,
 ) -> Result<std::result::Result<Request, Refusal>> {
     let request = match bilibi_ports::on_client!(client, |c| load_request(
-        c,
-        scope.tenant(),
-        company_id,
-        request_id,
-        lock
+        c, scope, company_id, request_id, lock
     )
     .await)?
     {
@@ -990,7 +995,7 @@ pub(crate) async fn submit(
             })
         })
         .await?;
-        return saved(tx, scope.tenant(), company_id, req.id).await;
+        return saved(tx, scope, company_id, req.id).await;
     }
     Ok(Outcome::Saved(req))
 }
@@ -1067,13 +1072,13 @@ pub(crate) async fn decide(
 
 pub(crate) async fn prepare_cancel(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
     reason_text: &str,
     lock: bool,
 ) -> Result<std::result::Result<(Request, Option<String>), Refusal>> {
-    let request = match load_request(client, tenant, company_id, request_id, lock).await? {
+    let request = match load_request(client, scope, company_id, request_id, lock).await? {
         Ok(request) => request,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -1102,19 +1107,11 @@ pub(crate) async fn cancel(
     request_id: i64,
     reason_text: &str,
 ) -> Result<Outcome<Request>> {
-    let (request, reason) = match prepare_cancel(
-        tx.sql(),
-        scope.tenant(),
-        company_id,
-        request_id,
-        reason_text,
-        true,
-    )
-    .await?
-    {
-        Ok(pair) => pair,
-        Err(refusal) => return Ok(Outcome::Refused(refusal)),
-    };
+    let (request, reason) =
+        match prepare_cancel(tx.sql(), scope, company_id, request_id, reason_text, true).await? {
+            Ok(pair) => pair,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        };
     transition(
         tx,
         scope,

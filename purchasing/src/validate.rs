@@ -119,6 +119,27 @@ pub(crate) fn decimal(field: &'static str, value: &str, places: u32) -> Check<Op
     Ok(Some(number))
 }
 
+/// An amount of money when it has at most its currency's `places` decimals.
+pub(crate) fn in_currency(
+    field: &'static str,
+    amount: Decimal,
+    code: &str,
+    places: u32,
+) -> Check<Decimal> {
+    if amount.round_dp(places) != amount {
+        let typed = amount.normalize();
+        return Err(FieldError::new(
+            field,
+            match places {
+                0 => format!("{typed} must be a whole number in {code}"),
+                1 => format!("{typed} has more than the 1 decimal place {code} allows"),
+                _ => format!("{typed} has more than the {places} decimal places {code} allows"),
+            },
+        ));
+    }
+    Ok(amount)
+}
+
 /// A line quantity in a `numeric(20, 4)` column: required, more than zero,
 /// under 10^16 and at most four decimal places.
 pub(crate) fn quantity(field: &'static str, value: &str) -> Check<Decimal> {

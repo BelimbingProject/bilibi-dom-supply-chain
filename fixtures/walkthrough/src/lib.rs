@@ -30,6 +30,7 @@ mod parity;
 mod portal;
 mod price_limits;
 mod receiving;
+mod rounding;
 mod rules_source;
 mod scm_pr2;
 mod supplier_links;
@@ -1698,6 +1699,12 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|error| {
             eprintln!("four-decimal price proof failed: {error}");
+            Error::Internal
+        })?;
+    rounding::run(db, &services, &admin)
+        .await
+        .map_err(|error| {
+            eprintln!("rounded money proof failed: {error}");
             Error::Internal
         })?;
     price_limits::run(db, &services, &manager, &viewer, &client).await?;

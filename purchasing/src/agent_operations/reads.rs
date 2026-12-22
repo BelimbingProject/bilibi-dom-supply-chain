@@ -185,12 +185,12 @@ impl ReadHandler for RequestList {
                 limit: DEFAULT_LIMIT,
             };
             let rows = if let Some(tx) = client.transaction() {
-                requests::list(tx, scope.tenant(), company_id, query)
+                requests::list(tx, scope, company_id, query)
                     .await
                     .map_err(db)?
             } else {
                 let connection = client.sql_client().await.map_err(db)?;
-                requests::list(connection, scope.tenant(), company_id, query)
+                requests::list(connection, scope, company_id, query)
                     .await
                     .map_err(db)?
             };
@@ -226,12 +226,12 @@ impl ReadHandler for OrderList {
                 ..OrderQuery::default()
             };
             let rows = if let Some(tx) = client.transaction() {
-                orders::list(tx, scope.tenant(), company_id, query)
+                orders::list(tx, scope, company_id, query)
                     .await
                     .map_err(db)?
             } else {
                 let connection = client.sql_client().await.map_err(db)?;
-                orders::list(connection, scope.tenant(), company_id, query)
+                orders::list(connection, scope, company_id, query)
                     .await
                     .map_err(db)?
             };
@@ -258,10 +258,10 @@ impl ReadHandler for OrderGet {
                 .map_err(db)?;
             let held = connection(client).await?;
             let row = match held {
-                Client::Tx(tx) => orders::get(tx, scope.tenant(), company_id, order_id)
+                Client::Tx(tx) => orders::get(tx, scope, company_id, order_id)
                     .await
                     .map_err(db)?,
-                Client::Pool(sql) => orders::get(sql, scope.tenant(), company_id, order_id)
+                Client::Pool(sql) => orders::get(sql, scope, company_id, order_id)
                     .await
                     .map_err(db)?,
             };

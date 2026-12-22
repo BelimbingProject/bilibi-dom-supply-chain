@@ -231,6 +231,8 @@ pub struct FreightBill {
     pub forwarder_code: String,
     pub currency_code: String,
     pub amount: Decimal,
+    /// The decimals `amount` is shown with.
+    pub minor_units: u32,
     pub status: FreightStatus,
     pub reference: Option<String>,
     pub notes: Option<String>,

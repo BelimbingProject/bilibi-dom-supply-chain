@@ -31,7 +31,7 @@ fn same(actual: &str, expected: &str, label: &str) -> Result<()> {
     }
 }
 
-fn saved<T>(outcome: Outcome<T>) -> Result<T> {
+pub(super) fn saved<T>(outcome: Outcome<T>) -> Result<T> {
     match outcome {
         Outcome::Saved(record) => Ok(record),
         Outcome::Refused(refusal) => Err(refusal.text().into()),
@@ -39,7 +39,7 @@ fn saved<T>(outcome: Outcome<T>) -> Result<T> {
     }
 }
 
-fn received<T>(outcome: ReceiptOutcome<T>) -> Result<T> {
+pub(super) fn received<T>(outcome: ReceiptOutcome<T>) -> Result<T> {
     match outcome {
         ReceiptOutcome::Saved(record) => Ok(record),
         ReceiptOutcome::Refused(refusal) => Err(refusal.text().into()),
@@ -48,7 +48,7 @@ fn received<T>(outcome: ReceiptOutcome<T>) -> Result<T> {
 }
 
 /// Previews one operation, then commits it: the preview and the saved record.
-async fn plan(
+pub(super) async fn plan(
     db: &mut Db,
     plans: &Plans,
     manager: &Scope,
@@ -172,11 +172,16 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         .remove(0);
     let id = order.id;
     same(&order.lines[0].unit_price.to_string(), PRICE, "order line")?;
-    same(&order.lines[0].line_total.to_string(), "12.5", "line total")?;
+    same(
+        &order.lines[0].line_total.to_string(),
+        "12.50",
+        "line total",
+    )?;
     same(&order.lines[1].unit_price.to_string(), "1.2345", "typed")?;
+    // 3.7035, rounded to the currency's decimals.
     same(
         &order.lines[1].line_total.to_string(),
-        "3.7035",
+        "3.70",
         "typed total",
     )?;
 

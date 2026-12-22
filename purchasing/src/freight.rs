@@ -4,8 +4,10 @@
 use crate::delivery_types::{
     FreightBill, FreightChanges, FreightEvent, FreightStatus, NewFreightBill,
 };
+use crate::validate::in_currency;
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::str::FromStr;
@@ -35,6 +37,7 @@ pub(crate) fn from_row(row: &tokio_postgres::Row) -> Result<FreightBill> {
         forwarder_code: row.try_get(6)?,
         currency_code: row.try_get(7)?,
         amount: row.try_get(8)?,
+        minor_units: crate::money::DEFAULT_MINOR_UNITS,
         status: status(row.try_get::<_, String>(9)?.as_str())?,
         reference: row.try_get(10)?,
         notes: row.try_get(11)?,
@@ -61,22 +64,35 @@ pub(crate) fn to_json(bill: &FreightBill) -> serde_json::Value {
     })
 }
 
+/// Fills each bill's history and the decimals its amount is shown with.
+pub(crate) async fn complete(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    bills: &mut [FreightBill],
+) -> Result<()> {
+    let mut units = crate::money::MinorUnits::default();
+    for bill in bills.iter_mut() {
+        bill.minor_units = units.of(client, scope, &bill.currency_code).await?;
+    }
+    load_events(client, scope.tenant(), bills).await
+}
+
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     bill_id: i64,
 ) -> Result<Option<FreightBill>> {
     let mut bills = client
         .query(
             &format!("{BILL_SELECT} WHERE b.tenant_id=$1 AND b.company_id=$2 AND b.id=$3"),
-            &[&tenant, &company_id, &bill_id],
+            &[&scope.tenant(), &company_id, &bill_id],
         )
         .await?
         .iter()
         .map(from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::freight::load_events(client, tenant, &mut bills).await?;
+    complete(client, scope, &mut bills).await?;
     Ok(bills.pop())
 }
 
@@ -178,13 +194,13 @@ fn currency(value: &str) -> std::result::Result<String, FieldError> {
 
 pub(crate) async fn create(
     tx: &mut MutationTransaction<'_>,
-    scope: &bilibi_tenancy::Scope,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     forwarder_id: i64,
     actor: (i64, Option<i64>),
     input: &NewFreightBill,
 ) -> Result<Outcome<FreightBill>> {
+    let tenant = scope.tenant();
     let amount = match parse_amount(&input.amount) {
         Ok(amount) => amount,
         Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
@@ -197,7 +213,13 @@ pub(crate) async fn create(
         .check(tx, scope, &currency_code)
         .await?
     {
-        Ok(currency) => currency_code = currency.code,
+        Ok(currency) => {
+            if let Err(error) = in_currency("amount", amount, &currency.code, currency.minor_units)
+            {
+                return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
+            }
+            currency_code = currency.code;
+        }
         Err(_) => {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
@@ -281,7 +303,7 @@ pub(crate) async fn create(
         })
         .await?;
     Ok(Outcome::Saved(
-        get(tx.sql(), tenant, company_id, id)
+        get(tx.sql(), scope, company_id, id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -289,12 +311,12 @@ pub(crate) async fn create(
 
 pub(crate) async fn update(
     tx: &mut MutationTransaction<'_>,
-    scope: &bilibi_tenancy::Scope,
-    tenant: i64,
+    scope: &Scope,
     bill_id: i64,
     locked: &LockedBill,
     changes: &FreightChanges,
 ) -> Result<Outcome<FreightBill>> {
+    let tenant = scope.tenant();
     if !matches!(
         locked.status,
         FreightStatus::Draft | FreightStatus::Submitted
@@ -336,6 +358,18 @@ pub(crate) async fn update(
                 "currency_code",
                 "is invalid",
             )])));
+        }
+    }
+    if amount.is_some() || currency_code.is_some() {
+        let Some(bill) = get(tx.sql(), scope, locked.company_id, bill_id).await? else {
+            return Err(Error::Internal);
+        };
+        let code = currency_code.as_deref().unwrap_or(&bill.currency_code);
+        let units = crate::money::MinorUnits::default()
+            .of(tx.sql(), scope, code)
+            .await?;
+        if let Err(error) = in_currency("amount", amount.unwrap_or(bill.amount), code, units) {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
         }
     }
     let (Ok(reference), Ok(notes)) = (reference, notes) else {
@@ -392,7 +426,7 @@ pub(crate) async fn update(
     })
     .await?;
     Ok(Outcome::Saved(
-        get(tx.sql(), tenant, locked.company_id, bill_id)
+        get(tx.sql(), scope, locked.company_id, bill_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -400,11 +434,12 @@ pub(crate) async fn update(
 
 pub(crate) async fn submit(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     bill_id: i64,
     locked: &LockedBill,
     actor: (i64, Option<i64>),
 ) -> Result<Outcome<FreightBill>> {
+    let tenant = scope.tenant();
     if locked.status != FreightStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -456,7 +491,7 @@ pub(crate) async fn submit(
     })
     .await?;
     Ok(Outcome::Saved(
-        get(tx.sql(), tenant, locked.company_id, bill_id)
+        get(tx.sql(), scope, locked.company_id, bill_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -464,13 +499,14 @@ pub(crate) async fn submit(
 
 pub(crate) async fn decide(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     bill_id: i64,
     locked: &LockedBill,
     accept: bool,
     reason: Option<&str>,
     actor: (i64, Option<i64>),
 ) -> Result<Outcome<FreightBill>> {
+    let tenant = scope.tenant();
     if locked.status != FreightStatus::Submitted {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -529,7 +565,7 @@ pub(crate) async fn decide(
     })
     .await?;
     Ok(Outcome::Saved(
-        get(tx.sql(), tenant, locked.company_id, bill_id)
+        get(tx.sql(), scope, locked.company_id, bill_id)
             .await?
             .ok_or(Error::Internal)?,
     ))

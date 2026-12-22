@@ -129,7 +129,6 @@ pub(crate) async fn supplier_orders(
     portal: &PortalScope,
     party: &PartyRows,
 ) -> Result<Vec<crate::Order>> {
-    let tenant = portal.scope().tenant();
     let mut orders = Vec::new();
     for company in &party.companies {
         for supplier in &party.ids {
@@ -139,7 +138,7 @@ pub(crate) async fn supplier_orders(
                     supplier_id: Some(*supplier),
                     limit: crate::MAX_LIMIT,
                 };
-                orders.extend(crate::orders::list(client, tenant, *company, query).await?);
+                orders.extend(crate::orders::list(client, portal.scope(), *company, query).await?);
             }
         }
     }
@@ -163,7 +162,7 @@ pub(crate) async fn supplier_order(
     if !party.companies.contains(&company) {
         return Ok(None);
     }
-    let Some(order) = crate::orders::get(client, tenant, company, order_id).await? else {
+    let Some(order) = crate::orders::get(client, portal.scope(), company, order_id).await? else {
         return Ok(None);
     };
     if !party.ids.contains(&order.supplier_id) || !open(order.status) {
@@ -174,7 +173,7 @@ pub(crate) async fn supplier_order(
 
 async fn notices(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    portal: &PortalScope,
     column: &str,
     ids: &[i64],
     limit: i64,
@@ -188,13 +187,13 @@ async fn notices(
                 "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.notice_number DESC LIMIT $3",
                 crate::delivery::NOTICE_SELECT
             ),
-            &[&tenant, &ids, &limit],
+            &[&portal.scope().tenant(), &ids, &limit],
         )
         .await?
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, tenant, &mut notices).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
     Ok(notices)
 }
 
@@ -204,14 +203,7 @@ pub(crate) async fn supplier_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(
-        client,
-        portal.scope().tenant(),
-        "supplier_id",
-        &party.ids,
-        limit,
-    )
-    .await
+    notices(client, portal, "supplier_id", &party.ids, limit).await
 }
 
 pub(crate) async fn forwarder_notices(
@@ -220,19 +212,12 @@ pub(crate) async fn forwarder_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(
-        client,
-        portal.scope().tenant(),
-        "forwarder_id",
-        &party.ids,
-        limit,
-    )
-    .await
+    notices(client, portal, "forwarder_id", &party.ids, limit).await
 }
 
 async fn notice(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    portal: &PortalScope,
     column: &str,
     ids: &[i64],
     notice_id: i64,
@@ -243,13 +228,13 @@ async fn notice(
                 "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) AND n.id=$3",
                 crate::delivery::NOTICE_SELECT
             ),
-            &[&tenant, &ids, &notice_id],
+            &[&portal.scope().tenant(), &ids, &notice_id],
         )
         .await?
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, tenant, &mut notices).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
     Ok(notices.pop())
 }
 
@@ -259,14 +244,7 @@ pub(crate) async fn supplier_notice(
     party: &PartyRows,
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
-    notice(
-        client,
-        portal.scope().tenant(),
-        "supplier_id",
-        &party.ids,
-        notice_id,
-    )
-    .await
+    notice(client, portal, "supplier_id", &party.ids, notice_id).await
 }
 
 pub(crate) async fn forwarder_bills(
@@ -288,7 +266,7 @@ pub(crate) async fn forwarder_bills(
         .iter()
         .map(crate::freight::from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::freight::load_events(client, tenant, &mut bills).await?;
+    crate::freight::complete(client, portal.scope(), &mut bills).await?;
     Ok(bills)
 }
 
@@ -385,7 +363,7 @@ pub(crate) async fn create_supplier_notice(
     }
     let outcome = crate::delivery::create_notice(
         &mut tx,
-        portal.scope().tenant(),
+        portal.scope(),
         company,
         supplier_id,
         actor(portal),
@@ -438,7 +416,6 @@ pub(crate) async fn create_forwarder_bill(
     let outcome = crate::freight::create(
         &mut tx,
         portal.scope(),
-        portal.scope().tenant(),
         locked.company_id,
         locked.forwarder_id.unwrap_or_default(),
         actor(portal),
@@ -541,13 +518,19 @@ pub(crate) async fn supplier_notice_write(
     let tenant = portal.scope().tenant();
     let outcome = match action {
         NoticeAction::Update(changes) => {
-            crate::delivery_writes::update_notice(&mut tx, tenant, notice_id, &locked, changes)
-                .await?
+            crate::delivery_writes::update_notice(
+                &mut tx,
+                portal.scope(),
+                notice_id,
+                &locked,
+                changes,
+            )
+            .await?
         }
         NoticeAction::Submit => {
             let outcome = crate::delivery_writes::submit_notice(
                 &mut tx,
-                tenant,
+                portal.scope(),
                 notice_id,
                 &locked,
                 actor(portal),
@@ -575,7 +558,7 @@ pub(crate) async fn supplier_notice_write(
         NoticeAction::Cancel => {
             crate::delivery_writes::cancel_notice(
                 &mut tx,
-                tenant,
+                portal.scope(),
                 notice_id,
                 &locked,
                 actor(portal),
@@ -583,8 +566,14 @@ pub(crate) async fn supplier_notice_write(
             .await?
         }
         NoticeAction::DeliveryNote(asset) => {
-            crate::delivery_writes::set_delivery_note(&mut tx, tenant, notice_id, &locked, asset)
-                .await?
+            crate::delivery_writes::set_delivery_note(
+                &mut tx,
+                portal.scope(),
+                notice_id,
+                &locked,
+                asset,
+            )
+            .await?
         }
     };
     crate::finish(tx, &outcome).await?;
@@ -635,12 +624,12 @@ pub(crate) async fn forwarder_bill_write(
     let tenant = portal.scope().tenant();
     let outcome = match action {
         BillAction::Update(changes) => {
-            crate::freight::update(&mut tx, portal.scope(), tenant, bill_id, &locked, changes)
-                .await?
+            crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes).await?
         }
         BillAction::Submit => {
             let outcome =
-                crate::freight::submit(&mut tx, tenant, bill_id, &locked, actor(portal)).await?;
+                crate::freight::submit(&mut tx, portal.scope(), bill_id, &locked, actor(portal))
+                    .await?;
             if let Outcome::Saved(bill) = &outcome {
                 let holders =
                     bilibi_authz::holders(tx.sql(), tenant, crate::APPROVE_ORDERS, 50).await?;

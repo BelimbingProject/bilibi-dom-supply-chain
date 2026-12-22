@@ -678,7 +678,7 @@ impl Deliveries {
             bills.push(&Html::text(&format!(
                 "Bill #{} {} {} [{}] ",
                 bill.bill_number,
-                bilibi_locale::money(bill.amount, 2),
+                bilibi_locale::money(bill.amount, bill.minor_units),
                 bill.currency_code,
                 bill.status.as_str()
             )));

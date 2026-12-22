@@ -568,6 +568,8 @@ pub(super) struct ReturnPage {
     core: Arc<Core>,
     id: i64,
     goods: Option<GoodsReturn>,
+    /// The decimals of the order's money.
+    minor_units: u32,
     can_manage: bool,
     can_approve: bool,
     flash: Flash,
@@ -579,6 +581,7 @@ impl ReturnPage {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             goods: None,
+            minor_units: crate::money::DEFAULT_MINOR_UNITS,
             can_manage: false,
             can_approve: false,
             flash: Flash::default(),
@@ -599,6 +602,15 @@ impl ReturnPage {
             Err(Error::NotFound) => None,
             Err(error) => return Err(error),
         };
+        if let Some(goods) = &self.goods {
+            let purchasing = &self.core.purchasing;
+            if let Some(order) = purchasing
+                .get_order_in_tenant(db, scope, goods.order_id)
+                .await?
+            {
+                self.minor_units = order.minor_units;
+            }
+        }
         Ok(())
     }
 
@@ -719,7 +731,14 @@ impl ReturnPage {
                     .slot("price", Html::text(&super::format_price(line.unit_price)))
                     .slot(
                         "amount",
-                        Html::text(&bilibi_locale::money(line.quantity * line.unit_price, 2)),
+                        Html::text(&bilibi_locale::money(
+                            crate::money::line_total(
+                                line.quantity,
+                                line.unit_price,
+                                self.minor_units,
+                            ),
+                            self.minor_units,
+                        )),
                     ))
             })
             .collect::<Result<Vec<_>>>()?;

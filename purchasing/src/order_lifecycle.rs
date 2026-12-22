@@ -196,7 +196,7 @@ async fn insert(
             })
         })
         .await?;
-    saved(tx, tenant, company_id, id).await
+    saved(tx, scope, company_id, id).await
 }
 
 pub(crate) async fn create(
@@ -256,7 +256,7 @@ pub(crate) async fn prepare_from_request(
     request_id: i64,
     input: &crate::OrderFromRequest,
 ) -> Result<std::result::Result<PreparedOrder, Refusal>> {
-    let Some(request) = requests::get(client, scope.tenant(), company_id, request_id).await? else {
+    let Some(request) = requests::get(client, scope, company_id, request_id).await? else {
         return Ok(Err(Refusal::RequestNotFound));
     };
     let order = match build_from_request(&request, input) {
@@ -398,7 +398,7 @@ pub(crate) async fn update(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, order_id).await
+    saved(tx, scope, company_id, order_id).await
 }
 
 pub(crate) async fn check_submit(

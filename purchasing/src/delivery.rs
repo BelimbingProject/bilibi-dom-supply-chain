@@ -12,6 +12,7 @@ use crate::delivery_types::{
 use crate::validate::{date, optional_text, Checks, INVALID};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -83,9 +84,10 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
 /// the whole page rather than a round trip per row.
 pub(crate) async fn load_notice_details(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     notices: &mut [DeliveryNotice],
 ) -> Result<()> {
+    let tenant = scope.tenant();
     if notices.is_empty() {
         return Ok(());
     }
@@ -124,7 +126,7 @@ pub(crate) async fn load_notice_details(
         .iter()
         .map(crate::freight::from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::freight::load_events(client, tenant, &mut bills).await?;
+    crate::freight::complete(client, scope, &mut bills).await?;
     for notice in notices.iter_mut() {
         notice.lines = lines
             .iter()
@@ -179,10 +181,11 @@ pub(crate) async fn load_notice_details(
 
 pub(crate) async fn list_notices(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     query: DeliveryQuery,
 ) -> Result<Vec<DeliveryNotice>> {
+    let tenant = scope.tenant();
     let status = query.status.map(DeliveryStatus::as_str);
     let mut notices = client
         .query(
@@ -197,16 +200,17 @@ pub(crate) async fn list_notices(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, tenant, &mut notices).await?;
+    load_notice_details(client, scope, &mut notices).await?;
     Ok(notices)
 }
 
 pub(crate) async fn get_notice(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
+    let tenant = scope.tenant();
     let mut notices = client
         .query(
             &format!("{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"),
@@ -216,7 +220,7 @@ pub(crate) async fn get_notice(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, tenant, &mut notices).await?;
+    load_notice_details(client, scope, &mut notices).await?;
     Ok(notices.pop())
 }
 
@@ -332,12 +336,13 @@ pub(crate) async fn validate_notice_lines(
 /// already proved who may do it and locked the buying company.
 pub(crate) async fn create_notice(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     supplier_id: i64,
     actor: (i64, Option<i64>),
     input: &NewDeliveryNotice,
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     let order = tx
         .sql()
         .query_opt(
@@ -444,7 +449,7 @@ pub(crate) async fn create_notice(
         })
         .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, company_id, created)
+        get_notice(tx.sql(), scope, company_id, created)
             .await?
             .ok_or(Error::Internal)?,
     ))

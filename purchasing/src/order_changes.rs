@@ -182,7 +182,7 @@ pub(crate) async fn amend(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, order_id).await
+    saved(tx, scope, company_id, order_id).await
 }
 
 /// One line's new received quantity, judged by `judge` (the receipt's
@@ -345,7 +345,7 @@ pub(crate) async fn record_receipt(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, order_id).await
+    saved(tx, scope, company_id, order_id).await
 }
 
 /// Goods taken back when a receipt is reversed: each line subtracts from a
@@ -398,7 +398,7 @@ pub(crate) async fn reverse_receipt(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, order_id).await
+    saved(tx, scope, company_id, order_id).await
 }
 
 /// A sibling's transaction must attribute the same tenant, user and

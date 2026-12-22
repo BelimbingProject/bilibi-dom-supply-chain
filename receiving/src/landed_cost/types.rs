@@ -47,6 +47,8 @@ pub struct LandedCost {
     pub reason: Option<String>,
     pub effective_on: String,
     pub currency_code: String,
+    /// The decimals its money is shown with.
+    pub minor_units: u32,
     pub supplier_id: Option<i64>,
     pub reference: Option<String>,
     pub notes: Option<String>,
@@ -87,6 +89,8 @@ pub struct LandedCostCharge {
     pub reference: Option<String>,
     pub currency_code: String,
     pub amount: Decimal,
+    /// The decimals `amount` is shown with.
+    pub minor_units: u32,
     pub allocation_method: AllocationMethod,
     pub exchange_rate: Option<Decimal>,
     pub rate_date: Option<String>,
@@ -124,6 +128,8 @@ pub struct LandedCostEvent {
 pub struct ReceiptLineLandedSummary {
     pub receipt_line_id: i64,
     pub currency_code: String,
+    /// The decimals `allocated_amount` is shown with.
+    pub minor_units: u32,
     pub allocated_amount: Decimal,
     pub unit_cost_delta: Decimal,
 }

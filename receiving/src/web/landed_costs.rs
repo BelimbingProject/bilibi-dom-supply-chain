@@ -500,7 +500,7 @@ impl LandedCosts {
                 format!(
                     "{} {}",
                     lc.currency_code,
-                    bilibi_locale::money(lc.total_allocated(), 2)
+                    bilibi_locale::money(lc.total_allocated(), lc.minor_units)
                 )
             } else {
                 "—".into()

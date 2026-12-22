@@ -204,11 +204,11 @@ async fn current_request(
     request: i64,
 ) -> Result<Request> {
     if let Some(tx) = client.transaction() {
-        requests::get(tx, scope.tenant(), company, request).await
+        requests::get(tx, scope, company, request).await
     } else {
         requests::get(
             client.sql_client().await.map_err(db)?,
-            scope.tenant(),
+            scope,
             company,
             request,
         )
@@ -308,7 +308,7 @@ async fn decide(
         company_id,
         APPROVE_REQUESTS,
         async {
-            let current = requests::get(tx.sql(), scope.tenant(), company_id, request_id)
+            let current = requests::get(tx.sql(), scope, company_id, request_id)
                 .await?
                 .ok_or(bilibi_database::Error::NotFound)?;
             if expected_revision != revision(&current) {
@@ -338,10 +338,10 @@ async fn preview_cancel(
     let request = id(input, "request_id")?;
     let reason = bilibi_agent_api::text_field(input, "reason");
     let prepared = if let Some(tx) = client.transaction() {
-        requests::prepare_cancel(tx, scope.tenant(), company, request, &reason, false).await
+        requests::prepare_cancel(tx, scope, company, request, &reason, false).await
     } else {
         let sql = client.sql_client().await.map_err(db)?;
-        requests::prepare_cancel(sql, scope.tenant(), company, request, &reason, false).await
+        requests::prepare_cancel(sql, scope, company, request, &reason, false).await
     }
     .map_err(db)?;
     sql_refusal(scope, prepared)?;
