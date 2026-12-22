@@ -168,6 +168,7 @@ pub async fn run(
                     effective_on: "2026-01-01".into(),
                     effective_until: "2026-01-31".into(),
                     active: true,
+                    ..NewPriceAgreement::default()
                 },
             )
             .await,

@@ -1,8 +1,10 @@
 //! Supplier price agreements: one effective-dated unit price for a supplier,
-//! item reference, currency and minimum quantity. The company lock keeps two
+//! item reference, currency and minimum quantity, optionally capped by an
+//! exclusive maximum quantity. The company lock keeps two
 //! active agreements for that break from overlapping. An inactive agreement
-//! does not block a replacement. A blank order-line price looks an active
-//! agreement up; a typed price is kept as given.
+//! does not block a replacement. Agreements with different minimum quantities
+//! are tiers, capped or not: the highest minimum that applies wins. A blank
+//! order-line price looks an active agreement up; a typed price is kept as given.
 use crate::orders::currency_code;
 use crate::validate::{date, decimal, optional_text, required_text, Checks, BLANK, INVALID};
 use crate::{
@@ -16,7 +18,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,to_char(effective_on,'YYYY-MM-DD'),to_char(effective_until,'YYYY-MM-DD'),active,inserted_at,updated_at,company_id";
+const COLUMNS: &str = "id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on::text AS effective_on_text,effective_until::text AS effective_until_text,active,inserted_at,updated_at,company_id,max_quantity";
 
 /// One supplier price agreement.
 #[derive(Clone, Debug)]
@@ -26,6 +28,8 @@ pub struct PriceAgreement {
     pub external_item_ref: String,
     pub currency_code: String,
     pub min_quantity: Decimal,
+    /// Exclusive ceiling: the price applies below this quantity. None means no ceiling.
+    pub max_quantity: Option<Decimal>,
     pub unit_price: Decimal,
     pub effective_on: String,
     pub effective_until: Option<String>,
@@ -43,6 +47,8 @@ pub struct NewPriceAgreement {
     pub external_item_ref: String,
     pub currency_code: String,
     pub min_quantity: String,
+    /// Blank means no ceiling.
+    pub max_quantity: String,
     pub unit_price: String,
     pub effective_on: String,
     pub effective_until: String,
@@ -53,6 +59,8 @@ pub struct NewPriceAgreement {
 #[derive(Clone, Debug, Default)]
 pub struct PriceAgreementChanges {
     pub min_quantity: Option<String>,
+    /// Omit to keep the stored ceiling; a blank value removes it.
+    pub max_quantity: Option<String>,
     pub unit_price: Option<String>,
     pub effective_on: Option<String>,
     pub effective_until: Option<String>,
@@ -88,6 +96,7 @@ fn from_row(row: &Row) -> Result<PriceAgreement> {
         inserted_at: row.try_get(9)?,
         updated_at: row.try_get(10)?,
         company_id: row.try_get(11)?,
+        max_quantity: row.try_get(12)?,
     })
 }
 
@@ -98,6 +107,7 @@ pub(crate) fn to_json(agreement: &PriceAgreement) -> serde_json::Value {
         "external_item_ref": agreement.external_item_ref,
         "currency_code": agreement.currency_code,
         "min_quantity": agreement.min_quantity.to_string(),
+        "max_quantity": agreement.max_quantity.map(|quantity| quantity.to_string()),
         "unit_price": agreement.unit_price.to_string(),
         "effective_on": agreement.effective_on,
         "effective_until": agreement.effective_until,
@@ -110,6 +120,7 @@ struct Valid {
     external_item_ref: String,
     currency_code: String,
     min_quantity: Decimal,
+    max_quantity: Option<Decimal>,
     unit_price: Decimal,
     effective_on: String,
     effective_until: Option<String>,
@@ -127,9 +138,26 @@ fn money(field: &'static str, value: &str) -> std::result::Result<Decimal, Field
     Ok(number)
 }
 
+/// A blank ceiling is none. A set one is a quantity above `min`.
+fn ceiling(value: &str, min: Decimal) -> std::result::Result<Option<Decimal>, FieldError> {
+    let Some(max) = decimal("max_quantity", value, 4)? else {
+        return Ok(None);
+    };
+    if max >= Decimal::from(10_000_000_000_000_000_i64) {
+        return Err(FieldError::new("max_quantity", "must be less than 1E+16"));
+    }
+    if max <= min {
+        return Err(FieldError::new(
+            "max_quantity",
+            "must be greater than the minimum quantity",
+        ));
+    }
+    Ok(Some(max))
+}
+
 fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<FieldError>> {
     let mut checks = Checks::default();
-    let valid = Valid {
+    let mut valid = Valid {
         supplier_id: checks.take(
             input
                 .supplier_id
@@ -143,6 +171,7 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
         )),
         currency_code: checks.take(currency_code(&input.currency_code)),
         min_quantity: checks.take(money("min_quantity", &input.min_quantity)),
+        max_quantity: None,
         unit_price: checks.take(money("unit_price", &input.unit_price)),
         effective_on: checks
             .take(date("effective_on", &input.effective_on))
@@ -150,6 +179,7 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
         effective_until: checks.take(date("effective_until", &input.effective_until)),
         active: input.active,
     };
+    valid.max_quantity = checks.take(ceiling(&input.max_quantity, valid.min_quantity));
     if valid.effective_on.is_empty() {
         checks.take(Err::<String, _>(FieldError::new("effective_on", BLANK)));
     }
@@ -166,8 +196,10 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
     checks.finish().map(|()| valid)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn overlaps(
     client: &(impl GenericClient + Sync),
+    tenant: i64,
     company_id: i64,
     except_id: i64,
     supplier_id: i64,
@@ -181,7 +213,7 @@ async fn overlaps(
     Ok(client
         .query_opt(
             "SELECT 1 FROM supply_chain_purchasing_price_agreements \
-             WHERE company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
+             WHERE tenant_id=$9 AND company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
                AND min_quantity=$5 AND id <> $6 AND active \
                AND effective_on <= COALESCE($8::text::date, DATE '9999-12-31') \
                AND $7::text::date <= COALESCE(effective_until, DATE '9999-12-31')",
@@ -194,6 +226,7 @@ async fn overlaps(
                 &except_id,
                 &effective_on,
                 &until,
+                &tenant,
             ],
         )
         .await?
@@ -207,25 +240,92 @@ fn overlap_refusal() -> Refusal {
     )])
 }
 
+const LIST_ORDER: &str =
+    "supplier_id, external_item_ref, currency_code, min_quantity, effective_on DESC, id";
+
+/// One page of the company's agreements in list order (supplier, item,
+/// currency, minimum quantity, newest effective date, id). `after_id` is the
+/// last row of the previous page; an id that is not one of this company's
+/// agreements (or, when filtered, that supplier's) is not found.
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     supplier_id: Option<i64>,
+    after_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<PriceAgreement>> {
     let limit = limit.clamp(1, MAX_LIMIT);
-    let sql = format!(
-        "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
-         WHERE tenant_id=$1 AND company_id=$2 AND ($3::bigint IS NULL OR supplier_id=$3) \
-         ORDER BY supplier_id, external_item_ref, currency_code, min_quantity, effective_on DESC LIMIT $4"
-    );
-    client
-        .query(&sql, &[&tenant, &company_id, &supplier_id, &limit])
-        .await?
-        .iter()
-        .map(from_row)
-        .collect()
+    let rows = match after_id {
+        None => match supplier_id {
+            Some(supplier) => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
+                     WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
+                     ORDER BY {LIST_ORDER} LIMIT $4"
+                );
+                client
+                    .query(&sql, &[&tenant, &company_id, &supplier, &limit])
+                    .await?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
+                     WHERE tenant_id=$1 AND company_id=$2 \
+                     ORDER BY {LIST_ORDER} LIMIT $3"
+                );
+                client.query(&sql, &[&tenant, &company_id, &limit]).await?
+            }
+        },
+        Some(id) => {
+            let row = get(client, tenant, company_id, id)
+                .await?
+                .ok_or(bilibi_database::Error::NotFound)?;
+            if supplier_id.is_some_and(|s| s != row.supplier_id) {
+                return Err(bilibi_database::Error::NotFound);
+            }
+            let after_key = if supplier_id.is_some() {
+                "supplier_id=$3 AND (external_item_ref, currency_code, min_quantity) > ($4, $5, $6)"
+            } else {
+                "(supplier_id, external_item_ref, currency_code, min_quantity) > ($3, $4, $5, $6)"
+            };
+            let same_key = "tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
+                            AND external_item_ref=$4 AND currency_code=$5 AND min_quantity=$6";
+            let sql = format!(
+                "SELECT {COLUMNS} FROM (\
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE {same_key} AND effective_on=$7::text::date AND id > $8 \
+                    ORDER BY {LIST_ORDER} LIMIT $9) \
+                   UNION ALL \
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE {same_key} AND effective_on < $7::text::date \
+                    ORDER BY {LIST_ORDER} LIMIT $9) \
+                   UNION ALL \
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE tenant_id=$1 AND company_id=$2 AND {after_key} \
+                    ORDER BY {LIST_ORDER} LIMIT $9)\
+                 ) AS page \
+                 ORDER BY {LIST_ORDER} LIMIT $9"
+            );
+            client
+                .query(
+                    &sql,
+                    &[
+                        &tenant,
+                        &company_id,
+                        &row.supplier_id,
+                        &row.external_item_ref,
+                        &row.currency_code,
+                        &row.min_quantity,
+                        &row.effective_on,
+                        &row.id,
+                        &limit,
+                    ],
+                )
+                .await?
+        }
+    };
+    rows.iter().map(from_row).collect()
 }
 
 /// Agreements in every positive `companies` id. An empty slice reads nothing.
@@ -295,7 +395,7 @@ fn order_quantity(quantity: Decimal) -> std::result::Result<(), FieldError> {
 }
 
 /// The active agreement with the greatest minimum quantity at or below
-/// `quantity`, then the latest effective date. None when nothing matches.
+/// `quantity` whose ceiling, if any, is above it, then the latest effective date. None when nothing matches.
 /// Currency, the item reference, the quantity and `on` are judged as an order
 /// line judges them; a value that fails is a field error.
 pub(crate) async fn quote(
@@ -334,8 +434,8 @@ pub(crate) async fn quote(
                AND external_item_ref=$5 AND active \
                AND effective_on <= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date) \
                AND (effective_until IS NULL OR effective_until >= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date)) \
-               AND min_quantity <= $7 \
-             ORDER BY min_quantity DESC, effective_on DESC LIMIT 1",
+               AND min_quantity <= $7 AND (max_quantity IS NULL OR $7 < max_quantity) \
+             ORDER BY min_quantity DESC, effective_on DESC, id DESC LIMIT 1",
             &[
                 &tenant,
                 &company_id,
@@ -368,6 +468,7 @@ pub(crate) async fn create(
     };
     if overlaps(
         tx.sql(),
+        tenant,
         company_id,
         0,
         valid.supplier_id,
@@ -392,12 +493,12 @@ pub(crate) async fn create(
                 let row = sql
                     .query_one(
                         &format!(
-                            "INSERT INTO supply_chain_purchasing_price_agreements(tenant_id,company_id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on,effective_until,active,inserted_at,updated_at) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9::text::date,$10,now(),now()) RETURNING {COLUMNS}"
+                            "INSERT INTO supply_chain_purchasing_price_agreements(tenant_id,company_id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on,effective_until,active,max_quantity,inserted_at,updated_at) \
+                             VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9::text::date,$10,$11,now(),now()) RETURNING {COLUMNS}"
                         ),
                         &[
                             &tenant, &company_id, &valid.supplier_id, &valid.external_item_ref, &valid.currency_code,
-                            &valid.min_quantity, &valid.unit_price, &valid.effective_on, &valid.effective_until, &valid.active,
+                            &valid.min_quantity, &valid.unit_price, &valid.effective_on, &valid.effective_until, &valid.active, &valid.max_quantity,
                         ],
                     )
                     .await?;
@@ -433,6 +534,16 @@ pub(crate) async fn update(
     if let Some(value) = &changes.min_quantity {
         next.min_quantity = checks.take(money("min_quantity", value));
     }
+    if let Some(value) = &changes.max_quantity {
+        next.max_quantity = checks.take(ceiling(value, next.min_quantity));
+    } else if let Some(max) = next.max_quantity {
+        if max <= next.min_quantity {
+            checks.take(Err::<(), _>(FieldError::new(
+                "max_quantity",
+                "must be greater than the minimum quantity",
+            )));
+        }
+    }
     if let Some(value) = &changes.unit_price {
         next.unit_price = checks.take(money("unit_price", value));
     }
@@ -463,6 +574,7 @@ pub(crate) async fn update(
     }
     if overlaps(
         tx.sql(),
+        tenant,
         company_id,
         current.id,
         current.supplier_id,
@@ -483,8 +595,8 @@ pub(crate) async fn update(
                     .query_one(
                         &format!(
                             "UPDATE supply_chain_purchasing_price_agreements \
-                             SET min_quantity=$3,unit_price=$4,effective_on=$5::text::date,effective_until=$6::text::date,active=$7,updated_at=now() \
-                             WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                             SET min_quantity=$3,unit_price=$4,effective_on=$5::text::date,effective_until=$6::text::date,active=$7,max_quantity=$8,updated_at=now() \
+                             WHERE tenant_id=$9 AND company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                         ),
                         &[
                             &company_id,
@@ -494,6 +606,8 @@ pub(crate) async fn update(
                             &next.effective_on,
                             &next.effective_until,
                             &next.active,
+                            &next.max_quantity,
+                            &tenant,
                         ],
                     )
                     .await?;
@@ -528,12 +642,31 @@ macro_rules! save {
 
 impl Purchasing {
     /// The company's price agreements, newest effective date first within a break.
+    /// Reads the first page; see [`Purchasing::list_price_agreements_after`] to go on.
     pub async fn list_price_agreements(
         &self,
         db: &Db,
         scope: &Scope,
         company_id: i64,
         supplier_id: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<PriceAgreement>> {
+        self.list_price_agreements_after(db, scope, company_id, supplier_id, None, limit)
+            .await
+    }
+
+    /// One page of price agreements in a stable order. Pass the `id` of the last
+    /// row of the previous page as `after_id` (`None` for the first page); a page
+    /// shorter than the effective limit (`100` when `limit` is `0`, else clamped
+    /// to `1..=500`) is the last. An `after_id` that is not in the listed company
+    /// and supplier is not found.
+    pub async fn list_price_agreements_after(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        supplier_id: Option<i64>,
+        after_id: Option<i64>,
         limit: i64,
     ) -> Result<Vec<PriceAgreement>> {
         let client = db.get().await?;
@@ -543,6 +676,7 @@ impl Purchasing {
             scope.tenant(),
             company_id,
             supplier_id,
+            after_id,
             if limit == 0 { DEFAULT_LIMIT } else { limit },
         )
         .await

@@ -1,7 +1,8 @@
 //! `/supply-chain/price-agreements`: effective-dated unit prices by supplier,
-//! item, currency and minimum quantity. Viewing needs
-//! `supply-chain.purchasing.view`. Adding and the active switch need
-//! `supply-chain.purchasing.configuration.manage`, read again on every write.
+//! item, currency and quantity tier (minimum and optional exclusive maximum).
+//! Viewing needs `supply-chain.purchasing.view`. Adding and the active switch
+//! need `supply-chain.purchasing.configuration.manage`, read again on every
+//! write.
 use super::lists::{columns, sort, table};
 use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::{PriceAgreement, Supplier, CONFIGURE};
@@ -24,7 +25,8 @@ const DENIED: &str = "You do not have permission to configure purchasing.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: [
-            "company", "supplier", "item", "currency", "minimum", "price", "from", "until", "state",
+            "company", "supplier", "item", "currency", "minimum", "maximum", "price", "from",
+            "until", "state",
         ]
         .into_iter()
         .map(|column| (column.to_owned(), SortDir::Asc))
@@ -94,12 +96,13 @@ impl Prices {
                         ("item", "Item"),
                         ("currency", "Currency"),
                         ("minimum", "Minimum"),
+                        ("maximum", "Below quantity"),
                         ("price", "Unit price"),
                         ("from", "From"),
                         ("until", "Until"),
                         ("state", "Active"),
                     ],
-                    &["minimum", "price"],
+                    &["minimum", "maximum", "price"],
                 ),
             )
             .map_err(|_| Error::Internal)?,
@@ -270,6 +273,7 @@ impl Prices {
             "external_item_ref": value("agreement[external_item_ref]"),
             "currency_code": value("agreement[currency_code]"),
             "min_quantity": value("agreement[min_quantity]"),
+            "max_quantity": value("agreement[max_quantity]"),
             "unit_price": value("agreement[unit_price]"),
             "effective_on": value("agreement[effective_on]"),
             "effective_until": value("agreement[effective_until]"),
@@ -413,6 +417,7 @@ impl Prices {
                 .required()
                 .attr("inputmode", "decimal")
                 .hint("Applies at or above this ordered quantity, or use 0 for any quantity."),
+            field("max_quantity", "Below quantity").attr("inputmode", "decimal"),
             field("unit_price", "Unit price")
                 .required()
                 .attr("inputmode", "decimal"),
@@ -440,6 +445,7 @@ impl Prices {
                 "item" => a.external_item_ref.cmp(&b.external_item_ref),
                 "currency" => a.currency_code.cmp(&b.currency_code),
                 "minimum" => a.min_quantity.cmp(&b.min_quantity),
+                "maximum" => a.max_quantity.cmp(&b.max_quantity),
                 "price" => a.unit_price.cmp(&b.unit_price),
                 "from" => a.effective_on.cmp(&b.effective_on),
                 "until" => a.effective_until.cmp(&b.effective_until),
@@ -478,6 +484,13 @@ impl Prices {
                     .slot(
                         "minimum",
                         Html::text(&super::format_qty(agreement.min_quantity)),
+                    )
+                    .slot(
+                        "maximum",
+                        agreement
+                            .max_quantity
+                            .map(|quantity| Html::text(&super::format_qty(quantity)))
+                            .unwrap_or(Html::EMPTY),
                     )
                     .slot(
                         "price",

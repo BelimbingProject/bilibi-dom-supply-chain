@@ -337,16 +337,27 @@ impl ReadHandler for PriceList {
             let company_id = company(input)?;
             let supplier_id = supplier_filter(input)?;
             let limit = limit_of(input)?;
+            let after = match input.get("after_id") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_i64()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| bilibi_agent_api::invalid("after_id", "is invalid"))?,
+                ),
+            };
             crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
             let held = connection(client).await?;
             let rows = match held {
-                Client::Tx(tx) => prices::list(tx, scope.tenant(), company_id, supplier_id, limit)
-                    .await
-                    .map_err(db)?,
+                Client::Tx(tx) => {
+                    prices::list(tx, scope.tenant(), company_id, supplier_id, after, limit)
+                        .await
+                        .map_err(db)?
+                }
                 Client::Pool(sql) => {
-                    prices::list(sql, scope.tenant(), company_id, supplier_id, limit)
+                    prices::list(sql, scope.tenant(), company_id, supplier_id, after, limit)
                         .await
                         .map_err(db)?
                 }
@@ -490,7 +501,8 @@ pub(crate) fn price_list_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
-        "limit":{"type":"integer","minimum":1,"maximum":500}
+        "limit":{"type":"integer","minimum":1,"maximum":500},
+        "after_id":{"type":"integer","minimum":1,"description":"The last record id of the previous page. Omit for the first page."}
     }})
 }
 
