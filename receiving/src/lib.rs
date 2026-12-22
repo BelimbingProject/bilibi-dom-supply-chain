@@ -92,6 +92,21 @@ impl Receiving {
         Ok(())
     }
 
+    /// A landed cost write's answer, its saved cost carrying its decimals.
+    async fn show_saved(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        outcome: Result<Outcome<LandedCost>>,
+    ) -> Result<Outcome<LandedCost>> {
+        let mut outcome = outcome?;
+        if let Outcome::Saved(cost) = &mut outcome {
+            self.show_units(client, scope, std::slice::from_mut(cost))
+                .await?;
+        }
+        Ok(outcome)
+    }
+
     /// Current append-only setting, or zero with absent setter/time.
     pub async fn get_settings(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Settings> {
         let c = db.get().await?;
@@ -415,7 +430,10 @@ impl Receiving {
             company_id,
             MANAGE_RECEIPTS,
             "supply_chain.receiving.landed_cost.create",
-            |tx| landed_cost::create(self, &mut tx, scope, company_id, input)
+            |tx| async {
+                let outcome = landed_cost::create(self, &mut tx, scope, company_id, input).await;
+                self.show_saved(tx.sql(), scope, outcome).await
+            }
         )
     }
 
@@ -433,7 +451,11 @@ impl Receiving {
             company_id,
             POST_RECEIPTS,
             "supply_chain.receiving.landed_cost.post",
-            |tx| landed_cost::post(self, &mut tx, scope, company_id, landed_cost_id)
+            |tx| async {
+                let outcome =
+                    landed_cost::post(self, &mut tx, scope, company_id, landed_cost_id).await;
+                self.show_saved(tx.sql(), scope, outcome).await
+            }
         )
     }
 
@@ -452,7 +474,11 @@ impl Receiving {
             company_id,
             MANAGE_RECEIPTS,
             "supply_chain.receiving.landed_cost.cancel",
-            |tx| landed_cost::cancel(&mut tx, scope, company_id, landed_cost_id, reason)
+            |tx| async {
+                let outcome =
+                    landed_cost::cancel(&mut tx, scope, company_id, landed_cost_id, reason).await;
+                self.show_saved(tx.sql(), scope, outcome).await
+            }
         )
     }
 
@@ -471,7 +497,12 @@ impl Receiving {
             company_id,
             POST_RECEIPTS,
             "supply_chain.receiving.landed_cost.reverse",
-            |tx| landed_cost::reverse(self, &mut tx, scope, company_id, landed_cost_id, input)
+            |tx| async {
+                let outcome =
+                    landed_cost::reverse(self, &mut tx, scope, company_id, landed_cost_id, input)
+                        .await;
+                self.show_saved(tx.sql(), scope, outcome).await
+            }
         )
     }
 

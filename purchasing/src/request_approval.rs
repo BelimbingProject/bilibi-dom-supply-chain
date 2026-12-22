@@ -499,12 +499,28 @@ impl ApprovalAdapter for RequestApprovalOwner {
         subject: &'a Subject,
     ) -> OwnerFuture<'a, ApprovalSubject> {
         Box::pin(async move {
-            let (company_id, request) =
+            let (company_id, mut request) =
                 requests::load_by_id(sql, scope.tenant(), subject.id, false)
                     .await?
                     .ok_or(Error::NotFound)?;
             let currency = request.currency_code.clone().ok_or(Error::Invalid)?;
-            Ok(build_subject(company_id, &request, currency, None))
+            let account = request
+                .submitted_by_user_id
+                .unwrap_or(request.created_by_user_id);
+            match self
+                .authentication
+                .authenticate(sql, scope.tenant(), account, String::new())
+                .await
+            {
+                Ok(submitter) => {
+                    let requests = std::slice::from_mut(&mut request);
+                    crate::money::price_requests(sql, &submitter, requests).await?;
+                }
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+            let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
+            Ok(build_subject(company_id, &request, currency, kept))
         })
     }
 

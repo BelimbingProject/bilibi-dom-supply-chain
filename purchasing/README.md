@@ -261,9 +261,14 @@ request an order was made from; a request may be ordered more than once.
   zero). Its `tax_amount` is that rounded total times the rate over 100,
   rounded the same way. An order's `subtotal`, `tax_total` and `total` add the
   rounded figures of its current lines. `purchasing/src/money.rs` is the only
-  place this is worked out: pages, previews, the order-line port and the
-  portal read its result. An order that had left draft before this rule keeps
-  the totals it showed then, until an amendment changes its lines.
+  place this is worked out: pages, previews, the order-line port, the portal,
+  agent reads and the purchase return page use its result.
+  - A new or draft order rounds its lines, tax and totals at its currency's
+    own decimals (JPY 0, KWD 3).
+  - An order that had already left draft when this rule arrived keeps the
+    figures shown then: lines and totals at two decimals, with the totals
+    saved by migration 010, which may differ from the sum of the rounded
+    lines. They change only when an amendment changes its lines.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
