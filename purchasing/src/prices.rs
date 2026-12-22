@@ -2,10 +2,9 @@
 //! item reference, currency and minimum quantity, optionally capped by an
 //! exclusive maximum quantity. The company lock keeps two
 //! active agreements for that break from overlapping. An inactive agreement
-//! does not block a replacement. Two agreements also overlap when both have a
-//! ceiling and their quantity ranges intersect; ranges that only touch
-//! (1 to 100 and 100 upward) do not. A blank order-line price looks an active
-//! agreement up; a typed price is kept as given.
+//! does not block a replacement. Agreements with different minimum quantities
+//! are tiers, capped or not: the highest minimum that applies wins. A blank
+//! order-line price looks an active agreement up; a typed price is kept as given.
 use crate::orders::currency_code;
 use crate::validate::{date, decimal, optional_text, required_text, Checks, BLANK, INVALID};
 use crate::{
@@ -200,13 +199,13 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
 #[allow(clippy::too_many_arguments)]
 async fn overlaps(
     client: &(impl GenericClient + Sync),
+    tenant: i64,
     company_id: i64,
     except_id: i64,
     supplier_id: i64,
     item: &str,
     currency: &str,
     min_quantity: Decimal,
-    max_quantity: Option<Decimal>,
     effective_on: &str,
     effective_until: Option<&str>,
 ) -> Result<bool> {
@@ -214,10 +213,8 @@ async fn overlaps(
     Ok(client
         .query_opt(
             "SELECT 1 FROM supply_chain_purchasing_price_agreements \
-             WHERE company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
-               AND (min_quantity=$5 OR (max_quantity IS NOT NULL AND $9::numeric IS NOT NULL \
-                    AND min_quantity < $9::numeric AND $5 < max_quantity)) \
-               AND id <> $6 AND active \
+             WHERE tenant_id=$9 AND company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
+               AND min_quantity=$5 AND id <> $6 AND active \
                AND effective_on <= COALESCE($8::text::date, DATE '9999-12-31') \
                AND $7::text::date <= COALESCE(effective_until, DATE '9999-12-31')",
             &[
@@ -229,7 +226,7 @@ async fn overlaps(
                 &except_id,
                 &effective_on,
                 &until,
-                &max_quantity,
+                &tenant,
             ],
         )
         .await?
@@ -239,7 +236,7 @@ async fn overlaps(
 fn overlap_refusal() -> Refusal {
     Refusal::Invalid(vec![FieldError::new(
         "effective_on",
-        "overlaps another agreement for this supplier, item, currency and quantity range",
+        "overlaps another agreement for this supplier, item, currency and minimum quantity",
     )])
 }
 
@@ -438,7 +435,7 @@ pub(crate) async fn quote(
                AND effective_on <= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date) \
                AND (effective_until IS NULL OR effective_until >= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date)) \
                AND min_quantity <= $7 AND (max_quantity IS NULL OR $7 < max_quantity) \
-             ORDER BY min_quantity DESC, effective_on DESC LIMIT 1",
+             ORDER BY min_quantity DESC, effective_on DESC, id DESC LIMIT 1",
             &[
                 &tenant,
                 &company_id,
@@ -471,13 +468,13 @@ pub(crate) async fn create(
     };
     if overlaps(
         tx.sql(),
+        tenant,
         company_id,
         0,
         valid.supplier_id,
         &valid.external_item_ref,
         &valid.currency_code,
         valid.min_quantity,
-        valid.max_quantity,
         &valid.effective_on,
         valid.effective_until.as_deref(),
     )
@@ -577,13 +574,13 @@ pub(crate) async fn update(
     }
     if overlaps(
         tx.sql(),
+        tenant,
         company_id,
         current.id,
         current.supplier_id,
         &current.external_item_ref,
         &current.currency_code,
         next.min_quantity,
-        next.max_quantity,
         &next.effective_on,
         next.effective_until.as_deref(),
     )
@@ -599,7 +596,7 @@ pub(crate) async fn update(
                         &format!(
                             "UPDATE supply_chain_purchasing_price_agreements \
                              SET min_quantity=$3,unit_price=$4,effective_on=$5::text::date,effective_until=$6::text::date,active=$7,max_quantity=$8,updated_at=now() \
-                             WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                             WHERE tenant_id=$9 AND company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                         ),
                         &[
                             &company_id,
@@ -610,6 +607,7 @@ pub(crate) async fn update(
                             &next.effective_until,
                             &next.active,
                             &next.max_quantity,
+                            &tenant,
                         ],
                     )
                     .await?;

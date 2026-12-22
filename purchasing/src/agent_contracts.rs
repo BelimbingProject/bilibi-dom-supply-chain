@@ -295,7 +295,7 @@ fn price_input() -> Value {
         "external_item_ref":{"type":"string","maxLength":100},
         "currency_code":{"type":"string","maxLength":3,"description":"Three letters."},
         "min_quantity":{"type":"string"},
-        "max_quantity":{"type":"string","description":"Exclusive ceiling: the price applies below this quantity. Blank or omitted on create is no ceiling. On update, omit to keep it; a blank value removes it."},
+        "max_quantity":{"type":"string","description":"The price applies below this quantity (exclusive ceiling). Blank or omitted on create is no ceiling. On update, omit to keep it; a blank value removes it."},
         "unit_price":{"type":"string"},
         "effective_on":{"type":"string","description":"YYYY-MM-DD"},
         "effective_until":{"type":"string","description":"YYYY-MM-DD. On update, omit to keep the stored date; a blank value clears it. On create, blank or omitted is open-ended."},

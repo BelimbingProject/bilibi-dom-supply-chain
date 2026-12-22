@@ -1,7 +1,8 @@
 //! Price agreements with a maximum quantity and the paged list: the ceiling is
 //! exclusive and honoured by price lookup, an agreement without one behaves as
 //! before, an invalid ceiling is refused, 1 to 100 and 100 upward do not
-//! overlap while intersecting capped ranges do, and paging reads every row once
+//! overlap, tiers with different minimums pick the highest that applies, and
+//! paging reads every row once
 //! past the 500-row page limit, for the right company and viewer only.
 use crate::{COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Db, Error, Result};
@@ -272,7 +273,7 @@ pub async fn run(
     )?;
     check(cleared.max_quantity.is_none(), "a blank ceiling removes it")?;
 
-    // Tiers that only touch do not overlap; intersecting capped ranges do.
+    // Tiers that only touch do not overlap; the same minimum does.
     saved(
         purchasing
             .create_price_agreement(db, manager, COMPANY, &tier(sup, "EDGE", "1", "100", "9"))
@@ -295,13 +296,6 @@ pub async fn run(
     )?;
     refused(
         &purchasing
-            .create_price_agreement(db, manager, COMPANY, &tier(sup, "EDGE", "50", "150", "1"))
-            .await?,
-        "overlaps",
-        "capped range 50 to 150 intersects 1 to 100",
-    )?;
-    refused(
-        &purchasing
             .create_price_agreement(db, manager, COMPANY, &tier(sup, "EDGE", "1", "", "1"))
             .await?,
         "overlaps",
@@ -312,6 +306,32 @@ pub async fn run(
             .create_price_agreement(db, manager, COMPANY, &tier(sup, "EDGE", "200", "300", "7"))
             .await?,
         "a separate capped range",
+    )?;
+
+    // Different minimums are tiers; the highest minimum that applies wins.
+    saved(
+        purchasing
+            .create_price_agreement(db, manager, COMPANY, &tier(sup, "NEST", "1", "", "6"))
+            .await?,
+        "1 upward",
+    )?;
+    saved(
+        purchasing
+            .create_price_agreement(db, manager, COMPANY, &tier(sup, "NEST", "50", "150", "4"))
+            .await?,
+        "50 to 150",
+    )?;
+    check(
+        quote(purchasing, db, manager, sup, "NEST", 60).await? == Some(d(4, 0)),
+        "60 takes the 50 tier",
+    )?;
+    check(
+        quote(purchasing, db, manager, sup, "NEST", 150).await? == Some(d(6, 0)),
+        "the ceiling falls to the next tier",
+    )?;
+    check(
+        quote(purchasing, db, manager, sup, "NEST", 200).await? == Some(d(6, 0)),
+        "200 takes the 1 tier",
     )?;
 
     // Paging: rows of another company and supplier never appear; the

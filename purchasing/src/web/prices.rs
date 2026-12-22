@@ -96,7 +96,7 @@ impl Prices {
                         ("item", "Item"),
                         ("currency", "Currency"),
                         ("minimum", "Minimum"),
-                        ("maximum", "Maximum"),
+                        ("maximum", "Below quantity"),
                         ("price", "Unit price"),
                         ("from", "From"),
                         ("until", "Until"),
@@ -417,7 +417,7 @@ impl Prices {
                 .required()
                 .attr("inputmode", "decimal")
                 .hint("Applies at or above this ordered quantity, or use 0 for any quantity."),
-            field("max_quantity", "Maximum quantity").attr("inputmode", "decimal"),
+            field("max_quantity", "Below quantity").attr("inputmode", "decimal"),
             field("unit_price", "Unit price")
                 .required()
                 .attr("inputmode", "decimal"),
