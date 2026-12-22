@@ -657,8 +657,9 @@ impl Purchasing {
 
     /// One page of price agreements in a stable order. Pass the `id` of the last
     /// row of the previous page as `after_id` (`None` for the first page); a page
-    /// shorter than `limit` is the last. `limit` as in `list_price_agreements`.
-    /// An `after_id` that is not in the listed company and supplier is not found.
+    /// shorter than the effective limit (`100` when `limit` is `0`, else clamped
+    /// to `1..=500`) is the last. An `after_id` that is not in the listed company
+    /// and supplier is not found.
     pub async fn list_price_agreements_after(
         &self,
         db: &Db,

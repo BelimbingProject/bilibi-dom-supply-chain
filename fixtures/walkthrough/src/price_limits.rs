@@ -2,8 +2,8 @@
 //! exclusive and honoured by price lookup, an agreement without one behaves as
 //! before, an invalid ceiling is refused, 1 to 100 and 100 upward do not
 //! overlap, tiers with different minimums pick the highest that applies, and
-//! paging reads every row once
-//! past the 500-row page limit, for the right company and viewer only.
+//! paging reads every row once past the 500-row page limit, for the right
+//! company and callers with view capability only.
 use crate::{COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
