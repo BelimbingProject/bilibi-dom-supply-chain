@@ -18,9 +18,9 @@ use tokio_postgres::Transaction;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const KEY: &str = "supply_chain.purchasing.order.amend";
 
-struct Browser<'a> {
-    sessions: &'a Sessions,
-    token: &'a str,
+pub(super) struct Browser<'a> {
+    pub(super) sessions: &'a Sessions,
+    pub(super) token: &'a str,
 }
 impl PlanAuthority for Browser<'_> {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {

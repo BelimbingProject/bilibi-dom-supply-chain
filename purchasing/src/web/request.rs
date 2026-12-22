@@ -191,7 +191,7 @@ impl RequestPage {
                         Html::text(
                             &line
                                 .estimated_unit_price
-                                .map(|p| bilibi_locale::money(p, 2))
+                                .map(super::format_price)
                                 .unwrap_or_else(|| "—".into()),
                         ),
                     )

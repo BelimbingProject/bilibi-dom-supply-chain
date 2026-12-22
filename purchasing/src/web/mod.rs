@@ -324,6 +324,13 @@ pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
     out
 }
 
+/// A unit price with every decimal it holds and at least two: `4.50`,
+/// `0.0125`. An amount of money uses `bilibi_locale::money` instead, which
+/// rounds.
+pub(super) fn format_price(value: rust_decimal::Decimal) -> String {
+    bilibi_locale::money(value, value.normalize().scale().max(2))
+}
+
 pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {
     raw.parse::<jiff::civil::Date>()
         .map(|d| display.render_date(d))

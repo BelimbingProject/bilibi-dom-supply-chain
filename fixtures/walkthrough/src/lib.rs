@@ -24,6 +24,7 @@
 mod agent;
 mod companies;
 mod enhancements;
+mod fine_prices;
 mod order_events;
 mod parity;
 mod portal;
@@ -1693,6 +1694,12 @@ pub async fn run(url: &str) -> Result<()> {
     })?;
     enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
+    fine_prices::run(db, &services, &admin)
+        .await
+        .map_err(|error| {
+            eprintln!("four-decimal price proof failed: {error}");
+            Error::Internal
+        })?;
     price_limits::run(db, &services, &manager, &viewer, &client).await?;
     warehouse::run(&services, db, &manager, &admin, &viewer).await?;
     println!(

@@ -716,10 +716,7 @@ impl ReturnPage {
                 Ok(FlexRow::new(line.id.to_string())
                     .slot("description", Html::text(&line.description))
                     .slot("quantity", Html::text(&super::format_qty(line.quantity)))
-                    .slot(
-                        "price",
-                        Html::text(&bilibi_locale::money(line.unit_price, 2)),
-                    )
+                    .slot("price", Html::text(&super::format_price(line.unit_price)))
                     .slot(
                         "amount",
                         Html::text(&bilibi_locale::money(line.quantity * line.unit_price, 2)),

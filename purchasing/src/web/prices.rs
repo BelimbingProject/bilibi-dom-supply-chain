@@ -494,7 +494,7 @@ impl Prices {
                     )
                     .slot(
                         "price",
-                        Html::text(&bilibi_locale::money(agreement.unit_price, 2)),
+                        Html::text(&super::format_price(agreement.unit_price)),
                     )
                     .cell(
                         "from",

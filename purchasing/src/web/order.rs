@@ -606,7 +606,7 @@ impl OrderPage {
                             "quantity",
                             Html::text(&format!("{} {}", super::format_qty(l.quantity), l.unit)),
                         )
-                        .slot("price", Html::text(&bilibi_locale::money(l.unit_price, 2)))
+                        .slot("price", Html::text(&super::format_price(l.unit_price)))
                         .slot(
                             "tax",
                             Html::text(&l.tax_rate.map_or("—".into(), super::format_qty)),
