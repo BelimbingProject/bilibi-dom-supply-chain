@@ -321,7 +321,7 @@ impl Receipts {
         };
         sort(&mut receipts, &self.list, |a, b, c| match c {
             "company" => company_name(a).cmp(company_name(b)),
-            "kind" => a.kind.as_str().cmp(b.kind.as_str()),
+            "kind" => a.kind_text().cmp(b.kind_text()),
             "order" => a.order_number.cmp(&b.order_number),
             "received" => a.received_on.cmp(&b.received_on),
             "lines" => a.lines.len().cmp(&b.lines.len()),
@@ -355,7 +355,7 @@ impl Receipts {
                     .slot(
                         "kind",
                         render(&TwoLineCell {
-                            first: Html::text(&label(r.kind.as_str())),
+                            first: Html::text(r.kind_text()),
                             second: of.as_deref(),
                         })?,
                     )

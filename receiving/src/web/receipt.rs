@@ -2,7 +2,7 @@
 //! `Receiving.Web.ReceiptLive`). Every action waits for confirmation; the
 //! page keeps the action and its reason on the server until the dialog
 //! answers, and checks the action's capability again on both events.
-use super::lists::{sort, Grid};
+use super::lists::{sort, Grid, TwoLineCell};
 use super::receipt_panels::{
     confirm_dialog, resolve_panels, Action, ReceiptPanel, HEADER_ACTION_SLOT,
 };
@@ -69,7 +69,7 @@ struct Instant {
 #[template(path = "receipt_subtitle.html")]
 struct Subtitle {
     badge: Html,
-    kind: String,
+    kind: &'static str,
     order_number: i64,
 }
 #[derive(Template)]
@@ -404,6 +404,24 @@ impl ReceiptPage {
                 ..Fact::default()
             });
         }
+        if let Some(reference) = &r.opening_reference {
+            items.push(Fact {
+                title: "Opening reference",
+                value: Html::text(reference),
+                ..Fact::default()
+            });
+        }
+        if r.opening {
+            items.push(Fact {
+                title: "Stock",
+                value: Html::text(if r.kind == ReceiptKind::Receipt {
+                    "Counted in the opening balance"
+                } else {
+                    "No change"
+                }),
+                ..Fact::default()
+            });
+        }
         if !self.landed_summaries.is_empty() {
             let mut by_curr: std::collections::BTreeMap<(&str, u32), rust_decimal::Decimal> =
                 std::collections::BTreeMap::new();
@@ -542,6 +560,7 @@ impl ReceiptPage {
             if self.can_manage
                 && r.status == ReceiptStatus::Posted
                 && r.kind == ReceiptKind::Receipt
+                && !r.opening
                 && r.reversed_by_receipt_id.is_none()
             {
                 let href = format!("{LANDED_COSTS_PATH}?receipt={}", r.id);
@@ -607,7 +626,7 @@ impl ReceiptPage {
         };
         view.status_line = render(&Subtitle {
             badge: badge(r.status)?,
-            kind: label(r.kind.as_str()),
+            kind: r.kind_text(),
             order_number: r.order_number,
         })?;
         view.facts = self.facts(r)?;
@@ -675,7 +694,13 @@ impl ReceiptPage {
                         "at",
                         self.instant(format!("receipt-event-at-{}", e.id), e.occurred_at)?,
                     )
-                    .slot("status", badge(e.to_status)?)
+                    .slot(
+                        "status",
+                        render(&TwoLineCell {
+                            first: badge(e.to_status)?,
+                            second: r.opening.then_some(r.kind_text()),
+                        })?,
+                    )
                     .slot(
                         "from",
                         Html::text(

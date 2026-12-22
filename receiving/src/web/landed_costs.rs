@@ -176,7 +176,11 @@ impl LandedCosts {
             };
             self.eligible_receipts = posted
                 .into_iter()
-                .filter(|r| r.kind == ReceiptKind::Receipt && r.reversed_by_receipt_id.is_none())
+                .filter(|r| {
+                    r.kind == ReceiptKind::Receipt
+                        && !r.opening
+                        && r.reversed_by_receipt_id.is_none()
+                })
                 .collect();
             if self
                 .form

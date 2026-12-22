@@ -62,7 +62,11 @@ pub(super) fn confirm_dialog(r: &Receipt, action: Action) -> Result<Html> {
         ),
         Action::Reverse => (
             format!("Goods receipt {n} will be reversed."),
-            format!("A reversal receipt takes its accepted quantities back off PO {po}; the goods are received again with a new receipt. This cannot be undone."),
+            if r.opening {
+                format!("A reversal receipt takes the accepted quantities back off PO {po}. Stock does not change. This cannot be undone.")
+            } else {
+                format!("A reversal receipt takes its accepted quantities back off PO {po}; the goods are received again with a new receipt. This cannot be undone.")
+            },
             "Reverse",
             "Reversing…",
         ),

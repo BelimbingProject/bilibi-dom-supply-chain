@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{Row, Transaction};
 
-pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,r.currency_code";
+pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,r.currency_code,r.opening,r.opening_reference";
 const LINE: &str = "l.id,l.line_number,l.order_line_id,l.order_line_number,l.description,l.unit,l.ordered_quantity,l.received_quantity,l.rejected_quantity,l.rejection_reason,l.unit_price,l.unit_weight";
 
 fn status(value: &str) -> Result<ReceiptStatus> {
@@ -29,6 +29,8 @@ pub(crate) fn header(row: &Row) -> Result<Receipt> {
         company_id,
         receipt_number: row.try_get(2)?,
         kind: kind(row.try_get(3)?)?,
+        opening: row.try_get(22)?,
+        opening_reference: row.try_get(23)?,
         status: status(row.try_get(4)?)?,
         order_id: row.try_get(5)?,
         order_number: row.try_get(6)?,
@@ -133,6 +135,16 @@ pub(crate) async fn get(
     let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3"), &[&tenant, &company, &id]).await?;
     Ok(load(c, tenant, company, &rows, history).await?.pop())
 }
+/// The opening receipt this reference recorded in the company.
+pub(crate) async fn by_opening_reference(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    reference: &Option<String>,
+) -> Result<Option<Receipt>> {
+    let rows = c.query(&format!("SELECT {HEADER} FROM supply_chain_receiving_receipts r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.opening_reference=$3"), &[&tenant, &company, reference]).await?;
+    Ok(load(c, tenant, company, &rows, true).await?.pop())
+}
 pub(crate) async fn locked(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -201,13 +213,14 @@ pub(crate) async fn company_of(
     .await?
     .map(|row| row.get(0)))
 }
+/// Goods movements only: like the events, the feed leaves out opening receipts.
 pub(crate) async fn postings(
     c: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
     query: PostingQuery,
 ) -> Result<Vec<Posting>> {
-    let rows = c.query("SELECT id,occurred_at,receipt_id FROM supply_chain_receiving_receipt_events WHERE tenant_id=$1 AND company_id=$2 AND to_status='posted' AND id>$3 ORDER BY id LIMIT $4", &[&tenant, &company, &query.after_posting_id.unwrap_or(0), &query.limit]).await?;
+    let rows = c.query("SELECT e.id,e.occurred_at,e.receipt_id FROM supply_chain_receiving_receipt_events e JOIN supply_chain_receiving_receipts r ON r.tenant_id=e.tenant_id AND r.company_id=e.company_id AND r.id=e.receipt_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.to_status='posted' AND e.id>$3 AND NOT r.opening ORDER BY e.id LIMIT $4", &[&tenant, &company, &query.after_posting_id.unwrap_or(0), &query.limit]).await?;
     let ids = rows
         .iter()
         .map(|r| r.try_get::<_, i64>(2))
@@ -263,7 +276,7 @@ pub(crate) async fn summaries(
     order: Option<i64>,
     order_line: Option<i64>,
 ) -> Result<Vec<OrderLineReceipts>> {
-    let rows = c.query(&format!("SELECT {LINE},r.id,r.receipt_number,r.kind,r.reverses_receipt_id,to_char(r.received_on,'YYYY-MM-DD'),r.posted_at,r.order_id,r.order_number FROM supply_chain_receiving_receipt_lines l JOIN supply_chain_receiving_receipts r ON r.tenant_id=l.tenant_id AND r.company_id=l.company_id AND r.id=l.receipt_id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.status='posted' AND ($3::bigint IS NULL OR r.order_id=$3) AND ($4::bigint IS NULL OR l.order_line_id=$4) ORDER BY r.posted_at,r.id"), &[&tenant, &company, &order, &order_line]).await?;
+    let rows = c.query(&format!("SELECT {LINE},r.id,r.receipt_number,r.kind,r.reverses_receipt_id,to_char(r.received_on,'YYYY-MM-DD'),r.posted_at,r.order_id,r.order_number,r.opening FROM supply_chain_receiving_receipt_lines l JOIN supply_chain_receiving_receipts r ON r.tenant_id=l.tenant_id AND r.company_id=l.company_id AND r.id=l.receipt_id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.status='posted' AND ($3::bigint IS NULL OR r.order_id=$3) AND ($4::bigint IS NULL OR l.order_line_id=$4) ORDER BY r.posted_at,r.id"), &[&tenant, &company, &order, &order_line]).await?;
     let mut groups: HashMap<i64, OrderLineReceipts> = HashMap::new();
     for row in &rows {
         let line = line(row)?;
@@ -288,6 +301,7 @@ pub(crate) async fn summaries(
             receipt_id: row.try_get(12)?,
             receipt_number: row.try_get(13)?,
             kind,
+            opening: row.try_get(20)?,
             reverses_receipt_id: row.try_get(15)?,
             received_on: row.try_get(16)?,
             posted_at: row.try_get(17)?,
@@ -302,7 +316,7 @@ pub(crate) async fn summaries(
 }
 
 pub(crate) fn header_json(r: &Receipt) -> Value {
-    json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
+    json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"opening":r.opening,"opening_reference":r.opening_reference,"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
 }
 pub(crate) fn line_json(l: &ReceiptLine) -> Value {
     json!({"id":l.id,"line_number":l.line_number,"order_line_id":l.order_line_id,"order_line_number":l.order_line_number,"description":l.description,"unit":l.unit,"ordered_quantity":l.ordered_quantity.to_string(),"unit_price":l.unit_price.to_string(),"unit_weight":l.unit_weight.map(|w| w.to_string()),"received_quantity":l.received_quantity.to_string(),"rejected_quantity":l.rejected_quantity.to_string(),"rejection_reason":l.rejection_reason})

@@ -25,6 +25,7 @@ mod agent;
 mod companies;
 mod enhancements;
 mod fine_prices;
+mod opening_receipts;
 mod order_events;
 mod parity;
 mod portal;
@@ -1705,6 +1706,12 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|error| {
             eprintln!("rounded money proof failed: {error}");
+            Error::Internal
+        })?;
+    opening_receipts::run(db, &services, &admin)
+        .await
+        .map_err(|error| {
+            eprintln!("{error}");
             Error::Internal
         })?;
     price_limits::run(db, &services, &manager, &viewer, &client).await?;
