@@ -408,6 +408,21 @@ pub async fn run(
         "an unknown cursor is not found",
     )?;
     let second_sup = supplier(purchasing, db, manager, COMPANY, "TIER-CO-B").await?;
+    for (effective_on, label) in [
+        ("2025-12-01", "tie older effective date"),
+        ("2025-12-01", "tie same effective date"),
+        ("2026-01-01", "tie same date as active"),
+    ] {
+        let mut input = tier(second_sup, "TIE", "1", "", "11");
+        input.effective_on = effective_on.into();
+        input.active = false;
+        saved(
+            purchasing
+                .create_price_agreement(db, manager, COMPANY, &input)
+                .await?,
+            label,
+        )?;
+    }
     let second_first = saved(
         purchasing
             .create_price_agreement(
@@ -419,21 +434,6 @@ pub async fn run(
             .await?,
         "second supplier row",
     )?;
-    for (effective_on, active, label) in [
-        ("2025-12-01", false, "tie older effective date"),
-        ("2025-12-01", false, "tie same effective date"),
-        ("2026-01-01", false, "tie same date as active"),
-    ] {
-        let mut input = tier(second_sup, "TIE", "1", "", "11");
-        input.effective_on = effective_on.into();
-        input.active = active;
-        saved(
-            purchasing
-                .create_price_agreement(db, manager, COMPANY, &input)
-                .await?,
-            label,
-        )?;
-    }
     let sup_first = first.first().map(|row| row.id).ok_or(Error::Internal)?;
     check(
         matches!(
