@@ -265,7 +265,12 @@ pub(crate) async fn validate_charges(
             match crate::request_approval::check_currency_read(client, scope, &curr).await? {
                 Ok(currency) => {
                     amount = amount.and_then(|amount| {
-                        crate::validate::places("amount", amount, currency.minor_units)
+                        crate::validate::in_currency(
+                            "amount",
+                            amount,
+                            &currency.code,
+                            currency.minor_units,
+                        )
                     });
                 }
                 Err(refusal) => {

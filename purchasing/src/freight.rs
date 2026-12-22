@@ -4,7 +4,7 @@
 use crate::delivery_types::{
     FreightBill, FreightChanges, FreightEvent, FreightStatus, NewFreightBill,
 };
-use crate::validate::places;
+use crate::validate::in_currency;
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -214,7 +214,8 @@ pub(crate) async fn create(
         .await?
     {
         Ok(currency) => {
-            if let Err(error) = places("amount", amount, currency.minor_units) {
+            if let Err(error) = in_currency("amount", amount, &currency.code, currency.minor_units)
+            {
                 return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
             }
             currency_code = currency.code;
@@ -367,7 +368,7 @@ pub(crate) async fn update(
         let units = crate::money::MinorUnits::default()
             .of(tx.sql(), scope, code)
             .await?;
-        if let Err(error) = places("amount", amount.unwrap_or(bill.amount), units) {
+        if let Err(error) = in_currency("amount", amount.unwrap_or(bill.amount), code, units) {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
         }
     }

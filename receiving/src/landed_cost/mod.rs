@@ -252,13 +252,14 @@ pub(crate) async fn create(
         }
         let units = currency_units(tx.sql(), &service.currencies, scope, &c.currency_code).await?;
         if c.amount.round_dp(units) != c.amount {
+            let (typed, code) = (c.amount.normalize(), &c.currency_code);
             return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError {
                 field: "amount",
                 line: Some(idx + 1),
                 message: match units {
-                    0 => "must be a whole number".into(),
-                    1 => "has more than 1 decimal place".into(),
-                    _ => format!("has more than {units} decimal places"),
+                    0 => format!("{typed} must be a whole number in {code}"),
+                    1 => format!("{typed} has more than the 1 decimal place {code} allows"),
+                    _ => format!("{typed} has more than the {units} decimal places {code} allows"),
                 },
             }])));
         }
