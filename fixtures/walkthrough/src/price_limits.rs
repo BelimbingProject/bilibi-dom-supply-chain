@@ -399,11 +399,130 @@ pub async fn run(
         println!("paged {} rows in {pages} pages of {size}", seen.len());
     }
     check(
-        purchasing
-            .list_price_agreements_after(db, manager, COMPANY, Some(sup), Some(i64::MAX), 10)
-            .await
-            .is_err(),
+        matches!(
+            purchasing
+                .list_price_agreements_after(db, manager, COMPANY, Some(sup), Some(i64::MAX), 10)
+                .await,
+            Err(Error::NotFound)
+        ),
         "an unknown cursor is not found",
+    )?;
+    let second_sup = supplier(purchasing, db, manager, COMPANY, "TIER-CO-B").await?;
+    let second_first = saved(
+        purchasing
+            .create_price_agreement(
+                db,
+                manager,
+                COMPANY,
+                &tier(second_sup, "TIE", "1", "", "10"),
+            )
+            .await?,
+        "second supplier row",
+    )?;
+    for (effective_on, active, label) in [
+        ("2025-12-01", false, "tie older effective date"),
+        ("2025-12-01", false, "tie same effective date"),
+        ("2026-01-01", false, "tie same date as active"),
+    ] {
+        let mut input = tier(second_sup, "TIE", "1", "", "11");
+        input.effective_on = effective_on.into();
+        input.active = active;
+        saved(
+            purchasing
+                .create_price_agreement(db, manager, COMPANY, &input)
+                .await?,
+            label,
+        )?;
+    }
+    let sup_first = first.first().map(|row| row.id).ok_or(Error::Internal)?;
+    check(
+        matches!(
+            purchasing
+                .list_price_agreements_after(
+                    db,
+                    manager,
+                    COMPANY,
+                    Some(second_sup),
+                    Some(sup_first),
+                    10
+                )
+                .await,
+            Err(Error::NotFound)
+        ),
+        "another supplier's earlier row is not a cursor here",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .list_price_agreements_after(
+                    db,
+                    manager,
+                    COMPANY,
+                    Some(sup),
+                    Some(second_first.id),
+                    10
+                )
+                .await,
+            Err(Error::NotFound)
+        ),
+        "another supplier's later row is not a cursor here",
+    )?;
+    let mut tie_seen = Vec::new();
+    let mut tie_after = None;
+    loop {
+        let page = purchasing
+            .list_price_agreements_after(db, manager, COMPANY, Some(second_sup), tie_after, 1)
+            .await?;
+        if page.is_empty() {
+            break;
+        }
+        tie_after = page.last().map(|row| row.id);
+        tie_seen.extend(page);
+        if tie_seen.len() > 10 {
+            break;
+        }
+    }
+    check(
+        tie_seen.len() == 4
+            && tie_seen.windows(2).all(|pair| {
+                (pair[0].effective_on.as_str(), std::cmp::Reverse(pair[0].id))
+                    > (pair[1].effective_on.as_str(), std::cmp::Reverse(pair[1].id))
+            }),
+        "paging across date and id ties keeps every row in order",
+    )?;
+    let company_total: i64 = client
+        .query_one(
+            "SELECT count(*) FROM supply_chain_purchasing_price_agreements WHERE tenant_id=$1 AND company_id=$2",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .get(0);
+    let mut company_seen = HashSet::new();
+    let mut company_after = None;
+    let mut company_pages = 0;
+    loop {
+        let page = purchasing
+            .list_price_agreements_after(db, manager, COMPANY, None, company_after, 500)
+            .await?;
+        for row in &page {
+            check(
+                company_seen.insert(row.id),
+                "unfiltered page reads each row once",
+            )?;
+            check(
+                row.company_id == COMPANY,
+                "unfiltered page stays in company",
+            )?;
+        }
+        company_pages += 1;
+        company_after = page.last().map(|row| row.id);
+        if page.len() < 500 || company_pages > 20 {
+            break;
+        }
+    }
+    check(
+        company_seen.len() as i64 == company_total,
+        "unfiltered paging covers all suppliers in the company",
     )?;
     let foreign = purchasing
         .list_price_agreements(db, manager, OTHER_COMPANY, Some(other), 0)
@@ -412,10 +531,12 @@ pub async fn run(
         .map(|row| row.id)
         .ok_or(Error::Internal)?;
     check(
-        purchasing
-            .list_price_agreements_after(db, manager, COMPANY, None, Some(foreign), 10)
-            .await
-            .is_err(),
+        matches!(
+            purchasing
+                .list_price_agreements_after(db, manager, COMPANY, None, Some(foreign), 10)
+                .await,
+            Err(Error::NotFound)
+        ),
         "another company's row is not a cursor here",
     )?;
     check(

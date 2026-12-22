@@ -242,9 +242,13 @@ fn overlap_refusal() -> Refusal {
     )])
 }
 
+const LIST_ORDER: &str =
+    "supplier_id, external_item_ref, currency_code, min_quantity, effective_on DESC, id";
+
 /// One page of the company's agreements in list order (supplier, item,
 /// currency, minimum quantity, newest effective date, id). `after_id` is the
-/// last row of the previous page; an id that is not this company's is not found.
+/// last row of the previous page; an id that is not one of this company's
+/// agreements (or, when filtered, that supplier's) is not found.
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -254,62 +258,76 @@ pub(crate) async fn list(
     limit: i64,
 ) -> Result<Vec<PriceAgreement>> {
     let limit = limit.clamp(1, MAX_LIMIT);
-    let cursor = match after_id {
-        None => None,
-        Some(id) => Some(
-            get(client, tenant, company_id, id)
+    let rows = match after_id {
+        None => match supplier_id {
+            Some(supplier) => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
+                     WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
+                     ORDER BY {LIST_ORDER} LIMIT $4"
+                );
+                client
+                    .query(&sql, &[&tenant, &company_id, &supplier, &limit])
+                    .await?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
+                     WHERE tenant_id=$1 AND company_id=$2 \
+                     ORDER BY {LIST_ORDER} LIMIT $3"
+                );
+                client.query(&sql, &[&tenant, &company_id, &limit]).await?
+            }
+        },
+        Some(id) => {
+            let row = get(client, tenant, company_id, id)
                 .await?
-                .ok_or(bilibi_database::Error::NotFound)?,
-        ),
+                .ok_or(bilibi_database::Error::NotFound)?;
+            if supplier_id.is_some_and(|s| s != row.supplier_id) {
+                return Err(bilibi_database::Error::NotFound);
+            }
+            let after_key = if supplier_id.is_some() {
+                "supplier_id=$3 AND (external_item_ref, currency_code, min_quantity) > ($4, $5, $6)"
+            } else {
+                "(supplier_id, external_item_ref, currency_code, min_quantity) > ($3, $4, $5, $6)"
+            };
+            let same_key = "tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
+                            AND external_item_ref=$4 AND currency_code=$5 AND min_quantity=$6";
+            let sql = format!(
+                "SELECT {COLUMNS} FROM (\
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE {same_key} AND effective_on=$7::text::date AND id > $8 \
+                    ORDER BY {LIST_ORDER} LIMIT $9) \
+                   UNION ALL \
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE {same_key} AND effective_on < $7::text::date \
+                    ORDER BY {LIST_ORDER} LIMIT $9) \
+                   UNION ALL \
+                   (SELECT * FROM supply_chain_purchasing_price_agreements \
+                    WHERE tenant_id=$1 AND company_id=$2 AND {after_key} \
+                    ORDER BY {LIST_ORDER} LIMIT $9)\
+                 ) AS page \
+                 ORDER BY {LIST_ORDER} LIMIT $9"
+            );
+            client
+                .query(
+                    &sql,
+                    &[
+                        &tenant,
+                        &company_id,
+                        &row.supplier_id,
+                        &row.external_item_ref,
+                        &row.currency_code,
+                        &row.min_quantity,
+                        &row.effective_on,
+                        &row.id,
+                        &limit,
+                    ],
+                )
+                .await?
+        }
     };
-    let after = cursor.is_some();
-    let (c_supplier, c_item, c_currency, c_min, c_on, c_id) = match &cursor {
-        Some(row) => (
-            row.supplier_id,
-            row.external_item_ref.clone(),
-            row.currency_code.clone(),
-            row.min_quantity,
-            row.effective_on.clone(),
-            row.id,
-        ),
-        None => (
-            0,
-            String::new(),
-            String::new(),
-            Decimal::ZERO,
-            String::from("1970-01-01"),
-            0,
-        ),
-    };
-    let sql = format!(
-        "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
-         WHERE tenant_id=$1 AND company_id=$2 AND ($3::bigint IS NULL OR supplier_id=$3) \
-           AND (NOT $5 OR (supplier_id, external_item_ref, currency_code, min_quantity) > ($6, $7, $8, $9) \
-                OR ((supplier_id, external_item_ref, currency_code, min_quantity) = ($6, $7, $8, $9) \
-                    AND (effective_on < $10::text::date OR (effective_on = $10::text::date AND id > $11)))) \
-         ORDER BY supplier_id, external_item_ref, currency_code, min_quantity, effective_on DESC, id LIMIT $4"
-    );
-    client
-        .query(
-            &sql,
-            &[
-                &tenant,
-                &company_id,
-                &supplier_id,
-                &limit,
-                &after,
-                &c_supplier,
-                &c_item,
-                &c_currency,
-                &c_min,
-                &c_on,
-                &c_id,
-            ],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect()
+    rows.iter().map(from_row).collect()
 }
 
 /// Agreements in every positive `companies` id. An empty slice reads nothing.
@@ -641,7 +659,7 @@ impl Purchasing {
     /// One page of price agreements in a stable order. Pass the `id` of the last
     /// row of the previous page as `after_id` (`None` for the first page); a page
     /// shorter than `limit` is the last. `limit` as in `list_price_agreements`.
-    /// An `after_id` that is not one of this company's agreements is not found.
+    /// An `after_id` that is not in the listed company and supplier is not found.
     pub async fn list_price_agreements_after(
         &self,
         db: &Db,
