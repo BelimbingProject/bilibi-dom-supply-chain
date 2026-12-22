@@ -526,7 +526,10 @@ impl OrderPage {
                 supplier: supplier(o),
                 currency: &o.currency_code,
             })?;
-            let money = |v| format!("{} {}", bilibi_locale::money(v, 2), o.currency_code);
+            let money = |v| {
+                let amount = bilibi_locale::money(v, o.minor_units);
+                format!("{amount} {}", o.currency_code)
+            };
             let charges_line = if o.charges.is_empty() {
                 "—".into()
             } else {
@@ -537,7 +540,7 @@ impl OrderPage {
                             "{} ({} {}, by {})",
                             c.description,
                             c.currency_code,
-                            bilibi_locale::money(c.amount, 2),
+                            bilibi_locale::money(c.amount, c.minor_units),
                             c.allocation_method.as_str()
                         )
                     })
@@ -611,7 +614,10 @@ impl OrderPage {
                             "tax",
                             Html::text(&l.tax_rate.map_or("—".into(), super::format_qty)),
                         )
-                        .slot("total", Html::text(&bilibi_locale::money(l.line_total, 2)))
+                        .slot(
+                            "total",
+                            Html::text(&bilibi_locale::money(l.line_total, o.minor_units)),
+                        )
                         .slot(
                             "received",
                             Html::text(&super::format_qty(l.received_quantity)),

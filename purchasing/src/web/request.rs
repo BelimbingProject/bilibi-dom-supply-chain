@@ -136,7 +136,7 @@ impl RequestPage {
                 "Estimated total",
                 format!(
                     "{curr} {}",
-                    bilibi_locale::money(request.estimated_total(), 2)
+                    bilibi_locale::money(request.estimated_total(), request.minor_units)
                 ),
             ));
         }

@@ -65,6 +65,33 @@ pub struct Receiving {
     currencies: Arc<Currencies>,
 }
 impl Receiving {
+    /// Sets the decimals each landed cost and its charges are shown with.
+    async fn show_units(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        costs: &mut [LandedCost],
+    ) -> Result<()> {
+        let mut units = std::collections::HashMap::new();
+        for cost in costs.iter() {
+            let charges = cost.charges.iter().map(|charge| &charge.currency_code);
+            for code in charges.chain([&cost.currency_code]) {
+                if !units.contains_key(code) {
+                    let read =
+                        landed_cost::currency_units(client, &self.currencies, scope, code).await?;
+                    units.insert(code.clone(), read);
+                }
+            }
+        }
+        for cost in costs {
+            cost.minor_units = units[&cost.currency_code];
+            for charge in &mut cost.charges {
+                charge.minor_units = units[&charge.currency_code];
+            }
+        }
+        Ok(())
+    }
+
     /// Current append-only setting, or zero with absent setter/time.
     pub async fn get_settings(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Settings> {
         let c = db.get().await?;
@@ -335,7 +362,9 @@ impl Receiving {
         if query.receipt_id.is_some_and(|id| id < 1) {
             return Err(Error::Invalid);
         }
-        landed_cost::list(&**c, scope.tenant(), company_id, query).await
+        let mut listed = landed_cost::list(&**c, scope.tenant(), company_id, query).await?;
+        self.show_units(&**c, scope, &mut listed).await?;
+        Ok(listed)
     }
 
     pub async fn get_landed_cost(
@@ -347,7 +376,9 @@ impl Receiving {
     ) -> Result<Option<LandedCost>> {
         let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
-        landed_cost::get(&**c, scope.tenant(), company_id, landed_cost_id).await
+        let mut found = landed_cost::get(&**c, scope.tenant(), company_id, landed_cost_id).await?;
+        self.show_units(&**c, scope, found.as_mut_slice()).await?;
+        Ok(found)
     }
 
     pub async fn receipt_landed_summaries(
@@ -359,7 +390,15 @@ impl Receiving {
     ) -> Result<Vec<ReceiptLineLandedSummary>> {
         let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
-        landed_cost::receipt_line_summaries(&**c, scope.tenant(), company_id, receipt_id).await
+        let mut summaries =
+            landed_cost::receipt_line_summaries(&**c, scope.tenant(), company_id, receipt_id)
+                .await?;
+        for summary in &mut summaries {
+            summary.minor_units =
+                landed_cost::currency_units(&**c, &self.currencies, scope, &summary.currency_code)
+                    .await?;
+        }
+        Ok(summaries)
     }
 
     pub async fn create_landed_cost(

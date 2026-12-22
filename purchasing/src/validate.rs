@@ -110,13 +110,23 @@ pub(crate) fn decimal(field: &'static str, value: &str, places: u32) -> Check<Op
         return Ok(None);
     }
     let number = Decimal::from_str_exact(value).map_err(|_| FieldError::new(field, INVALID))?;
+    self::places(field, number, places).map(Some)
+}
+
+/// `number` when it has at most `places` decimal places. An amount of money
+/// takes its currency's.
+pub(crate) fn places(field: &'static str, number: Decimal, places: u32) -> Check<Decimal> {
     if number.round_dp(places) != number {
         return Err(FieldError::new(
             field,
-            format!("has more than {places} decimal places"),
+            match places {
+                0 => "must be a whole number".to_owned(),
+                1 => "has more than 1 decimal place".to_owned(),
+                _ => format!("has more than {places} decimal places"),
+            },
         ));
     }
-    Ok(Some(number))
+    Ok(number)
 }
 
 /// A line quantity in a `numeric(20, 4)` column: required, more than zero,

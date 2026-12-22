@@ -311,7 +311,7 @@ impl LandedCostPage {
                     format!(
                         "{} {}",
                         lc.currency_code,
-                        bilibi_locale::money(lc.total_allocated(), 2)
+                        bilibi_locale::money(lc.total_allocated(), lc.minor_units)
                     )
                 } else {
                     "Calculated on post".into()
@@ -391,7 +391,7 @@ impl LandedCostPage {
                         Html::text(&format!(
                             "{} {}",
                             c.currency_code,
-                            bilibi_locale::money(c.amount, 2)
+                            bilibi_locale::money(c.amount, c.minor_units)
                         )),
                     )
                     .slot(
@@ -407,7 +407,11 @@ impl LandedCostPage {
                         Html::text(
                             &c.allocated_amount
                                 .map(|a| {
-                                    format!("{} {}", lc.currency_code, bilibi_locale::money(a, 2))
+                                    format!(
+                                        "{} {}",
+                                        lc.currency_code,
+                                        bilibi_locale::money(a, lc.minor_units)
+                                    )
                                 })
                                 .unwrap_or_else(|| "—".into()),
                         ),
@@ -457,7 +461,7 @@ impl LandedCostPage {
                             Html::text(&format!(
                                 "{} {}",
                                 lc.currency_code,
-                                bilibi_locale::money(a.allocated_amount, 2)
+                                bilibi_locale::money(a.allocated_amount, lc.minor_units)
                             )),
                         )
                         .slot(
@@ -465,7 +469,7 @@ impl LandedCostPage {
                             Html::text(&format!(
                                 "{} {}",
                                 lc.currency_code,
-                                bilibi_locale::money(a.unit_cost_delta, 2)
+                                super::format_unit_cost(a.unit_cost_delta, lc.minor_units)
                             )),
                         ))
                 })

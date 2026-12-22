@@ -384,7 +384,7 @@ pub(crate) async fn post(
             return Err(Error::Internal);
         }
     };
-    let order = match orders::saved(tx, tenant, company_id, order_id).await? {
+    let order = match orders::saved(tx, scope, company_id, order_id).await? {
         Outcome::Saved(order) => order,
         _ => return Err(Error::Internal),
     };

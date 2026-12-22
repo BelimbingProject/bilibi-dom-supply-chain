@@ -62,11 +62,11 @@ pub(crate) async fn check_currency_read(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     code: &str,
-) -> Result<std::result::Result<(), bilibi_currency::Unusable>> {
+) -> Result<std::result::Result<bilibi_currency::Currency, bilibi_currency::Unusable>> {
     Ok(match currencies()?.get(client, scope, code).await? {
         None => Err(bilibi_currency::Unusable::Unknown),
         Some(currency) if currency.withdrawn => Err(bilibi_currency::Unusable::Withdrawn),
-        Some(_) => Ok(()),
+        Some(currency) => Ok(currency),
     })
 }
 
@@ -304,7 +304,24 @@ pub(crate) async fn resolve_currency(
         .map(|c| c.code))
 }
 
-fn build_subject(company_id: i64, request: &Request, currency: String) -> ApprovalSubject {
+/// The currency an estimate without its own is in: the company's base.
+pub(crate) async fn base_currency(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<Option<bilibi_currency::Currency>> {
+    let org = OrganisationId::new(company_id).map_err(|_| Error::Invalid)?;
+    currencies()?.base(client, scope, Some(org)).await
+}
+
+/// `kept` is the amount text the open round was saved with, when that was
+/// before amounts were rounded.
+fn build_subject(
+    company_id: i64,
+    request: &Request,
+    currency: String,
+    kept: Option<String>,
+) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
         [
@@ -327,7 +344,10 @@ fn build_subject(company_id: i64, request: &Request, currency: String) -> Approv
         },
         ApprovalSummary {
             label: "Amount".into(),
-            value: format!("{currency} {total}"),
+            value: format!(
+                "{currency} {}",
+                bilibi_locale::money(total, request.minor_units)
+            ),
         },
     ];
     if let Some(cat) = &request.category {
@@ -350,7 +370,7 @@ fn build_subject(company_id: i64, request: &Request, currency: String) -> Approv
                 "amount".into(),
                 ApprovalFact::Money {
                     currency,
-                    value: total.to_string(),
+                    value: kept.unwrap_or_else(|| total.to_string()),
                 },
             ),
             ("category".into(), ApprovalFact::Code { value: category }),
@@ -413,7 +433,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
         access: ApprovalAccess,
     ) -> OwnerFuture<'a, ApprovalSubject> {
         Box::pin(async move {
-            let (company_id, request) =
+            let (company_id, mut request) =
                 requests::load_by_id(sql, scope.tenant(), subject.id, false)
                     .await?
                     .ok_or(Error::NotFound)?;
@@ -443,7 +463,9 @@ impl ApprovalAdapter for RequestApprovalOwner {
             )
             .await?
             .ok_or(Error::Invalid)?;
-            Ok(build_subject(company_id, &request, currency))
+            crate::money::price_requests(sql, scope, std::slice::from_mut(&mut request)).await?;
+            let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
+            Ok(build_subject(company_id, &request, currency, kept))
         })
     }
 
@@ -482,7 +504,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
                     .await?
                     .ok_or(Error::NotFound)?;
             let currency = request.currency_code.clone().ok_or(Error::Invalid)?;
-            Ok(build_subject(company_id, &request, currency))
+            Ok(build_subject(company_id, &request, currency, None))
         })
     }
 

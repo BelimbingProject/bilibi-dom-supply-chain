@@ -9,6 +9,7 @@ use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus};
 use crate::validate::{date, optional_text, Checks};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
 
@@ -16,11 +17,12 @@ use serde_json::json;
 /// notice was locked by [`lock_notice`], so its status cannot change under us.
 pub(crate) async fn update_notice(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     changes: &DeliveryChanges,
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -139,7 +141,7 @@ pub(crate) async fn update_notice(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, locked.company_id, notice_id)
+        get_notice(tx.sql(), scope, locked.company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -148,11 +150,12 @@ pub(crate) async fn update_notice(
 /// Moves a draft notice to submitted, recording its history row.
 pub(crate) async fn submit_notice(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     actor: (i64, Option<i64>),
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -243,7 +246,7 @@ pub(crate) async fn submit_notice(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, locked.company_id, notice_id)
+        get_notice(tx.sql(), scope, locked.company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -253,11 +256,12 @@ pub(crate) async fn submit_notice(
 /// and its history stay, marked cancelled.
 pub(crate) async fn cancel_notice(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     actor: (i64, Option<i64>),
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -308,7 +312,7 @@ pub(crate) async fn cancel_notice(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, locked.company_id, notice_id)
+        get_notice(tx.sql(), scope, locked.company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -318,13 +322,14 @@ pub(crate) async fn cancel_notice(
 /// needs.
 pub(crate) async fn decide_notice(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     accept: bool,
     reason: Option<&str>,
     actor: (i64, Option<i64>),
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     if locked.status != DeliveryStatus::Submitted {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -389,7 +394,7 @@ pub(crate) async fn decide_notice(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, locked.company_id, notice_id)
+        get_notice(tx.sql(), scope, locked.company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -398,11 +403,12 @@ pub(crate) async fn decide_notice(
 /// Staff assign the forwarder that will carry a notice.
 pub(crate) async fn assign_forwarder(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     notice_id: i64,
     forwarder_id: i64,
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     let Some(forwarder) =
         crate::forwarders::get(tx.sql(), tenant, company_id, forwarder_id).await?
     else {
@@ -453,7 +459,7 @@ pub(crate) async fn assign_forwarder(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, company_id, notice_id)
+        get_notice(tx.sql(), scope, company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))
@@ -463,11 +469,12 @@ pub(crate) async fn assign_forwarder(
 /// itself is stored by Media; this row is the only reference to it.
 pub(crate) async fn set_delivery_note(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     asset_id: Option<i64>,
 ) -> Result<Outcome<DeliveryNotice>> {
+    let tenant = scope.tenant();
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -504,7 +511,7 @@ pub(crate) async fn set_delivery_note(
     })
     .await?;
     Ok(Outcome::Saved(
-        get_notice(tx.sql(), tenant, company_id, notice_id)
+        get_notice(tx.sql(), scope, company_id, notice_id)
             .await?
             .ok_or(Error::Internal)?,
     ))

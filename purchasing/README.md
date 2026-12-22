@@ -256,9 +256,16 @@ request an order was made from; a request may be ordered more than once.
   order stays partially received, and every posted return publishes the
   updated order snapshot (`order_status_changed`).
   The person who submitted the return cannot post it (`OwnReturn`).
-- **Totals.** A line's `line_total` is quantity times unit price and its
-  `tax_amount` that total times the rate over 100, unrounded; an order's
-  `subtotal`, `tax_total` and `total` sum its current lines.
+- **Totals.** A line's `line_total` is quantity times unit price, rounded to
+  the currency's decimals (Core Currency's `minor_units`, half away from
+  zero). Its `tax_amount` is that rounded total times the rate over 100,
+  rounded the same way. An order's `subtotal`, `tax_total` and `total` add the
+  rounded figures of its current lines. `purchasing/src/money.rs` is the only
+  place this is worked out: pages, previews, the order-line port and the
+  portal read its result. An order that had left draft before this rule keeps
+  the totals it showed then, until an amendment changes its lines.
+- **Amounts people type.** Expected charges and freight bills are refused,
+  never rounded, when they have more decimals than their currency.
 
 ## Delivery portal
 
@@ -351,7 +358,10 @@ overlap is the facade check on `create_price_agreement` and
 `update_price_agreement`, under the company lock, not a table constraint.
 Migration `supply-chain-purchasing-009-price-agreement-max-quantity` adds the
 optional `max_quantity` (the price applies below it; checked above `min_quantity`) and
-the ordering index for paged reads.
+the ordering index for paged reads. Migration
+`supply-chain-purchasing-010-kept-money` writes down, once, the totals shown
+by every order past draft and the amount text of every approval round then
+open, so rounding changes neither; both tables refuse later writes.
 
 ## Seams
 
@@ -551,7 +561,7 @@ Run the mounted proof on a fresh disposable database with `DATABASE_URL=… ./fi
 
 Purchase requests integrate with Platform `base/workflow` shared approvals under subject and case key `supply_chain.purchase_request`.
 
-- **Routing facts:** Requests accept optional `currency_code` (checked via `core/currency`), optional `category` (company data, at most 100 characters, defaulting to `"general"` in Workflow facts when omitted) and per-line `estimated_unit_price` (`numeric(20, 4)`, non-negative). Workflow routes on `amount` (`ApprovalFactKind::Money`, sum of `quantity * estimated_unit_price` in the request currency or company base currency) and `category` (`ApprovalFactKind::Code`).
+- **Routing facts:** Requests accept optional `currency_code` (checked via `core/currency`), optional `category` (company data, at most 100 characters, defaulting to `"general"` in Workflow facts when omitted) and per-line `estimated_unit_price` (`numeric(20, 4)`, non-negative). Workflow routes on `amount` (`ApprovalFactKind::Money`, the estimated total the page shows: each line's `quantity * estimated_unit_price` rounded to the decimals of the request currency, or of the company base currency, then added) and `category` (`ApprovalFactKind::Code`).
 - **Company rules:** Configure stages and conditional rules (for example by amount threshold or category) on `/workflow/approval-rules` or through `supply_chain.purchasing.request.approval.rules` (`supply-chain.purchasing.configuration.manage`). Decisions, temporary cover, recall and exception reviews use the static Workflow contracts `supply_chain.purchasing.request.approval.decide`, `.delegate`, `.revoke`, `.recall` and `.review`.
 - **Execution:** When a company has published approval rules, `submit_request` resolves the request currency (or the company's base currency, refusing if neither is set), submits the request into `base/workflow` inside the same `MutationTransaction`, stores `approval_request_id`, and refuses direct `approve_request`/`reject_request`/`cancel_request` bypass (`Refusal::ManagedByWorkflow`). Distinct approvers across stages and preparer independence are enforced by Workflow; final approval moves the request to `approved`, rejection moves it to `rejected` with the reason, and recall returns it to `draft` with an incremented `version` for editing and resubmission. Companies without published rules keep single-stage direct approval.
 - **Order landed-cost inputs:** Order lines accept optional `unit_weight` (`numeric(20, 4)`, non-negative) and draft orders accept optional expected freight/handling `charges` (`description`, `charge_type`, `supplier_id`, `currency_code`, `amount`, `allocation_method` in `value` | `quantity` | `weight`). `supply_chain/receiving` snapshots the order's `currency_code` and each line's `unit_price` and `unit_weight` onto goods receipts.

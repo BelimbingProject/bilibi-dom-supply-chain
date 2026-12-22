@@ -6,6 +6,7 @@ use super::support::{
     sql_refusal,
 };
 use crate::agent_handler;
+use crate::money;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
 use crate::orders::{self};
@@ -47,7 +48,7 @@ pub(super) fn order_record(order: &Order) -> Value {
     value["lines"] = json!(order
         .lines
         .iter()
-        .map(|line| orders::line_json(order.id, line))
+        .map(|line| orders::priced_line_json(order.id, line))
         .collect::<Vec<_>>());
     value["charges"] = json!(order
         .charges
@@ -133,7 +134,7 @@ macro_rules! order_write {
             return Err(archived());
         }
         $(
-            let current = orders::get($tx.sql(), $scope.tenant(), $company, $order)
+            let current = orders::get($tx.sql(), $scope, $company, $order)
                 .await.map_err(db)?
                 .ok_or(bilibi_agent_api::Error::NotFound)?;
             check_revision($decision, &revision(&current))?;
@@ -149,16 +150,15 @@ macro_rules! order_write {
     }};
 }
 
-fn preview_lines_summary(lines: &[orders::ValidLine]) -> (Value, String, String, String) {
-    let mut subtotal = rust_decimal::Decimal::ZERO;
-    let mut tax_total = rust_decimal::Decimal::ZERO;
-    let mapped = lines
+/// Puts the reviewed lines and their totals on `review`, as saving them would.
+pub(super) fn preview_lines(review: &mut Value, lines: &[orders::ValidLine], minor_units: u32) {
+    let mut totals = money::Totals::default();
+    review["lines"] = lines
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let (line_total, tax_amount) = orders::line_totals(line);
-            subtotal = subtotal.saturating_add(line_total);
-            tax_total = tax_total.saturating_add(tax_amount);
+            let (line_total, tax_amount) =
+                totals.add(line.quantity, line.unit_price, line.tax_rate, minor_units);
             json!({
                 "line_number": index + 1,
                 "description": line.description,
@@ -166,21 +166,43 @@ fn preview_lines_summary(lines: &[orders::ValidLine]) -> (Value, String, String,
                 "quantity": line.quantity.normalize().to_string(),
                 "unit": line.unit,
                 "unit_price": line.unit_price.normalize().to_string(),
+                "unit_weight": line.unit_weight.map(|weight| weight.normalize().to_string()),
                 "tax_code_id": line.tax_code_id,
                 "tax_rate": line.tax_rate.map(|rate| rate.normalize().to_string()),
                 "price_agreement_id": line.price_agreement_id,
-                "line_total": line_total.normalize().to_string(),
-                "tax_amount": tax_amount.normalize().to_string(),
+                "line_total": line_total.to_string(),
+                "tax_amount": tax_amount.to_string(),
             })
         })
-        .collect::<Vec<_>>();
-    let total = subtotal.saturating_add(tax_total);
-    (
-        json!(mapped),
-        subtotal.normalize().to_string(),
-        tax_total.normalize().to_string(),
-        total.normalize().to_string(),
-    )
+        .collect();
+    for (key, amount) in [
+        ("subtotal", totals.subtotal),
+        ("tax_total", totals.tax_total),
+        ("total", totals.total),
+    ] {
+        review[key] = json!(money::round(amount, minor_units).to_string());
+    }
+}
+
+/// [`preview_lines`] at the decimals of the order's currency.
+pub(super) async fn preview_order_lines(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    review: &mut Value,
+    lines: &[orders::ValidLine],
+    currency_code: &str,
+) -> Result<()> {
+    let mut units = money::MinorUnits::default();
+    let minor_units = match client.transaction() {
+        Some(tx) => units.of(tx, scope, currency_code).await,
+        None => {
+            let sql = client.sql_client().await.map_err(db)?;
+            units.of(sql, scope, currency_code).await
+        }
+    }
+    .map_err(db)?;
+    preview_lines(review, lines, minor_units);
+    Ok(())
 }
 
 async fn preview_create(
@@ -201,14 +223,17 @@ async fn preview_create(
     let prepared = sql_refusal(scope, prepared)?;
     let pricing = orders::pricing_revision(&prepared.lines);
     check_pricing(input, &pricing)?;
-    let (lines, subtotal, tax_total, total) = preview_lines_summary(&prepared.lines);
+    preview_order_lines(
+        client,
+        scope,
+        &mut reviewed,
+        &prepared.lines,
+        &prepared.currency_code,
+    )
+    .await?;
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
     reviewed["pricing_revision"] = json!(pricing);
-    reviewed["lines"] = lines;
-    reviewed["subtotal"] = json!(subtotal);
-    reviewed["tax_total"] = json!(tax_total);
-    reviewed["total"] = json!(total);
     Ok(reviewed)
 }
 
@@ -271,13 +296,16 @@ async fn preview_from_request(
     }
     .map_err(db)?;
     let prepared = sql_refusal(scope, prepared)?;
-    let (lines, subtotal, tax_total, total) = preview_lines_summary(&prepared.lines);
+    preview_order_lines(
+        client,
+        scope,
+        &mut reviewed,
+        &prepared.lines,
+        &prepared.currency_code,
+    )
+    .await?;
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
-    reviewed["lines"] = lines;
-    reviewed["subtotal"] = json!(subtotal);
-    reviewed["tax_total"] = json!(tax_total);
-    reviewed["total"] = json!(total);
     Ok(reviewed)
 }
 
@@ -360,11 +388,11 @@ async fn current_order(
     order: i64,
 ) -> Result<Order> {
     if let Some(tx) = client.transaction() {
-        orders::get(tx, scope.tenant(), company, order).await
+        orders::get(tx, scope, company, order).await
     } else {
         orders::get(
             client.sql_client().await.map_err(db)?,
-            scope.tenant(),
+            scope,
             company,
             order,
         )

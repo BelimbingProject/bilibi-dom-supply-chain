@@ -274,6 +274,11 @@ fn render(fragment: &impl askama::Template) -> Result<Html> {
     Html::render(fragment).map_err(|_| Error::Internal)
 }
 
+/// A cost per unit: every decimal it holds, and at least the currency's.
+pub(super) fn format_unit_cost(value: rust_decimal::Decimal, minor_units: u32) -> String {
+    bilibi_locale::money(value, value.normalize().scale().max(minor_units))
+}
+
 pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
     let normalized = value.normalize();
     let digits = normalized.abs().to_string();

@@ -13,6 +13,7 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0);
@@ -203,6 +204,19 @@ fn parse_date(iso: &str) -> Result<Date> {
     iso.parse::<Date>().map_err(|_| Error::Invalid)
 }
 
+/// The decimals of a currency; two when Core does not know it.
+pub(crate) async fn currency_units(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    currencies: &Currencies,
+    scope: &Scope,
+    code: &str,
+) -> Result<u32> {
+    Ok(currencies
+        .get(client, scope, code)
+        .await?
+        .map_or(2, |currency| currency.minor_units))
+}
+
 async fn convert_amount(
     sql: &Transaction<'_>,
     currencies: &Currencies,
@@ -267,15 +281,21 @@ pub(crate) async fn compute_all(
         return Ok(Err(Refusal::ZeroAllocationBasis("received quantity")));
     }
     let on = parse_date(effective_on)?;
-    let minor_units = currencies
-        .get(sql, scope, target_currency)
-        .await?
-        .map_or(2u32, |c| c.minor_units);
+    let minor_units = currency_units(sql, currencies, scope, target_currency).await?;
     if minor_units > 4 {
         return Ok(Err(Refusal::Invalid(vec![FieldError::new(
             "currency_code",
             "has unsupported minor units",
         )])));
+    }
+
+    // The value basis is the line amount: rounded to the receipt's currency.
+    let mut line_units: HashMap<&str, u32> = HashMap::from([(target_currency, minor_units)]);
+    for line in lines {
+        let code = line.receipt_currency.as_deref().unwrap_or(target_currency);
+        if !line_units.contains_key(code) {
+            line_units.insert(code, currency_units(sql, currencies, scope, code).await?);
+        }
     }
 
     let mut results = Vec::with_capacity(charges.len());
@@ -328,6 +348,11 @@ pub(crate) async fn compute_all(
                             "produces a value basis that is too large",
                         )));
                     };
+                    let code = line.receipt_currency.as_deref().unwrap_or(target_currency);
+                    let raw = raw.round_dp_with_strategy(
+                        line_units.get(code).copied().unwrap_or(minor_units),
+                        RoundingStrategy::MidpointAwayFromZero,
+                    );
                     if raw == Decimal::ZERO {
                         Decimal::ZERO
                     } else if let Some(rc) = &line.receipt_currency {

@@ -469,7 +469,10 @@ impl PortalPage {
                     )
                     .slot("status", super::orders::badge(order.status)?)
                     .slot("currency", t(&order.currency_code))
-                    .slot("total", t(bilibi_locale::money(order.total, 2)))
+                    .slot(
+                        "total",
+                        t(bilibi_locale::money(order.total, order.minor_units)),
+                    )
                     .cell(
                         "expected",
                         super::date_cell(&display, order.expected_on.as_deref()),
@@ -555,7 +558,7 @@ impl PortalPage {
                 Fact {
                     title: "Total",
                     id: "portal-order-total",
-                    value: t(bilibi_locale::money(order.total, 2)),
+                    value: t(bilibi_locale::money(order.total, order.minor_units)),
                 },
                 Fact {
                     title: "Expected",
@@ -897,7 +900,7 @@ impl PortalPage {
                         "amount",
                         t(format!(
                             "{} {}",
-                            bilibi_locale::money(bill.amount, 2),
+                            bilibi_locale::money(bill.amount, bill.minor_units),
                             bill.currency_code
                         )),
                     )
@@ -939,6 +942,8 @@ impl PortalPage {
                 continue;
             }
             let prefix = format!("bill-edit-{}", bill.id);
+            let mut amount = bill.amount.normalize();
+            amount.rescale(amount.scale().max(bill.minor_units));
             let mut fields = Html::EMPTY;
             fields.push(&render(
                 &Field::named("bill_id")
@@ -948,7 +953,7 @@ impl PortalPage {
             )?);
             for (key, label, value) in [
                 ("currency_code", "Currency", bill.currency_code.clone()),
-                ("amount", "Amount", bill.amount.to_string()),
+                ("amount", "Amount", amount.to_string()),
                 (
                     "reference",
                     "Reference",

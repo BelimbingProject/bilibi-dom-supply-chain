@@ -49,7 +49,8 @@ impl OrderStatus {
 /// request it was ordered from, its current lines with totals, and (from
 /// [`crate::Purchasing::get_order`]) its status history and amendments, oldest
 /// first. `expected_on` is an ISO date (`YYYY-MM-DD`). Totals are the sums
-/// of the current lines' `line_total` and `tax_amount`.
+/// of the current lines' `line_total` and `tax_amount`, except on an order
+/// that left draft before those were rounded, which keeps the totals it showed.
 #[derive(Clone, Debug)]
 pub struct Order {
     pub id: i64,
@@ -62,6 +63,8 @@ pub struct Order {
     pub supplier_id: i64,
     pub supplier: Option<Supplier>,
     pub currency_code: String,
+    /// The decimals its money is rounded to and shown with.
+    pub minor_units: u32,
     pub reference: Option<String>,
     pub notes: Option<String>,
     pub expected_on: Option<String>,
@@ -121,6 +124,8 @@ pub struct OrderCharge {
     pub supplier_id: Option<i64>,
     pub currency_code: String,
     pub amount: Decimal,
+    /// The decimals `amount` is shown with.
+    pub minor_units: u32,
     pub allocation_method: AllocationMethod,
 }
 
@@ -139,7 +144,8 @@ pub struct NewOrderCharge {
 /// with an optional tax code whose rate the line snapshotted when written,
 /// and how much has been received. `amendment_id` is the amendment that added
 /// it; `superseded_by_amendment_id` the one that replaced it. `line_total` is
-/// quantity times unit price, `tax_amount` that total times the rate.
+/// quantity times unit price, `tax_amount` that total times the rate, each
+/// rounded to the currency's decimals.
 #[derive(Clone, Debug)]
 pub struct OrderLine {
     pub id: i64,

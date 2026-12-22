@@ -34,6 +34,7 @@ pub(crate) fn header_row(row: &Row) -> Result<LandedCost> {
         reason: row.try_get(5)?,
         effective_on: row.try_get(6)?,
         currency_code: row.try_get(7)?,
+        minor_units: 2,
         supplier_id: row.try_get(8)?,
         reference: row.try_get(9)?,
         notes: row.try_get(10)?,
@@ -65,6 +66,7 @@ pub(crate) fn charge_row(row: &Row) -> Result<LandedCostCharge> {
         supplier_id: row.try_get(4)?,
         reference: row.try_get(5)?,
         currency_code: row.try_get(6)?,
+        minor_units: 2,
         amount: row.try_get(7)?,
         allocation_method: AllocationMethod::parse(method).ok_or(Error::Internal)?,
         exchange_rate: row.try_get(9)?,
@@ -332,6 +334,7 @@ pub(crate) async fn receipt_line_summaries(
             Ok(ReceiptLineLandedSummary {
                 receipt_line_id: row.try_get(0)?,
                 currency_code: row.try_get(1)?,
+                minor_units: 2,
                 allocated_amount: row.try_get(2)?,
                 unit_cost_delta: row.try_get(3)?,
             })

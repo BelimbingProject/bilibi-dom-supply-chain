@@ -141,7 +141,7 @@ fn record(order: &Order) -> Value {
     value["lines"] = json!(order
         .lines
         .iter()
-        .map(|line| order_rows::line_json(order.id, line))
+        .map(|line| order_rows::priced_line_json(order.id, line))
         .collect::<Vec<_>>());
     value["subtotal"] = json!(order.subtotal.to_string());
     value["tax_total"] = json!(order.tax_total.to_string());
@@ -158,14 +158,10 @@ impl Purchasing {
         let company_id = integer(input, "company_id")?;
         let mut review =
             support::review(client, scope, input, MANAGE_ORDERS, "Amend purchase order").await?;
-        let current = order_rows::amendment_current(
-            client,
-            scope.tenant(),
-            company_id,
-            integer(input, "order_id")?,
-        )
-        .await?
-        .ok_or(Error::NotFound)?;
+        let current =
+            order_rows::amendment_current(client, scope, company_id, integer(input, "order_id")?)
+                .await?
+                .ok_or(Error::NotFound)?;
         if count(input)? != current.amendment_count {
             return Err(Error::Backend(bilibi_database::Error::Conflict));
         }
@@ -180,15 +176,6 @@ impl Purchasing {
         .map_err(|reason| scoped_refusal(scope, reason))?;
         let pricing = order_rows::pricing_revision(&prepared.lines);
         support::check_pricing(input, &pricing)?;
-        let replacement: Vec<_> = prepared.lines.iter().enumerate().map(|(index, line)| json!({
-            "line_number":index + 1, "description":line.description,
-            "external_item_ref":line.external_item_ref, "quantity":line.quantity.normalize().to_string(),
-            "unit":line.unit, "unit_price":line.unit_price.normalize().to_string(),
-            "unit_weight":line.unit_weight.map(|w| w.normalize().to_string()),
-            "tax_code_id":line.tax_code_id, "tax_rate":line.tax_rate.map(|rate| rate.normalize().to_string()),
-            "price_agreement_id":line.price_agreement_id,
-            "received_quantity":"0",
-        })).collect();
         let before = record(&current);
         review["pricing_revision"] = json!(pricing);
         review["reason"] = json!(prepared.reason);
@@ -205,8 +192,21 @@ impl Purchasing {
                 "submitted_by_user_id":if prepared.resubmitted { Some(scope.user()) } else { current.submitted_by_user_id },
                 "approved_by_user_id":if prepared.resubmitted { None } else { current.approved_by_user_id },
                 "approval_cleared":prepared.resubmitted, "sending_cleared":prepared.resubmitted,
-                "lines":replacement,
         });
+        let after = &mut review["after"];
+        if prepared.resubmitted {
+            let code = &current.currency_code;
+            orders::preview_order_lines(client, scope, after, &prepared.lines, code).await?;
+        } else {
+            // Unchanged lines keep the order's submission, and so its totals.
+            orders::preview_lines(after, &prepared.lines, current.minor_units);
+            after["subtotal"] = json!(current.subtotal.to_string());
+            after["tax_total"] = json!(current.tax_total.to_string());
+            after["total"] = json!(current.total.to_string());
+        }
+        for line in after["lines"].as_array_mut().into_iter().flatten() {
+            line["received_quantity"] = json!("0");
+        }
         Ok(review)
     }
 }

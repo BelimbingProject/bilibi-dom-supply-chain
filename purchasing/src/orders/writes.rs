@@ -54,17 +54,6 @@ pub(crate) struct ValidLine {
     pub(crate) price_agreement_id: Option<i64>,
 }
 
-pub(crate) fn line_totals(line: &ValidLine) -> (Decimal, Decimal) {
-    let line_total = line.quantity.saturating_mul(line.unit_price);
-    let tax_amount = line.tax_rate.map_or(Decimal::ZERO, |rate| {
-        line_total
-            .saturating_mul(rate)
-            .checked_div(Decimal::ONE_HUNDRED)
-            .unwrap_or(Decimal::MAX)
-    });
-    (line_total, tax_amount)
-}
-
 pub(crate) fn pricing_revision(lines: &[ValidLine]) -> String {
     let facts: Vec<_> = lines
         .iter()
@@ -271,17 +260,23 @@ pub(crate) async fn validate_charges(
             &charge.currency_code
         };
         let curr = checks.take_line(number, currency_code(raw_curr));
+        let mut amount = quantity("amount", &charge.amount);
         if curr.len() == 3 {
-            if let Err(refusal) =
-                crate::request_approval::check_currency_read(client, scope, &curr).await?
-            {
-                checks.take_line(
-                    number,
-                    Err::<(), _>(FieldError::new("currency_code", refusal.message())),
-                );
+            match crate::request_approval::check_currency_read(client, scope, &curr).await? {
+                Ok(currency) => {
+                    amount = amount.and_then(|amount| {
+                        crate::validate::places("amount", amount, currency.minor_units)
+                    });
+                }
+                Err(refusal) => {
+                    checks.take_line(
+                        number,
+                        Err::<(), _>(FieldError::new("currency_code", refusal.message())),
+                    );
+                }
             }
         }
-        let amount = checks.take_line(number, quantity("amount", &charge.amount));
+        let amount = checks.take_line(number, amount);
         let method = if charge.allocation_method.trim().is_empty() {
             AllocationMethod::Value
         } else {
@@ -628,7 +623,7 @@ pub(crate) async fn transition(
         })
     })
     .await?;
-    saved(tx, tenant, company_id, order_id).await
+    saved(tx, scope, company_id, order_id).await
 }
 
 /// Updates one line's received quantity, inside a `mutate` closure.
