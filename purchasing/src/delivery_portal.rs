@@ -138,11 +138,13 @@ pub(crate) async fn supplier_orders(
                     supplier_id: Some(*supplier),
                     limit: crate::MAX_LIMIT,
                 };
-                orders.extend(crate::orders::list(client, portal.scope(), *company, query).await?);
+                orders.extend(
+                    crate::orders::list_non_opening(client, portal.scope(), *company, query)
+                        .await?,
+                );
             }
         }
     }
-    orders.retain(|order| !order.opening);
     orders.sort_by_key(|order| std::cmp::Reverse((order.inserted_at, order.id)));
     orders.dedup_by_key(|order| order.id);
     Ok(orders)

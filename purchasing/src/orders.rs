@@ -286,19 +286,40 @@ pub(crate) async fn list(
     company_id: i64,
     query: OrderQuery,
 ) -> Result<Vec<Order>> {
+    list_filtered(client, scope, company_id, query, false).await
+}
+
+pub(crate) async fn list_non_opening(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    query: OrderQuery,
+) -> Result<Vec<Order>> {
+    list_filtered(client, scope, company_id, query, true).await
+}
+
+async fn list_filtered(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    query: OrderQuery,
+    exclude_opening: bool,
+) -> Result<Vec<Order>> {
     let status = query.status.map(OrderStatus::as_str);
     let mut orders = client
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
                  WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY order_number DESC LIMIT $5"
+                 AND ($4::bigint IS NULL OR supplier_id=$4) \
+                 AND (NOT $5::bool OR NOT opening) ORDER BY order_number DESC LIMIT $6"
             ),
             &[
                 &scope.tenant(),
                 &company_id,
                 &status,
                 &query.supplier_id,
+                &exclude_opening,
                 &query.limit,
             ],
         )

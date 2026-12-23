@@ -1,20 +1,25 @@
 //! Opening receipts: goods that arrived before the company started here. One
 //! call records and posts the receipt, so an opening draft never exists. The
 //! order counts the goods as received, and Purchasing's order event tells
-//! Finance. No Receiving event is recorded, because Inventory would add stock
-//! that the opening balance already holds.
+//! Finance on a normal order (an opening order publishes none). No Receiving
+//! event is recorded, because Inventory would add stock that the opening
+//! balance already holds.
 use crate::lifecycle::{accepted, insert, purchasing, receivable, refuse, Draft, Header};
 use crate::validate::{self, text};
 use crate::*;
 use rust_decimal::Decimal;
 
-/// The goods were accepted long ago, so the tolerance of today does not judge
-/// them. 100 percent over is the most Purchasing records.
-const TOLERANCE: Decimal = Decimal::ONE_HUNDRED;
+/// An opening order finished before the company started here and publishes no
+/// payable event, so its lines take up to twice their ordered quantity.
+const OPENING_ORDER_TOLERANCE: Decimal = Decimal::ONE_HUNDRED;
 
 /// What a new opening receipt would write, or the one the reference holds.
 pub(crate) enum Prepared {
-    New(Box<Draft>),
+    New {
+        draft: Box<Draft>,
+        tolerance: Decimal,
+        order_opening: bool,
+    },
     Recorded(Box<Receipt>),
 }
 
@@ -67,7 +72,14 @@ pub(crate) async fn prepare(
         Ok(order) => order,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let lines = match validate::lines(&order, &receipt.lines, TOLERANCE) {
+    let tolerance = if order.opening {
+        OPENING_ORDER_TOLERANCE
+    } else {
+        records::settings(client, scope.tenant(), company)
+            .await?
+            .over_receipt_tolerance_percent
+    };
+    let lines = match validate::lines(&order, &receipt.lines, tolerance) {
         Ok(lines) => lines,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -80,18 +92,22 @@ pub(crate) async fn prepare(
         )
         .await?;
     }
-    Ok(Ok(Prepared::New(Box::new(Draft {
-        order_id: order.id,
-        order_number: order.order_number,
-        supplier_id: order.supplier_id,
-        currency_code: Some(order.currency_code),
-        reverses: None,
-        reason: None,
-        opening: true,
-        opening_reference: reference,
-        header,
-        lines,
-    }))))
+    Ok(Ok(Prepared::New {
+        draft: Box::new(Draft {
+            order_id: order.id,
+            order_number: order.order_number,
+            supplier_id: order.supplier_id,
+            currency_code: Some(order.currency_code),
+            reverses: None,
+            reason: None,
+            opening: true,
+            opening_reference: reference,
+            header,
+            lines,
+        }),
+        tolerance,
+        order_opening: order.opening,
+    }))
 }
 
 /// Whether a rerun names the same facts. The recorded receipt may since have
@@ -116,7 +132,9 @@ fn same(recorded: &Receipt, input: &NewReceipt, header: &Header) -> bool {
                         && given.rejection_reason.trim()
                             == line.rejection_reason.as_deref().unwrap_or("")
                         && (given.unit_weight.trim().is_empty()
-                            || quantity("unit_weight", &given.unit_weight) == line.unit_weight)
+                            || validate::number("unit_weight", &given.unit_weight, false)
+                                .ok()
+                                .is_some_and(|weight| line.unit_weight == Some(weight)))
                 })
         })
 }
@@ -128,8 +146,11 @@ pub(crate) async fn record(
     company: i64,
     input: &NewOpeningReceipt,
 ) -> Result<Outcome<OpeningReceipt>> {
-    let draft = match refuse!(prepare(service, tx.sql(), scope, company, input).await?) {
-        Prepared::New(draft) => *draft,
+    let (draft, tolerance) = match refuse!(prepare(service, tx.sql(), scope, company, input).await?)
+    {
+        Prepared::New {
+            draft, tolerance, ..
+        } => (*draft, tolerance),
         Prepared::Recorded(receipt) => {
             return Ok(Outcome::Saved(OpeningReceipt {
                 receipt: *receipt,
@@ -143,7 +164,7 @@ pub(crate) async fn record(
         refuse!(purchasing(
             service
                 .purchasing
-                .record_receipt_in(tx, scope, company, receipt.order_id, &accepted, TOLERANCE)
+                .record_receipt_in(tx, scope, company, receipt.order_id, &accepted, tolerance)
                 .await?
         ));
     }

@@ -209,9 +209,9 @@ async fn preview_opening(
         opening::prepare(service, sql, scope, company_id, &receipt).await
     }
     .map_err(db)?;
-    let recorded = match prepared {
-        Ok(opening::Prepared::New(_)) => None,
-        Ok(opening::Prepared::Recorded(receipt)) => Some(receipt.receipt_number),
+    let (recorded, order_opening) = match prepared {
+        Ok(opening::Prepared::New { order_opening, .. }) => (None, order_opening),
+        Ok(opening::Prepared::Recorded(receipt)) => (Some(receipt.receipt_number), false),
         Err(reason) => return Err(super::support::refusal(scope, reason)),
     };
     reviewed["reference"] = json!(receipt.reference.trim());
@@ -221,6 +221,8 @@ async fn preview_opening(
     reviewed["recorded_receipt_number"] = json!(recorded);
     reviewed["effect"] = json!(if recorded.is_some() {
         "This reference is already recorded. Nothing changes."
+    } else if order_opening {
+        "The opening order counts these goods as received. No bill can be matched and stock does not change."
     } else {
         "The order counts these goods as received, so a bill can be matched. Stock does not change."
     });

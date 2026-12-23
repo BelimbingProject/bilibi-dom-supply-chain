@@ -356,30 +356,35 @@ impl Returns {
 
     pub(super) fn render(&self) -> Result<String> {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let received = self.order.as_ref().map(|order| {
-            order
-                .lines
-                .iter()
-                .filter(|line| {
-                    line.received_quantity > Decimal::ZERO
-                        && line.superseded_by_amendment_id.is_none()
-                })
-                .map(|line| {
-                    Choice::new(
-                        format!(
-                            "Line {} {} — received {}",
-                            line.line_number, line.description, line.received_quantity
-                        ),
-                        line.id.to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
+        let received = self
+            .order
+            .as_ref()
+            .filter(|order| !order.opening)
+            .map(|order| {
+                order
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        line.received_quantity > Decimal::ZERO
+                            && line.superseded_by_amendment_id.is_none()
+                    })
+                    .map(|line| {
+                        Choice::new(
+                            format!(
+                                "Line {} {} — received {}",
+                                line.line_number, line.description, line.received_quantity
+                            ),
+                            line.id.to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
         let order_field = Field::in_form("return", "order_id")
             .label("Purchase order")
             .required()
             .value(value("return[order_id]"))
             .hint(match &self.order {
+                Some(order) if order.opening => "This is an opening order. It cannot be returned.",
                 Some(order)
                     if matches!(
                         order.status,

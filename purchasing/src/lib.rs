@@ -182,7 +182,7 @@ impl Refusal {
             Self::OpeningReferenceUsed(number) => format!(
                 "Purchase order #{number} already uses this reference with different details."
             ),
-            Self::OpeningOrder => "This is an opening order, so it is not amended.".into(),
+            Self::OpeningOrder => "This is an opening order. It cannot be amended or returned.".into(),
             Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),

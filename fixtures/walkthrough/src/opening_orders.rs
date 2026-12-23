@@ -9,8 +9,8 @@ use bilibi_database::{Db, Error};
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{
-    self as buying, ListBrowse, NewOpeningOrder, NewOrderLine, OrderAmendment, OrderStatus,
-    Outcome, Purchasing, Refusal,
+    self as buying, ListBrowse, NewGoodsReturn, NewOpeningOrder, NewOrderLine, OrderAmendment,
+    OrderStatus, Outcome, Purchasing, Refusal, ReturnLineInput,
 };
 use bilibi_supply_chain_receiving::{
     self as receiving, NewOpeningReceipt, NewReceipt, NewReceiptLine, Receiving,
@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const RECORD: &str = "supply_chain.purchasing.order.record_opening";
+const RECORD_RECEIPT: &str = "supply_chain.receiving.receipt.record_opening";
 
 fn check(holds: bool, label: &str) -> Result<()> {
     if !holds {
@@ -238,6 +239,19 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         matches!(changed, Outcome::Refused(Refusal::OpeningReferenceUsed(number)) if number == recorded.order_number),
         "the same reference with another quantity is refused",
     )?;
+    let mut bad_weight = steel("10");
+    bad_weight.unit_weight = "5 kg".into();
+    let bad_weight = p
+        .record_opening_order(db, manager, COMPANY, &order("OLD-PO-1", vec![bad_weight]))
+        .await?;
+    let underscore = p
+        .record_opening_order(db, manager, COMPANY, &order("OLD-PO-1", vec![steel("1_0")]))
+        .await?;
+    check(
+        matches!(bad_weight, Outcome::Refused(Refusal::OpeningReferenceUsed(number)) if number == recorded.order_number)
+            && matches!(underscore, Outcome::Refused(Refusal::OpeningReferenceUsed(number)) if number == recorded.order_number),
+        "a rerun with an invalid unit weight or underscore quantity is refused",
+    )?;
 
     // No everyday work: it is not amended, received normally or chased.
     let line = recorded.lines[0].id;
@@ -308,11 +322,48 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "the order list finds it by the opening reference",
     )?;
 
-    // More than ordered was accepted then, so it is recorded as it happened.
+    // Even with company tolerance at 0%, an opening order takes up to twice its
+    // ordered quantity, and refuses more than twice.
+    kept(r.configure(db, manager, COMPANY, "0").await?)?;
     let opening = |reference: &str, received_on: &str, quantity: &str| NewOpeningReceipt {
         reference: reference.into(),
         receipt: receipt(received_on, quantity),
     };
+    let receipt_preview = plans
+        .preview(
+            db,
+            &browser,
+            &[PlannedOperation {
+                key: RECORD_RECEIPT.into(),
+                input: json!({
+                    "company_id": COMPANY, "order_id": id, "reference": "OLD-GR-1",
+                    "received_on": "2024-03-15",
+                    "lines": [{"order_line_id": line, "received_quantity": "4"}],
+                }),
+            }],
+        )
+        .await?;
+    let effect = receipt_preview["results"][0]["preview"]["result"]["effect"]
+        .as_str()
+        .unwrap_or("");
+    check(
+        receipt_preview["valid"] == true
+            && effect.contains("No bill can be matched")
+            && effect.contains("stock does not change"),
+        "opening receipt preview on an opening order says no bill can be matched",
+    )?;
+    let over_twice = r
+        .record_opening_receipt(
+            db,
+            manager,
+            COMPANY,
+            &opening("OLD-GR-OVER", "2024-03-15", "20.0001"),
+        )
+        .await?;
+    check(
+        matches!(&over_twice, receiving::Outcome::Refused(reason) if reason.text().contains("left to receive")),
+        "an opening receipt over twice the ordered quantity is refused",
+    )?;
     for (reference, day, quantity) in [
         ("OLD-GR-1", "2024-03-15", "4"),
         ("OLD-GR-2", "2024-04-02", "9"),
@@ -331,6 +382,25 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             && received.lines[0].received_quantity == Decimal::from(13)
             && events(db, id).await? == 0,
         "opening receipts over the ordered quantity close it, still with no event",
+    )?;
+    let returned = p
+        .create_return(
+            db,
+            manager,
+            COMPANY,
+            &NewGoodsReturn {
+                order_id: Some(id),
+                reason: "Damaged".into(),
+                lines: vec![ReturnLineInput {
+                    order_line_id: line,
+                    quantity: "1".into(),
+                }],
+            },
+        )
+        .await?;
+    check(
+        matches!(returned, Outcome::Refused(Refusal::OpeningOrder)),
+        "a purchase return against an opening order is refused",
     )?;
     let before = records(db).await?;
     let rerun = bought(
@@ -360,6 +430,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             && detail.contains("Opening reference")
             && detail.contains("OLD-PO-1")
             && !detail.contains("id=\"order-amend\"")
+            && !detail.contains("id=\"order-return-goods\"")
             && history.contains("Opening order"),
         "the list, the order page and History say Opening order",
     )?;

@@ -5,13 +5,12 @@
 //! event (`order_events`): Finance would take it for an order still to bill.
 use crate::order_lifecycle::{insert, prepare_insert, refuse, PreparedOrder};
 use crate::orders::{self, transition, Stamps};
-use crate::validate::{required_text, BLANK};
+use crate::validate::{decimal, required_text, BLANK};
 use crate::{
     FieldError, NewOpeningOrder, NewOrder, OpeningOrder, Order, OrderStatus, Outcome, Refusal,
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
-use rust_decimal::Decimal;
 use serde_json::Map;
 use tokio_postgres::GenericClient;
 
@@ -87,7 +86,7 @@ pub(crate) async fn prepare(
 fn same(recorded: &Order, input: &NewOpeningOrder) -> bool {
     let text =
         |stored: &Option<String>, given: &str| stored.as_deref().unwrap_or("") == given.trim();
-    let number = |given: &str| given.trim().parse::<Decimal>().ok();
+    let number = |field, given: &str| decimal(field, given, 4).ok();
     input.supplier_id == Some(recorded.supplier_id)
         && recorded
             .currency_code
@@ -104,9 +103,9 @@ fn same(recorded: &Order, input: &NewOpeningOrder) -> bool {
                 line.description == given.description.trim()
                     && text(&line.external_item_ref, &given.external_item_ref)
                     && line.unit == given.unit.trim()
-                    && Some(line.quantity) == number(&given.quantity)
-                    && Some(line.unit_price) == number(&given.unit_price)
-                    && line.unit_weight == number(&given.unit_weight)
+                    && number("quantity", &given.quantity) == Some(Some(line.quantity))
+                    && number("unit_price", &given.unit_price) == Some(Some(line.unit_price))
+                    && number("unit_weight", &given.unit_weight) == Some(line.unit_weight)
                     && line.tax_code_id == given.tax_code_id
             })
 }

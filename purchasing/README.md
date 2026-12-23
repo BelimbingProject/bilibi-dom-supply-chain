@@ -292,7 +292,7 @@ A company that moves from another system may need the goods receipts of orders t
 - **One step, one person.** The call records the order and takes it to sent. It was approved in the previous system, so no second person approves it here. History names who recorded it. There is no page button.
 - **Own capability.** The write needs `supply-chain.purchasing.opening-orders.record`. Tenant Owner holds it; the Staff role does not.
 - **No order events.** Finance Payables never learns of the order, so it cannot count the goods as received and not billed. A bill that names an opening order line is held as an unknown line, not matched and paid again.
-- **No everyday work.** An opening order is not amended and takes no normal goods receipt. The receive form, the overdue filter, delivery notices and the supplier portal leave it out. Close and cancel work as on any order.
+- **No everyday work.** An opening order is not amended and takes no normal goods receipt or purchase return. The receive form, the overdue filter, delivery notices and the supplier portal leave it out. Close and cancel work as on any order.
 - **Safe to rerun.** `opening_reference` names the order in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first order with `already_recorded: true`, even after it closed. The same reference with other facts is refused.
 - **Prices.** Every line states its unit price; a blank one is refused, never filled from a price agreement.
 - **Date.** An order holds no order date, and this Domain keeps no date on which the company started here, so no date is checked.

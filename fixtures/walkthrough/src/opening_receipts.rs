@@ -215,9 +215,9 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
 
     for (input, text, label) in [
         (
-            opening("OLD-1", "2024-03-15", "20.0001"),
+            opening("OLD-1", "2024-03-15", "10.0001"),
             "left to receive",
-            "over twice the ordered quantity",
+            "over the ordered quantity",
         ),
         (
             opening("OLD-1", "2999-01-01", "4"),
@@ -251,8 +251,13 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     let review = plans
         .preview(db, &browser, &operation("OLD-1", "4"))
         .await?;
+    let effect = review["results"][0]["preview"]["result"]["effect"]
+        .as_str()
+        .unwrap_or("");
     check(
-        review["valid"] == true && records(db).await? == before,
+        review["valid"] == true
+            && effect.contains("a bill can be matched")
+            && records(db).await? == before,
         "the review accepts a past date and writes nothing",
     )?;
     let saved = plans
@@ -330,6 +335,14 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             .await?,
         "different details",
         "the same reference with another quantity",
+    )?;
+    let mut bad_weight = opening("OLD-1", "2024-03-15", "4");
+    bad_weight.receipt.lines[0].unit_weight = "5 kg".into();
+    refused(
+        r.record_opening_receipt(db, manager, COMPANY, &bad_weight)
+            .await?,
+        "different details",
+        "the same reference with an invalid unit weight",
     )?;
     let rest = kept(
         r.record_opening_receipt(db, manager, COMPANY, &opening("OLD-2", "2024-04-02", "6"))

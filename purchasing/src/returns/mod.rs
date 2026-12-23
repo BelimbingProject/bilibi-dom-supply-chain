@@ -408,6 +408,9 @@ async fn validate_lines(
         Ok(order) => order,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    if order.opening {
+        return Ok(Err(Refusal::OpeningOrder));
+    }
     if !matches!(
         order.status,
         OrderStatus::PartiallyReceived | OrderStatus::Closed

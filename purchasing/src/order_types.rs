@@ -95,7 +95,7 @@ pub struct Order {
     /// Tenant-defined values for record type `purchase_order`.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
     /// Finished before the company started here. It publishes no order event,
-    /// takes no normal goods receipt and is never amended.
+    /// takes no normal goods receipt or purchase return and is never amended.
     pub opening: bool,
     /// The reference of an opening order, unique in the company.
     pub opening_reference: Option<String>,

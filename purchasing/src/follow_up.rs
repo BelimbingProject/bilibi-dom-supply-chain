@@ -73,13 +73,15 @@ inventory::submit! { Contribution::new(ACTIONS, KEY, provenance!(), &Action { ti
 
 static GRID: GridContribution = GridContribution {
     tables: &[TableDecl::new(TABLE, "Purchase orders", READ,
-        Source::company("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,currency_code AS currency,custom_fields,custom_search_vector,search_vector FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
+        Source::company("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,currency_code AS currency,opening,opening_reference,custom_fields,custom_search_vector,search_vector FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::new("company_id", "Company ID", FieldType::Integer).protected(),
             Field::new("revision", "Revision", FieldType::Integer).protected(),
             Field::new("status", "Status", FieldType::String).protected(),
             Field::new("label", "Number", FieldType::String).protected(),
             Field::new("currency", "Currency", FieldType::String),
+            Field::new("opening", "Opening order", FieldType::Boolean).protected(),
+            Field::new("opening_reference", "Opening reference", FieldType::String),
             Field::new("custom_fields", "Custom fields", FieldType::String).hidden(),
             Field::new("custom_search_vector", "Custom search terms", FieldType::String).hidden(),
             Field::new("search_vector", "Search terms", FieldType::String).hidden(),
