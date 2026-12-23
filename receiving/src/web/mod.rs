@@ -295,15 +295,8 @@ async fn capabilities(db: &bilibi_database::Db, scope: &Scope) -> Result<BTreeSe
     bilibi_authz::effective_capabilities(&**client, scope).await
 }
 
-/// A read the page shows as empty when the grant or the company went away
-/// since mount, as Bilimbi's `load/1` assigns `[]` on any error.
-fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
-    match result {
-        Err(Error::Forbidden | Error::NotFound) => Ok(Vec::new()),
-        other => other,
-    }
-}
-
+/// A read the page shows as an empty page when the grant or the company went
+/// away since mount.
 fn or_page<T>(
     result: Result<bilibi_supply_chain_purchasing::ListPage<T>>,
 ) -> Result<bilibi_supply_chain_purchasing::ListPage<T>> {
