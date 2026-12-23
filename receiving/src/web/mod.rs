@@ -455,6 +455,36 @@ pub(super) async fn allowed_companies(
         .collect())
 }
 
+/// Subset of `companies` where `scope` also holds `supply-chain.purchasing.view`.
+pub(super) async fn purchasing_view_companies(
+    purchasing: &bilibi_supply_chain_purchasing::Purchasing,
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<Vec<i64>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let viewable = match allowed_companies(
+        purchasing,
+        db,
+        scope,
+        bilibi_supply_chain_purchasing::VIEW,
+    )
+    .await
+    {
+        Ok(list) => list,
+        Err(Error::Forbidden | Error::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let held: BTreeSet<i64> = viewable.into_iter().map(|company| company.id).collect();
+    Ok(companies
+        .iter()
+        .copied()
+        .filter(|id| held.contains(id))
+        .collect())
+}
+
 /// At most one picker page of companies whose name contains `search`.
 /// `writable` leaves out archived companies. `all` adds All companies, so a
 /// desktop filter can leave a single company.

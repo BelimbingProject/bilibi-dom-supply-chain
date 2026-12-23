@@ -198,10 +198,15 @@ impl Receipts {
             .iter()
             .map(|receipt| receipt.supplier_id)
             .collect();
+        let purchasing_companies = if supplier_ids.is_empty() {
+            Vec::new()
+        } else {
+            super::purchasing_view_companies(&self.core.purchasing, db, scope, &listed).await?
+        };
         self.supplier_names = match self
             .core
             .purchasing
-            .supplier_names(db, scope, &listed, &supplier_ids)
+            .supplier_names(db, scope, &purchasing_companies, &supplier_ids)
             .await
         {
             Ok(names) => names,

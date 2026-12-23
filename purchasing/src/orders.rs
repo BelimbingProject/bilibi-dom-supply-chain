@@ -360,7 +360,7 @@ fn order_sort(browse: &crate::ListBrowse) -> String {
         "reference" => "o.reference",
         "supplier" => "s.name",
         "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.superseded_by_amendment_id IS NULL)",
-        "total" => "(SELECT COALESCE(SUM(l.quantity * l.unit_price), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.superseded_by_amendment_id IS NULL)",
+        "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.superseded_by_amendment_id IS NULL))",
         "expected" => "o.expected_on",
         "status" => "o.status",
         _ => "o.order_number",

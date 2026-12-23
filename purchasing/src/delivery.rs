@@ -207,9 +207,9 @@ pub(crate) async fn list_notices(
 fn notice_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "order" => "o.order_number",
-        "supplier" => "s.name",
+        "supplier" => "s.code",
         "status" => "n.status",
-        "forwarder" => "f.name",
+        "forwarder" => "f.code",
         "expected" => "n.expected_on",
         _ => "n.notice_number",
     };
@@ -224,20 +224,24 @@ pub(crate) async fn browse_notices(
 ) -> Result<crate::ListPage<DeliveryNotice>> {
     let (pattern, offset, limit) = crate::browse::prepare(browse)?;
     let tenant = scope.tenant();
-    let from = r#"FROM supply_chain_purchasing_delivery_notices n
-        JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id
-        JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id
-        LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id
-        WHERE n.tenant_id=$1 AND n.company_id=$2
+    let where_sql = r#"WHERE n.tenant_id=$1 AND n.company_id=$2
           AND ($3::text IS NULL OR n.notice_number::text ILIKE $3 ESCAPE '\'
                OR o.order_number::text ILIKE $3 ESCAPE '\'
                OR s.code ILIKE $3 ESCAPE '\'
                OR s.name ILIKE $3 ESCAPE '\'
                OR COALESCE(n.reference, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(f.code, '') ILIKE $3 ESCAPE '\'
                OR COALESCE(f.name, '') ILIKE $3 ESCAPE '\')"#;
     let total: i64 = client
         .query_one(
-            &format!("SELECT COUNT(*)::bigint {from}"),
+            &format!(
+                "SELECT COUNT(*)::bigint \
+                 FROM supply_chain_purchasing_delivery_notices n \
+                 JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id \
+                 JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id \
+                 LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id \
+                 {where_sql}"
+            ),
             &[&tenant, &company_id, &pattern],
         )
         .await?
@@ -245,14 +249,7 @@ pub(crate) async fn browse_notices(
     let mut notices = client
         .query(
             &format!(
-                "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2
-                   AND ($3::text IS NULL OR n.notice_number::text ILIKE $3 ESCAPE '\\'
-                        OR o.order_number::text ILIKE $3 ESCAPE '\\'
-                        OR s.code ILIKE $3 ESCAPE '\\'
-                        OR s.name ILIKE $3 ESCAPE '\\'
-                        OR COALESCE(n.reference, '') ILIKE $3 ESCAPE '\\'
-                        OR COALESCE(f.name, '') ILIKE $3 ESCAPE '\\')
-                 ORDER BY {} LIMIT $4 OFFSET $5",
+                "{NOTICE_SELECT} {where_sql} ORDER BY {} LIMIT $4 OFFSET $5",
                 notice_sort(browse)
             ),
             &[&tenant, &company_id, &pattern, &limit, &offset],

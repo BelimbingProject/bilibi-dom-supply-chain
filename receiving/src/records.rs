@@ -202,12 +202,12 @@ pub(crate) async fn list_in(
 fn receipt_sort(sort: &str, descending: bool) -> String {
     let expr = match sort {
         "company" => "c.name",
-        "kind" => "r.kind",
+        "kind" => "CASE WHEN r.opening THEN CASE WHEN r.kind='reversal' THEN 'Opening receipt reversal' ELSE 'Opening receipt' END WHEN r.kind='reversal' THEN 'Reversal' ELSE 'Receipt' END",
         "order" => "r.order_number",
         "received" => "r.received_on",
         "lines" => "(SELECT count(*) FROM supply_chain_receiving_receipt_lines l WHERE l.tenant_id=r.tenant_id AND l.company_id=r.company_id AND l.receipt_id=r.id)",
         "status" => "r.status",
-        "note" => "r.supplier_reference",
+        "note" => "COALESCE(NULLIF(r.supplier_reference, ''), NULLIF(r.opening_reference, ''))",
         _ => "r.receipt_number",
     };
     format!(

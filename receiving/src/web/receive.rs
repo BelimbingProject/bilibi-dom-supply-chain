@@ -85,6 +85,7 @@ impl Receive {
         let p = &self.core.purchasing;
         let companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
         let ids: Vec<i64> = companies.iter().map(|company| company.id).collect();
+        let order_companies = super::purchasing_view_companies(p, db, scope, &ids).await?;
         self.order = match self.order_id {
             Some(id) => match p.get_order_in_tenant(db, scope, id).await {
                 Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status)),
@@ -96,7 +97,7 @@ impl Receive {
         // At most 50 matches. The order already open stays a choice even
         // when the search would leave it out.
         let mut orders = match p
-            .receivable_orders(db, scope, &ids, &self.order_search, 50)
+            .receivable_orders(db, scope, &order_companies, &self.order_search, 50)
             .await
         {
             Ok(list) => list,

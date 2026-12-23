@@ -186,7 +186,7 @@ impl Purchasing {
     }
 
     /// Delivery notices for one company, matching notice number, order
-    /// number, supplier code or name, reference or forwarder name.
+    /// number, supplier code or name, reference or forwarder code or name.
     /// Capability [`VIEW`].
     pub async fn browse_delivery_notices(
         &self,

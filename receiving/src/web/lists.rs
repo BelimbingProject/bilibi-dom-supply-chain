@@ -28,7 +28,9 @@ pub(super) fn browse_of(list: &ListState) -> ListBrowse {
         search: list.search.clone(),
         sort: list.sort_by.clone().unwrap_or_default(),
         descending: list.sort_dir == Some(SortDir::Desc),
-        offset: i64::try_from(list.offset()).unwrap_or(0),
+        offset: i64::try_from(list.offset())
+            .unwrap_or(100_000_000)
+            .min(100_000_000),
         limit: i64::try_from(list.page_size).unwrap_or(25).clamp(1, 100),
     }
 }
