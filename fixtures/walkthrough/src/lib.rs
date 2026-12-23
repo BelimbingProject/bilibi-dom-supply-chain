@@ -27,6 +27,7 @@ mod enhancements;
 mod fine_prices;
 mod opening_receipts;
 mod order_events;
+mod overdue_orders;
 mod parity;
 mod portal;
 mod price_limits;
@@ -1722,5 +1723,6 @@ pub async fn run(url: &str) -> Result<()> {
     );
     portal::run(db, &client, &services, &admin, &manager).await?;
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
+    overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     Ok(())
 }

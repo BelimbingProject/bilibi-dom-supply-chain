@@ -43,6 +43,10 @@ impl OrderStatus {
             .into_iter()
             .find(|status| status.as_str() == value)
     }
+    /// Whether an order in this status is open for delivery from the supplier.
+    pub fn is_open_delivery(self) -> bool {
+        matches!(self, Self::Sent | Self::PartiallyReceived)
+    }
 }
 
 /// A purchase order: its header, the supplier it names, the number of the
@@ -90,6 +94,18 @@ pub struct Order {
     pub charges: Vec<OrderCharge>,
     /// Tenant-defined values for record type `purchase_order`.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
+}
+impl Order {
+    /// Whether this order is open for delivery (`sent` or `partially_received`)
+    /// and its expected delivery date is strictly before `today`.
+    pub fn is_overdue_on(&self, today: jiff::civil::Date) -> bool {
+        self.status.is_open_delivery()
+            && self
+                .expected_on
+                .as_deref()
+                .and_then(|raw| raw.parse::<jiff::civil::Date>().ok())
+                .is_some_and(|expected| expected < today)
+    }
 }
 
 /// How a landed-cost charge is allocated across received lines.

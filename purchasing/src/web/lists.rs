@@ -47,6 +47,54 @@ pub(super) struct TwoLineCell<'a> {
     pub(super) second: Option<&'a str>,
 }
 
+#[derive(Template)]
+#[template(path = "expected_date.html")]
+struct ExpectedDate<'a> {
+    iso: &'a str,
+    text: String,
+    badge: Html,
+}
+
+/// Renders an order's expected delivery date, adding the `Overdue` badge when
+/// the order is open for delivery and past `today`.
+pub(super) fn expected_delivery(
+    display: &bilibi_datetime::DisplayContext,
+    order: &crate::Order,
+    today: jiff::civil::Date,
+) -> Result<Html> {
+    let Some(iso) = order.expected_on.as_deref() else {
+        return Ok(Html::text("—"));
+    };
+    let text = super::format_date(display, iso);
+    if order.is_overdue_on(today) {
+        render(&ExpectedDate {
+            iso,
+            text,
+            badge: bilibi_ui::status_badge(bilibi_ui::BadgeKind::Danger, "Overdue"),
+        })
+    } else {
+        Ok(Html::text(&text))
+    }
+}
+
+/// Populates the `expected` column on an order row: a typed date cell when on
+/// time or closed, or the date beside the `Overdue` badge when late.
+pub(super) fn with_expected(
+    row: FlexRow,
+    display: &bilibi_datetime::DisplayContext,
+    order: &crate::Order,
+    today: jiff::civil::Date,
+) -> Result<FlexRow> {
+    if order.is_overdue_on(today) {
+        Ok(row.slot("expected", expected_delivery(display, order, today)?))
+    } else {
+        Ok(row.cell(
+            "expected",
+            super::date_cell(display, order.expected_on.as_deref()),
+        ))
+    }
+}
+
 /// Sortable built-in columns; `right` names the right-aligned ones.
 pub(super) fn columns(columns: &[(&str, &str)], right: &[&str]) -> Vec<BuiltinColumn> {
     columns
