@@ -20,16 +20,39 @@ use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
 const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields,currency_code,category,version,approval_request_id,company_id";
-const LINE_COLUMNS: &str =
+pub(crate) const LINE_COLUMNS: &str =
     "id,line_number,description,external_item_ref,quantity,unit,estimated_unit_price";
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
+
+pub(crate) fn columns() -> &'static str {
+    COLUMNS
+}
+
+pub(crate) fn attach_lines(requests: &mut [Request], rows: &[Row]) -> Result<()> {
+    for row in rows {
+        let request_id: i64 = row.try_get(0)?;
+        let line = RequestLine {
+            id: row.try_get(1)?,
+            line_number: row.try_get(2)?,
+            description: row.try_get(3)?,
+            external_item_ref: row.try_get(4)?,
+            quantity: row.try_get(5)?,
+            unit: row.try_get(6)?,
+            estimated_unit_price: row.try_get(7)?,
+        };
+        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
+            request.lines.push(line);
+        }
+    }
+    Ok(())
+}
 
 fn status(value: &str) -> Result<RequestStatus> {
     RequestStatus::parse(value).ok_or(Error::Internal)
 }
 
-fn from_row(row: &Row) -> Result<Request> {
+pub(crate) fn from_row(row: &Row) -> Result<Request> {
     Ok(Request {
         id: row.try_get(0)?,
         request_number: row.try_get(1)?,
@@ -172,21 +195,7 @@ pub(crate) async fn list(
             &[&ids],
         )
         .await?;
-    for row in &rows {
-        let request_id: i64 = row.try_get(0)?;
-        let line = RequestLine {
-            id: row.try_get(1)?,
-            line_number: row.try_get(2)?,
-            description: row.try_get(3)?,
-            external_item_ref: row.try_get(4)?,
-            quantity: row.try_get(5)?,
-            unit: row.try_get(6)?,
-            estimated_unit_price: row.try_get(7)?,
-        };
-        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
-            request.lines.push(line);
-        }
-    }
+    attach_lines(&mut requests, &rows)?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }
@@ -230,124 +239,9 @@ pub(crate) async fn list_in(
             &[&ids],
         )
         .await?;
-    for row in &rows {
-        let request_id: i64 = row.try_get(0)?;
-        let line = RequestLine {
-            id: row.try_get(1)?,
-            line_number: row.try_get(2)?,
-            description: row.try_get(3)?,
-            external_item_ref: row.try_get(4)?,
-            quantity: row.try_get(5)?,
-            unit: row.try_get(6)?,
-            estimated_unit_price: row.try_get(7)?,
-        };
-        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
-            request.lines.push(line);
-        }
-    }
+    attach_lines(&mut requests, &rows)?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
-}
-
-const REQUEST_COLUMNS: &str = "r.id,r.request_number,r.status,r.title,r.justification,to_char(r.needed_on,'YYYY-MM-DD'),r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.decided_by_user_id,r.decided_at,r.decision_reason,r.inserted_at,r.updated_at,r.custom_fields,r.currency_code,r.category,r.version,r.approval_request_id,r.company_id";
-
-fn request_sort(browse: &crate::ListBrowse) -> String {
-    let expr = match browse.sort.as_str() {
-        "company" => "c.name",
-        "title" => "r.title",
-        "lines" => {
-            "(SELECT count(*) FROM supply_chain_purchasing_request_lines l WHERE l.request_id=r.id)"
-        }
-        "needed_by" => "r.needed_on",
-        "status" => "r.status",
-        _ => "r.request_number",
-    };
-    crate::browse::order_sql(expr, browse.descending, "r.id DESC")
-}
-
-fn attach_lines(requests: &mut [Request], rows: &[Row]) -> Result<()> {
-    for row in rows {
-        let request_id: i64 = row.try_get(0)?;
-        let line = RequestLine {
-            id: row.try_get(1)?,
-            line_number: row.try_get(2)?,
-            description: row.try_get(3)?,
-            external_item_ref: row.try_get(4)?,
-            quantity: row.try_get(5)?,
-            unit: row.try_get(6)?,
-            estimated_unit_price: row.try_get(7)?,
-        };
-        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
-            request.lines.push(line);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn browse(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    companies: &[i64],
-    status: Option<RequestStatus>,
-    browse: &crate::ListBrowse,
-) -> Result<crate::ListPage<Request>> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::NotFound);
-    }
-    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
-    let status = status.map(RequestStatus::as_str);
-    let from = r#"FROM supply_chain_purchasing_requests r
-        LEFT JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id
-        WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0
-          AND ($3::text IS NULL OR r.status=$3)
-          AND ($4::text IS NULL OR r.request_number::text ILIKE $4 ESCAPE '\'
-               OR r.title ILIKE $4 ESCAPE '\'
-               OR COALESCE(r.category, '') ILIKE $4 ESCAPE '\'
-               OR EXISTS (
-                    SELECT 1 FROM supply_chain_purchasing_request_lines l
-                    WHERE l.request_id=r.id AND l.description ILIKE $4 ESCAPE '\'
-               ))"#;
-    let total: i64 = client
-        .query_one(
-            &format!("SELECT COUNT(*)::bigint {from}"),
-            &[&scope.tenant(), &companies, &status, &pattern],
-        )
-        .await?
-        .get(0);
-    let mut requests = client
-        .query(
-            &format!(
-                "SELECT {REQUEST_COLUMNS} {from} ORDER BY {} LIMIT $5 OFFSET $6",
-                request_sort(browse)
-            ),
-            &[
-                &scope.tenant(),
-                &companies,
-                &status,
-                &pattern,
-                &limit,
-                &offset,
-            ],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect::<Result<Vec<_>>>()?;
-    let ids: Vec<i64> = requests.iter().map(|request| request.id).collect();
-    if !ids.is_empty() {
-        let rows = client
-            .query(
-                &format!("SELECT request_id,{LINE_COLUMNS} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number"),
-                &[&ids],
-            )
-            .await?;
-        attach_lines(&mut requests, &rows)?;
-        money::price_requests(client, scope, &mut requests).await?;
-    }
-    Ok(crate::ListPage {
-        rows: requests,
-        total,
-    })
 }
 
 /// The header only, `FOR UPDATE` when `lock`: a write reads its request

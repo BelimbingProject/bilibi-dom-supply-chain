@@ -4,20 +4,20 @@
 //!
 //! Every write-shaped event checks its capability again, and the facade's
 //! operation checks it once more inside the write. A refusal is a flash.
+use super::delivery_detail::{dialog, selected_card, PendingRejection, Rejection};
 use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome, Refusal,
-    APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
+    DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, APPROVE_ORDERS, CONFIGURE,
+    MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact, Facts, Field,
-    FilterToolbar, FlashMap, FlexRow, Form, Html, InputKind, ListColumns, ListSpec, ListState,
-    SortDir, ToolbarControl,
+    Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, Html, InputKind,
+    ListColumns, ListSpec, ListState, SortDir, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -70,16 +70,6 @@ struct View<'a> {
     notices: Html,
     selected: Html,
     dialog: Html,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rejection {
-    Notice(i64),
-    Bill(i64),
-}
-struct PendingRejection {
-    target: Rejection,
-    reason: String,
 }
 
 pub(super) struct Deliveries {
@@ -526,8 +516,13 @@ impl Deliveries {
             forwarders: self.forwarders_table()?,
             notice_toolbar: self.notice_toolbar()?,
             notices: self.notices_table()?,
-            selected: self.selected_card()?,
-            dialog: self.dialog()?,
+            selected: selected_card(
+                self.selected.as_ref(),
+                &self.forwarders,
+                self.can_approve,
+                self.can_configure,
+            )?,
+            dialog: dialog(self.pending.as_ref())?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -660,208 +655,6 @@ impl Deliveries {
                 "Notice, order, supplier or forwarder",
             )],
         ))
-    }
-
-    fn selected_card(&self) -> Result<Html> {
-        let Some(notice) = &self.selected else {
-            return Ok(Html::EMPTY);
-        };
-        let display = bilibi_datetime::DisplayContext::anonymous();
-        let facts = render(&Facts {
-            id: "notice-facts",
-            items: vec![
-                Fact {
-                    title: "Order",
-                    id: "notice-order",
-                    value: Html::text(&format!("PO #{}", notice.order_number)),
-                },
-                Fact {
-                    title: "Supplier",
-                    id: "notice-supplier",
-                    value: Html::text(&notice.supplier_code),
-                },
-                Fact {
-                    title: "Status",
-                    id: "notice-status",
-                    value: Html::text(notice.status.as_str()),
-                },
-                Fact {
-                    title: "Forwarder",
-                    id: "notice-forwarder",
-                    value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
-                },
-                Fact {
-                    title: "Expected",
-                    id: "notice-expected",
-                    value: Html::text(
-                        &notice
-                            .expected_on
-                            .as_deref()
-                            .map_or("—".into(), |d| super::format_date(&display, d)),
-                    ),
-                },
-                Fact {
-                    title: "Delivery note",
-                    id: "notice-document",
-                    value: Html::text(match notice.delivery_note_asset_id {
-                        Some(_) => "Uploaded",
-                        None => "None",
-                    }),
-                },
-            ],
-        })?;
-        let lines = notice
-            .lines
-            .iter()
-            .map(|line| {
-                format!(
-                    "{} {} of {} {} (open {})",
-                    line.line_number,
-                    super::format_qty(line.quantity),
-                    super::format_qty(line.ordered),
-                    line.unit,
-                    super::format_qty(line.open)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        let mut actions = Html::EMPTY;
-        if notice.status == DeliveryStatus::Submitted && self.can_approve {
-            actions.push(&render(&Button {
-                id: "notice-accept",
-                button_type: "button",
-                event: "accept_notice",
-                name: "notice_id",
-                value: &notice.id.to_string(),
-                body: Html::text("Accept"),
-                ..Button::default()
-            })?);
-            actions.push(&self.rejection_form(
-                "reject_notice",
-                "notice_id",
-                notice.id,
-                "notice",
-            )?);
-        }
-        if self.can_configure && !self.forwarders.is_empty() {
-            let choices: Vec<bilibi_ui::Choice> = self
-                .forwarders
-                .iter()
-                .filter(|forwarder| forwarder.active)
-                .map(|forwarder| bilibi_ui::Choice::new(&forwarder.name, forwarder.id.to_string()))
-                .collect();
-            if !choices.is_empty() {
-                actions.push(&render(
-                    &Field::named("forwarder_id")
-                        .id("notice-forwarder-choice")
-                        .label("Forwarder")
-                        .kind(InputKind::Select)
-                        .options(choices),
-                )?);
-                actions.push(&render(&Button {
-                    id: "notice-assign",
-                    button_type: "button",
-                    event: "assign_forwarder",
-                    name: "notice_id",
-                    value: &notice.id.to_string(),
-                    body: Html::text("Assign"),
-                    ..Button::default()
-                })?);
-            }
-        }
-        let mut bills = Html::EMPTY;
-        for bill in &notice.bills {
-            bills.push(&Html::text(&format!(
-                "Bill #{} {} {} [{}] ",
-                bill.bill_number,
-                bilibi_locale::money(bill.amount, bill.minor_units),
-                bill.currency_code,
-                bill.status.as_str()
-            )));
-            if bill.status == FreightStatus::Submitted && self.can_approve {
-                bills.push(&render(&Button {
-                    id: &format!("bill-accept-{}", bill.id),
-                    button_type: "button",
-                    event: "accept_bill",
-                    name: "bill_id",
-                    value: &bill.id.to_string(),
-                    body: Html::text("Accept"),
-                    ..Button::default()
-                })?);
-                bills.push(&self.rejection_form(
-                    "reject_bill",
-                    "bill_id",
-                    bill.id,
-                    &format!("bill-{}", bill.id),
-                )?);
-            }
-        }
-        let mut body = facts;
-        body.push(&Html::text(&format!("Lines: {lines}")));
-        body.push(&bills);
-        body.push(&actions);
-        render(&bilibi_ui::Card {
-            id: "notice-detail",
-            body,
-            ..bilibi_ui::Card::default()
-        })
-    }
-
-    fn rejection_form(
-        &self,
-        event: &'static str,
-        id_name: &str,
-        id: i64,
-        prefix: &str,
-    ) -> Result<Html> {
-        let mut body = Html::EMPTY;
-        body.push(&render(
-            &Field::named(id_name)
-                .id(format!("{prefix}-id"))
-                .kind(InputKind::Hidden)
-                .value(id.to_string()),
-        )?);
-        body.push(&render(
-            &Field::named("reason")
-                .id(format!("{prefix}-reason"))
-                .label("Reason")
-                .required()
-                .attr("maxlength", "1000"),
-        )?);
-        let form = format!("{prefix}-reject");
-        render(&Form {
-            id: form.as_str(),
-            event,
-            body,
-            actions: render(&Button {
-                id: &format!("{prefix}-reject-submit"),
-                button_type: "submit",
-                variant: ButtonVariant::Danger,
-                body: Html::text("Reject"),
-                ..Button::default()
-            })?,
-            ..Form::default()
-        })
-    }
-
-    fn dialog(&self) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let (subject, confirm) = match pending.target {
-            Rejection::Notice(_) => ("delivery notice", "Reject notice"),
-            Rejection::Bill(_) => ("freight bill", "Reject bill"),
-        };
-        let consequence = format!("This {subject} will be rejected.");
-        render(&ConfirmDialog {
-            id: "delivery-reject-confirm",
-            consequence: &consequence,
-            detail: "Your reason is recorded and shown to the party that submitted it. This cannot be undone.",
-            confirm,
-            working: "Rejecting…",
-            confirm_event: "confirm_decision",
-            cancel_event: "dismiss_decision",
-        })
     }
 }
 

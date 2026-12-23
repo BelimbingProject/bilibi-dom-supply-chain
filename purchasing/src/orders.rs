@@ -352,8 +352,6 @@ pub(crate) async fn list_in(
     Ok(listed)
 }
 
-const BROWSE_COLUMNS: &str = "o.id,o.company_id,o.order_number,o.status,o.purchase_request_id,o.supplier_id,o.currency_code,o.reference,o.notes,to_char(o.expected_on,'YYYY-MM-DD'),o.amendment_count,o.created_by_user_id,o.created_by_impersonator_id,o.submitted_by_user_id,o.submitted_at,o.approved_by_user_id,o.approved_at,o.sent_at,o.closed_at,o.cancelled_at,o.inserted_at,o.updated_at,o.custom_fields";
-
 fn order_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "company" => "c.name",
@@ -398,10 +396,11 @@ pub(crate) async fn browse(
         )
         .await?
         .get(0);
+    let columns = crate::browse::qualify(COLUMNS, "o");
     let rows = client
         .query(
             &format!(
-                "SELECT {BROWSE_COLUMNS} {from} ORDER BY {} LIMIT $5 OFFSET $6",
+                "SELECT {columns} {from} ORDER BY {} LIMIT $5 OFFSET $6",
                 order_sort(browse)
             ),
             &[

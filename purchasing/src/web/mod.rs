@@ -8,6 +8,7 @@
 //! word refusals themselves.
 mod calls;
 mod deliveries;
+mod delivery_detail;
 mod lists;
 mod order;
 mod order_amend;
@@ -19,6 +20,7 @@ pub(crate) mod portal;
 mod prices;
 mod request;
 mod requests;
+mod return_detail;
 mod returns;
 mod suppliers;
 
@@ -247,7 +249,7 @@ impl Page<Scope, Error> for Pages {
                     page.render()?
                 }
                 "return" => {
-                    let mut page = returns::ReturnPage::new(self.0.clone(), request.path);
+                    let mut page = return_detail::ReturnPage::new(self.0.clone(), request.path);
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
@@ -291,7 +293,7 @@ impl Page<Scope, Error> for Pages {
                     request.query,
                     request.framed,
                 )?),
-                "return" => Box::new(returns::ReturnPage::new(self.0.clone(), request.path)),
+                "return" => Box::new(return_detail::ReturnPage::new(self.0.clone(), request.path)),
                 "deliveries" => {
                     Box::new(deliveries::Deliveries::new(self.0.clone(), request.query)?)
                 }

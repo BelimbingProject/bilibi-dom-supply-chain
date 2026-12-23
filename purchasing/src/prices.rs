@@ -82,7 +82,7 @@ pub(crate) struct PriceAsk<'a> {
     pub on: Option<&'a str>,
 }
 
-fn from_row(row: &Row) -> Result<PriceAgreement> {
+pub(crate) fn from_row(row: &Row) -> Result<PriceAgreement> {
     Ok(PriceAgreement {
         id: row.try_get(0)?,
         supplier_id: row.try_get(1)?,
@@ -356,64 +356,6 @@ pub(crate) async fn list_in(
         .iter()
         .map(from_row)
         .collect()
-}
-
-const PRICE_COLUMNS: &str = "p.id,p.supplier_id,p.external_item_ref,p.currency_code,p.min_quantity,p.unit_price,p.effective_on::text,p.effective_until::text,p.active,p.inserted_at,p.updated_at,p.company_id,p.max_quantity";
-
-fn price_sort(browse: &crate::ListBrowse) -> String {
-    let expr = match browse.sort.as_str() {
-        "company" => "c.name",
-        "item" => "p.external_item_ref",
-        "currency" => "p.currency_code",
-        "minimum" => "p.min_quantity",
-        "maximum" => "p.max_quantity",
-        "price" => "p.unit_price",
-        "from" => "p.effective_on",
-        "until" => "p.effective_until",
-        "state" => "p.active",
-        _ => "s.name",
-    };
-    crate::browse::order_sql(expr, browse.descending, "p.id DESC")
-}
-
-pub(crate) async fn browse(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    companies: &[i64],
-    browse: &crate::ListBrowse,
-) -> Result<crate::ListPage<PriceAgreement>> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(bilibi_database::Error::NotFound);
-    }
-    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
-    let from = r#"FROM supply_chain_purchasing_price_agreements p
-        JOIN supply_chain_purchasing_suppliers s
-          ON s.id=p.supplier_id AND s.company_id=p.company_id AND s.tenant_id=p.tenant_id
-        LEFT JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id
-        WHERE p.tenant_id=$1 AND p.company_id = ANY($2) AND p.company_id > 0
-          AND ($3::text IS NULL OR s.name ILIKE $3 ESCAPE '\'
-               OR s.code ILIKE $3 ESCAPE '\'
-               OR p.external_item_ref ILIKE $3 ESCAPE '\')"#;
-    let total: i64 = client
-        .query_one(
-            &format!("SELECT COUNT(*)::bigint {from}"),
-            &[&tenant, &companies, &pattern],
-        )
-        .await?
-        .get(0);
-    let rows = client
-        .query(
-            &format!(
-                "SELECT {PRICE_COLUMNS} {from} ORDER BY {} LIMIT $4 OFFSET $5",
-                price_sort(browse)
-            ),
-            &[&tenant, &companies, &pattern, &limit, &offset],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect::<Result<Vec<_>>>()?;
-    Ok(crate::ListPage { rows, total })
 }
 
 pub(crate) async fn get(

@@ -4,7 +4,8 @@
 //! answers, and checks the action's capability again on both events.
 use super::lists::{sort, Grid, TwoLineCell};
 use super::receipt_panels::{
-    confirm_dialog, resolve_panels, Action, ReceiptPanel, HEADER_ACTION_SLOT,
+    accepts_quantity, action_allowed, confirm_dialog, render_actions, resolve_panels, Action,
+    ReceiptPanel, HEADER_ACTION_SLOT, NEED_RECEIVE, NEED_RECEIVE_REVERSE,
 };
 use super::{address, badge, capabilities, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
@@ -17,15 +18,13 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
-    Html, InputKind, LivePanelAnchor, LivePanelStack, StatusKind,
+    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, LivePanelAnchor,
+    LivePanelStack, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change goods receipts.";
-const NEED_RECEIVE: &str = "Posting accepted quantities needs permission to receive purchase orders. Ask an administrator.";
-const NEED_RECEIVE_REVERSE: &str = "Reversing accepted quantities needs permission to receive purchase orders. Ask an administrator.";
 #[derive(Clone)]
 struct Pending {
     action: Action,
@@ -47,22 +46,6 @@ struct View<'a> {
     dialog: Html,
     missing: Html,
     bottom_panels: Html,
-}
-#[derive(Template)]
-#[template(path = "receipt_actions.html")]
-struct Actions {
-    post: Html,
-    forms: Vec<ActionForm>,
-    final_status: Option<String>,
-    forbidden: bool,
-    post_note: Option<&'static str>,
-    reverse_note: Option<&'static str>,
-}
-struct ActionForm {
-    id: &'static str,
-    action: Field,
-    reason: Field,
-    button: Html,
 }
 #[derive(Template)]
 #[template(path = "instant.html")]
@@ -531,92 +514,14 @@ impl ReceiptPage {
         })
     }
     fn actions(&self, r: &Receipt) -> Result<Html> {
-        let reversible = reversible(r);
-        let draft = r.status == ReceiptStatus::Draft;
-        let accepts = accepts_quantity(r);
-        let post_needs_receive = draft && accepts && !self.can_receive;
-        let reverse_needs_receive = reversible && accepts && !self.can_receive;
-        let mut forms = vec![];
-        let mut add = |id: &'static str, label: &str, action: Action, reason_label: &str| {
-            let mut reason = Field::named("reason")
-                .id(format!("{id}-reason"))
-                .aria_label(reason_label)
-                .placeholder("Reason")
-                .required()
-                .attr("maxlength", "500")
-                .wrapper_class("w-48");
-            let saved_reason = match action {
-                Action::Cancel => self.cancel_reason.as_str(),
-                Action::Reverse => self.reverse_reason.as_str(),
-                Action::Post => "",
-            };
-            if !saved_reason.is_empty() {
-                reason = reason.value(saved_reason);
-            }
-            forms.push(ActionForm {
-                id,
-                action: Field::named("action")
-                    .id(format!("{id}-action"))
-                    .kind(InputKind::Hidden)
-                    .value(action.key()),
-                reason,
-                button: render(&Button {
-                    button_type: "submit",
-                    variant: ButtonVariant::Danger,
-                    body: Html::text(label),
-                    ..Button::default()
-                })?,
-            });
-            Ok::<_, Error>(())
-        };
-        if self.can_manage && draft {
-            add(
-                "receipt-cancel",
-                "Cancel receipt",
-                Action::Cancel,
-                "Cancellation reason",
-            )?;
-        }
-        if self.can_post && reversible && !reverse_needs_receive {
-            add(
-                "receipt-reverse",
-                "Reverse receipt",
-                Action::Reverse,
-                "Reversal reason",
-            )?;
-        }
-        let post = if self.can_post && draft && !post_needs_receive {
-            render(&Button {
-                id: "receipt-post",
-                button_type: "button",
-                variant: ButtonVariant::Primary,
-                event: "transition",
-                name: "action",
-                value: Action::Post.key(),
-                body: Html::text("Post receipt"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let post_note = (self.can_post && post_needs_receive).then_some(NEED_RECEIVE);
-        let reverse_note = (self.can_post && reverse_needs_receive).then_some(NEED_RECEIVE_REVERSE);
-        let finished = r.status == ReceiptStatus::Cancelled
-            || (r.status == ReceiptStatus::Posted && !reversible);
-        render(&Actions {
-            post,
-            forms,
-            final_status: finished.then(|| {
-                if r.reversed_by_receipt_id.is_some() {
-                    "reversed".into()
-                } else {
-                    label(r.status.as_str()).to_lowercase()
-                }
-            }),
-            forbidden: !self.can_manage && !self.can_post && (draft || reversible),
-            post_note,
-            reverse_note,
-        })
+        render_actions(
+            r,
+            self.can_manage,
+            self.can_post,
+            self.can_receive,
+            &self.cancel_reason,
+            &self.reverse_reason,
+        )
     }
     fn dialog(&self, r: &Receipt) -> Result<Html> {
         match &self.pending {
@@ -836,27 +741,4 @@ impl LiveState<Scope, Error> for ReceiptPage {
         }
         self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
-}
-
-fn action_allowed(r: &Receipt, action: Action) -> bool {
-    match action {
-        Action::Post | Action::Cancel => r.status == ReceiptStatus::Draft,
-        Action::Reverse => reversible(r),
-    }
-}
-
-/// A posted original that no reversal has taken back yet.
-fn reversible(r: &Receipt) -> bool {
-    r.status == ReceiptStatus::Posted
-        && r.kind == ReceiptKind::Receipt
-        && r.reversed_by_receipt_id.is_none()
-}
-
-/// Posting or reversing accepted quantity changes the purchase order, so it
-/// needs `orders.receive` as well as `post-receipt`.
-fn accepts_quantity(receipt: &Receipt) -> bool {
-    receipt
-        .lines
-        .iter()
-        .any(|line| line.received_quantity > rust_decimal::Decimal::ZERO)
 }

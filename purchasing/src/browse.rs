@@ -2,12 +2,13 @@
 //! calls stay capped for agents. These reads authorize the same view
 //! capability and return one page plus the count of every match.
 use crate::{
-    delivery, orders, prices, requests, returns, suppliers, DeliveryNotice, GoodsReturn, Order,
-    OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, VIEW,
+    delivery, money, orders, prices, requests, returns, suppliers, DeliveryNotice, GoodsReturn,
+    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use tokio_postgres::GenericClient;
 
 /// What a list page asks for. `sort` is a column id the page already shows.
 /// The SQL accepts only its own whitelist for that id.
@@ -74,6 +75,210 @@ pub(crate) fn order_sql(expr: &str, descending: bool, tie: &str) -> String {
     )
 }
 
+/// Qualifies every unqualified column in a comma-separated SQL projection list
+/// with `alias.` so a joined browse query reuses the table's single `COLUMNS`.
+pub(crate) fn qualify(columns: &str, alias: &str) -> String {
+    let mut out = String::with_capacity(columns.len() + 64);
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let bytes = columns.as_bytes();
+    for i in 0..=bytes.len() {
+        if i < bytes.len() {
+            match bytes[i] {
+                b'(' => {
+                    depth += 1;
+                    continue;
+                }
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    continue;
+                }
+                b',' if depth == 0 => {}
+                _ => continue,
+            }
+        }
+        let item = columns[start..i].trim();
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if let Some(open) = item.find('(') {
+            out.push_str(&item[..=open]);
+            out.push_str(alias);
+            out.push('.');
+            out.push_str(item[open + 1..].trim_start());
+        } else {
+            out.push_str(alias);
+            out.push('.');
+            out.push_str(item);
+        }
+        start = i + 1;
+    }
+    out
+}
+
+/// Every id in `companies` is an operating company where `scope` holds `key`.
+/// One batch, not one proof per company. A refused id is proved on its own
+/// so the denial stays audited.
+pub(crate) async fn prove_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    key: &str,
+) -> Result<()> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let reached = bilibi_company::work_companies(client, scope, &[key]).await?;
+    let held: BTreeSet<i64> = reached.iter().map(|company| company.id.get()).collect();
+    if let Some(missing) = companies
+        .iter()
+        .copied()
+        .find(|company| !held.contains(company))
+    {
+        return crate::authorize(client, scope, missing, key).await;
+    }
+    Ok(())
+}
+
+const PRICE_COLUMNS: &str = "p.id,p.supplier_id,p.external_item_ref,p.currency_code,p.min_quantity,p.unit_price,p.effective_on::text,p.effective_until::text,p.active,p.inserted_at,p.updated_at,p.company_id,p.max_quantity";
+
+fn price_sort(browse: &ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "company" => "c.name",
+        "item" => "p.external_item_ref",
+        "currency" => "p.currency_code",
+        "minimum" => "p.min_quantity",
+        "maximum" => "p.max_quantity",
+        "price" => "p.unit_price",
+        "from" => "p.effective_on",
+        "until" => "p.effective_until",
+        "state" => "p.active",
+        _ => "s.name",
+    };
+    order_sql(expr, browse.descending, "p.id DESC")
+}
+
+async fn browse_prices(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    browse: &ListBrowse,
+) -> Result<ListPage<PriceAgreement>> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let (pattern, offset, limit) = prepare(browse)?;
+    let from = r#"FROM supply_chain_purchasing_price_agreements p
+        JOIN supply_chain_purchasing_suppliers s
+          ON s.id=p.supplier_id AND s.company_id=p.company_id AND s.tenant_id=p.tenant_id
+        LEFT JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id
+        WHERE p.tenant_id=$1 AND p.company_id = ANY($2) AND p.company_id > 0
+          AND ($3::text IS NULL OR s.name ILIKE $3 ESCAPE '\'
+               OR s.code ILIKE $3 ESCAPE '\'
+               OR p.external_item_ref ILIKE $3 ESCAPE '\')"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &companies, &pattern],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {PRICE_COLUMNS} {from} ORDER BY {} LIMIT $4 OFFSET $5",
+                price_sort(browse)
+            ),
+            &[&tenant, &companies, &pattern, &limit, &offset],
+        )
+        .await?
+        .iter()
+        .map(prices::from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ListPage { rows, total })
+}
+
+fn request_sort(browse: &ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "company" => "c.name",
+        "title" => "r.title",
+        "lines" => {
+            "(SELECT count(*) FROM supply_chain_purchasing_request_lines l WHERE l.request_id=r.id)"
+        }
+        "needed_by" => "r.needed_on",
+        "status" => "r.status",
+        _ => "r.request_number",
+    };
+    order_sql(expr, browse.descending, "r.id DESC")
+}
+
+async fn browse_requests(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    status: Option<RequestStatus>,
+    browse: &ListBrowse,
+) -> Result<ListPage<Request>> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let (pattern, offset, limit) = prepare(browse)?;
+    let status = status.map(RequestStatus::as_str);
+    let from = r#"FROM supply_chain_purchasing_requests r
+        LEFT JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id
+        WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0
+          AND ($3::text IS NULL OR r.status=$3)
+          AND ($4::text IS NULL OR r.request_number::text ILIKE $4 ESCAPE '\'
+               OR r.title ILIKE $4 ESCAPE '\'
+               OR COALESCE(r.category, '') ILIKE $4 ESCAPE '\'
+               OR EXISTS (
+                    SELECT 1 FROM supply_chain_purchasing_request_lines l
+                    WHERE l.request_id=r.id AND l.description ILIKE $4 ESCAPE '\'
+               ))"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&scope.tenant(), &companies, &status, &pattern],
+        )
+        .await?
+        .get(0);
+    let columns = qualify(requests::columns(), "r");
+    let mut list = client
+        .query(
+            &format!(
+                "SELECT {columns} {from} ORDER BY {} LIMIT $5 OFFSET $6",
+                request_sort(browse)
+            ),
+            &[
+                &scope.tenant(),
+                &companies,
+                &status,
+                &pattern,
+                &limit,
+                &offset,
+            ],
+        )
+        .await?
+        .iter()
+        .map(requests::from_row)
+        .collect::<Result<Vec<_>>>()?;
+    let ids: Vec<i64> = list.iter().map(|request| request.id).collect();
+    if !ids.is_empty() {
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT request_id,{} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number",
+                    requests::LINE_COLUMNS
+                ),
+                &[&ids],
+            )
+            .await?;
+        requests::attach_lines(&mut list, &rows)?;
+        money::price_requests(client, scope, &mut list).await?;
+    }
+    Ok(ListPage { rows: list, total })
+}
+
 impl Purchasing {
     /// Purchase orders matching `browse.search` (number, reference, supplier
     /// name or code), ordered by a list column, one page at a time.
@@ -138,8 +343,8 @@ impl Purchasing {
             });
         }
         let client = db.get().await?;
-        crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        prices::browse(&**client, scope.tenant(), companies, browse).await
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        browse_prices(&**client, scope.tenant(), companies, browse).await
     }
 
     /// Purchase requests matching number, title, category or a line
@@ -160,8 +365,8 @@ impl Purchasing {
             });
         }
         let client = db.get().await?;
-        crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        requests::browse(&**client, scope, companies, status, browse).await
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        browse_requests(&**client, scope, companies, status, browse).await
     }
 
     /// Purchase returns matching return number, order number or reason.

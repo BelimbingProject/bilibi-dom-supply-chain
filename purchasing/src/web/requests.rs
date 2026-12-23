@@ -9,6 +9,7 @@
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
+use super::request::{confirm_dialog, row_actions, Action};
 use super::{capabilities, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
@@ -22,9 +23,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
-    Tabs,
+    params, Badge, Button, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
+    InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -83,13 +83,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 /// A write that waits for confirmation, with the reason typed beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Submit,
-    Approve,
-    Reject,
-    Cancel,
-}
 struct Pending {
     action: Action,
     request_id: i64,
@@ -112,21 +105,6 @@ struct View<'a> {
     tabs: Html,
     requests: Html,
     dialog: Html,
-}
-
-/// The controls of one row: what its status allows the reader to do. Each
-/// form is its fields in order, then its submit button. Approving and
-/// rejecting are two forms, each with its reason, because the live
-/// transport posts a form's values without the button that submitted it.
-#[derive(Template)]
-#[template(path = "request_actions.html")]
-struct Actions {
-    id: i64,
-    submit: Html,
-    approve: Vec<Field>,
-    reject: Vec<Field>,
-    order: Vec<Field>,
-    cancel: Vec<Field>,
 }
 
 pub(super) struct Requests {
@@ -734,7 +712,13 @@ impl Requests {
                         &super::request::status_label(request.status.as_str()),
                     ))?,
                 );
-            row.actions = self.actions(request)?;
+            row.actions = row_actions(
+                request,
+                &self.suppliers,
+                self.can_manage,
+                self.can_approve,
+                self.can_order,
+            )?;
             any_actions |= !row.actions.is_empty();
             rows.push(row);
         }
@@ -770,159 +754,11 @@ impl Requests {
         )
     }
 
-    fn actions(&self, request: &Request) -> Result<Html> {
-        use RequestStatus::{Approved, Draft, Submitted};
-        let id = request.id;
-        let status = request.status;
-        let hidden = |form: &str, name: &str, value: String| {
-            Field::named(name)
-                .id(format!("{form}-{id}-{}", name.replace('_', "-")))
-                .kind(InputKind::Hidden)
-                .value(value)
-        };
-        let reason = |form: &str, label: &str, required: bool| {
-            let mut field = Field::named("reason")
-                .id(format!("{form}-{id}-reason"))
-                .aria_label(label)
-                .placeholder("Reason")
-                .attr("maxlength", "500")
-                .wrapper_class("w-40");
-            if required {
-                field = field.required();
-            }
-            field
-        };
-        let in_workflow = status == Submitted && request.approval_request_id.is_some();
-        let submit = if self.can_manage && status == Draft {
-            let value = id.to_string();
-            render(&Button {
-                id: &format!("request-submit-{id}"),
-                button_type: "button",
-                event: "submit",
-                name: "request_id",
-                value: &value,
-                body: Html::text("Submit"),
-                ..Button::default()
-            })?
-        } else if let Some(aid) = request.approval_request_id.filter(|_| status == Submitted) {
-            render(&Button {
-                id: &format!("request-approval-{id}"),
-                href: &format!("/workflow/approvals/{aid}"),
-                body: Html::text("Open approval"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let decision = |form: &str, decision: &str| {
-            if self.can_approve && status == Submitted && !in_workflow {
-                vec![
-                    hidden(form, "request_id", id.to_string()),
-                    hidden(form, "decision", decision.to_owned()),
-                    reason(form, "Reason", decision == "reject"),
-                ]
-            } else {
-                Vec::new()
-            }
-        };
-        let approve = decision("decide", "approve");
-        let reject = decision("reject", "reject");
-        let order = if self.can_order && status == Approved {
-            vec![
-                hidden("order-from", "request_id", id.to_string()),
-                Field::named("supplier_id")
-                    .id(format!("order-from-{id}-supplier"))
-                    .required()
-                    .kind(InputKind::Select)
-                    .aria_label("Supplier")
-                    .prompt("Supplier…")
-                    .options(
-                        self.suppliers
-                            .iter()
-                            .filter(|supplier| supplier.company_id == request.company_id)
-                            .map(|supplier| Choice::new(&supplier.name, supplier.id.to_string()))
-                            .collect(),
-                    )
-                    .wrapper_class("w-40"),
-                Field::named("currency_code")
-                    .id(format!("order-from-{id}-currency"))
-                    .required()
-                    .aria_label("Currency")
-                    .placeholder("Currency")
-                    .attr("maxlength", "3")
-                    .wrapper_class("w-24"),
-            ]
-        } else {
-            Vec::new()
-        };
-        let cancel =
-            if self.can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow {
-                vec![
-                    hidden("cancel", "request_id", id.to_string()),
-                    reason("cancel", "Cancellation reason", true),
-                ]
-            } else {
-                Vec::new()
-            };
-        if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
-            return Ok(Html::EMPTY);
-        }
-        render(&Actions {
-            id,
-            submit,
-            approve,
-            reject,
-            order,
-            cancel,
-        })
-    }
-
     fn dialog(&self) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let subject = self
-            .requests
-            .iter()
-            .find(|request| request.id == pending.request_id)
-            .map_or("This purchase request".to_owned(), |request| {
-                format!("Purchase request {}", request.request_number)
-            });
-        let (consequence, detail, confirm, working) = match pending.action {
-            Action::Submit => (
-                format!("{subject} will be submitted for approval."),
-                "Its title and lines are fixed from then on; an approver decides it.",
-                "Submit",
-                "Submitting…",
-            ),
-            Action::Approve => (
-                format!("{subject} will be approved."),
-                "The decision is recorded with your name and cannot be undone.",
-                "Approve",
-                "Approving…",
-            ),
-            Action::Reject => (
-                format!("{subject} will be rejected."),
-                "The requester sees your reason. This cannot be undone.",
-                "Reject",
-                "Rejecting…",
-            ),
-            Action::Cancel => (
-                format!("{subject} will be cancelled."),
-                "It keeps its number and history. This cannot be undone.",
-                "Cancel request",
-                "Cancelling…",
-            ),
-        };
-        render(&ConfirmDialog {
-            id: "request-confirm",
-            consequence: &consequence,
-            detail,
-            confirm,
-            working,
-            confirm_event: "confirm",
-            cancel_event: "dismiss",
-        })
+        match &self.pending {
+            Some(pending) => confirm_dialog(&self.requests, pending.request_id, pending.action),
+            None => Ok(Html::EMPTY),
+        }
     }
 }
 

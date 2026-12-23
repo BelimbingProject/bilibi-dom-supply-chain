@@ -45,6 +45,7 @@ mod tax_codes;
 mod validate;
 mod web;
 
+pub(crate) use browse::prove_companies;
 pub use browse::{browse_bounds, ListBrowse, ListPage, ReceivableOrder};
 pub use contributions::{
     APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
@@ -2118,31 +2119,6 @@ pub(crate) async fn authorize(
         return Err(Error::NotFound);
     }
     bilibi_company::authorize_work_target(client, scope, company_id, capability).await?;
-    Ok(())
-}
-
-/// Every id in `companies` is an operating company where `scope` holds `key`.
-/// One batch, not one proof per company. A refused id is proved on its own
-/// so the denial stays audited.
-pub(crate) async fn prove_companies(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    companies: &[i64],
-    key: &str,
-) -> Result<()> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::NotFound);
-    }
-    let reached = bilibi_company::work_companies(client, scope, &[key]).await?;
-    let held: std::collections::BTreeSet<i64> =
-        reached.iter().map(|company| company.id.get()).collect();
-    if let Some(missing) = companies
-        .iter()
-        .copied()
-        .find(|company| !held.contains(company))
-    {
-        return authorize(client, scope, missing, key).await;
-    }
     Ok(())
 }
 
