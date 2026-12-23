@@ -384,6 +384,7 @@ impl Orders {
                             unit_price: v("unit_price"),
                             unit_weight: v("unit_weight"),
                             tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
+                            already_billed_quantity: String::new(),
                         }
                     })
                     .filter(|l| !l.description.trim().is_empty())

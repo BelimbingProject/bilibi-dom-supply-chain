@@ -52,7 +52,7 @@ pub(super) async fn run(
     let p = services.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let supplier = p.list_suppliers(db, manager, COMPANY, true).await?[0].id;
-    let input = NewOrder {
+    let mut input = NewOrder {
         supplier_id: Some(supplier),
         currency_code: "MYR".into(),
         reference: "S7".into(),
@@ -62,7 +62,9 @@ pub(super) async fn run(
         ],
         ..NewOrder::default()
     };
+    input.lines[0].already_billed_quantity = "1.125".into();
     let draft = kept(p.create_order(db, manager, COMPANY, &input).await?)?;
+    input.lines[0].already_billed_quantity.clear();
     check(
         facts(db, draft.id, "order_status_changed")
             .await?
@@ -106,12 +108,31 @@ pub(super) async fn run(
         "approval emits two asymmetric exact-decimal line facts",
     )?;
 
+    check(
+        approval[0]["lines"][0]["already_billed_quantity"]
+            .as_str()
+            .is_some_and(|s| decimal(s) == decimal("1.125"))
+            && approval[1]["lines"][0]["already_billed_quantity"]
+                .as_str()
+                .is_some_and(|s| decimal(s).is_zero()),
+        "approval keeps billing history on its own line and defaults the other to zero",
+    )?;
     let amendment = OrderAmendment {
         reason: "S7 header correction".into(),
         notes: Some("Delivery instructions corrected".into()),
         lines: input.lines.clone(),
         ..OrderAmendment::default()
     };
+    let mut swapped = amendment.clone();
+    swapped.lines.swap(0, 1);
+    check(
+        matches!(
+            p.amend_order(db, manager, COMPANY, draft.id, &swapped)
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "reordering cannot transfer billing history to other goods",
+    )?;
     let unchanged = kept(
         p.amend_order(db, manager, COMPANY, draft.id, &amendment)
             .await?,
@@ -129,6 +150,15 @@ pub(super) async fn run(
             && header[2]["lines"][0]["superseded_by_amendment_id"].is_null()
             && facts(db, draft.id, "order_approved").await?.len() == 2,
         "header-only amendment supersedes identities without a false approval or status event",
+    )?;
+    check(
+        unchanged.lines[0].already_billed_quantity == decimal("1.125")
+            && [0_usize, 2].into_iter().all(|i| {
+                header[i]["lines"][0]["already_billed_quantity"]
+                    .as_str()
+                    .is_some_and(|s| decimal(s) == decimal("1.125"))
+            }),
+        "an amendment keeps the prior billing on the superseded and replacement lines",
     )?;
     let mut changed = amendment;
     changed.reason = "S7 quantity correction".into();

@@ -285,6 +285,23 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+## Orders already partly billed
+
+For an order still open when the company starts here, a loader calls
+`create_order` with the original quantity and `NewOrderLine.already_billed_quantity`
+on each line. Use the line's unit and a non-negative decimal with up to four
+decimal places. A blank value means zero. Submit, approve and send the order
+as usual, then record the [opening receipts](../receiving/README.md#opening-receipts).
+No page or AI operation sets the billed quantity.
+
+The amount stays fixed as receipts, reversals and returns change the received
+quantity. When replacing draft lines or amending the order, leave the field
+blank. Keep each previously billed line at its original position with the same
+unit and item reference (or description if it has no reference), and keep
+the supplier. Purchasing carries its billed quantity to the new line ID.
+Migration `supply-chain-purchasing-013-already-billed-quantity` gives existing
+lines zero because the company has supplied no prior billing quantity for them.
+
 ## Opening orders
 
 A company that moves from another system may need the goods receipts of orders that are already finished there. A receipt needs an order, so record the order first with `record_opening_order`. Then record its receipts as [opening receipts](../receiving/README.md#opening-receipts).
@@ -475,12 +492,14 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
     "order_status": "submitted",
     "superseded_by_amendment_id": 16,
     "unit": "box",
-    "received_quantity": "0"
+    "received_quantity": "0",
+    "already_billed_quantity": "1.1250"
   }]
 }
 ```
 
 - IDs and counts are JSON integers. Quantities and prices are exact decimal strings (up to four decimal places); consumers must not depend on trailing zeroes. Absent cause/supersession IDs are JSON `null`. Currency, units and supplier IDs are company data. Statuses are the facade's fixed status names.
+- `already_billed_quantity` is the quantity billed **before entry**, independent of `received_quantity`. Treat it as zero on older v1 events. Replace the stored value on each snapshot. Count it once alongside net bills posted locally when checking both ordered and received quantities. For example, 4 received and 3.1251 already billed leave 0.8749 before local bills and tolerances. This snapshot can arrive before the opening receipts.
 - `order_event_id` identifies the newly appended status-history row, or is `null` for a header-only amendment or an unchanged-status receipt/return snapshot. `amendment_id` identifies the amendment made by this operation, or is `null` otherwise. `from_status` is the status before this operation, equal to `order_status` on a header-only amendment or unchanged-status receipt/return snapshot. `amendment_count` is the resulting order count.
 - Each snapshot includes **all retained line generations**, current and superseded, ordered by line ID. Thus later closing/cancellation facts also update the order status attached to old line IDs. A superseded line retains its own quantity and price, and identifies the amendment that replaced it. New lines have a null `superseded_by_amendment_id`.
 - One line is recorded per part (`lines` contains one object), keeping even large orders inside Base's payload bounds. `part_index` is 1-based across retained IDs, not the reused business line numbers; `part_count` is the snapshot's total parts. Cancelling an empty draft emits one part with `lines: []`, `part_index: 1`, `part_count: 1`.
@@ -492,7 +511,7 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 
 `supply_chain.purchasing.order.amend` requires `supply-chain.purchasing.view` and `supply-chain.purchasing.orders.manage`. Describe the operation and read guide `supply_chain.purchasing.order` before constructing a plan. Direct operation calls never write.
 
-Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref`, `unit_weight` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Optional `expected_pricing` takes `pricing_revision` from a prior preview to fence tax rates and agreement prices. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities and received quantities cannot be supplied.
+Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref`, `unit_weight` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Optional `expected_pricing` takes `pricing_revision` from a prior preview to fence tax rates and agreement prices. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities, received quantities and already-billed quantities cannot be supplied.
 
 Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, matched `price_agreement_id`, `pricing_revision`, existing line identities, and whether approval and sending will be cleared. Only approved and sent orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes resubmit the order under the amender and require another person to approve it; header-only changes preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
 

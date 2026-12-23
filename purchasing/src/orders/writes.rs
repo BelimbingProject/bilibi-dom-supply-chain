@@ -46,6 +46,7 @@ pub(crate) struct ValidLine {
     pub(crate) description: String,
     pub(crate) external_item_ref: Option<String>,
     pub(crate) quantity: Decimal,
+    pub(crate) already_billed_quantity: Decimal,
     pub(crate) unit: String,
     pub(crate) unit_price: Decimal,
     pub(crate) unit_weight: Option<Decimal>,
@@ -97,6 +98,7 @@ pub(crate) async fn validate_lines(
     company_id: i64,
     checks: &mut Checks,
     lines: &[NewOrderLine],
+    previous: Option<&[OrderLine]>,
     ask: Option<crate::prices::PriceAsk<'_>>,
 ) -> Result<Vec<ValidLine>> {
     let rates: HashMap<i64, Decimal> = tax_codes::list(client, tenant, company_id, true)
@@ -148,6 +150,12 @@ pub(crate) async fn validate_lines(
                 .take_line(number, required_text("description", &line.description, 500)),
             external_item_ref,
             quantity: line_quantity,
+            already_billed_quantity: checks
+                .take_line(
+                    number,
+                    optional_non_negative("already_billed_quantity", &line.already_billed_quantity),
+                )
+                .unwrap_or_default(),
             unit: checks.take_line(number, required_text("unit", &line.unit, 20)),
             unit_price: price,
             unit_weight: checks.take_line(
@@ -181,7 +189,51 @@ pub(crate) async fn validate_lines(
         }
         valid_lines.push(valid);
     }
+    if let Some(previous) = previous {
+        keep_billing_history(checks, previous, &mut valid_lines);
+    }
     Ok(valid_lines)
+}
+
+/// Draft edits and amendments replace the line IDs. Carry billing history
+/// forward only when the same line number still names the same goods.
+fn keep_billing_history(checks: &mut Checks, previous: &[OrderLine], lines: &mut [ValidLine]) {
+    for (index, line) in lines.iter_mut().enumerate() {
+        let billed = previous
+            .get(index)
+            .map(|old| old.already_billed_quantity)
+            .unwrap_or_default();
+        if !line.already_billed_quantity.is_zero() && line.already_billed_quantity != billed {
+            checks.take_line(
+                index + 1,
+                Err::<(), _>(FieldError::new(
+                    "already_billed_quantity",
+                    "can only be set when the order is created",
+                )),
+            );
+        }
+        line.already_billed_quantity = billed;
+    }
+    for (index, old) in previous.iter().enumerate() {
+        if !old.already_billed_quantity.is_zero()
+            && !lines.get(index).is_some_and(|line| {
+                line.unit == old.unit
+                    && line.external_item_ref == old.external_item_ref
+                    && (old.external_item_ref.is_some() || line.description == old.description)
+            })
+        {
+            checks.take_line(
+                index + 1,
+                Err::<(), _>(FieldError::new(
+                    "already_billed_quantity",
+                    format!(
+                        "belongs to line {}. Keep its item and unit in place.",
+                        index + 1
+                    ),
+                )),
+            );
+        }
+    }
 }
 
 /// An optional ISO date or an `is invalid` refusal of `field`.
@@ -209,13 +261,13 @@ pub(crate) async fn insert_lines(
         let row = sql
             .query_one(
                 &format!(
-                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id,unit_weight) \
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {LINE_COLUMNS}"
+                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id,unit_weight,already_billed_quantity) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {LINE_COLUMNS}"
                 ),
                 &[
                     &tenant, &company_id, &order_id, &amendment, &number, &line.description,
                     &line.external_item_ref, &line.quantity, &line.unit, &line.unit_price,
-                    &line.tax_code_id, &line.tax_rate, &line.price_agreement_id, &line.unit_weight,
+                    &line.tax_code_id, &line.tax_rate, &line.price_agreement_id, &line.unit_weight, &line.already_billed_quantity,
                 ],
             )
             .await?;

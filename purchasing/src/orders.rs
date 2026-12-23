@@ -18,8 +18,8 @@ use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
 const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference";
-const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight";
-const LINE_COUNT: usize = 14;
+const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight,already_billed_quantity";
+const LINE_COUNT: usize = 15;
 const CHARGE_COLUMNS: &str =
     "id,line_number,description,charge_type,supplier_id,currency_code,amount,allocation_method";
 const EVENT_COLUMNS: &str =
@@ -95,6 +95,7 @@ fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
         tax_code_id: row.try_get(offset + 7)?,
         tax_rate: row.try_get(offset + 8)?,
         received_quantity: row.try_get(offset + 9)?,
+        already_billed_quantity: row.try_get(offset + 14)?,
         amendment_id: row.try_get(offset + 10)?,
         superseded_by_amendment_id: row.try_get(offset + 11)?,
         price_agreement_id: row.try_get(offset + 12)?,
@@ -143,6 +144,7 @@ pub(crate) fn line_json(order_id: i64, line: &OrderLine) -> Value {
         "tax_code_id": line.tax_code_id,
         "tax_rate": line.tax_rate.map(|rate| rate.to_string()),
         "received_quantity": line.received_quantity.to_string(),
+        "already_billed_quantity": line.already_billed_quantity.to_string(),
         "amendment_id": line.amendment_id,
         "superseded_by_amendment_id": line.superseded_by_amendment_id,
         "price_agreement_id": line.price_agreement_id,

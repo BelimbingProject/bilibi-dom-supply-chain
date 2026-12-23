@@ -78,7 +78,16 @@ pub(crate) async fn prepare_amendment(
             on: header.expected_on.as_deref(),
         },
     );
-    let lines = validate_lines(client, tenant, company_id, &mut checks, &input.lines, ask).await?;
+    let lines = validate_lines(
+        client,
+        tenant,
+        company_id,
+        &mut checks,
+        &input.lines,
+        Some(&current.lines),
+        ask,
+    )
+    .await?;
     Ok(checks
         .finish()
         .map_err(Refusal::Invalid)
