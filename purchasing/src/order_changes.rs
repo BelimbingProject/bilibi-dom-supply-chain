@@ -404,7 +404,7 @@ pub(crate) async fn reverse_receipt(
     saved(tx, scope, company_id, order_id).await
 }
 
-/// A sibling's transaction must attribute the same tenant, user and
+/// A caller's transaction must attribute the same tenant, user and
 /// impersonator as the scope used for the business rows and authorization.
 pub(crate) async fn caller_transaction(
     tx: &MutationTransaction<'_>,
