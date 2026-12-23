@@ -28,6 +28,7 @@ mod follow_up;
 mod forwarders;
 mod freight;
 mod money;
+mod opening_orders;
 mod order_changes;
 mod order_events;
 mod order_lifecycle;
@@ -49,7 +50,7 @@ pub(crate) use browse::prove_companies;
 pub use browse::{browse_bounds, ListBrowse, ListPage, ReceivableOrder};
 pub use contributions::{
     APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
-    RECEIVE_ORDERS, VIEW,
+    RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
 };
 pub use delivery_types::{
     DeliveryChanges, DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
@@ -57,9 +58,10 @@ pub use delivery_types::{
     NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
 };
 pub use order_types::{
-    AllocationMethod, Amendment, NewOrder, NewOrderCharge, NewOrderLine, Order, OrderAmendment,
-    OrderChanges, OrderCharge, OrderEvent, OrderFromRequest, OrderLine, OrderLineFacts,
-    OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus, ReceiptLine,
+    AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
+    OpeningOrder, Order, OrderAmendment, OrderChanges, OrderCharge, OrderEvent, OrderFromRequest,
+    OrderLine, OrderLineFacts, OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus,
+    ReceiptLine,
 };
 pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
 pub use request_approval::{
@@ -132,6 +134,10 @@ pub enum Refusal {
     OwnRequest,
     /// The approver is the person who submitted (or amended) the order.
     OwnOrder,
+    /// The opening reference is on this order number, with other details.
+    OpeningReferenceUsed(i64),
+    /// An opening order finished before the company started here.
+    OpeningOrder,
     /// The poster is the person who submitted the return.
     OwnReturn,
     ReturnNotFound,
@@ -173,6 +179,10 @@ impl Refusal {
             Self::NoLines => "Add at least one line first.".into(),
             Self::OwnRequest => "You submitted this request, so someone else decides it.".into(),
             Self::OwnOrder => "You submitted this order, so someone else approves it.".into(),
+            Self::OpeningReferenceUsed(number) => format!(
+                "Purchase order #{number} already uses this reference with different details."
+            ),
+            Self::OpeningOrder => "This is an opening order, so it is not amended.".into(),
             Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),
@@ -1215,6 +1225,30 @@ impl Purchasing {
             MANAGE_ORDERS,
             "supply_chain.purchasing.order.create",
             |tx| order_lifecycle::create(&mut tx, scope, company_id, order)
+        )
+    }
+
+    /// Records an order that finished before the company started here and
+    /// takes it to sent in one step, so opening receipts can name it. It was
+    /// approved in the previous system, so nobody approves it again. It
+    /// publishes no order event, so a bill naming it is held instead of
+    /// matched. The same `opening_reference` records once. Capability
+    /// [`RECORD_OPENING_ORDERS`].
+    pub async fn record_opening_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        order: &NewOpeningOrder,
+    ) -> Result<Outcome<OpeningOrder>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            RECORD_OPENING_ORDERS,
+            "supply_chain.purchasing.order.record_opening",
+            |tx| opening_orders::record(&mut tx, scope, company_id, order)
         )
     }
 

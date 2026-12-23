@@ -210,7 +210,7 @@ async fn preview_opening(
     }
     .map_err(db)?;
     let recorded = match prepared {
-        Ok(opening::Prepared::New { .. }) => None,
+        Ok(opening::Prepared::New(_)) => None,
         Ok(opening::Prepared::Recorded(receipt)) => Some(receipt.receipt_number),
         Err(reason) => return Err(super::support::refusal(scope, reason)),
     };

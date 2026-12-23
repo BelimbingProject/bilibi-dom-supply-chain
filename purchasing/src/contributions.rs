@@ -33,6 +33,9 @@ pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
 /// Records or reverses goods received against a sent order; Receiving's seam.
 pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
+/// Records an order that finished before the company started here. Nobody
+/// approves it again, so this is never part of the everyday Staff role.
+pub const RECORD_OPENING_ORDERS: &str = "supply-chain.purchasing.opening-orders.record";
 /// A supplier's own portal: its open orders and its delivery notices.
 pub const PORTAL_SUPPLIER_VIEW: &str = "supply-chain.purchasing.portal.supplier.view";
 /// A supplier's own writes: notices and their delivery notes.
@@ -42,7 +45,18 @@ pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarde
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
 /// Every staff Purchasing capability; the Tenant Owner role holds them all.
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 9] = [
+    crate::follow_up::MANAGE,
+    VIEW,
+    CONFIGURE,
+    MANAGE_REQUESTS,
+    APPROVE_REQUESTS,
+    MANAGE_ORDERS,
+    APPROVE_ORDERS,
+    RECEIVE_ORDERS,
+    RECORD_OPENING_ORDERS,
+];
+const STAFF_CAPABILITIES: [&str; 8] = [
     crate::follow_up::MANAGE,
     VIEW,
     CONFIGURE,
@@ -88,6 +102,7 @@ inventory::submit! {
         ("supply-chain-purchasing-009-price-agreement-max-quantity", include_str!("../migrations/009-price-agreement-max-quantity.sql")),
         ("supply-chain-purchasing-010-kept-money", include_str!("../migrations/010-kept-money.sql")),
         ("supply-chain-purchasing-011-price-agreement-item-ref-ci", include_str!("../migrations/011-price-agreement-item-ref-ci.sql")),
+        ("supply-chain-purchasing-012-opening-orders", include_str!("../migrations/012-opening-orders.sql")),
 ],
         services: &[
             Service {
@@ -156,15 +171,16 @@ inventory::submit! {
     }
 }
 
-// Bilibi merges verbs across modules, so `approve` and `receive` are declared
+// Bilibi merges verbs across modules, so `approve`, `receive` and `record` are declared
 // here beside Base's own; only a duplicate capability key would fail boot.
 inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/purchasing.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["supply-chain"],
-        verbs: &["approve", "receive"],
+        verbs: &["approve", "receive", "record"],
         capabilities: &[C::company(crate::follow_up::MANAGE),
             C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
             C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
+            C::company(RECORD_OPENING_ORDERS),
             C::portal(PORTAL_SUPPLIER_VIEW), C::portal(PORTAL_SUPPLIER_MANAGE),
             C::portal(PORTAL_FORWARDER_VIEW), C::portal(PORTAL_FORWARDER_MANAGE),
         ],
@@ -174,7 +190,7 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES),
+        }, RoleDefinition::staff(&STAFF_CAPABILITIES),
         RoleDefinition {
             code: "supplier_portal",
             name: "Supplier portal",

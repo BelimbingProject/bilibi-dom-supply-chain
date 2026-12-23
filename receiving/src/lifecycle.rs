@@ -42,7 +42,25 @@ pub(crate) async fn configure(
     Ok(Outcome::Saved(settings))
 }
 
-pub(crate) async fn order(
+/// The order a normal receipt names. An opening order takes none: its goods
+/// are in the opening balance, and a normal receipt would add stock.
+async fn order(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    id: i64,
+) -> Result<std::result::Result<Order, Refusal>> {
+    Ok(
+        match receivable(service, client, scope, company, id).await? {
+            Ok(order) if order.opening => Err(Refusal::OpeningOrder),
+            found => found,
+        },
+    )
+}
+
+/// A sent or partially received order, opening or not.
+pub(crate) async fn receivable(
     service: &Receiving,
     client: &(impl GenericClient + Sync),
     scope: &Scope,

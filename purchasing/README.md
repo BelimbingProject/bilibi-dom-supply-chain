@@ -39,6 +39,7 @@ records; the schema is private.
 | `find_order_by_number` | `supply-chain.purchasing.view` | The order with that number in the company, as `get_order` returns it |
 | `get_order_line` | `supply-chain.purchasing.view` | One current or superseded line with its order's ID, number, status, supplier and currency (`OrderLineFacts`), or `None` |
 | `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `expected_on`, lines (with optional `unit_weight`), optional expected `charges`, and an optional `custom_fields` patch for `purchase_order`. A blank line price is filled from an active agreement |
+| `record_opening_order` | `supply-chain.purchasing.opening-orders.record` | An order that finished before the company started here, sent in one step; see [Opening orders](#opening-orders) |
 | `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request; without `lines` its lines are copied at a unit price of zero. The order's `custom_fields` start empty |
 | `update_order` | `supply-chain.purchasing.orders.manage` | Changes a draft's given fields (`OrderChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_order` | `supply-chain.purchasing.orders.manage` | Draft to submitted; needs a line and an active supplier |
@@ -81,7 +82,7 @@ format", "has more than 4 decimal places", "is invalid"; a line's field
 carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`, `OwnRequest`,
-`OwnOrder`, `OwnReturn`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
+`OwnOrder`, `OpeningReferenceUsed`, `OpeningOrder`, `OwnReturn`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.
@@ -109,9 +110,11 @@ portal roles described under [Delivery portal](#delivery-portal):
 | `supply-chain.purchasing.orders.manage` | manage |
 | `supply-chain.purchasing.orders.approve` | approve |
 | `supply-chain.purchasing.orders.receive` | receive |
+| `supply-chain.purchasing.opening-orders.record` | record |
 
 The Authz domain is `supply-chain` (a capability segment may not carry an
-underscore); the module declares the verbs `approve` and `receive`.
+underscore); the module declares the verbs `approve`, `receive` and `record`. The Staff
+role holds every staff capability except `opening-orders.record`.
 
 ## Suppliers and tax codes
 
@@ -282,6 +285,21 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+## Opening orders
+
+A company that moves from another system may need the goods receipts of orders that are already finished there. A receipt needs an order, so record the order first with `record_opening_order`, or with the operation `supply_chain.purchasing.order.record_opening`. Then record its receipts as [opening receipts](../receiving/README.md#opening-receipts).
+
+- **One step, one person.** The call records the order and takes it to sent. It was approved in the previous system, so no second person approves it here. History names who recorded it. There is no page button.
+- **Own capability.** The write needs `supply-chain.purchasing.opening-orders.record`. Tenant Owner holds it; the Staff role does not.
+- **No order events.** Finance Payables never learns of the order, so it cannot count the goods as received and not billed. A bill that names an opening order line is held as an unknown line, not matched and paid again.
+- **No everyday work.** An opening order is not amended and takes no normal goods receipt. The receive form, the overdue filter, delivery notices and the supplier portal leave it out. Close and cancel work as on any order.
+- **Safe to rerun.** `opening_reference` names the order in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first order with `already_recorded: true`, even after it closed. The same reference with other facts is refused.
+- **Prices.** Every line states its unit price; a blank one is refused, never filled from a price agreement.
+- **Date.** An order holds no order date, and this Domain keeps no date on which the company started here, so no date is checked.
+- **Labels.** The order list, the order page and History show "Opening order". The page also shows the reference, and the list search finds it.
+
+Migration `supply-chain-purchasing-012-opening-orders` adds `opening` and `opening_reference` to orders. Existing orders keep `opening = false`. PostgreSQL keeps both values fixed and the reference unique in the company.
+
 ## Delivery portal
 
 Suppliers and freight forwarders sign in to the tenant's customer portal
@@ -429,7 +447,7 @@ Purchasing declares three Base event types. Each facade write records its events
 | `supply_chain/purchasing.order_approved` | Each successful approval, including fresh approval after an amendment |
 | `supply_chain/purchasing.order_amended` | Every amendment, including header-only changes: even identical replacement lines have new identities |
 
-Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipts, reversals and posted purchase returns that change line `received_quantity` without changing status still publish `order_status_changed` with the updated net `received_quantity` on every line. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal or return.
+Initial draft creation and draft editing publish nothing. An [opening order](#opening-orders) never publishes, whatever happens to it. Refused/unauthorized writes publish nothing. Receipts, reversals and posted purchase returns that change line `received_quantity` without changing status still publish `order_status_changed` with the updated net `received_quantity` on every line. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal or return.
 
 All three use version **1** and subject **`order:<order_id>`**. The Base envelope carries tenant, publisher, event name/version, idempotency key and recording time. The payload is:
 

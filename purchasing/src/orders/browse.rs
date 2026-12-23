@@ -46,10 +46,12 @@ pub(crate) async fn browse(
           AND ($3::text IS NULL OR o.status=$3)
           AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
                OR COALESCE(o.reference, '') ILIKE $4 ESCAPE '\'
+               OR COALESCE(o.opening_reference, '') ILIKE $4 ESCAPE '\'
                OR s.name ILIKE $4 ESCAPE '\'
                OR s.code ILIKE $4 ESCAPE '\')
           AND ($5::text IS NULL
                OR (o.status IN ('sent', 'partially_received')
+                   AND NOT o.opening
                    AND o.expected_on IS NOT NULL
                    AND o.expected_on < $5::text::date))"#;
     let total: i64 = client
@@ -107,6 +109,7 @@ pub(crate) async fn browse(
 }
 
 /// Sent and partially received orders, newest number first, at most `limit`.
+/// Opening orders are left out: they take no normal goods receipt.
 pub(crate) async fn receivable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -124,7 +127,7 @@ pub(crate) async fn receivable(
                JOIN supply_chain_purchasing_suppliers s
                  ON s.id=o.supplier_id AND s.company_id=o.company_id AND s.tenant_id=o.tenant_id
                WHERE o.tenant_id=$1 AND o.company_id = ANY($2) AND o.company_id > 0
-                 AND o.status = ANY($3)
+                 AND o.status = ANY($3) AND NOT o.opening
                  AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
                       OR COALESCE(o.reference, '') ILIKE $4 ESCAPE '\'
                       OR s.name ILIKE $4 ESCAPE '\'

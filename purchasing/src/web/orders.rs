@@ -628,7 +628,13 @@ impl Orders {
                             o.currency_code
                         )),
                     )
-                    .slot("status", badge(o.status)?);
+                    .slot("status", {
+                        let mut status = badge(o.status)?;
+                        if o.opening {
+                            status.push(&super::lists::second_line("Opening order")?);
+                        }
+                        status
+                    });
                 super::lists::with_expected(row, &self.display, o, self.today)
             })
             .collect::<Result<Vec<_>>>()?;

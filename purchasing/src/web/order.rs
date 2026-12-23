@@ -378,7 +378,10 @@ impl OrderPage {
         };
         let mut buttons = vec![];
         let mut forms = vec![];
-        if self.can_manage && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent) {
+        if self.can_manage
+            && !o.opening
+            && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent)
+        {
             buttons.push(render(&Button {
                 id: "order-amend",
                 event: "amend_open",
@@ -555,9 +558,15 @@ impl OrderPage {
                     .collect::<Vec<_>>()
                     .join("; ")
             };
+            let opening = o.opening_reference.as_deref().map(|reference| {
+                [
+                    ("Type", Html::text("Opening order")),
+                    ("Opening reference", Html::text(reference)),
+                ]
+            });
             view.facts = render(&Facts {
                 id: "order-facts",
-                items: vec![
+                items: [
                     ("Supplier", Html::text(supplier(o))),
                     (
                         "Supplier reference",
@@ -583,6 +592,7 @@ impl OrderPage {
                     ("Custom fields", Html::text(&self.custom_line)),
                 ]
                 .into_iter()
+                .chain(opening.into_iter().flatten())
                 .map(|(title, value)| Fact {
                     title,
                     value,

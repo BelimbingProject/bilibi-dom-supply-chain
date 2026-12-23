@@ -117,12 +117,13 @@ pub(crate) async fn prepare_insert(
 /// Bilimbi `insert_order/4`: the supplier first (a refusal of its own), then
 /// every field and line, then the header, lines and creation history row in
 /// one mutation.
-async fn insert(
+pub(crate) async fn insert(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     input: &NewOrder,
     request_id: Option<i64>,
+    opening_reference: Option<&str>,
     current_fields: &Map<String, Value>,
 ) -> Result<Outcome<Order>> {
     let tenant = scope.tenant();
@@ -146,6 +147,7 @@ async fn insert(
     );
     refuse!(mark_charge_currencies(tx, scope, &valid_charges).await?);
     let actor = actor(scope);
+    let opening_reference = opening_reference.map(str::to_owned);
     let id = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -159,6 +161,7 @@ async fn insert(
                     &amendable,
                     actor,
                     &stored,
+                    opening_reference.as_deref(),
                 )
                 .await?;
                 let mut changes = Vec::new();
@@ -205,7 +208,7 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewOrder,
 ) -> Result<Outcome<Order>> {
-    insert(tx, scope, company_id, input, None, &Map::new()).await
+    insert(tx, scope, company_id, input, None, None, &Map::new()).await
 }
 
 fn build_from_request(
@@ -278,7 +281,8 @@ pub(crate) async fn create_from_request(
     let request = refuse!(requests::locked(tx, scope, company_id, request_id).await?);
     let order = refuse!(build_from_request(&request, input));
     // A request's custom fields belong to that record type. The new order starts empty.
-    insert(tx, scope, company_id, &order, Some(request.id), &Map::new()).await
+    let request = Some(request.id);
+    insert(tx, scope, company_id, &order, request, None, &Map::new()).await
 }
 
 pub(crate) async fn update(

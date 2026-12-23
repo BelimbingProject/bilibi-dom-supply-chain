@@ -94,12 +94,19 @@ pub struct Order {
     pub charges: Vec<OrderCharge>,
     /// Tenant-defined values for record type `purchase_order`.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
+    /// Finished before the company started here. It publishes no order event,
+    /// takes no normal goods receipt and is never amended.
+    pub opening: bool,
+    /// The reference of an opening order, unique in the company.
+    pub opening_reference: Option<String>,
 }
 impl Order {
     /// Whether this order is open for delivery (`sent` or `partially_received`)
-    /// and its expected delivery date is strictly before `today`.
+    /// and its expected delivery date is strictly before `today`. An opening
+    /// order is never overdue.
     pub fn is_overdue_on(&self, today: jiff::civil::Date) -> bool {
-        self.status.is_open_delivery()
+        !self.opening
+            && self.status.is_open_delivery()
             && self
                 .expected_on
                 .as_deref()
@@ -237,6 +244,27 @@ pub struct NewOrder {
     pub charges: Vec<NewOrderCharge>,
     /// A patch of tenant-defined values. Empty stores nothing on create.
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A purchase order that finished before the company started here.
+/// `opening_reference` names it in the previous system, so recording it again
+/// returns the same order. Every line states its unit price.
+#[derive(Clone, Debug, Default)]
+pub struct NewOpeningOrder {
+    pub opening_reference: String,
+    pub supplier_id: Option<i64>,
+    pub currency_code: String,
+    pub reference: String,
+    pub notes: String,
+    pub expected_on: String,
+    pub lines: Vec<NewOrderLine>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpeningOrder {
+    pub order: Order,
+    /// The reference was already recorded with these facts; nothing changed.
+    pub already_recorded: bool,
 }
 
 /// An order line as a form submits it; `quantity` and `unit_price` are the

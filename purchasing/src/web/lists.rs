@@ -48,6 +48,17 @@ pub(super) struct TwoLineCell<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "second_line.html")]
+struct SecondLine<'a> {
+    text: &'a str,
+}
+
+/// A quieter line to put under a badge in the same cell.
+pub(super) fn second_line(text: &str) -> Result<Html> {
+    render(&SecondLine { text })
+}
+
+#[derive(Template)]
 #[template(path = "expected_date.html")]
 struct ExpectedDate<'a> {
     iso: &'a str,

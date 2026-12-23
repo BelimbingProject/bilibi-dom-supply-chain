@@ -215,9 +215,9 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
 
     for (input, text, label) in [
         (
-            opening("OLD-1", "2024-03-15", "10.0001"),
+            opening("OLD-1", "2024-03-15", "20.0001"),
             "left to receive",
-            "over the ordered quantity",
+            "over twice the ordered quantity",
         ),
         (
             opening("OLD-1", "2999-01-01", "4"),

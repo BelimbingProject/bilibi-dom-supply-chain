@@ -49,6 +49,9 @@ pub(crate) async fn prepare_amendment(
     current: &Order,
     input: &OrderAmendment,
 ) -> Result<std::result::Result<PreparedAmendment, Refusal>> {
+    if current.opening {
+        return Ok(Err(Refusal::OpeningOrder));
+    }
     if let Err(refusal) = require_status(
         current,
         &[OrderStatus::Approved, OrderStatus::Sent],

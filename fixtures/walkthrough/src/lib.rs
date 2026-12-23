@@ -25,6 +25,7 @@ mod agent;
 mod companies;
 mod enhancements;
 mod fine_prices;
+mod opening_orders;
 mod opening_receipts;
 mod order_events;
 mod overdue_orders;
@@ -1710,6 +1711,12 @@ pub async fn run(url: &str) -> Result<()> {
             Error::Internal
         })?;
     opening_receipts::run(db, &services, &admin)
+        .await
+        .map_err(|error| {
+            eprintln!("{error}");
+            Error::Internal
+        })?;
+    opening_orders::run(db, &services, &admin)
         .await
         .map_err(|error| {
             eprintln!("{error}");
