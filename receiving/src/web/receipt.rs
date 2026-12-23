@@ -327,7 +327,7 @@ impl ReceiptPage {
                 super::calls::action(company, id, Some(pending.reason.as_str())),
             ),
         };
-        if let Some(revision) = pending.revision {
+        if let Some(revision) = pending.revision.as_deref() {
             input["expected_revision"] = json!(revision);
         }
         match super::calls::submit(
