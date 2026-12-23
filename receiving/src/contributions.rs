@@ -20,7 +20,17 @@ pub const VIEW: &str = "supply-chain.receiving.view";
 pub const CONFIGURE: &str = "supply-chain.receiving.configuration.manage";
 pub const MANAGE_RECEIPTS: &str = "supply-chain.receiving.receipts.manage";
 pub const POST_RECEIPTS: &str = "supply-chain.receiving.receipts.post-receipt";
-pub const CAPABILITIES: [&str; 4] = [VIEW, CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS];
+/// Receiving without stock can let a bill be matched and paid, so this is
+/// never part of the everyday Staff role.
+pub const RECORD_OPENING: &str = "supply-chain.receiving.opening-receipts.record";
+pub const CAPABILITIES: [&str; 5] = [
+    VIEW,
+    CONFIGURE,
+    MANAGE_RECEIPTS,
+    POST_RECEIPTS,
+    RECORD_OPENING,
+];
+const STAFF_CAPABILITIES: [&str; 4] = [VIEW, CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS];
 pub const GOODS_RECEIVED: &str = "supply_chain/receiving.goods_received";
 pub const RECEIPT_REVERSED: &str = "supply_chain/receiving.receipt_reversed";
 
@@ -40,6 +50,7 @@ inventory::submit! {
         migrations: &[
             ("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql")),
             ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),
+            ("supply-chain-receiving-003-opening-receipts", include_str!("../migrations/003-opening-receipts.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |s| {
             let receiving = Arc::new(Receiving {
@@ -61,12 +72,12 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/receiving.vocabulary", provenance!(), &VocabularyContribution {
-        domains: &["supply-chain"], verbs: &["post-receipt"],
-        capabilities: &[C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_RECEIPTS), C::company(POST_RECEIPTS)],
+        domains: &["supply-chain"], verbs: &["post-receipt", "record"],
+        capabilities: &[C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_RECEIPTS), C::company(POST_RECEIPTS), C::company(RECORD_OPENING)],
         roles: &[RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner",
             description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES)], system_principals: &[],
+        }, RoleDefinition::staff(&STAFF_CAPABILITIES)], system_principals: &[],
     })
 }
 inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &EventType { version: 1 }) }

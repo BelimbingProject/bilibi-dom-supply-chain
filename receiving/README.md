@@ -12,14 +12,30 @@ Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a se
 | `configure` | `configuration.manage` |
 | `create_receipt`, `update_receipt`, `cancel_receipt` | `receipts.manage` |
 | `post_receipt`, `reverse_receipt` | `receipts.post-receipt` |
+| `record_opening_receipt` | `opening-receipts.record` |
 
-Tenant Owner holds all four. Creation and line replacement also require Purchasing `view`. Posting always reads Purchasing and requires its `view`; accepted quantities additionally require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
+Tenant Owner holds all five. The Staff role holds all except `opening-receipts.record`. Creation and line replacement also require Purchasing `view`. Posting always reads Purchasing and requires its `view`; accepted quantities additionally require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
 
 `NewReceipt` takes order ID, optional ISO `received_on` (omitted = UTC today), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
 
 Statuses are `draft`, `posted`, `cancelled`; kinds are `receipt`, `reversal`. A draft posts or cancels. Posting refreshes snapshots against the current order and requires `sent`/`partially_received`. A reversal is a separate numbered posted receipt with positive-direction quantities copied from the original, not a negative edit; the original stays posted. An original is reversed once; a reversal cannot be reversed. Correct it with a new receipt. Cancelling and reversing require a reason of at most 500 codepoints.
 
 `configure` appends a tolerance version (0–100 percent, four places); unset means zero with absent setter/time. Draft accepted quantities plus quantities already received must fit ordered quantity × (100 + tolerance) / 100. Posting rechecks the current tolerance through Purchasing. Rejected-only postings leave the order unchanged. Purchasing closes an order received in full and reopens a closed order to `partially_received` when reversed, even if no received quantity remains.
+
+## Opening receipts
+
+A company that moves from another system may have goods receipts that already happened, against orders it still needs. Their stock is already in the opening balance. Record each one with `record_opening_receipt`, or with the operation `supply_chain.receiving.receipt.record_opening`. A normal receipt would add the stock a second time.
+
+- **One step.** The call records and posts the receipt. There is no opening draft, and no page button.
+- **On the order.** The accepted quantities count as received, under the same order status, line and tolerance rules as a normal receipt. Purchasing publishes the usual order event with the new `received_quantity`, which Finance Payables matches bills on.
+- **No stock and no posting.** Receiving records no `goods_received` event, and no `receipt_reversed` event when the receipt is reversed. `list_postings` leaves both out. Any other reader of `Receipt` or `LineReceipt` must check `opening` before it treats a receipt as a goods movement.
+- **Own capability.** Receiving without stock can let a bill be matched and paid, so the write needs `supply-chain.receiving.opening-receipts.record`. Recording a new receipt also reads Purchasing (`supply-chain.purchasing.view`), and accepted quantities also need `supply-chain.purchasing.orders.receive`. Reversal needs the same capabilities as any other receipt.
+- **Safe to rerun.** `reference` is required and names the receipt in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first receipt with `already_recorded: true`, even after a reversal. The same reference with other facts is refused. To correct a receipt, reverse it and record it again under a new reference.
+- **Date.** `received_on` is required and may be any past date, up to today in UTC.
+- **Landed costs.** An opening receipt takes none, because Inventory holds no receipt to revalue.
+- **Labels.** The list, the record page and History show "Opening receipt", or "Opening receipt reversal". The record page also shows the reference.
+
+Migration `supply-chain-receiving-003-opening-receipts` adds `opening` and `opening_reference` to receipts. Existing receipts keep `opening = false`. PostgreSQL keeps both values fixed and the reference unique in the company.
 
 ## Transactions and retention
 
@@ -30,7 +46,7 @@ Migration `supply-chain-receiving-001-receipts` creates receipts, receipt lines,
 ## Reads
 
 - Receipt lists sort by number descending, with optional status/order filter and 1–500 limit (default 100). They include lines in receipt-line order and empty history. Single reads/writes also include history in event-ID order and derived original/reversal links.
-- `list_postings(PostingQuery)` returns `{posting_id, posted_at, receipt}` ascending by posting-history ID, strictly after the cursor. The timestamp is that history row's database timestamp; nested history is empty. Omitted cursor starts at zero; explicitly supplied cursors must be positive. Receipt/outbox IDs are not cursors. Reversal links in old posting views can become populated later.
+- `list_postings(PostingQuery)` leaves out opening receipts and returns `{posting_id, posted_at, receipt}` ascending by posting-history ID, strictly after the cursor. The timestamp is that history row's database timestamp; nested history is empty. Omitted cursor starts at zero; explicitly supplied cursors must be positive. Receipt/outbox IDs are not cursors. Reversal links in old posting views can become populated later.
 - `order_receipts`/`order_line_receipts` aggregate posted lines, including superseded order lines, adding normal and subtracting reversal accepted **and rejected** quantities. Contributions keep positive-direction quantities and sort by header posting timestamp then receipt ID. Latest contributing snapshots supply order facts. No matching line returns its supplied ID, null facts, zero quantities and no receipts; no matching order returns an empty list. These historical summaries intentionally return all contributions for the requested order/line, matching Bilimbi.
 
 ## Durable event contract, version 1
@@ -42,7 +58,7 @@ The captain's cross-domain event rule supersedes the original `supply_chain/rece
 | `supply_chain/receiving.goods_received` | One line of a normal receipt was posted; add accepted and rejected quantities. |
 | `supply_chain/receiving.receipt_reversed` | One line of a reversal was posted; subtract both quantities. |
 
-Each posting records one event **per line**, in line-number order, inside the business transaction, including rejected-only lines. This avoids applying Base's 100-member/64-KiB event bounds to a receipt's line count. Each event is independently applicable to an order-line projection. Subscribers requiring receipt-wide atomic visibility stage parts until `part_count` distinct parts exist; Base delivers individual events transactionally, not an entire posting at once.
+Each posting, except an [opening receipt](#opening-receipts) or its reversal, records one event **per line**, in line-number order, inside the business transaction, including rejected-only lines. This avoids applying Base's 100-member/64-KiB event bounds to a receipt's line count. Each event is independently applicable to an order-line projection. Subscribers requiring receipt-wide atomic visibility stage parts until `part_count` distinct parts exist; Base delivers individual events transactionally, not an entire posting at once.
 
 - Subject: `order:<order_id>`. Both event types order together per tenant/publisher/order, across receipts and reversals. Ordering does not extend to another publisher.
 - Key: `posting:<posting_id>:line:<line_number>`, unique per tenant/publisher, not the company-local receipt number. Use Base's event key for subscriber idempotency.
@@ -95,7 +111,7 @@ All routes and menu pages declare company scope. Switching desks reloads their l
 
 ## Landed costs
 
-Landed costs allocate freight, handling and similar charges onto one or more posted, unreversed goods receipts so item valuation and downstream accounting include them.
+Landed costs allocate freight, handling and similar charges onto one or more posted, unreversed normal goods receipts (excluding [opening receipts](#opening-receipts)) so item valuation and downstream accounting include them.
 
 - **Receipt snapshots (migration `002-landed-cost`):** Receipts snapshot the order's `currency_code` on the header and each line's `unit_price` and optional `unit_weight` (overridable on the receipt line).
 - **Facade:** `list_landed_costs` (`LandedCostQuery` with `status`, `receipt_id`, `limit`), `get_landed_cost`, `receipt_landed_summaries` (`view`); `create_landed_cost`, `cancel_landed_cost` (`receipts.manage`); `post_landed_cost`, `reverse_landed_cost` (`receipts.post-receipt`). `create_landed_cost` validates any header or charge `supplier_id` against the company via `Purchasing::get_supplier_on`, matching the composite foreign key to `supply_chain_purchasing_suppliers` in migration `002-landed-cost`.
@@ -105,4 +121,4 @@ Landed costs allocate freight, handling and similar charges onto one or more pos
   - `supply_chain/receiving.landed_cost_posted` (version 1)
   - `supply_chain/receiving.landed_cost_reversed` (version 1)
   - Emitted one event per allocated receipt line on subject `order:<order_id>` in the same `MutationTransaction`, with key `landed_cost_posting:<posting_id>:receipt_line:<receipt_line_id>` and payload carrying `company_id`, `posting_id`, `posted_at`, `landed_cost_id`, `landed_cost_number`, `kind`, `reverses_landed_cost_id`, `reason`, `effective_on`, `currency_code`, `supplier_id`, `reference`, `receipt_id`, `receipt_number`, `order_id`, `order_number`, `order_line_id`, `receipt_line_id`, `received_quantity`, `allocated_amount`, `unit_cost_delta`, `charges` breakdown, `part_index`, and `part_count`.
-- **Pages & AI Connect:** **Landed costs** (`/supply-chain/landed-costs`) and `/supply-chain/landed-costs/{id}` share the reviewed operations `supply_chain.receiving.landed_cost.list`, `.get`, `.create`, `.post`, `.cancel` and `.reverse`. Posted, unreversed goods receipts link directly to `/supply-chain/landed-costs?receipt={id}` (opening the draft modal with that receipt pre-selected) and display net allocated landed costs in their Details card.
+- **Pages & AI Connect:** **Landed costs** (`/supply-chain/landed-costs`) and `/supply-chain/landed-costs/{id}` share the reviewed operations `supply_chain.receiving.landed_cost.list`, `.get`, `.create`, `.post`, `.cancel` and `.reverse`. Posted, unreversed normal goods receipts link directly to `/supply-chain/landed-costs?receipt={id}` (opening the draft modal with that receipt pre-selected) and display net allocated landed costs in their Details card.

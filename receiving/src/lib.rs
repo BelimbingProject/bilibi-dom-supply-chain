@@ -6,13 +6,15 @@ mod agent;
 mod contributions;
 mod landed_cost;
 mod lifecycle;
+mod opening;
 mod records;
 mod types;
 mod validate;
 mod web;
 
 pub use contributions::{
-    CAPABILITIES, CONFIGURE, GOODS_RECEIVED, MANAGE_RECEIPTS, POST_RECEIPTS, RECEIPT_REVERSED, VIEW,
+    CAPABILITIES, CONFIGURE, GOODS_RECEIVED, MANAGE_RECEIPTS, POST_RECEIPTS, RECEIPT_REVERSED,
+    RECORD_OPENING, VIEW,
 };
 pub use landed_cost::types::*;
 pub use landed_cost::{LANDED_COST_POSTED, LANDED_COST_REVERSED};
@@ -241,6 +243,27 @@ impl Receiving {
         )
     }
 
+    /// Record and post goods that arrived before the company started here.
+    /// They count as received on the order without moving stock, so the write
+    /// has its own capability. The same reference records once.
+    pub async fn record_opening_receipt(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        input: &NewOpeningReceipt,
+    ) -> Result<Outcome<OpeningReceipt>> {
+        write!(
+            self,
+            db,
+            scope,
+            company_id,
+            RECORD_OPENING,
+            "supply_chain.receiving.receipt.record_opening",
+            |tx| opening::record(self, &mut tx, scope, company_id, input)
+        )
+    }
+
     pub async fn update_receipt(
         &self,
         db: &mut Db,
@@ -348,6 +371,7 @@ impl Receiving {
     }
 
     /// Cursor is the Receiving posting-history ID, not receipt/outbox ID.
+    /// Opening receipts and their reversals are left out, as from the events.
     pub async fn list_postings(
         &self,
         db: &Db,

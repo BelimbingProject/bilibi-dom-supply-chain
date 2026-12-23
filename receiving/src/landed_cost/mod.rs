@@ -89,6 +89,10 @@ async fn validate_receipts(
         {
             return Ok(Err(Refusal::ReceiptNotEligibleForLandedCost(rid)));
         }
+        // Inventory never saw this receipt, so it has no stock to revalue.
+        if r.opening {
+            return Ok(Err(Refusal::OpeningReceiptLandedCost(r.receipt_number)));
+        }
         out.push(r);
     }
     Ok(Ok(out))

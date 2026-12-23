@@ -20,6 +20,7 @@ macro_rules! refuse {
         }
     };
 }
+pub(crate) use refuse;
 
 pub(crate) async fn configure(
     tx: &mut MutationTransaction<'_>,
@@ -41,7 +42,7 @@ pub(crate) async fn configure(
     Ok(Outcome::Saved(settings))
 }
 
-async fn order(
+pub(crate) async fn order(
     service: &Receiving,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -79,13 +80,13 @@ fn draft(receipt: &Receipt, target: &'static str) -> std::result::Result<(), Ref
 }
 
 #[derive(Default)]
-struct Header {
-    received_on: Option<String>,
-    supplier_reference: Option<String>,
-    notes: Option<String>,
+pub(crate) struct Header {
+    pub(crate) received_on: Option<String>,
+    pub(crate) supplier_reference: Option<String>,
+    pub(crate) notes: Option<String>,
 }
 impl Header {
-    fn checked(
+    pub(crate) fn checked(
         date: Option<&str>,
         reference: &str,
         notes: &str,
@@ -105,17 +106,19 @@ impl Header {
         Ok(valid)
     }
 }
-struct Draft {
-    order_id: i64,
-    order_number: i64,
-    supplier_id: i64,
-    currency_code: Option<String>,
-    reverses: Option<i64>,
-    reason: Option<String>,
-    header: Header,
-    lines: Vec<ReceiptLine>,
+pub(crate) struct Draft {
+    pub(crate) order_id: i64,
+    pub(crate) order_number: i64,
+    pub(crate) supplier_id: i64,
+    pub(crate) currency_code: Option<String>,
+    pub(crate) reverses: Option<i64>,
+    pub(crate) reason: Option<String>,
+    pub(crate) opening: bool,
+    pub(crate) opening_reference: Option<String>,
+    pub(crate) header: Header,
+    pub(crate) lines: Vec<ReceiptLine>,
 }
-async fn insert(
+pub(crate) async fn insert(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -125,7 +128,7 @@ async fn insert(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let kind = if draft.reverses.is_some() { "reversal" } else { "receipt" };
         let h = &draft.header;
-        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,(now() AT TIME ZONE 'UTC')::date),$11,$12,$13,$14,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user())]).await?;
+        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,opening,opening_reference,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,(now() AT TIME ZONE 'UTC')::date),$11,$12,$13,$14,$15,$16,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user()), &draft.opening, &draft.opening_reference]).await?;
         let receipt = records::header(&row)?;
         let mut changes = vec![change("receipt", receipt.id, json!({}), header_json(&receipt))];
         records::insert_lines(sql, &scope, company, receipt.id, &draft.lines, &mut changes).await?;
@@ -193,6 +196,8 @@ pub(crate) async fn create(
                 currency_code: Some(order.currency_code),
                 reverses: None,
                 reason: None,
+                opening: false,
+                opening_reference: None,
                 header,
                 lines,
             },
@@ -309,7 +314,7 @@ pub(crate) fn accepted(
             quantity: l.received_quantity,
         })
 }
-fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<(), Refusal> {
+pub(crate) fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<(), Refusal> {
     match result {
         PurchaseOutcome::Saved(_) => Ok(()),
         PurchaseOutcome::Refused(reason) => Err(Refusal::Purchasing(reason)),
@@ -585,6 +590,8 @@ pub(crate) async fn reverse(
             currency_code: original.currency_code.clone(),
             reverses: Some(id),
             reason: reason.clone(),
+            opening: original.opening,
+            opening_reference: None,
             header,
             lines: original.lines.clone(),
         },
@@ -614,12 +621,17 @@ pub(crate) async fn reverse(
 
 /// One independently consumable line fact per event avoids imposing the
 /// Platform's 100-member/64-KiB event bounds on a valid multi-line receipt.
+/// An opening receipt and its reversal publish nothing: their stock belongs to
+/// the opening balance, and Inventory moves stock on these events.
 async fn publish(
     service: &Receiving,
     tx: &mut MutationTransaction<'_>,
     company: i64,
     receipt: &Receipt,
 ) -> Result<()> {
+    if receipt.opening {
+        return Ok(());
+    }
     let posting = receipt
         .events
         .iter()

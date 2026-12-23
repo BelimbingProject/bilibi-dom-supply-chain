@@ -45,6 +45,11 @@ pub struct Receipt {
     pub company_id: i64,
     pub receipt_number: i64,
     pub kind: ReceiptKind,
+    /// Recorded without stock, because the opening balance already holds it.
+    /// A reversal carries the mark of the receipt it reverses.
+    pub opening: bool,
+    /// The caller's reference of an opening receipt, unique in the company.
+    pub opening_reference: Option<String>,
     pub status: ReceiptStatus,
     pub order_id: i64,
     pub order_number: i64,
@@ -68,6 +73,17 @@ pub struct Receipt {
     pub reversed_by_receipt_number: Option<i64>,
     pub lines: Vec<ReceiptLine>,
     pub events: Vec<ReceiptEvent>,
+}
+impl Receipt {
+    /// The kind as the pages show it.
+    pub fn kind_text(&self) -> &'static str {
+        match (self.kind, self.opening) {
+            (ReceiptKind::Receipt, false) => "Receipt",
+            (ReceiptKind::Receipt, true) => "Opening receipt",
+            (ReceiptKind::Reversal, false) => "Reversal",
+            (ReceiptKind::Reversal, true) => "Opening receipt reversal",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +152,22 @@ pub struct NewReceipt {
     pub lines: Vec<NewReceiptLine>,
 }
 
+/// Goods that arrived before the company started here. `reference` names the
+/// receipt in the source, so recording it again returns the same receipt.
+/// `receipt.received_on` is required and not in the future.
+#[derive(Clone, Debug, Default)]
+pub struct NewOpeningReceipt {
+    pub reference: String,
+    pub receipt: NewReceipt,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpeningReceipt {
+    pub receipt: Receipt,
+    /// The reference was already recorded with these facts; nothing changed.
+    pub already_recorded: bool,
+}
+
 /// Omitted fields stay unchanged; blank optional texts clear them. Given
 /// lines replace the whole set. Header-only edits do not read Purchasing.
 #[derive(Clone, Debug, Default)]
@@ -196,6 +228,7 @@ pub struct LineReceipt {
     pub receipt_id: i64,
     pub receipt_number: i64,
     pub kind: ReceiptKind,
+    pub opening: bool,
     pub reverses_receipt_id: Option<i64>,
     pub received_on: String,
     pub posted_at: SystemTime,
@@ -270,6 +303,8 @@ pub enum Refusal {
     LandedCostReversalNotReversible,
     ReceiptNotEligibleForLandedCost(i64),
     ReceiptHasLandedCosts,
+    OpeningReferenceUsed(i64),
+    OpeningReceiptLandedCost(i64),
     NoExchangeRate {
         from: String,
         to: String,
@@ -326,6 +361,12 @@ impl Refusal {
             Self::ReceiptHasLandedCosts => {
                 "Reverse posted landed costs on this receipt before reversing the receipt.".into()
             }
+            Self::OpeningReferenceUsed(number) => format!(
+                "Goods receipt #{number} already uses this reference with different details."
+            ),
+            Self::OpeningReceiptLandedCost(number) => format!(
+                "Goods receipt #{number} is an opening receipt and takes no landed cost. The opening balance already includes it."
+            ),
             Self::NoExchangeRate { from, to, on } => {
                 format!("No exchange rate is available from {from} to {to} on {on}.")
             }
