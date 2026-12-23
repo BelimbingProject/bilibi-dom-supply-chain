@@ -8,6 +8,7 @@ use crate::validate::{
 use crate::{FieldError, NewSupplier, Outcome, Refusal, Supplier, SupplierChanges};
 use bilibi_database::{Change, MutationTransaction, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
 const COLUMNS: &str = "id,code,name,contact_name,email,phone,address_line1,address_line2,address_line3,locality,postcode,country_iso,admin1_code,active,inserted_at,updated_at,party_kind,party_id,company_id";
@@ -91,6 +92,43 @@ pub(crate) async fn list_in(
         .await?
         .iter()
         .map(from_row)
+        .collect()
+}
+
+/// Supplier ids in `companies` whose name or code matches `pattern`
+/// (`pattern` is already an escaped `ILIKE` pattern).
+pub(crate) async fn ids_matching(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    pattern: &str,
+) -> Result<Vec<i64>> {
+    let rows = client
+        .query(
+            r#"SELECT id FROM supply_chain_purchasing_suppliers
+               WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0
+                 AND (name ILIKE $3 ESCAPE '\' OR code ILIKE $3 ESCAPE '\')"#,
+            &[&tenant, &companies, &pattern],
+        )
+        .await?;
+    rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+}
+
+/// Names of supplier ids in `companies`.
+pub(crate) async fn names_for(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    ids: &[i64],
+) -> Result<HashMap<i64, String>> {
+    let rows = client
+        .query(
+            "SELECT id, name FROM supply_chain_purchasing_suppliers WHERE tenant_id=$1 AND company_id = ANY($2) AND id = ANY($3)",
+            &[&tenant, &companies, &ids],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
         .collect()
 }
 

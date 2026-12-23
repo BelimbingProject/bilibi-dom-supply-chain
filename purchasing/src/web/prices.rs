@@ -3,7 +3,7 @@
 //! Viewing needs `supply-chain.purchasing.view`. Adding and the active switch
 //! need `supply-chain.purchasing.configuration.manage`, read again on every
 //! write.
-use super::lists::{columns, sort, table};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::{PriceAgreement, Supplier, CONFIGURE};
 use askama::Template;
@@ -23,7 +23,7 @@ use std::{
 
 const DENIED: &str = "You do not have permission to configure purchasing.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: [
             "company", "supplier", "item", "currency", "minimum", "maximum", "price", "from",
             "until", "state",
@@ -39,7 +39,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("price agreement list spec")
 });
@@ -63,6 +63,7 @@ pub(super) struct Prices {
     creating: bool,
     form: HashMap<String, String>,
     agreements: Vec<PriceAgreement>,
+    total: i64,
     suppliers: Vec<Supplier>,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
@@ -82,6 +83,7 @@ impl Prices {
             creating: false,
             form: HashMap::new(),
             agreements: Vec::new(),
+            total: 0,
             suppliers: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -158,11 +160,20 @@ impl Prices {
         if !self.rows_changed {
             return Ok(());
         }
-        self.agreements = or_empty(
+        let mut page = super::or_page(
             purchasing
-                .list_price_agreements_in(db, scope, &listed, None, 0)
+                .browse_price_agreements(db, scope, &listed, &browse_of(&self.list))
                 .await,
         )?;
+        if realign(&mut self.list, page.total) {
+            page = super::or_page(
+                purchasing
+                    .browse_price_agreements(db, scope, &listed, &browse_of(&self.list))
+                    .await,
+            )?;
+        }
+        self.total = page.total;
+        self.agreements = page.rows;
         self.suppliers = or_empty(
             purchasing
                 .list_suppliers_in(db, scope, &listed, false)
@@ -198,7 +209,12 @@ impl Prices {
                     if !self.list.next_sort(&column) {
                         return Err(Error::Invalid);
                     }
+                    self.rows_changed = true;
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -213,6 +229,7 @@ impl Prices {
                 if let Some(value) = posted.get("company_search") {
                     self.company_search = value.clone();
                 }
+                self.list.apply_filters(&posted);
             }
             "agreement_form" => {
                 self.rows_changed = false;
@@ -383,8 +400,12 @@ impl Prices {
             &self.companies,
             &value("agreement[company_id]"),
         )?;
-        let company_filter = super::company_filter(
-            "agreement-company-filter",
+        let company_filter = super::list_toolbar(
+            "agreement-filters",
+            "agreement-search",
+            "Search price agreements",
+            "Supplier or item",
+            &self.list,
             &self.companies,
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
@@ -436,25 +457,9 @@ impl Prices {
                 String::from("true")
             })
             .hint("Off agreements are kept and are not used on new lines.");
-        let mut agreements: Vec<_> = self.agreements.iter().collect();
-        sort(&mut agreements, &self.list, |a, b, column| {
-            let name = |agreement: &PriceAgreement| self.supplier_name(agreement.supplier_id);
-            match column {
-                "company" => super::company_name(&self.companies, a.company_id)
-                    .cmp(&super::company_name(&self.companies, b.company_id)),
-                "item" => a.external_item_ref.cmp(&b.external_item_ref),
-                "currency" => a.currency_code.cmp(&b.currency_code),
-                "minimum" => a.min_quantity.cmp(&b.min_quantity),
-                "maximum" => a.max_quantity.cmp(&b.max_quantity),
-                "price" => a.unit_price.cmp(&b.unit_price),
-                "from" => a.effective_on.cmp(&b.effective_on),
-                "until" => a.effective_until.cmp(&b.effective_until),
-                "state" => a.active.cmp(&b.active),
-                _ => name(a).cmp(&name(b)),
-            }
-        });
-        let rows = agreements
-            .into_iter()
+        let rows = self
+            .agreements
+            .iter()
             .map(|agreement| {
                 let id_text = agreement.id.to_string();
                 let state = if self.can_configure {
@@ -507,7 +512,8 @@ impl Prices {
                     .slot("state", state))
             })
             .collect::<Result<Vec<_>>>()?;
-        let agreements = table(
+        let searching = !self.list.search.trim().is_empty();
+        let agreements = paged_table(
             "price-agreements-table",
             "Price agreements",
             "agreements_grid",
@@ -515,9 +521,19 @@ impl Prices {
             &self.list,
             rows,
             false,
+            &["item", "supplier", "price", "until"],
+            self.total,
             EmptyState::missing(
-                "No price agreements yet",
-                "Add the unit price a supplier charges for an item.",
+                if searching {
+                    "No price agreements match this search."
+                } else {
+                    "No price agreements yet"
+                },
+                if searching {
+                    "Try a supplier or an item reference."
+                } else {
+                    "Add the unit price a supplier charges for an item."
+                },
             ),
         )?;
         let actions = if self.can_configure {

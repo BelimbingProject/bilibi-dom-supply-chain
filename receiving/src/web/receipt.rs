@@ -4,7 +4,8 @@
 //! answers, and checks the action's capability again on both events.
 use super::lists::{sort, Grid, TwoLineCell};
 use super::receipt_panels::{
-    confirm_dialog, resolve_panels, Action, ReceiptPanel, HEADER_ACTION_SLOT,
+    accepts_quantity, action_allowed, confirm_dialog, render_actions, resolve_panels, Action,
+    ReceiptPanel, HEADER_ACTION_SLOT, NEED_RECEIVE, NEED_RECEIVE_REVERSE,
 };
 use super::{address, badge, capabilities, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
@@ -17,13 +18,14 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
-    Html, InputKind, LivePanelAnchor, LivePanelStack, StatusKind,
+    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, LivePanelAnchor,
+    LivePanelStack, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change goods receipts.";
+#[derive(Clone)]
 struct Pending {
     action: Action,
     reason: String,
@@ -44,20 +46,6 @@ struct View<'a> {
     dialog: Html,
     missing: Html,
     bottom_panels: Html,
-}
-#[derive(Template)]
-#[template(path = "receipt_actions.html")]
-struct Actions {
-    post: Html,
-    forms: Vec<ActionForm>,
-    final_status: Option<String>,
-    forbidden: bool,
-}
-struct ActionForm {
-    id: &'static str,
-    action: Field,
-    reason: Field,
-    button: Html,
 }
 #[derive(Template)]
 #[template(path = "instant.html")]
@@ -88,7 +76,10 @@ pub(super) struct ReceiptPage {
     landed_summaries: Vec<ReceiptLineLandedSummary>,
     can_manage: bool,
     can_post: bool,
+    can_receive: bool,
     pending: Option<Pending>,
+    cancel_reason: String,
+    reverse_reason: String,
     flash: Flash,
     redirect: Option<(String, String)>,
     lines: Grid,
@@ -110,7 +101,10 @@ impl ReceiptPage {
             landed_summaries: Vec::new(),
             can_manage: false,
             can_post: false,
+            can_receive: false,
             pending: None,
+            cancel_reason: String::new(),
+            reverse_reason: String::new(),
             flash: Flash::default(),
             redirect: None,
             lines: Grid::new(
@@ -157,6 +151,7 @@ impl ReceiptPage {
         let grants = capabilities(db, scope).await?;
         self.can_manage = grants.contains(MANAGE_RECEIPTS);
         self.can_post = grants.contains(POST_RECEIPTS);
+        self.can_receive = grants.contains(bilibi_supply_chain_purchasing::RECEIVE_ORDERS);
         Ok(())
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
@@ -177,6 +172,13 @@ impl ReceiptPage {
         };
         self.panels.clear();
         if let Some(r) = &self.receipt {
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !action_allowed(r, pending.action))
+            {
+                self.pending = None;
+            }
             self.panels = resolve_panels(db, scope, &self.core.panels, r).await?;
             let ids = [
                 Some(r.created_by_user_id),
@@ -273,13 +275,25 @@ impl ReceiptPage {
                         } else {
                             None
                         };
+                        let reason: String = text(payload, "reason").chars().take(4096).collect();
+                        match action {
+                            Action::Cancel => self.cancel_reason = reason.clone(),
+                            Action::Reverse => self.reverse_reason = reason.clone(),
+                            Action::Post => {}
+                        }
                         self.pending = Some(Pending {
                             action,
                             revision,
-                            reason: text(payload, "reason").chars().take(4096).collect(),
+                            reason,
                         });
                     } else if let Some(pending) = self.pending.take() {
-                        self.run(db, scope, credential, pending).await?;
+                        // A transport error puts the held action back. A
+                        // refusal does the same inside `run`, so the dialog
+                        // and the typed reason stay.
+                        if let Err(error) = self.run(db, scope, credential, pending.clone()).await {
+                            self.pending = Some(pending);
+                            return Err(error);
+                        }
                     }
                 }
                 return Ok(true);
@@ -315,30 +329,48 @@ impl ReceiptPage {
                 super::calls::action(company, id, Some(pending.reason.as_str())),
             ),
         };
-        if let Some(revision) = pending.revision {
+        if let Some(revision) = pending.revision.as_deref() {
             input["expected_revision"] = json!(revision);
         }
         match super::calls::submit(
             db, &self.core, scope, credential, "confirm", contract, input,
         )
-        .await?
+        .await
         {
-            Ok(saved) => match pending.action {
-                Action::Post => self
-                    .flash
-                    .success("Receipt posted, and received quantities on the order are updated."),
-                Action::Cancel => self.flash.success("Draft receipt cancelled."),
-                Action::Reverse => {
-                    self.redirect = Some((
-                        address(saved.number("id")?),
-                        format!(
-                            "Receipt reversed by goods receipt {}.",
-                            saved.number("receipt_number")?
-                        ),
-                    ))
+            Ok(Ok(saved)) => {
+                self.cancel_reason.clear();
+                self.reverse_reason.clear();
+                match pending.action {
+                    Action::Post => self.flash.success(
+                        "Receipt posted, and received quantities on the order are updated.",
+                    ),
+                    Action::Cancel => self.flash.success("Draft receipt cancelled."),
+                    Action::Reverse => {
+                        self.redirect = Some((
+                            address(saved.number("id")?),
+                            format!(
+                                "Receipt reversed by goods receipt {}.",
+                                saved.number("receipt_number")?
+                            ),
+                        ))
+                    }
                 }
-            },
-            Err(message) => self.flash.error(message),
+            }
+            Ok(Err(message)) => {
+                let needs_receive = message == super::calls::PERMISSION
+                    && !self.can_receive
+                    && self.receipt.as_ref().is_some_and(accepts_quantity);
+                self.flash.error(match (needs_receive, pending.action) {
+                    (true, Action::Post) => NEED_RECEIVE.to_owned(),
+                    (true, Action::Reverse) => NEED_RECEIVE_REVERSE.to_owned(),
+                    _ => message,
+                });
+                self.pending = Some(pending);
+            }
+            Err(error) => {
+                self.pending = Some(pending);
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -482,76 +514,14 @@ impl ReceiptPage {
         })
     }
     fn actions(&self, r: &Receipt) -> Result<Html> {
-        let reversible = reversible(r);
-        let draft = r.status == ReceiptStatus::Draft;
-        let mut forms = vec![];
-        let mut add = |id: &'static str, label: &str, action: Action, reason_label: &str| {
-            forms.push(ActionForm {
-                id,
-                action: Field::named("action")
-                    .id(format!("{id}-action"))
-                    .kind(InputKind::Hidden)
-                    .value(action.key()),
-                reason: Field::named("reason")
-                    .id(format!("{id}-reason"))
-                    .aria_label(reason_label)
-                    .placeholder("Reason")
-                    .required()
-                    .attr("maxlength", "500")
-                    .wrapper_class("w-48"),
-                button: render(&Button {
-                    button_type: "submit",
-                    variant: ButtonVariant::Danger,
-                    body: Html::text(label),
-                    ..Button::default()
-                })?,
-            });
-            Ok::<_, Error>(())
-        };
-        if self.can_manage && draft {
-            add(
-                "receipt-cancel",
-                "Cancel receipt",
-                Action::Cancel,
-                "Cancellation reason",
-            )?;
-        }
-        if self.can_post && reversible {
-            add(
-                "receipt-reverse",
-                "Reverse receipt",
-                Action::Reverse,
-                "Reversal reason",
-            )?;
-        }
-        let post = if self.can_post && draft {
-            render(&Button {
-                id: "receipt-post",
-                button_type: "button",
-                variant: ButtonVariant::Primary,
-                event: "transition",
-                name: "action",
-                value: Action::Post.key(),
-                body: Html::text("Post receipt"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let finished = r.status == ReceiptStatus::Cancelled
-            || (r.status == ReceiptStatus::Posted && !reversible);
-        render(&Actions {
-            post,
-            forms,
-            final_status: finished.then(|| {
-                if r.reversed_by_receipt_id.is_some() {
-                    "reversed".into()
-                } else {
-                    label(r.status.as_str()).to_lowercase()
-                }
-            }),
-            forbidden: !self.can_manage && !self.can_post && (draft || reversible),
-        })
+        render_actions(
+            r,
+            self.can_manage,
+            self.can_post,
+            self.can_receive,
+            &self.cancel_reason,
+            &self.reverse_reason,
+        )
     }
     fn dialog(&self, r: &Receipt) -> Result<Html> {
         match &self.pending {
@@ -737,6 +707,8 @@ impl LiveState<Scope, Error> for ReceiptPage {
                     self.lines.params(q)?;
                     self.history.params(q)?;
                     self.pending = None;
+                    self.cancel_reason.clear();
+                    self.reverse_reason.clear();
                     true
                 }
                 LiveInput::Event(p) => {
@@ -769,11 +741,4 @@ impl LiveState<Scope, Error> for ReceiptPage {
         }
         self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
-}
-
-/// A posted original that no reversal has taken back yet.
-fn reversible(r: &Receipt) -> bool {
-    r.status == ReceiptStatus::Posted
-        && r.kind == ReceiptKind::Receipt
-        && r.reversed_by_receipt_id.is_none()
 }

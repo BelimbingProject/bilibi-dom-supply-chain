@@ -9,7 +9,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const PERMISSION: &str = "You no longer have permission to do that for this company.";
+pub(super) const PERMISSION: &str = "You no longer have permission to do that for this company.";
 const MISSING: &str = "That company is no longer available.";
 const CHANGED: &str = "This record changed. Review it and try again.";
 

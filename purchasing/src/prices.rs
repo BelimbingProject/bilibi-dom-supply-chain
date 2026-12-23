@@ -82,7 +82,7 @@ pub(crate) struct PriceAsk<'a> {
     pub on: Option<&'a str>,
 }
 
-fn from_row(row: &Row) -> Result<PriceAgreement> {
+pub(crate) fn from_row(row: &Row) -> Result<PriceAgreement> {
     Ok(PriceAgreement {
         id: row.try_get(0)?,
         supplier_id: row.try_get(1)?,

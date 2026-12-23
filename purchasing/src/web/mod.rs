@@ -8,6 +8,7 @@
 //! word refusals themselves.
 mod calls;
 mod deliveries;
+mod delivery_detail;
 mod lists;
 mod order;
 mod order_amend;
@@ -19,6 +20,7 @@ pub(crate) mod portal;
 mod prices;
 mod request;
 mod requests;
+mod return_detail;
 mod returns;
 mod suppliers;
 
@@ -247,7 +249,7 @@ impl Page<Scope, Error> for Pages {
                     page.render()?
                 }
                 "return" => {
-                    let mut page = returns::ReturnPage::new(self.0.clone(), request.path);
+                    let mut page = return_detail::ReturnPage::new(self.0.clone(), request.path);
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
@@ -291,7 +293,7 @@ impl Page<Scope, Error> for Pages {
                     request.query,
                     request.framed,
                 )?),
-                "return" => Box::new(returns::ReturnPage::new(self.0.clone(), request.path)),
+                "return" => Box::new(return_detail::ReturnPage::new(self.0.clone(), request.path)),
                 "deliveries" => {
                     Box::new(deliveries::Deliveries::new(self.0.clone(), request.query)?)
                 }
@@ -327,6 +329,16 @@ async fn capabilities(
 fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     match result {
         Err(Error::Forbidden | Error::NotFound) => Ok(Vec::new()),
+        other => other,
+    }
+}
+
+fn or_page<T>(result: Result<crate::ListPage<T>>) -> Result<crate::ListPage<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(crate::ListPage {
+            rows: vec![],
+            total: 0,
+        }),
         other => other,
     }
 }
@@ -633,6 +645,53 @@ pub(super) fn company_filter(
             search,
             company_choices(companies, search, picked.value.parse().ok(), false, true),
         )],
+    ))
+}
+
+/// Search plus the company combobox, on one toolbar.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_toolbar(
+    id: &str,
+    search_id: &str,
+    search_label: &str,
+    placeholder: &str,
+    list: &bilibi_ui::ListState,
+    companies: &[CompanyName],
+    selected: &str,
+    company_search: &str,
+) -> Result<Html> {
+    let form = list.filters_form();
+    let picked = companies
+        .iter()
+        .find(|company| company.id.to_string() == selected)
+        .map(|company| Choice::new(&company.name, selected))
+        .unwrap_or_else(|| Choice::new("All companies", ""));
+    render(&FilterToolbar::new(
+        id,
+        vec![
+            ToolbarControl::search(
+                search_id,
+                "search",
+                search_label,
+                form.get("search").map_or("", String::as_str),
+                placeholder,
+            ),
+            ToolbarControl::combobox(
+                &format!("{id}-company"),
+                "company",
+                "Company",
+                &picked,
+                "",
+                company_search,
+                company_choices(
+                    companies,
+                    company_search,
+                    picked.value.parse().ok(),
+                    false,
+                    true,
+                ),
+            ),
+        ],
     ))
 }
 

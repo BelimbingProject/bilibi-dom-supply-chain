@@ -4,25 +4,56 @@
 //!
 //! Every write-shaped event checks its capability again, and the facade's
 //! operation checks it once more inside the write. A refusal is a flash.
-use super::lists::{columns, table};
+use super::delivery_detail::{dialog, selected_card, PendingRejection, Rejection};
+use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome,
-    Refusal, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
+    DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, APPROVE_ORDERS, CONFIGURE,
+    MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
-    FlexRow, Form, Html, InputKind, ListColumns, ListSpec, ListState,
+    BuiltinColumn, Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow,
+    Html, InputKind, ListColumns, ListSpec, ListState, SortDir, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
+
+static NOTICE_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    with_pages(ListSpec {
+        sortable: [
+            "number",
+            "order",
+            "supplier",
+            "status",
+            "forwarder",
+            "expected",
+        ]
+        .into_iter()
+        .map(|column| {
+            (
+                column.to_owned(),
+                if column == "number" || column == "order" || column == "expected" {
+                    SortDir::Desc
+                } else {
+                    SortDir::Asc
+                },
+            )
+        })
+        .collect(),
+        default_sort: Some("number".into()),
+        omit_defaults: true,
+        ..ListSpec::default()
+    })
+    .shared()
+    .expect("delivery notice list spec")
+});
 
 const DENIED: &str = "You do not have permission to change delivery notices.";
 const FORWARDER_FIELDS: [&str; 5] = ["code", "name", "contact_name", "email", "phone"];
@@ -35,25 +66,17 @@ struct View<'a> {
     forwarder_open: bool,
     forwarder_fields: Vec<Field>,
     forwarders: Html,
+    notice_toolbar: Html,
     notices: Html,
     selected: Html,
     dialog: Html,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rejection {
-    Notice(i64),
-    Bill(i64),
-}
-struct PendingRejection {
-    target: Rejection,
-    reason: String,
 }
 
 pub(super) struct Deliveries {
     core: Arc<Core>,
     forwarders: Vec<Forwarder>,
     notices: Vec<DeliveryNotice>,
+    notice_total: i64,
     selected: Option<DeliveryNotice>,
     forwarder_form: HashMap<String, String>,
     forwarder_errors: BTreeMap<String, Vec<String>>,
@@ -84,26 +107,25 @@ impl Deliveries {
             ),
         )
         .map_err(|_| Error::Internal)?;
-        let notice_columns = ListColumns::mount(
-            "delivery-notices-table",
-            columns(
-                &[
-                    ("number", "Notice"),
-                    ("order", "Order"),
-                    ("supplier", "Supplier"),
-                    ("status", "Status"),
-                    ("forwarder", "Forwarder"),
-                    ("expected", "Expected"),
-                    ("actions", ""),
-                ],
-                &["number"],
-            ),
-        )
-        .map_err(|_| Error::Internal)?;
+        let mut notice_defs = columns(
+            &[
+                ("number", "Notice"),
+                ("order", "Order"),
+                ("supplier", "Supplier"),
+                ("status", "Status"),
+                ("forwarder", "Forwarder"),
+                ("expected", "Expected"),
+            ],
+            &["number"],
+        );
+        notice_defs.push(BuiltinColumn::new("actions", ""));
+        let notice_columns = ListColumns::mount("delivery-notices-table", notice_defs)
+            .map_err(|_| Error::Internal)?;
         Ok(Self {
             core,
             forwarders: Vec::new(),
             notices: Vec::new(),
+            notice_total: 0,
             selected: None,
             forwarder_form: HashMap::new(),
             forwarder_errors: BTreeMap::new(),
@@ -113,11 +135,8 @@ impl Deliveries {
             rows_changed: true,
             forwarder_columns,
             notice_columns,
-            notice_list: ListState::parse(
-                query,
-                ListSpec::default().shared().map_err(|_| Error::Internal)?,
-            )
-            .map_err(|_| Error::Internal)?,
+            notice_list: ListState::parse(query, NOTICE_SPEC.clone())
+                .map_err(|_| Error::Internal)?,
             pending: None,
             flash: Flash::default(),
         })
@@ -136,16 +155,42 @@ impl Deliveries {
             Err(Error::Forbidden | Error::NotFound) => Vec::new(),
             Err(error) => return Err(error),
         };
-        self.notices = match purchasing
-            .list_delivery_notices(db, scope, company, DeliveryQuery::default())
+        let mut page = match purchasing
+            .browse_delivery_notices(db, scope, company, &browse_of(&self.notice_list))
             .await
         {
-            Ok(rows) => rows,
-            Err(Error::Forbidden | Error::NotFound) => Vec::new(),
+            Ok(page) => page,
+            Err(Error::Forbidden | Error::NotFound) => crate::ListPage {
+                rows: vec![],
+                total: 0,
+            },
             Err(error) => return Err(error),
         };
-        self.selected = match self.selected.as_ref().map(|notice| notice.id) {
-            Some(id) => self.notices.iter().find(|notice| notice.id == id).cloned(),
+        if realign(&mut self.notice_list, page.total) {
+            page = match purchasing
+                .browse_delivery_notices(db, scope, company, &browse_of(&self.notice_list))
+                .await
+            {
+                Ok(page) => page,
+                Err(Error::Forbidden | Error::NotFound) => crate::ListPage {
+                    rows: vec![],
+                    total: 0,
+                },
+                Err(error) => return Err(error),
+            };
+        }
+        self.notice_total = page.total;
+        self.notices = page.rows;
+        let kept = self.selected.clone();
+        self.selected = match kept.as_ref().map(|notice| notice.id) {
+            Some(id) => match self.notices.iter().find(|notice| notice.id == id).cloned() {
+                Some(notice) => Some(notice),
+                None => match purchasing.get_delivery_notice(db, scope, company, id).await {
+                    Ok(notice) => notice,
+                    Err(Error::Forbidden | Error::NotFound) => None,
+                    Err(error) => return Err(error),
+                },
+            },
             None => None,
         };
         self.forwarder_columns
@@ -184,6 +229,19 @@ impl Deliveries {
                         return Err(Error::Invalid);
                     }
                 }
+            }
+            "filters" => {
+                let posted = bilibi_ui::params::form_values_checked(
+                    payload,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                self.notice_list.apply_filters(&posted);
+            }
+            "page" => {
+                self.notice_list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
@@ -454,9 +512,15 @@ impl Deliveries {
             forwarder_open: self.forwarder_open,
             forwarder_fields,
             forwarders: self.forwarders_table()?,
+            notice_toolbar: self.notice_toolbar()?,
             notices: self.notices_table()?,
-            selected: self.selected_card()?,
-            dialog: self.dialog()?,
+            selected: selected_card(
+                self.selected.as_ref(),
+                &self.forwarders,
+                self.can_approve,
+                self.can_configure,
+            )?,
+            dialog: dialog(self.pending.as_ref())?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -551,7 +615,8 @@ impl Deliveries {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-        table(
+        let searching = !self.notice_list.search.trim().is_empty();
+        paged_table(
             "delivery-notices-table",
             "Delivery notices",
             "notices_grid",
@@ -559,213 +624,35 @@ impl Deliveries {
             &self.notice_list,
             rows,
             true,
+            &["number", "status", "order", "supplier"],
+            self.notice_total,
             EmptyState::missing(
-                "No delivery notices yet.",
-                "Your suppliers create them on their portal.",
+                if searching {
+                    "No delivery notices match this search."
+                } else {
+                    "No delivery notices yet."
+                },
+                if searching {
+                    "Try a notice number, an order number, a supplier or a forwarder."
+                } else {
+                    "Suppliers create them on the portal."
+                },
             ),
         )
     }
 
-    fn selected_card(&self) -> Result<Html> {
-        let Some(notice) = &self.selected else {
-            return Ok(Html::EMPTY);
-        };
-        let display = bilibi_datetime::DisplayContext::anonymous();
-        let facts = render(&Facts {
-            id: "notice-facts",
-            items: vec![
-                Fact {
-                    title: "Order",
-                    id: "notice-order",
-                    value: Html::text(&format!("PO #{}", notice.order_number)),
-                },
-                Fact {
-                    title: "Supplier",
-                    id: "notice-supplier",
-                    value: Html::text(&notice.supplier_code),
-                },
-                Fact {
-                    title: "Status",
-                    id: "notice-status",
-                    value: Html::text(notice.status.as_str()),
-                },
-                Fact {
-                    title: "Forwarder",
-                    id: "notice-forwarder",
-                    value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
-                },
-                Fact {
-                    title: "Expected",
-                    id: "notice-expected",
-                    value: Html::text(
-                        &notice
-                            .expected_on
-                            .as_deref()
-                            .map_or("—".into(), |d| super::format_date(&display, d)),
-                    ),
-                },
-                Fact {
-                    title: "Delivery note",
-                    id: "notice-document",
-                    value: Html::text(match notice.delivery_note_asset_id {
-                        Some(_) => "Uploaded",
-                        None => "None",
-                    }),
-                },
-            ],
-        })?;
-        let lines = notice
-            .lines
-            .iter()
-            .map(|line| {
-                format!(
-                    "{} {} of {} {} (open {})",
-                    line.line_number,
-                    super::format_qty(line.quantity),
-                    super::format_qty(line.ordered),
-                    line.unit,
-                    super::format_qty(line.open)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        let mut actions = Html::EMPTY;
-        if notice.status == DeliveryStatus::Submitted && self.can_approve {
-            actions.push(&render(&Button {
-                id: "notice-accept",
-                button_type: "button",
-                event: "accept_notice",
-                name: "notice_id",
-                value: &notice.id.to_string(),
-                body: Html::text("Accept"),
-                ..Button::default()
-            })?);
-            actions.push(&self.rejection_form(
-                "reject_notice",
-                "notice_id",
-                notice.id,
-                "notice",
-            )?);
-        }
-        if self.can_configure && !self.forwarders.is_empty() {
-            let choices: Vec<bilibi_ui::Choice> = self
-                .forwarders
-                .iter()
-                .filter(|forwarder| forwarder.active)
-                .map(|forwarder| bilibi_ui::Choice::new(&forwarder.name, forwarder.id.to_string()))
-                .collect();
-            if !choices.is_empty() {
-                actions.push(&render(
-                    &Field::named("forwarder_id")
-                        .id("notice-forwarder-choice")
-                        .label("Forwarder")
-                        .kind(InputKind::Select)
-                        .options(choices),
-                )?);
-                actions.push(&render(&Button {
-                    id: "notice-assign",
-                    button_type: "button",
-                    event: "assign_forwarder",
-                    name: "notice_id",
-                    value: &notice.id.to_string(),
-                    body: Html::text("Assign"),
-                    ..Button::default()
-                })?);
-            }
-        }
-        let mut bills = Html::EMPTY;
-        for bill in &notice.bills {
-            bills.push(&Html::text(&format!(
-                "Bill #{} {} {} [{}] ",
-                bill.bill_number,
-                bilibi_locale::money(bill.amount, bill.minor_units),
-                bill.currency_code,
-                bill.status.as_str()
-            )));
-            if bill.status == FreightStatus::Submitted && self.can_approve {
-                bills.push(&render(&Button {
-                    id: &format!("bill-accept-{}", bill.id),
-                    button_type: "button",
-                    event: "accept_bill",
-                    name: "bill_id",
-                    value: &bill.id.to_string(),
-                    body: Html::text("Accept"),
-                    ..Button::default()
-                })?);
-                bills.push(&self.rejection_form(
-                    "reject_bill",
-                    "bill_id",
-                    bill.id,
-                    &format!("bill-{}", bill.id),
-                )?);
-            }
-        }
-        let mut body = facts;
-        body.push(&Html::text(&format!("Lines: {lines}")));
-        body.push(&bills);
-        body.push(&actions);
-        render(&bilibi_ui::Card {
-            id: "notice-detail",
-            body,
-            ..bilibi_ui::Card::default()
-        })
-    }
-
-    fn rejection_form(
-        &self,
-        event: &'static str,
-        id_name: &str,
-        id: i64,
-        prefix: &str,
-    ) -> Result<Html> {
-        let mut body = Html::EMPTY;
-        body.push(&render(
-            &Field::named(id_name)
-                .id(format!("{prefix}-id"))
-                .kind(InputKind::Hidden)
-                .value(id.to_string()),
-        )?);
-        body.push(&render(
-            &Field::named("reason")
-                .id(format!("{prefix}-reason"))
-                .label("Reason")
-                .required()
-                .attr("maxlength", "1000"),
-        )?);
-        let form = format!("{prefix}-reject");
-        render(&Form {
-            id: form.as_str(),
-            event,
-            body,
-            actions: render(&Button {
-                id: &format!("{prefix}-reject-submit"),
-                button_type: "submit",
-                variant: ButtonVariant::Danger,
-                body: Html::text("Reject"),
-                ..Button::default()
-            })?,
-            ..Form::default()
-        })
-    }
-
-    fn dialog(&self) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let (subject, confirm) = match pending.target {
-            Rejection::Notice(_) => ("delivery notice", "Reject notice"),
-            Rejection::Bill(_) => ("freight bill", "Reject bill"),
-        };
-        let consequence = format!("This {subject} will be rejected.");
-        render(&ConfirmDialog {
-            id: "delivery-reject-confirm",
-            consequence: &consequence,
-            detail: "Your reason is recorded and shown to the party that submitted it. This cannot be undone.",
-            confirm,
-            working: "Rejecting…",
-            confirm_event: "confirm_decision",
-            cancel_event: "dismiss_decision",
-        })
+    fn notice_toolbar(&self) -> Result<Html> {
+        let form = self.notice_list.filters_form();
+        render(&FilterToolbar::new(
+            "notice-filters",
+            vec![ToolbarControl::search(
+                "notice-search",
+                "search",
+                "Search delivery notices",
+                form.get("search").map_or("", String::as_str),
+                "Notice, order, supplier or forwarder",
+            )],
+        ))
     }
 }
 
@@ -776,11 +663,8 @@ impl LiveState<Scope, Error> for Deliveries {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.notice_list = ListState::parse(
-                        values,
-                        ListSpec::default().shared().map_err(|_| Error::Internal)?,
-                    )
-                    .map_err(|_| Error::Internal)?;
+                    self.notice_list = ListState::parse(values, NOTICE_SPEC.clone())
+                        .map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, payload).await?;

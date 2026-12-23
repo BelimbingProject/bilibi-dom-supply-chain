@@ -8,12 +8,13 @@
 //! shared operation checks it once more. Submitting, deciding and cancelling
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
-use super::lists::{columns, sort, table, TwoLineCell};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
+use super::request::{confirm_dialog, row_actions, Action};
 use super::{capabilities, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
+    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestStatus, Supplier,
     APPROVE_REQUESTS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
 };
 use askama::Template;
@@ -22,9 +23,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, Button, Choice, ColumnsOutcome, ConfirmDialog, EmptyState, Field, Filter,
-    FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab,
-    Tabs,
+    params, Badge, Button, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
+    InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -55,11 +55,11 @@ const TABS: [&str; 6] = [
     "cancelled",
 ];
 
-/// The tab is Bilimbi's `status` query value, `all` by default; sorting is
-/// on the columns Bilimbi shows, in memory over the facade's bounded list,
-/// newest number first as the facade orders it.
+/// The tab is Bilimbi's `status` query value, `all` by default; search,
+/// sorting and paging run in SQL through `browse_requests`, newest number
+/// first by default.
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: BTreeMap::from([
             ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
@@ -77,19 +77,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("purchase request list spec")
 });
 
 /// A write that waits for confirmation, with the reason typed beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Submit,
-    Approve,
-    Reject,
-    Cancel,
-}
 struct Pending {
     action: Action,
     request_id: i64,
@@ -114,21 +107,6 @@ struct View<'a> {
     dialog: Html,
 }
 
-/// The controls of one row: what its status allows the reader to do. Each
-/// form is its fields in order, then its submit button. Approving and
-/// rejecting are two forms, each with its reason, because the live
-/// transport posts a form's values without the button that submitted it.
-#[derive(Template)]
-#[template(path = "request_actions.html")]
-struct Actions {
-    id: i64,
-    submit: Html,
-    approve: Vec<Field>,
-    reject: Vec<Field>,
-    order: Vec<Field>,
-    cancel: Vec<Field>,
-}
-
 pub(super) struct Requests {
     core: Arc<Core>,
     framed: bool,
@@ -145,6 +123,7 @@ pub(super) struct Requests {
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     requests: Vec<Request>,
+    total: i64,
     suppliers: Vec<Supplier>,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -196,6 +175,7 @@ impl Requests {
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             requests: Vec::new(),
+            total: 0,
             suppliers: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -250,11 +230,21 @@ impl Requests {
         if !self.rows_changed {
             return Ok(());
         }
-        let query = RequestQuery {
-            status: RequestStatus::parse(self.tab()),
-            ..RequestQuery::default()
-        };
-        self.requests = or_empty(purchasing.list_requests_in(db, scope, &listed, query).await)?;
+        let status = RequestStatus::parse(self.tab());
+        let mut page = super::or_page(
+            purchasing
+                .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
+                .await,
+        )?;
+        if realign(&mut self.list, page.total) {
+            page = super::or_page(
+                purchasing
+                    .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
+                    .await,
+            )?;
+        }
+        self.total = page.total;
+        self.requests = page.rows;
         self.suppliers = if self.can_order {
             or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
         } else {
@@ -286,7 +276,12 @@ impl Requests {
                     if !self.list.next_sort(&column) {
                         return Err(Error::Invalid);
                     }
+                    self.rows_changed = true;
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -586,8 +581,12 @@ impl Requests {
             &self.companies,
             &value("request[company_id]"),
         )?;
-        let company_filter = super::company_filter(
-            "request-company-filter",
+        let company_filter = super::list_toolbar(
+            "request-filters",
+            "request-search",
+            "Search purchase requests",
+            "Number or title",
+            &self.list,
             &self.companies,
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
@@ -645,7 +644,9 @@ impl Requests {
         let hrefs: Vec<String> = TABS
             .iter()
             .map(|tab| {
-                let mut query = HashMap::from([("status".to_owned(), (*tab).to_owned())]);
+                let mut query = self.list.to_params();
+                query.insert("status".to_owned(), (*tab).to_owned());
+                query.remove("page");
                 if let Some(company) = &self.company_query {
                     query.insert("company".to_owned(), company.clone());
                 }
@@ -682,23 +683,9 @@ impl Requests {
 
     fn table(&self) -> Result<Html> {
         let compact = self.columns.mode() == RowMode::Compact;
-        let mut requests: Vec<&Request> = self.requests.iter().collect();
-        sort(
-            &mut requests,
-            &self.list,
-            |a: &&Request, b: &&Request, column| match column {
-                "company" => super::company_name(&self.companies, a.company_id)
-                    .cmp(&super::company_name(&self.companies, b.company_id)),
-                "title" => a.title.cmp(&b.title),
-                "lines" => a.lines.len().cmp(&b.lines.len()),
-                "needed_by" => a.needed_on.cmp(&b.needed_on),
-                "status" => a.status.as_str().cmp(b.status.as_str()),
-                _ => a.request_number.cmp(&b.request_number),
-            },
-        );
-        let mut rows = Vec::with_capacity(requests.len());
+        let mut rows = Vec::with_capacity(self.requests.len());
         let mut any_actions = false;
-        for request in requests {
+        for request in &self.requests {
             let title = render(&TwoLineCell {
                 first: &request.title,
                 second: request.decision_reason.as_deref().filter(|_| !compact),
@@ -725,11 +712,20 @@ impl Requests {
                         &super::request::status_label(request.status.as_str()),
                     ))?,
                 );
-            row.actions = self.actions(request)?;
+            row.actions = row_actions(
+                request,
+                &self.suppliers,
+                self.can_manage,
+                self.can_approve,
+                self.can_order,
+            )?;
             any_actions |= !row.actions.is_empty();
             rows.push(row);
         }
-        let reason = if self.tab() == "all" {
+        let searching = !self.list.search.trim().is_empty();
+        let reason = if searching {
+            "Try a number, a title or a line description.".to_owned()
+        } else if self.tab() == "all" {
             "Requests you create appear here.".to_owned()
         } else {
             format!(
@@ -737,7 +733,7 @@ impl Requests {
                 super::request::status_label(self.tab()).to_lowercase()
             )
         };
-        table(
+        paged_table(
             "requests-table",
             "Purchase requests",
             "requests_grid",
@@ -745,163 +741,24 @@ impl Requests {
             &self.list,
             rows,
             any_actions || self.can_manage || self.can_approve || self.can_order,
-            EmptyState::missing("No purchase requests here", reason),
+            &["number", "status", "title"],
+            self.total,
+            EmptyState::missing(
+                if searching {
+                    "No purchase requests match this search."
+                } else {
+                    "No purchase requests here"
+                },
+                reason,
+            ),
         )
     }
 
-    fn actions(&self, request: &Request) -> Result<Html> {
-        use RequestStatus::{Approved, Draft, Submitted};
-        let id = request.id;
-        let status = request.status;
-        let hidden = |form: &str, name: &str, value: String| {
-            Field::named(name)
-                .id(format!("{form}-{id}-{}", name.replace('_', "-")))
-                .kind(InputKind::Hidden)
-                .value(value)
-        };
-        let reason = |form: &str, label: &str, required: bool| {
-            let mut field = Field::named("reason")
-                .id(format!("{form}-{id}-reason"))
-                .aria_label(label)
-                .placeholder("Reason")
-                .attr("maxlength", "500")
-                .wrapper_class("w-40");
-            if required {
-                field = field.required();
-            }
-            field
-        };
-        let in_workflow = status == Submitted && request.approval_request_id.is_some();
-        let submit = if self.can_manage && status == Draft {
-            let value = id.to_string();
-            render(&Button {
-                id: &format!("request-submit-{id}"),
-                button_type: "button",
-                event: "submit",
-                name: "request_id",
-                value: &value,
-                body: Html::text("Submit"),
-                ..Button::default()
-            })?
-        } else if let Some(aid) = request.approval_request_id.filter(|_| status == Submitted) {
-            render(&Button {
-                id: &format!("request-approval-{id}"),
-                href: &format!("/workflow/approvals/{aid}"),
-                body: Html::text("Open approval"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let decision = |form: &str, decision: &str| {
-            if self.can_approve && status == Submitted && !in_workflow {
-                vec![
-                    hidden(form, "request_id", id.to_string()),
-                    hidden(form, "decision", decision.to_owned()),
-                    reason(form, "Reason", decision == "reject"),
-                ]
-            } else {
-                Vec::new()
-            }
-        };
-        let approve = decision("decide", "approve");
-        let reject = decision("reject", "reject");
-        let order = if self.can_order && status == Approved {
-            vec![
-                hidden("order-from", "request_id", id.to_string()),
-                Field::named("supplier_id")
-                    .id(format!("order-from-{id}-supplier"))
-                    .required()
-                    .kind(InputKind::Select)
-                    .aria_label("Supplier")
-                    .prompt("Supplier…")
-                    .options(
-                        self.suppliers
-                            .iter()
-                            .filter(|supplier| supplier.company_id == request.company_id)
-                            .map(|supplier| Choice::new(&supplier.name, supplier.id.to_string()))
-                            .collect(),
-                    )
-                    .wrapper_class("w-40"),
-                Field::named("currency_code")
-                    .id(format!("order-from-{id}-currency"))
-                    .required()
-                    .aria_label("Currency")
-                    .placeholder("Currency")
-                    .attr("maxlength", "3")
-                    .wrapper_class("w-24"),
-            ]
-        } else {
-            Vec::new()
-        };
-        let cancel =
-            if self.can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow {
-                vec![
-                    hidden("cancel", "request_id", id.to_string()),
-                    reason("cancel", "Cancellation reason", true),
-                ]
-            } else {
-                Vec::new()
-            };
-        if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
-            return Ok(Html::EMPTY);
-        }
-        render(&Actions {
-            id,
-            submit,
-            approve,
-            reject,
-            order,
-            cancel,
-        })
-    }
-
     fn dialog(&self) -> Result<Html> {
-        let Some(pending) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let subject = self
-            .requests
-            .iter()
-            .find(|request| request.id == pending.request_id)
-            .map_or("This purchase request".to_owned(), |request| {
-                format!("Purchase request {}", request.request_number)
-            });
-        let (consequence, detail, confirm, working) = match pending.action {
-            Action::Submit => (
-                format!("{subject} will be submitted for approval."),
-                "Its title and lines are fixed from then on; an approver decides it.",
-                "Submit",
-                "Submitting…",
-            ),
-            Action::Approve => (
-                format!("{subject} will be approved."),
-                "The decision is recorded with your name and cannot be undone.",
-                "Approve",
-                "Approving…",
-            ),
-            Action::Reject => (
-                format!("{subject} will be rejected."),
-                "The requester sees your reason. This cannot be undone.",
-                "Reject",
-                "Rejecting…",
-            ),
-            Action::Cancel => (
-                format!("{subject} will be cancelled."),
-                "It keeps its number and history. This cannot be undone.",
-                "Cancel request",
-                "Cancelling…",
-            ),
-        };
-        render(&ConfirmDialog {
-            id: "request-confirm",
-            consequence: &consequence,
-            detail,
-            confirm,
-            working,
-            confirm_event: "confirm",
-            cancel_event: "dismiss",
-        })
+        match &self.pending {
+            Some(pending) => confirm_dialog(&self.requests, pending.request_id, pending.action),
+            None => Ok(Html::EMPTY),
+        }
     }
 }
 

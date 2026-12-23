@@ -295,11 +295,16 @@ async fn capabilities(db: &bilibi_database::Db, scope: &Scope) -> Result<BTreeSe
     bilibi_authz::effective_capabilities(&**client, scope).await
 }
 
-/// A read the page shows as empty when the grant or the company went away
-/// since mount, as Bilimbi's `load/1` assigns `[]` on any error.
-fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
+/// A read the page shows as an empty page when the grant or the company went
+/// away since mount.
+fn or_page<T>(
+    result: Result<bilibi_supply_chain_purchasing::ListPage<T>>,
+) -> Result<bilibi_supply_chain_purchasing::ListPage<T>> {
     match result {
-        Err(Error::Forbidden | Error::NotFound) => Ok(Vec::new()),
+        Err(Error::Forbidden | Error::NotFound) => Ok(bilibi_supply_chain_purchasing::ListPage {
+            rows: vec![],
+            total: 0,
+        }),
         other => other,
     }
 }
@@ -447,6 +452,36 @@ pub(super) async fn allowed_companies(
                 archived: company.archived,
             })
         })
+        .collect())
+}
+
+/// Subset of `companies` where `scope` also holds `supply-chain.purchasing.view`.
+pub(super) async fn purchasing_view_companies(
+    purchasing: &bilibi_supply_chain_purchasing::Purchasing,
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<Vec<i64>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let viewable = match allowed_companies(
+        purchasing,
+        db,
+        scope,
+        bilibi_supply_chain_purchasing::VIEW,
+    )
+    .await
+    {
+        Ok(list) => list,
+        Err(Error::Forbidden | Error::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let held: BTreeSet<i64> = viewable.into_iter().map(|company| company.id).collect();
+    Ok(companies
+        .iter()
+        .copied()
+        .filter(|id| held.contains(id))
         .collect())
 }
 

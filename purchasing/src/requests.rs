@@ -20,16 +20,39 @@ use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
 const COLUMNS: &str = "id,request_number,status,title,justification,to_char(needed_on,'YYYY-MM-DD'),created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,decided_by_user_id,decided_at,decision_reason,inserted_at,updated_at,custom_fields,currency_code,category,version,approval_request_id,company_id";
-const LINE_COLUMNS: &str =
+pub(crate) const LINE_COLUMNS: &str =
     "id,line_number,description,external_item_ref,quantity,unit,estimated_unit_price";
 const EVENT_COLUMNS: &str =
     "id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at";
+
+pub(crate) fn columns() -> &'static str {
+    COLUMNS
+}
+
+pub(crate) fn attach_lines(requests: &mut [Request], rows: &[Row]) -> Result<()> {
+    for row in rows {
+        let request_id: i64 = row.try_get(0)?;
+        let line = RequestLine {
+            id: row.try_get(1)?,
+            line_number: row.try_get(2)?,
+            description: row.try_get(3)?,
+            external_item_ref: row.try_get(4)?,
+            quantity: row.try_get(5)?,
+            unit: row.try_get(6)?,
+            estimated_unit_price: row.try_get(7)?,
+        };
+        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
+            request.lines.push(line);
+        }
+    }
+    Ok(())
+}
 
 fn status(value: &str) -> Result<RequestStatus> {
     RequestStatus::parse(value).ok_or(Error::Internal)
 }
 
-fn from_row(row: &Row) -> Result<Request> {
+pub(crate) fn from_row(row: &Row) -> Result<Request> {
     Ok(Request {
         id: row.try_get(0)?,
         request_number: row.try_get(1)?,
@@ -172,21 +195,7 @@ pub(crate) async fn list(
             &[&ids],
         )
         .await?;
-    for row in &rows {
-        let request_id: i64 = row.try_get(0)?;
-        let line = RequestLine {
-            id: row.try_get(1)?,
-            line_number: row.try_get(2)?,
-            description: row.try_get(3)?,
-            external_item_ref: row.try_get(4)?,
-            quantity: row.try_get(5)?,
-            unit: row.try_get(6)?,
-            estimated_unit_price: row.try_get(7)?,
-        };
-        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
-            request.lines.push(line);
-        }
-    }
+    attach_lines(&mut requests, &rows)?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }
@@ -230,21 +239,7 @@ pub(crate) async fn list_in(
             &[&ids],
         )
         .await?;
-    for row in &rows {
-        let request_id: i64 = row.try_get(0)?;
-        let line = RequestLine {
-            id: row.try_get(1)?,
-            line_number: row.try_get(2)?,
-            description: row.try_get(3)?,
-            external_item_ref: row.try_get(4)?,
-            quantity: row.try_get(5)?,
-            unit: row.try_get(6)?,
-            estimated_unit_price: row.try_get(7)?,
-        };
-        if let Some(request) = requests.iter_mut().find(|request| request.id == request_id) {
-            request.lines.push(line);
-        }
-    }
+    attach_lines(&mut requests, &rows)?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }

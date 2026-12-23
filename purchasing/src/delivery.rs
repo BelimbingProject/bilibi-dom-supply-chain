@@ -27,9 +27,9 @@ pub(crate) const NOTICE_SELECT: &str = "SELECT n.id,n.company_id,n.notice_number
  n.decided_at,n.decision_reason,n.decided_by_user_id,n.created_by_user_id,\
  n.created_by_impersonator_id,n.inserted_at,n.updated_at \
  FROM supply_chain_purchasing_delivery_notices n \
- JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id \
- JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id \
- LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id";
+ JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id AND o.tenant_id=n.tenant_id \
+ JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id AND s.tenant_id=n.tenant_id \
+ LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id AND f.tenant_id=n.tenant_id";
 
 fn delivery_status(value: &str) -> Result<DeliveryStatus> {
     DeliveryStatus::parse(value).ok_or(Error::Internal)
@@ -97,12 +97,12 @@ pub(crate) async fn load_notice_details(
             "SELECT l.notice_id,l.id,l.order_line_id,ol.line_number,ol.description,ol.unit,\
              ol.quantity,ol.received_quantity,\
              COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
-               JOIN supply_chain_purchasing_delivery_notices onotice ON onotice.id=other.notice_id AND onotice.company_id=other.company_id \
+               JOIN supply_chain_purchasing_delivery_notices onotice ON onotice.id=other.notice_id AND onotice.company_id=other.company_id AND onotice.tenant_id=other.tenant_id \
                WHERE other.order_line_id=l.order_line_id AND other.company_id=l.company_id \
                  AND other.notice_id<>l.notice_id AND onotice.status IN ('submitted','accepted')),0),\
              l.quantity \
              FROM supply_chain_purchasing_delivery_notice_lines l \
-             JOIN supply_chain_purchasing_order_lines ol ON ol.id=l.order_line_id AND ol.company_id=l.company_id \
+             JOIN supply_chain_purchasing_order_lines ol ON ol.id=l.order_line_id AND ol.company_id=l.company_id AND ol.tenant_id=l.tenant_id \
              WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id, ol.line_number",
             &[&tenant, &ids],
         )
@@ -204,6 +204,67 @@ pub(crate) async fn list_notices(
     Ok(notices)
 }
 
+fn notice_sort(browse: &crate::ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "order" => "o.order_number",
+        "supplier" => "s.code",
+        "status" => "n.status",
+        "forwarder" => "f.code",
+        "expected" => "n.expected_on",
+        _ => "n.notice_number",
+    };
+    crate::browse::order_sql(expr, browse.descending, "n.id DESC")
+}
+
+pub(crate) async fn browse_notices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<DeliveryNotice>> {
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let tenant = scope.tenant();
+    let where_sql = r#"WHERE n.tenant_id=$1 AND n.company_id=$2
+          AND ($3::text IS NULL OR n.notice_number::text ILIKE $3 ESCAPE '\'
+               OR o.order_number::text ILIKE $3 ESCAPE '\'
+               OR s.code ILIKE $3 ESCAPE '\'
+               OR s.name ILIKE $3 ESCAPE '\'
+               OR COALESCE(n.reference, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(f.code, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(f.name, '') ILIKE $3 ESCAPE '\')"#;
+    let total: i64 = client
+        .query_one(
+            &format!(
+                "SELECT COUNT(*)::bigint \
+                 FROM supply_chain_purchasing_delivery_notices n \
+                 JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id AND o.tenant_id=n.tenant_id \
+                 JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id AND s.tenant_id=n.tenant_id \
+                 LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id AND f.tenant_id=n.tenant_id \
+                 {where_sql}"
+            ),
+            &[&tenant, &company_id, &pattern],
+        )
+        .await?
+        .get(0);
+    let mut notices = client
+        .query(
+            &format!(
+                "{NOTICE_SELECT} {where_sql} ORDER BY {} LIMIT $4 OFFSET $5",
+                notice_sort(browse)
+            ),
+            &[&tenant, &company_id, &pattern, &limit, &offset],
+        )
+        .await?
+        .iter()
+        .map(notice_from_row)
+        .collect::<Result<Vec<_>>>()?;
+    load_notice_details(client, scope, &mut notices).await?;
+    Ok(crate::ListPage {
+        rows: notices,
+        total,
+    })
+}
+
 pub(crate) async fn get_notice(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -291,11 +352,11 @@ pub(crate) async fn validate_notice_lines(
             .query_opt(
                 "SELECT ol.quantity, ol.received_quantity \
                    - COALESCE((SELECT sum(l.quantity) FROM supply_chain_purchasing_delivery_notice_lines l \
-                      JOIN supply_chain_purchasing_delivery_notices n ON n.id=l.notice_id AND n.company_id=l.company_id \
+                      JOIN supply_chain_purchasing_delivery_notices n ON n.id=l.notice_id AND n.company_id=l.company_id AND n.tenant_id=l.tenant_id \
                       WHERE l.order_line_id=ol.id AND l.company_id=ol.company_id \
                         AND n.status IN ('submitted','accepted') AND ($3::bigint IS NULL OR n.id<>$3)),0) \
                  FROM supply_chain_purchasing_order_lines ol \
-                 JOIN supply_chain_purchasing_orders o ON o.id=ol.order_id AND o.company_id=ol.company_id \
+                 JOIN supply_chain_purchasing_orders o ON o.id=ol.order_id AND o.company_id=ol.company_id AND o.tenant_id=ol.tenant_id \
                  WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.id=$4 AND ol.order_id=$5 \
                    AND ol.superseded_by_amendment_id IS NULL",
                 &[&tenant, &company_id, &notice_id, &line.order_line_id, &order_id],

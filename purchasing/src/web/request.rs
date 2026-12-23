@@ -1,16 +1,17 @@
-//! One purchase request at `/supply-chain/purchase-requests/{id}`. The list
-//! stays the only menu item; this page is where search and the list open a
-//! request, including its custom field values.
+//! One purchase request at `/supply-chain/purchase-requests/{id}`, plus the
+//! list row actions and confirmation dialog shared with `requests.rs`. The
+//! list stays the only menu item; this page is where search and the list open
+//! a request, including its custom field values.
 use super::lists::{columns, table};
 use super::{render, Core, Flash};
-use crate::{Request, RequestLine, RequestStatus};
+use crate::{Request, RequestLine, RequestStatus, Supplier};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
-    ListSpec, ListState, RecordLink,
+    params, BackLink, Button, Choice, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
+    FlexRow, Html, InputKind, ListColumns, ListSpec, ListState, RecordLink,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -260,6 +261,190 @@ pub(super) fn status_kind(status: RequestStatus) -> bilibi_ui::BadgeKind {
         RequestStatus::Approved => BadgeKind::Success,
         RequestStatus::Rejected | RequestStatus::Cancelled => BadgeKind::Danger,
     }
+}
+
+/// A write on the purchase requests list that waits for confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Submit,
+    Approve,
+    Reject,
+    Cancel,
+}
+
+/// The controls of one row: what its status allows the reader to do. Each
+/// form is its fields in order, then its submit button. Approving and
+/// rejecting are two forms, each with its reason, because the live
+/// transport posts a form's values without the button that submitted it.
+#[derive(Template)]
+#[template(path = "request_actions.html")]
+struct Actions {
+    id: i64,
+    submit: Html,
+    approve: Vec<Field>,
+    reject: Vec<Field>,
+    order: Vec<Field>,
+    cancel: Vec<Field>,
+}
+
+pub(super) fn row_actions(
+    request: &Request,
+    suppliers: &[Supplier],
+    can_manage: bool,
+    can_approve: bool,
+    can_order: bool,
+) -> Result<Html> {
+    use RequestStatus::{Approved, Draft, Submitted};
+    let id = request.id;
+    let status = request.status;
+    let hidden = |form: &str, name: &str, value: String| {
+        Field::named(name)
+            .id(format!("{form}-{id}-{}", name.replace('_', "-")))
+            .kind(InputKind::Hidden)
+            .value(value)
+    };
+    let reason = |form: &str, label: &str, required: bool| {
+        let mut field = Field::named("reason")
+            .id(format!("{form}-{id}-reason"))
+            .aria_label(label)
+            .placeholder("Reason")
+            .attr("maxlength", "500")
+            .wrapper_class("w-40");
+        if required {
+            field = field.required();
+        }
+        field
+    };
+    let in_workflow = status == Submitted && request.approval_request_id.is_some();
+    let submit = if can_manage && status == Draft {
+        let value = id.to_string();
+        render(&Button {
+            id: &format!("request-submit-{id}"),
+            button_type: "button",
+            event: "submit",
+            name: "request_id",
+            value: &value,
+            body: Html::text("Submit"),
+            ..Button::default()
+        })?
+    } else if let Some(aid) = request.approval_request_id.filter(|_| status == Submitted) {
+        render(&Button {
+            id: &format!("request-approval-{id}"),
+            href: &format!("/workflow/approvals/{aid}"),
+            body: Html::text("Open approval"),
+            ..Button::default()
+        })?
+    } else {
+        Html::EMPTY
+    };
+    let decision = |form: &str, decision: &str| {
+        if can_approve && status == Submitted && !in_workflow {
+            vec![
+                hidden(form, "request_id", id.to_string()),
+                hidden(form, "decision", decision.to_owned()),
+                reason(form, "Reason", decision == "reject"),
+            ]
+        } else {
+            Vec::new()
+        }
+    };
+    let approve = decision("decide", "approve");
+    let reject = decision("reject", "reject");
+    let order = if can_order && status == Approved {
+        vec![
+            hidden("order-from", "request_id", id.to_string()),
+            Field::named("supplier_id")
+                .id(format!("order-from-{id}-supplier"))
+                .required()
+                .kind(InputKind::Select)
+                .aria_label("Supplier")
+                .prompt("Supplier…")
+                .options(
+                    suppliers
+                        .iter()
+                        .filter(|supplier| supplier.company_id == request.company_id)
+                        .map(|supplier| Choice::new(&supplier.name, supplier.id.to_string()))
+                        .collect(),
+                )
+                .wrapper_class("w-40"),
+            Field::named("currency_code")
+                .id(format!("order-from-{id}-currency"))
+                .required()
+                .aria_label("Currency")
+                .placeholder("Currency")
+                .attr("maxlength", "3")
+                .wrapper_class("w-24"),
+        ]
+    } else {
+        Vec::new()
+    };
+    let cancel = if can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow {
+        vec![
+            hidden("cancel", "request_id", id.to_string()),
+            reason("cancel", "Cancellation reason", true),
+        ]
+    } else {
+        Vec::new()
+    };
+    if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
+        return Ok(Html::EMPTY);
+    }
+    render(&Actions {
+        id,
+        submit,
+        approve,
+        reject,
+        order,
+        cancel,
+    })
+}
+
+pub(super) fn confirm_dialog(
+    requests: &[Request],
+    request_id: i64,
+    action: Action,
+) -> Result<Html> {
+    let subject = requests
+        .iter()
+        .find(|request| request.id == request_id)
+        .map_or("This purchase request".to_owned(), |request| {
+            format!("Purchase request {}", request.request_number)
+        });
+    let (consequence, detail, confirm, working) = match action {
+        Action::Submit => (
+            format!("{subject} will be submitted for approval."),
+            "Its title and lines are fixed from then on; an approver decides it.",
+            "Submit",
+            "Submitting…",
+        ),
+        Action::Approve => (
+            format!("{subject} will be approved."),
+            "The decision is recorded with your name and cannot be undone.",
+            "Approve",
+            "Approving…",
+        ),
+        Action::Reject => (
+            format!("{subject} will be rejected."),
+            "The requester sees your reason. This cannot be undone.",
+            "Reject",
+            "Rejecting…",
+        ),
+        Action::Cancel => (
+            format!("{subject} will be cancelled."),
+            "It keeps its number and history. This cannot be undone.",
+            "Cancel request",
+            "Cancelling…",
+        ),
+    };
+    render(&ConfirmDialog {
+        id: "request-confirm",
+        consequence: &consequence,
+        detail,
+        confirm,
+        working,
+        confirm_event: "confirm",
+        cancel_event: "dismiss",
+    })
 }
 
 impl LiveState<Scope, Error> for RequestPage {
