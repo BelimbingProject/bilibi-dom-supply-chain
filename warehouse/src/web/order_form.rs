@@ -135,7 +135,7 @@ pub(super) fn build_line_rows(
             index: idx,
             item_ref: Field::in_form(form_name, &format!("line_{idx}_item_ref"))
                 .id(format!("{prefix}-line-{idx}-item"))
-                .aria_label(format!("Line {} item ref", idx + 1))
+                .aria_label(format!("Line {} item reference", idx + 1))
                 .required()
                 .value(&line.item_ref)
                 .wrapper_class("w-full"),

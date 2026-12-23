@@ -159,7 +159,7 @@ static OPERATIONS: &[Operation] = &[
     op!(
         packing_writes::PACKING_COMPLETE,
         "Complete packing list",
-        "Finalize a draft packing list and emit the durable packing_completed v1 event.",
+        "Finalise a draft packing list.",
         &["warehouse", "packing", "complete"],
         crate::PACK,
         packing_writes::complete_schema,

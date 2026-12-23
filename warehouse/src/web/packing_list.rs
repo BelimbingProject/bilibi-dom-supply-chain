@@ -20,9 +20,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED_MANAGE: &str = "You do not have permission to edit or cancel packing lists.";
-const DENIED_PACK: &str = "You do not have permission to complete packing lists.";
-
 #[derive(Template)]
 #[template(path = "packing_list.html")]
 struct View<'a> {
@@ -321,7 +318,7 @@ impl PackingListPage {
             packing.status.is_terminal(),
             packing.status.as_str(),
             "packing list",
-            "You do not have permission to change packing lists.",
+            "change packing lists",
         )?;
 
         let (packages_table, items_table, history_table) = render_packing_tables(
@@ -412,7 +409,7 @@ impl PackingListPage {
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = &self.packing {
                     self.editing = true;
                     self.edit_form.clear();
@@ -439,7 +436,7 @@ impl PackingListPage {
             "update_packing_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = self.packing.clone() {
                     if let Ok(values) =
                         params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
@@ -480,7 +477,7 @@ impl PackingListPage {
             "open_complete" => {
                 self.grants(db, scope).await?;
                 if !self.can_pack {
-                    self.flash.error(DENIED_PACK);
+                    self.flash.forbidden("complete packing lists");
                 } else if let Some(pk) = &self.packing {
                     self.dialog = PendingDialog::Complete(pk.revision);
                 }
@@ -488,7 +485,7 @@ impl PackingListPage {
             "transition" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = &self.packing {
                     let reason = text(payload, "reason").trim().to_owned();
                     if reason.is_empty() {
@@ -501,7 +498,7 @@ impl PackingListPage {
             "confirm_complete_packing" => {
                 self.grants(db, scope).await?;
                 if !self.can_pack {
-                    self.flash.error(DENIED_PACK);
+                    self.flash.forbidden("complete packing lists");
                 } else if let (Some(pk), PendingDialog::Complete(rev)) =
                     (self.packing.clone(), self.dialog.clone())
                 {
@@ -530,7 +527,7 @@ impl PackingListPage {
             "confirm_cancel_packing" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel packing lists");
                 } else if let (Some(pk), PendingDialog::Cancel(reason, rev)) =
                     (self.packing.clone(), self.dialog.clone())
                 {

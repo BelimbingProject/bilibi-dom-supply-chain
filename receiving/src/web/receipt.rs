@@ -24,7 +24,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
-const DENIED: &str = "You do not have permission to change goods receipts.";
 #[derive(Clone)]
 struct Pending {
     action: Action,
@@ -234,7 +233,7 @@ impl ReceiptPage {
                 // beside the flash, as Bilimbi's.
                 let permitted = action.is_some_and(|a| a.permitted(self.can_manage, self.can_post));
                 if !permitted && (kind == "transition" || action.is_some()) {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change goods receipts");
                     return Ok(true);
                 }
                 if let Some(action) = action {
@@ -257,7 +256,7 @@ impl ReceiptPage {
                                     return Ok(true);
                                 }
                                 Err(Error::Forbidden) => {
-                                    self.flash.error(DENIED);
+                                    self.flash.forbidden("change goods receipts");
                                     return Ok(true);
                                 }
                                 Err(error) => return Err(error),
@@ -357,7 +356,7 @@ impl ReceiptPage {
                 }
             }
             Ok(Err(message)) => {
-                let needs_receive = message == super::calls::PERMISSION
+                let needs_receive = message == super::calls::permission()
                     && !self.can_receive
                     && self.receipt.as_ref().is_some_and(accepts_quantity);
                 self.flash.error(match (needs_receive, pending.action) {

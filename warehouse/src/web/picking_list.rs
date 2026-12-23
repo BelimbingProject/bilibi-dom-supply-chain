@@ -28,9 +28,6 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED_MANAGE: &str = "You do not have permission to edit or cancel picking lists.";
-const DENIED_PICK: &str = "You do not have permission to confirm picks.";
-
 #[derive(Template)]
 #[template(path = "picking_list.html")]
 struct View<'a> {
@@ -352,7 +349,7 @@ impl PickingListPage {
             list.status.is_terminal(),
             list.status.as_str(),
             "picking list",
-            "You do not have permission to change picking lists.",
+            "change picking lists",
         )?;
 
         let (lines_table, allocations_table, packings_table, history_table) = render_detail_tables(
@@ -440,7 +437,7 @@ impl PickingListPage {
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
                     self.editing = true;
                     self.edit_form.clear();
@@ -491,7 +488,7 @@ impl PickingListPage {
             "update_picking_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = self.list.clone() {
                     read_picking_draft_form(
                         payload,
@@ -531,7 +528,7 @@ impl PickingListPage {
             "open_pick" => {
                 self.grants(db, scope).await?;
                 if !self.can_pick {
-                    self.flash.error(DENIED_PICK);
+                    self.flash.forbidden("confirm picks");
                 } else if let Some(list) = &self.list {
                     self.picking = true;
                     self.pick_rows = list
@@ -579,7 +576,7 @@ impl PickingListPage {
             "save_pick" => {
                 self.grants(db, scope).await?;
                 if !self.can_pick {
-                    self.flash.error(DENIED_PICK);
+                    self.flash.forbidden("confirm picks");
                 } else if let Some(list) = self.list.clone() {
                     read_confirm_pick_form(payload, &mut self.pick_rows);
                     let input = confirm_pick_payload(
@@ -610,7 +607,7 @@ impl PickingListPage {
             "open_pack" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
                     self.packing = true;
                     self.pack_form.clear();
@@ -666,7 +663,7 @@ impl PickingListPage {
             "save_packing_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = self.list.clone() {
                     read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows);
                     let input = create_packing_payload(
@@ -699,7 +696,7 @@ impl PickingListPage {
             "transition" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
                     let reason = text(payload, "reason").trim().to_owned();
                     if reason.is_empty() {
@@ -712,7 +709,7 @@ impl PickingListPage {
             "confirm_cancel_picking" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_MANAGE);
+                    self.flash.forbidden("edit or cancel picking lists");
                 } else if let (Some(list), Some((reason, rev))) =
                     (self.list.clone(), self.pending_cancel.take())
                 {

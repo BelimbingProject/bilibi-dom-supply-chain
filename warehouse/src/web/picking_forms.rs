@@ -81,7 +81,7 @@ pub(super) fn build_pick_line_rows(
             index: i,
             item_ref: Field::in_form(form_name, &format!("line_{i}_item_ref"))
                 .id(format!("{prefix}-item-{i}"))
-                .label("Item ref")
+                .label("Item reference")
                 .value(&line.item_ref)
                 .required()
                 .placeholder("SKU-001")

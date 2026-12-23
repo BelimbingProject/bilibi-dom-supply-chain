@@ -32,7 +32,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const DENIED: &str = "You do not have permission to work on purchase requests.";
 /// How many line rows the draft form offers (Bilimbi `Forms.line_rows/0`).
 const LINE_ROWS: usize = 5;
 const LINE_FIELDS: [(&str, &str, &str); 5] = [
@@ -304,7 +303,7 @@ impl Requests {
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("work on purchase requests");
                 } else {
                     self.creating = kind == "open_request";
                 }
@@ -323,7 +322,7 @@ impl Requests {
                 if self.permitted(kind) {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("work on purchase requests");
                 }
             }
             _ => return Err(Error::Invalid),

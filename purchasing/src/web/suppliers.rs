@@ -26,7 +26,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const DENIED: &str = "You do not have permission to configure purchasing.";
 const SUPPLIER_FIELDS: [&str; 12] = [
     "code",
     "name",
@@ -287,7 +286,7 @@ impl Suppliers {
                 if !self.can_configure {
                     self.supplier_open = false;
                     self.tax_open = false;
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("configure purchasing");
                 } else {
                     match kind {
                         "open_supplier" => {
@@ -309,7 +308,7 @@ impl Suppliers {
                 if self.can_configure {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("configure purchasing");
                 }
             }
             _ => return Err(Error::Invalid),
@@ -601,7 +600,7 @@ impl Suppliers {
         let reason = if self.can_configure {
             "Add the first supplier above."
         } else {
-            "An operator with the configuration permission adds suppliers."
+            "Ask your administrator to add suppliers."
         };
         table(
             "suppliers-table",

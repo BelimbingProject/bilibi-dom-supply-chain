@@ -19,7 +19,6 @@ use std::{
     sync::Arc,
 };
 
-const DENIED: &str = "You do not have permission to record goods receipts.";
 /// The order statuses goods are received against (Bilimbi
 /// `Receiving.receivable_order_statuses/0`).
 const RECEIVABLE: [OrderStatus; 2] = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
@@ -155,7 +154,7 @@ impl Receive {
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
                 if !self.can_manage {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("record goods receipts");
                     return Ok(());
                 }
                 // The order the page showed, as Bilimbi's assigns hold it
@@ -355,11 +354,7 @@ impl Receive {
                 Html::EMPTY
             },
             forbidden: render(
-                &EmptyState::missing(
-                    DENIED,
-                    "Ask for the receipts capability, or view the receipts list instead.",
-                )
-                .id("receive-forbidden"),
+                &EmptyState::forbidden("record goods receipts").id("receive-forbidden"),
             )?,
         }
         .render()

@@ -81,7 +81,7 @@ struct Actions {
     buttons: Vec<Html>,
     forms: Vec<ActionForm>,
     final_note: Option<String>,
-    forbidden_note: Option<&'static str>,
+    forbidden_note: Option<String>,
 }
 
 pub(super) struct ActionForm {
@@ -97,16 +97,16 @@ pub(super) fn render_record_actions(
     is_terminal: bool,
     status_str: &str,
     record_label: &str,
-    forbidden_note_text: &'static str,
+    forbidden_action: &str,
 ) -> Result<Html> {
     let final_note = is_terminal.then(|| {
         format!(
-            "This {record_label} is {} and takes no further action.",
+            "This {record_label} is {}.",
             label(status_str).to_lowercase()
         )
     });
-    let forbidden_note =
-        (!is_terminal && buttons.is_empty() && forms.is_empty()).then_some(forbidden_note_text);
+    let forbidden_note = (!is_terminal && buttons.is_empty() && forms.is_empty())
+        .then(|| bilibi_ui::forbidden(forbidden_action));
     render(&Actions {
         buttons,
         forms,

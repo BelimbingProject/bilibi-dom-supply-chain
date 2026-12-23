@@ -55,7 +55,6 @@ static NOTICE_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("delivery notice list spec")
 });
 
-const DENIED: &str = "You do not have permission to change delivery notices.";
 const FORWARDER_FIELDS: [&str; 5] = ["code", "name", "contact_name", "email", "phone"];
 
 #[derive(Template)]
@@ -252,7 +251,7 @@ impl Deliveries {
                 self.rows_changed = false;
                 if !self.can_configure {
                     self.forwarder_open = false;
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change delivery notices");
                 } else {
                     self.forwarder_open = text(payload, "type") == "open_forwarder";
                 }
@@ -267,7 +266,7 @@ impl Deliveries {
                 if self.can_configure {
                     self.write_forwarder(db, scope, payload).await?;
                 } else {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change delivery notices");
                 }
             }
             "assign_forwarder" | "accept_notice" | "accept_bill" => {
@@ -277,14 +276,14 @@ impl Deliveries {
                     APPROVE_ORDERS
                 };
                 if !can(db, &self.core, scope, capability).await? {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change delivery notices");
                     return Ok(());
                 }
                 self.write_notice(db, scope, payload).await?;
             }
             "reject_notice" | "reject_bill" => {
                 if !can(db, &self.core, scope, APPROVE_ORDERS).await? {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change delivery notices");
                     return Ok(());
                 }
                 let reason = text(payload, "reason").trim().to_owned();

@@ -16,7 +16,7 @@
 {% call forms::input(field=create_notes) %}{% endcall %}
 <div class="overflow-x-auto">
 <table id="picking-list-form-lines" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Item ref</th><th class="px-1 py-1">Description</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Bin</th><th class="px-1 py-1">Seq</th><th class="px-1 py-1">Qty</th><th class="px-1 py-1"></th></tr></thead>
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Item reference</th><th class="px-1 py-1">Description</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Bin</th><th class="px-1 py-1">Seq</th><th class="px-1 py-1">Qty</th><th class="px-1 py-1"></th></tr></thead>
 <tbody>
 {%- for row in create_lines %}
 <tr>
@@ -65,7 +65,7 @@
 {% call forms::input(field=pick_so.save_as_default) %}{% endcall %}
 <p class="mb-2 text-xs text-ink-subtle">Manage defaults anytime in <a id="picking-so-settings-link" href="{{ pick_so.settings_href }}" data-workspace-show="{{ pick_so.settings_href }}" class="text-link underline hover:text-ink">Settings › Supply chain</a>.</p>
 {%- else %}
-<p class="mb-2 text-xs text-ink-subtle">To skip this step next time, ask a tenant owner or warehouse administrator to set the default picking location in Settings › Supply chain.</p>
+<p class="mb-2 text-xs text-ink-subtle">To skip this step next time, ask your administrator to set the default picking location in Settings › Supply chain.</p>
 {%- endif %}
 <div class="flex items-center gap-2 pt-2">
 {% call ui::button(id="confirm-picking-so-location", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Creating…") %}Create picking list{% endcall %}

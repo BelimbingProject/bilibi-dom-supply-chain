@@ -26,7 +26,6 @@ use std::{
 
 const CHARGE_ROWS: usize = 3;
 const TABS: [&str; 4] = ["all", "draft", "posted", "cancelled"];
-const DENIED: &str = "You do not have permission to create landed costs.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -210,7 +209,7 @@ impl LandedCosts {
     ) -> Result<()> {
         let granted = capabilities(db, scope).await?;
         if !granted.contains(MANAGE_RECEIPTS) {
-            self.flash.error(DENIED);
+            self.flash.forbidden("create landed costs");
             return Ok(());
         }
         let mut form: HashMap<String, String> = HashMap::new();

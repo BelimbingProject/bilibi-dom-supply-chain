@@ -1,7 +1,7 @@
 //! One purchase return at `/supply-chain/purchase-returns/{id}`. Submit, post
 //! and cancel run at once. Posting needs someone other than the submitter.
 use super::lists::{columns, table};
-use super::returns::{label, DENIED, PATH};
+use super::returns::{label, PATH};
 use super::{render, text, Core, Flash};
 use crate::{GoodsReturn, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
@@ -98,7 +98,7 @@ impl ReturnPage {
             _ => return Err(Error::Invalid),
         };
         if !allowed {
-            self.flash.error(DENIED);
+            self.flash.forbidden("change purchase orders");
             return Ok(());
         }
         let message = match kind {

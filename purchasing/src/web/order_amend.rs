@@ -442,16 +442,16 @@ fn preview_errors(response: &Value) -> String {
     }
     match error["reason"].as_str() {
         Some("record_changed") => {
-            return "This order changed. Cancel and open a new amendment.".into();
+            return bilibi_ui::stale_record().into();
         }
         Some("missing_capability") => {
-            return "You no longer have permission to amend this order.".into();
+            return bilibi_ui::forbidden("amend this order");
         }
         _ => {}
     }
     match error["code"].as_str() {
-        Some("record_changed") => "This order changed. Cancel and open a new amendment.".into(),
-        Some("missing_capability") => "You no longer have permission to amend this order.".into(),
+        Some("record_changed") => bilibi_ui::stale_record().into(),
+        Some("missing_capability") => bilibi_ui::forbidden("amend this order"),
         Some("not_found") => "This order is no longer available.".into(),
         _ => "This amendment cannot be reviewed. Cancel and open the order again.".into(),
     }
@@ -471,14 +471,12 @@ fn operation_error(error: OperationError) -> String {
         }
         OperationError::PlanRejected(response) => preview_errors(&response),
         OperationError::Forbidden | OperationError::Backend(Error::Forbidden) => {
-            "You no longer have permission to amend this order.".into()
+            bilibi_ui::forbidden("amend this order")
         }
         OperationError::NotFound | OperationError::Backend(Error::NotFound) => {
             "This order is no longer available.".into()
         }
-        OperationError::Backend(Error::Conflict) => {
-            "This review is no longer current. Cancel and open a new amendment.".into()
-        }
+        OperationError::Backend(Error::Conflict) => bilibi_ui::stale_record().into(),
         _ => "The amendment could not be confirmed. Check the order before trying again.".into(),
     }
 }
