@@ -7,6 +7,10 @@ use super::picking_forms::{
     build_pick_line_rows, build_picking_header_fields, picking_lines_json, read_picking_draft_form,
     DraftPickLine, DraftPickLineRow,
 };
+use super::picking_so_modal::{
+    confirm_from_sales_order, start_from_sales_order, PendingSalesOrderPick, SalesOrderPickModal,
+    SalesOrderPickOutcome,
+};
 use super::picking_view::{
     parse_picking_lists_state, render_picking_lists_table, render_sales_orders_table,
 };
@@ -47,6 +51,7 @@ struct View<'a> {
     configuring: bool,
     settings_company: Html,
     settings_location: Field,
+    pick_so: SalesOrderPickModal,
     tabs: Html,
     toolbar: Html,
     table: Html,
@@ -73,6 +78,7 @@ pub(super) struct PickingLists {
     configuring: bool,
     settings_company: Option<i64>,
     settings_location: String,
+    pending_so_pick: Option<PendingSalesOrderPick>,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -111,7 +117,6 @@ impl PickingLists {
                         ("customer", "Customer"),
                         ("lines", "Lines"),
                         ("open_qty", "Open qty"),
-                        ("action", "Action"),
                     ],
                     &["lines", "open_qty"],
                 ),
@@ -133,6 +138,7 @@ impl PickingLists {
             configuring: false,
             settings_company: None,
             settings_location: String::new(),
+            pending_so_pick: None,
             flash: Flash::default(),
             redirect: None,
         })
@@ -393,6 +399,12 @@ impl PickingLists {
             .hint("Leave blank to clear the default.")
             .value(&self.settings_location);
 
+        let pick_so = self
+            .pending_so_pick
+            .as_ref()
+            .map(|pending| pending.build_view(self.can_configure))
+            .unwrap_or_else(SalesOrderPickModal::closed);
+
         View {
             flash: self.flash.map(),
             actions,
@@ -404,6 +416,7 @@ impl PickingLists {
             configuring: self.configuring,
             settings_company,
             settings_location,
+            pick_so,
             tabs,
             toolbar,
             table,
@@ -568,51 +581,56 @@ impl PickingLists {
                     self.flash.error(DENIED_CREATE);
                 } else {
                     let key = text(payload, "key");
-                    let parts: Vec<&str> = key.split(':').collect();
-                    let (Some(cid), Some(so_id)) = (
-                        parts.first().and_then(|s| s.parse::<i64>().ok()),
-                        parts.get(1).and_then(|s| s.parse::<i64>().ok()),
-                    ) else {
-                        self.flash.error("Invalid sales order selection.");
-                        return Ok(());
-                    };
-                    let loc = self
-                        .core
-                        .warehouse
-                        .get_default_picking_location(db, scope, cid)
-                        .await?
-                        .unwrap_or_default();
-                    if loc.is_empty() {
-                        self.flash.error(
-                            "Set a default picking location first before creating a picking list from a sales order.",
-                        );
-                        return Ok(());
-                    }
-                    let input = json!({
-                        "company_id": cid,
-                        "warehouse_location_code": loc,
-                        "sales_order_id": so_id,
-                        "lines": [],
-                    });
-                    match calls::submit(
+                    match start_from_sales_order(
                         db,
                         &self.core,
                         scope,
                         credential,
-                        "create_from_sales_order",
-                        crate::agent::PICKING_CREATE,
-                        input,
+                        key,
+                        &self.sales_orders,
                     )
                     .await?
                     {
-                        Ok(wrote) => {
-                            let id = wrote.number("id")?;
-                            self.redirect = Some((
-                                picking_address(id),
-                                "Picking list created from sales order.".into(),
-                            ));
+                        SalesOrderPickOutcome::Opened(pending) => {
+                            self.flash = Flash::default();
+                            self.pending_so_pick = Some(pending);
+                            self.rows_changed = false;
                         }
-                        Err(msg) => self.flash.error(msg),
+                        SalesOrderPickOutcome::Created(to, msg) => self.redirect = Some((to, msg)),
+                        SalesOrderPickOutcome::Error(msg) => self.flash.error(msg),
+                    }
+                }
+            }
+            "close_pick_so" => {
+                self.flash = Flash::default();
+                self.pending_so_pick = None;
+                self.rows_changed = false;
+            }
+            "confirm_create_from_sales_order" => {
+                self.grants(db, scope).await?;
+                if !self.can_manage {
+                    self.flash.error(DENIED_CREATE);
+                } else if let Some(pending) = &mut self.pending_so_pick {
+                    match confirm_from_sales_order(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        pending,
+                        self.can_configure,
+                        payload,
+                    )
+                    .await?
+                    {
+                        SalesOrderPickOutcome::Created(to, msg) => {
+                            self.pending_so_pick = None;
+                            self.redirect = Some((to, msg));
+                        }
+                        SalesOrderPickOutcome::Error(msg) => {
+                            self.flash.error(msg);
+                            self.rows_changed = false;
+                        }
+                        SalesOrderPickOutcome::Opened(_) => {}
                     }
                 }
             }

@@ -194,20 +194,7 @@ pub(super) fn render_sales_orders_table(
         .iter()
         .map(|o| {
             let open_total: Decimal = o.lines.iter().map(|l| l.open_quantity()).sum();
-            let action = if can_manage {
-                render(&Button {
-                    id: &format!("pick-so-{}", o.sales_order_id),
-                    button_type: "button",
-                    variant: ButtonVariant::Primary,
-                    event: "create_from_sales_order",
-                    data_key: &format!("{}:{}", o.company_id, o.sales_order_id),
-                    body: Html::text("Create picking list"),
-                    ..Button::default()
-                })?
-            } else {
-                Html::text("—")
-            };
-            Ok(FlexRow::new(o.id.to_string())
+            let mut row = FlexRow::new(o.id.to_string())
                 .slot("company", Html::text(&company_name(o.company_id)))
                 .slot("order", Html::text(&o.sales_order_number))
                 .slot(
@@ -215,8 +202,19 @@ pub(super) fn render_sales_orders_table(
                     Html::text(o.customer_code.as_deref().unwrap_or("—")),
                 )
                 .slot("lines", Html::text(&o.lines.len().to_string()))
-                .slot("open_qty", Html::text(&super::format_qty(open_total)))
-                .slot("action", action))
+                .slot("open_qty", Html::text(&super::format_qty(open_total)));
+            if can_manage {
+                row.actions = render(&Button {
+                    id: &format!("pick-so-{}", o.sales_order_id),
+                    button_type: "button",
+                    variant: ButtonVariant::Primary,
+                    event: "create_from_sales_order",
+                    data_key: &format!("{}:{}", o.company_id, o.sales_order_id),
+                    body: Html::text("Create picking list"),
+                    ..Button::default()
+                })?;
+            }
+            Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
     let mut table = FlexTable::new(
@@ -224,6 +222,7 @@ pub(super) fn render_sales_orders_table(
         columns.flex_columns(),
         rows,
     )
+    .phone_columns(&["order", "customer", "open_qty", "company"])
     .sorted(list.sort_by.as_deref(), list.sort_dir)
     .pagination(Pagination::new("picking-pager", page.counts, &PAGE_SIZES));
     table.event = "picking_grid";
@@ -232,7 +231,7 @@ pub(super) fn render_sales_orders_table(
     table.suggestions = columns.flex_suggestions();
     table.caption = "Confirmed sales orders";
     table.framed = false;
-    table.actions = false;
+    table.actions = can_manage;
     if page.entries.is_empty() {
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No open confirmed sales orders",
@@ -393,10 +392,11 @@ pub(super) fn render_detail_tables(
                 )
         })
         .collect();
-    let lines_table = lines_grid.table(
+    let lines_table = lines_grid.table_phone(
         "Pick lines",
         line_rows,
         EmptyState::missing("No lines", "This picking list has no lines."),
+        &["item", "bin", "requested", "remaining"],
     )?;
 
     let mut allocs: Vec<&PickingAllocation> = list.allocations.iter().collect();

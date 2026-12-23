@@ -14,6 +14,7 @@ mod packing_lists;
 mod picking_forms;
 mod picking_list;
 mod picking_lists;
+mod picking_so_modal;
 mod picking_view;
 
 use crate::{PackingStatus, PickingStatus, TransferStatus, Warehouse};

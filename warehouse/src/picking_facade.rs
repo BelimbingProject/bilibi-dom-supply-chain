@@ -46,6 +46,17 @@ impl Warehouse {
         picking_ops::read_default_picking_location(&**c, self, scope, company_id).await
     }
 
+    pub async fn list_location_codes(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<String>> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        picking_records::list_location_codes(&**c, scope.tenant(), company_id).await
+    }
+
     pub async fn configure_default_picking_location(
         &self,
         db: &mut Db,

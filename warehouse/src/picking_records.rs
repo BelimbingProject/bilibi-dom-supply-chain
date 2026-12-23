@@ -489,3 +489,36 @@ pub(crate) async fn get_sales_order<C: GenericClient + Sync>(
     load_sales_order_lines(client, tenant, &mut orders).await?;
     Ok(orders.pop())
 }
+
+pub(crate) async fn list_location_codes<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    company: i64,
+) -> Result<Vec<String>> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT code FROM (\
+               SELECT warehouse_location_code AS code \
+               FROM supply_chain_warehouse_picking_lists \
+               WHERE tenant_id=$1 AND company_id=$2 \
+               UNION \
+               SELECT source_location_code AS code \
+               FROM supply_chain_warehouse_transfer_orders \
+               WHERE tenant_id=$1 AND company_id=$2 \
+               UNION \
+               SELECT destination_location_code AS code \
+               FROM supply_chain_warehouse_transfer_orders \
+               WHERE tenant_id=$1 AND company_id=$2\
+             ) AS locations \
+             WHERE code IS NOT NULL AND code <> '' \
+             ORDER BY code ASC \
+             LIMIT 100",
+            &[&tenant, &company],
+        )
+        .await?;
+    let mut codes = Vec::with_capacity(rows.len());
+    for row in rows {
+        codes.push(row.try_get(0)?);
+    }
+    Ok(codes)
+}

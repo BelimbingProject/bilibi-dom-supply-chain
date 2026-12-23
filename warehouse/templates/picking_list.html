@@ -5,7 +5,7 @@
 {% if let Some(list) = list %}
 {% call workspace::announce(kind="supply_chain.warehouse.picking_list", record_id=list.id) %}{% endcall %}
 <div class="space-y-5">
-{% call ui::header(subtitle_html=status_line, actions=back) %}Picking list PKL-{{ list.picking_number }}{% endcall %}
+{% call ui::header(subtitle_html=status_line, actions=header_actions) %}Picking list PKL-{{ list.picking_number }}{% endcall %}
 {% call ui::card(id="picking-list-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="picking-list-details-heading", title="Details") %}{% endcall %}{{ facts|safe }}{% endcall %}
 {% call ui::card(id="picking-list-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="picking-list-actions-heading", title="Actions") %}{% endcall %}{{ actions|safe }}{% endcall %}
 {% call ui::card(id="picking-list-lines", title="Pick lines (by sequence)", inner_class="p-0") %}{{ lines_table|safe }}{% endcall %}

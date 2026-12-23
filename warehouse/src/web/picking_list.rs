@@ -21,8 +21,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, ConfirmDialog, EmptyState, Field, FlashMap, Html,
-    StatusKind,
+    params, BackLink, Button, ButtonVariant, Cluster, ConfirmDialog, EmptyState, Field, FlashMap,
+    Html, StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -37,7 +37,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     list: Option<&'a PickingList>,
     status_line: Html,
-    back: Html,
+    header_actions: Html,
     facts: Html,
     actions: Html,
     lines_table: Html,
@@ -256,7 +256,7 @@ impl PickingListPage {
                 flash: self.flash.map(),
                 list: None,
                 status_line: Html::EMPTY,
-                back,
+                header_actions: back,
                 facts: Html::EMPTY,
                 actions: Html::EMPTY,
                 lines_table: Html::EMPTY,
@@ -281,6 +281,18 @@ impl PickingListPage {
         };
 
         let status_line = picking_badge(list.status)?;
+        let pdf_href = format!("/supply-chain/picking-lists/{}/pdf", list.id);
+        let header_actions = render(&Cluster {
+            parts: vec![
+                render(&Button {
+                    id: "print-picking-pdf",
+                    href: &pdf_href,
+                    body: Html::text("Print picking list"),
+                    ..Button::default()
+                })?,
+                back,
+            ],
+        })?;
         let facts = render_picking_facts(list)?;
 
         let mut buttons = Vec::new();
@@ -380,7 +392,7 @@ impl PickingListPage {
             flash: self.flash.map(),
             list: Some(list),
             status_line,
-            back,
+            header_actions,
             facts,
             actions,
             lines_table,

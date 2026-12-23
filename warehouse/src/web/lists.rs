@@ -56,10 +56,18 @@ pub(super) struct Table<'a> {
 }
 
 impl Table<'_> {
-    pub(super) fn render(&self, rows: Vec<FlexRow>, empty: EmptyState) -> Result<Html> {
+    pub(super) fn render_with_phone(
+        &self,
+        rows: Vec<FlexRow>,
+        empty: EmptyState,
+        phone_columns: &[&str],
+    ) -> Result<Html> {
         let none = rows.is_empty();
         let mut table = FlexTable::new(self.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        if !phone_columns.is_empty() {
+            table = table.phone_columns(phone_columns);
+        }
         table.event = self.event;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -134,6 +142,16 @@ impl Grid {
         rows: Vec<FlexRow>,
         empty: EmptyState,
     ) -> Result<Html> {
+        self.table_phone(caption, rows, empty, &[])
+    }
+
+    pub(super) fn table_phone(
+        &self,
+        caption: &str,
+        rows: Vec<FlexRow>,
+        empty: EmptyState,
+        phone_columns: &[&str],
+    ) -> Result<Html> {
         Table {
             id: self.id,
             caption,
@@ -141,6 +159,6 @@ impl Grid {
             columns: &self.columns,
             list: &self.list,
         }
-        .render(rows, empty)
+        .render_with_phone(rows, empty, phone_columns)
     }
 }

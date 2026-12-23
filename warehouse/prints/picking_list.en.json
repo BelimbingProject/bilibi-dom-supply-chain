@@ -1,0 +1,80 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Picking list"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "field",
+      "field": "warehouse"
+    },
+    {
+      "type": "field",
+      "field": "sales_order"
+    },
+    {
+      "type": "field",
+      "field": "customer"
+    },
+    {
+      "type": "field",
+      "field": "reference",
+      "label": "Reference"
+    },
+    {
+      "type": "field",
+      "field": "notes",
+      "label": "Notes"
+    },
+    {
+      "type": "field",
+      "field": "line_summary"
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "seq"
+        },
+        {
+          "field": "bin"
+        },
+        {
+          "field": "item"
+        },
+        {
+          "field": "unit"
+        },
+        {
+          "field": "requested"
+        },
+        {
+          "field": "picked"
+        },
+        {
+          "field": "remaining"
+        },
+        {
+          "field": "short_reason"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "Picked by _______________________"
+    },
+    {
+      "type": "paragraph",
+      "text": "Checked by _______________________"
+    }
+  ]
+}

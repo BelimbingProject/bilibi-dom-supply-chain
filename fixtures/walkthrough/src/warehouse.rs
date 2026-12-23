@@ -696,7 +696,15 @@ pub(crate) async fn run(
     )?;
 
     crate::warehouse_picking::exercise_picking_and_packing(
-        db, &warehouse, &plans, admin, manager, &browser,
+        services,
+        db,
+        &warehouse,
+        &plans,
+        admin,
+        manager,
+        viewer,
+        &login.token,
+        &browser,
     )
     .await?;
 
