@@ -284,13 +284,16 @@ async fn browse_requests(
 impl Purchasing {
     /// Purchase orders matching `browse.search` (number, reference, supplier
     /// name or code), ordered by a list column, one page at a time.
-    /// `status` `None` is every status. Capability [`VIEW`].
+    /// `status` `None` is every status. When `overdue_before` is `Some(date)`,
+    /// keeps only open-delivery orders (`sent` or `partially_received`) whose
+    /// `expected_on` is strictly before `date`. Capability [`VIEW`].
     pub async fn browse_orders(
         &self,
         db: &Db,
         scope: &Scope,
         companies: &[i64],
         status: Option<OrderStatus>,
+        overdue_before: Option<jiff::civil::Date>,
         browse: &ListBrowse,
     ) -> Result<ListPage<Order>> {
         prepare(browse)?;
@@ -302,7 +305,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        orders::browse(&**client, scope, companies, status, browse).await
+        orders::browse(&**client, scope, companies, status, overdue_before, browse).await
     }
 
     /// Sent and partially received orders for the receive form. A blank

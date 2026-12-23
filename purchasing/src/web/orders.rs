@@ -31,6 +31,7 @@ const TABS: [&str; 8] = [
     "closed",
     "cancelled",
 ];
+const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
         sortable: BTreeMap::from([
@@ -44,7 +45,10 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("status".into(), SortDir::Asc),
         ]),
         default_sort: Some("number".into()),
-        filters: BTreeMap::from([("status".into(), Filter::one_of(&TABS, "all"))]),
+        filters: BTreeMap::from([
+            ("status".into(), Filter::one_of(&TABS, "all")),
+            ("delivery".into(), Filter::one_of(&DELIVERY_FILTERS, "all")),
+        ]),
         param_names: ParamNames {
             sort_by: "sort".into(),
             sort_dir: "dir".into(),
@@ -124,6 +128,7 @@ pub(super) struct Orders {
     taxes: Vec<TaxCode>,
     agreements: Vec<PriceAgreement>,
     display: bilibi_datetime::DisplayContext,
+    today: jiff::civil::Date,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -169,6 +174,7 @@ impl Orders {
             taxes: vec![],
             agreements: vec![],
             display: bilibi_datetime::DisplayContext::anonymous(),
+            today: super::today(&bilibi_datetime::DisplayContext::anonymous()),
             flash: Flash::default(),
             redirect: None,
         })
@@ -179,9 +185,16 @@ impl Orders {
             .get("status")
             .map_or("all", String::as_str)
     }
+    fn overdue_only(&self) -> bool {
+        self.list
+            .filters
+            .get("delivery")
+            .is_some_and(|value| value == "overdue")
+    }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
         self.display = self.core.display_context(db, scope).await?;
+        self.today = super::today(&self.display);
         self.definitions = if self.can_manage {
             crate::custom::definitions(db, scope, crate::custom::ORDER).await?
         } else {
@@ -208,12 +221,14 @@ impl Orders {
             Some(id) => vec![id],
             None => allowed,
         };
+        let overdue_before = self.overdue_only().then_some(self.today);
         let mut page = super::or_page(
             p.browse_orders(
                 db,
                 scope,
                 &listed,
                 OrderStatus::parse(self.tab()),
+                overdue_before,
                 &browse_of(&self.list),
             )
             .await,
@@ -225,6 +240,7 @@ impl Orders {
                     scope,
                     &listed,
                     OrderStatus::parse(self.tab()),
+                    overdue_before,
                     &browse_of(&self.list),
                 )
                 .await,
@@ -584,7 +600,7 @@ impl Orders {
             .orders
             .iter()
             .map(|o| {
-                Ok(FlexRow::new(o.id.to_string())
+                let row = FlexRow::new(o.id.to_string())
                     .slot("company", Html::text(company_name(o)))
                     .slot(
                         "number",
@@ -614,11 +630,8 @@ impl Orders {
                             o.currency_code
                         )),
                     )
-                    .cell(
-                        "expected",
-                        super::date_cell(&self.display, o.expected_on.as_deref()),
-                    )
-                    .slot("status", badge(o.status)?))
+                    .slot("status", badge(o.status)?);
+                super::lists::with_expected(row, &self.display, o, self.today)
             })
             .collect::<Result<Vec<_>>>()?;
         let searching = !self.list.search.trim().is_empty();
@@ -630,16 +643,28 @@ impl Orders {
             &self.list,
             rows,
             false,
-            &["number", "status", "supplier", "reference"],
+            &[
+                "number",
+                "status",
+                "supplier",
+                "expected",
+                "total",
+                "reference",
+            ],
             self.total,
             EmptyState::missing(
                 if searching {
                     "No purchase orders match this search."
+                } else if self.overdue_only() {
+                    "No overdue purchase orders."
                 } else {
                     "No purchase orders here"
                 },
                 if searching {
                     "Try a number, a reference or a supplier.".to_owned()
+                } else if self.overdue_only() {
+                    "Sent and partially received orders past their expected delivery date appear here."
+                        .to_owned()
                 } else if self.tab() == "all" {
                     "Orders you draft appear here.".to_owned()
                 } else {
@@ -669,6 +694,16 @@ impl Orders {
                     "Search purchase orders",
                     form.get("search").map_or("", String::as_str),
                     "Number, reference or supplier",
+                ),
+                ToolbarControl::select(
+                    "order-delivery-filter",
+                    "delivery",
+                    "Delivery",
+                    form.get("delivery").map_or("all", String::as_str),
+                    vec![
+                        Choice::new("All deliveries", "all"),
+                        Choice::new("Overdue", "overdue"),
+                    ],
                 ),
                 ToolbarControl::combobox(
                     "order-company-filter",

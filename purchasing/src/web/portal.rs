@@ -453,11 +453,12 @@ impl PortalPage {
             ..Header::default()
         })?;
         let display = DisplayContext::anonymous();
+        let today = super::today(&display);
         let rows = self
             .orders
             .iter()
             .map(|order| {
-                Ok(FlexRow::new(order.id.to_string())
+                let row = FlexRow::new(order.id.to_string())
                     .slot(
                         "number",
                         Html::render(&Button {
@@ -472,11 +473,8 @@ impl PortalPage {
                     .slot(
                         "total",
                         t(bilibi_locale::money(order.total, order.minor_units)),
-                    )
-                    .cell(
-                        "expected",
-                        super::date_cell(&display, order.expected_on.as_deref()),
-                    ))
+                    );
+                super::lists::with_expected(row, &display, order, today)
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -563,10 +561,11 @@ impl PortalPage {
                 Fact {
                     title: "Expected",
                     id: "portal-order-expected",
-                    value: t(order
-                        .expected_on
-                        .as_deref()
-                        .map_or("—".into(), |d| super::format_date(&display, d))),
+                    value: super::lists::expected_delivery(
+                        &display,
+                        order,
+                        super::today(&display),
+                    )?,
                 },
             ],
         })?);

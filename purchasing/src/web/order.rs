@@ -116,6 +116,7 @@ pub(super) struct OrderPage {
     history: Grid,
     amendments: Grid,
     display: DisplayContext,
+    today: jiff::civil::Date,
     custom_line: String,
     panels: Vec<OrderPanel>,
     actors: HashMap<i64, String>,
@@ -179,6 +180,7 @@ impl OrderPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
+            today: super::today(&DisplayContext::anonymous()),
             custom_line: String::new(),
             panels: Vec::new(),
             actors: HashMap::new(),
@@ -194,6 +196,7 @@ impl OrderPage {
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
         self.display = self.core.display_context(db, scope).await?;
+        self.today = super::today(&self.display);
         if !rows_changed {
             return Ok(());
         }
@@ -556,34 +559,34 @@ impl OrderPage {
             view.facts = render(&Facts {
                 id: "order-facts",
                 items: vec![
-                    ("Supplier", supplier(o).to_owned()),
+                    ("Supplier", Html::text(supplier(o))),
                     (
                         "Supplier reference",
-                        o.reference.clone().unwrap_or("—".into()),
+                        Html::text(o.reference.as_deref().unwrap_or("—")),
                     ),
                     (
                         "Expected delivery",
-                        o.expected_on
-                            .as_deref()
-                            .map_or("—".into(), |d| super::format_date(&self.display, d)),
+                        super::lists::expected_delivery(&self.display, o, self.today)?,
                     ),
                     (
                         "From request",
-                        o.purchase_request_number
-                            .map_or("—".into(), |v| format!("PR #{v}")),
+                        Html::text(
+                            &o.purchase_request_number
+                                .map_or("—".into(), |v| format!("PR #{v}")),
+                        ),
                     ),
-                    ("Subtotal", money(o.subtotal)),
-                    ("Tax", money(o.tax_total)),
-                    ("Total", money(o.total)),
-                    ("Expected charges", charges_line),
-                    ("Amendments", o.amendment_count.to_string()),
-                    ("Notes", o.notes.clone().unwrap_or("—".into())),
-                    ("Custom fields", self.custom_line.clone()),
+                    ("Subtotal", Html::text(&money(o.subtotal))),
+                    ("Tax", Html::text(&money(o.tax_total))),
+                    ("Total", Html::text(&money(o.total))),
+                    ("Expected charges", Html::text(&charges_line)),
+                    ("Amendments", Html::text(&o.amendment_count.to_string())),
+                    ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
+                    ("Custom fields", Html::text(&self.custom_line)),
                 ]
                 .into_iter()
                 .map(|(title, value)| Fact {
                     title,
-                    value: Html::text(&value),
+                    value,
                     ..Fact::default()
                 })
                 .collect(),

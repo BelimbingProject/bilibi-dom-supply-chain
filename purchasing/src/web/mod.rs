@@ -408,6 +408,10 @@ pub(super) fn format_price(value: rust_decimal::Decimal) -> String {
     bilibi_locale::money(value, value.normalize().scale().max(2))
 }
 
+pub(super) fn today(display: &bilibi_datetime::DisplayContext) -> jiff::civil::Date {
+    display.clock(None, jiff::Timestamp::now()).today
+}
+
 pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {
     raw.parse::<jiff::civil::Date>()
         .map(|d| display.render_date(d))
