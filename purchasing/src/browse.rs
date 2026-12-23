@@ -203,7 +203,7 @@ fn request_sort(browse: &ListBrowse) -> String {
         "company" => "c.name",
         "title" => "r.title",
         "lines" => {
-            "(SELECT count(*) FROM supply_chain_purchasing_request_lines l WHERE l.request_id=r.id)"
+            "(SELECT count(*) FROM supply_chain_purchasing_request_lines l WHERE l.request_id=r.id AND l.tenant_id=r.tenant_id)"
         }
         "needed_by" => "r.needed_on",
         "status" => "r.status",
@@ -233,7 +233,7 @@ async fn browse_requests(
                OR COALESCE(r.category, '') ILIKE $4 ESCAPE '\'
                OR EXISTS (
                     SELECT 1 FROM supply_chain_purchasing_request_lines l
-                    WHERE l.request_id=r.id AND l.description ILIKE $4 ESCAPE '\'
+                    WHERE l.request_id=r.id AND l.tenant_id=r.tenant_id AND l.description ILIKE $4 ESCAPE '\'
                ))"#;
     let total: i64 = client
         .query_one(
@@ -267,10 +267,10 @@ async fn browse_requests(
         let rows = client
             .query(
                 &format!(
-                    "SELECT request_id,{} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number",
+                    "SELECT request_id,{} FROM supply_chain_purchasing_request_lines WHERE tenant_id=$1 AND request_id = ANY($2) ORDER BY request_id,line_number",
                     requests::LINE_COLUMNS
                 ),
-                &[&ids],
+                &[&scope.tenant(), &ids],
             )
             .await?;
         requests::attach_lines(&mut list, &rows)?;

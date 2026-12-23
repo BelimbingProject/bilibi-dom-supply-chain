@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id),company_id";
+const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id AND o.tenant_id=supply_chain_purchasing_returns.tenant_id),company_id";
 const LINE_COLUMNS: &str = "id,order_line_id,description,quantity,unit_price";
 
 /// Where a purchase return is in its life.
@@ -163,14 +163,15 @@ fn line_json(return_id: i64, line: &GoodsReturnLine) -> Value {
 
 async fn lines_of(
     client: &(impl GenericClient + Sync),
+    tenant: i64,
     return_id: i64,
 ) -> Result<Vec<GoodsReturnLine>> {
     client
         .query(
             &format!(
-                "SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE return_id=$1 ORDER BY id"
+                "SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND return_id=$2 ORDER BY id"
             ),
-            &[&return_id],
+            &[&tenant, &return_id],
         )
         .await?
         .iter()
@@ -193,7 +194,7 @@ async fn load(
         return Ok(None);
     };
     let mut goods = from_row(&row)?;
-    goods.lines = lines_of(client, goods.id).await?;
+    goods.lines = lines_of(client, tenant, goods.id).await?;
     Ok(Some(goods))
 }
 
@@ -219,7 +220,7 @@ pub(crate) async fn list(
     let mut goods = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut one = from_row(row)?;
-        one.lines = lines_of(client, one.id).await?;
+        one.lines = lines_of(client, tenant, one.id).await?;
         goods.push(one);
     }
     Ok(goods)
@@ -255,21 +256,21 @@ pub(crate) async fn list_in(
     let mut goods = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut one = from_row(row)?;
-        one.lines = lines_of(client, one.id).await?;
+        one.lines = lines_of(client, tenant, one.id).await?;
         goods.push(one);
     }
     Ok(goods)
 }
 
-const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id),r.company_id";
+const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id),r.company_id";
 
 fn return_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "company" => "c.name",
-        "order" => "(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id)",
+        "order" => "(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id)",
         "status" => "r.status",
         "reason" => "r.reason",
-        "lines" => "(SELECT count(*) FROM supply_chain_purchasing_return_lines l WHERE l.return_id=r.id)",
+        "lines" => "(SELECT count(*) FROM supply_chain_purchasing_return_lines l WHERE l.return_id=r.id AND l.tenant_id=r.tenant_id)",
         _ => "r.return_number",
     };
     crate::browse::order_sql(expr, browse.descending, "r.id DESC")
@@ -292,7 +293,7 @@ pub(crate) async fn browse(
                OR COALESCE(r.reason, '') ILIKE $3 ESCAPE '\'
                OR EXISTS (
                     SELECT 1 FROM supply_chain_purchasing_orders o
-                    WHERE o.id=r.order_id AND o.company_id=r.company_id
+                    WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id
                       AND o.order_number::text ILIKE $3 ESCAPE '\'
                ))"#;
     let total: i64 = client
@@ -320,9 +321,9 @@ pub(crate) async fn browse(
         let lines = client
             .query(
                 &format!(
-                    "SELECT return_id,{LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE return_id = ANY($1) ORDER BY return_id, id"
+                    "SELECT return_id,{LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND return_id = ANY($2) ORDER BY return_id, id"
                 ),
-                &[&ids],
+                &[&tenant, &ids],
             )
             .await?;
         for row in &lines {
@@ -377,7 +378,7 @@ async fn reserved(
     let row = client
         .query_one(
             "SELECT COALESCE(SUM(l.quantity), 0) FROM supply_chain_purchasing_return_lines l \
-             JOIN supply_chain_purchasing_returns r ON r.id=l.return_id \
+             JOIN supply_chain_purchasing_returns r ON r.id=l.return_id AND r.tenant_id=l.tenant_id \
              WHERE l.company_id=$1 AND l.order_line_id=$2 AND r.status IN ('draft','submitted') AND r.id <> $3",
             &[&company_id, &order_line_id, &except_return],
         )

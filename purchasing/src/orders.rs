@@ -164,15 +164,16 @@ pub(crate) fn line_change(order_id: i64, old: Option<&OrderLine>, new: &OrderLin
 /// The current lines (not superseded) of each order in `ids`, by line number.
 async fn current_lines(
     client: &(impl GenericClient + Sync),
+    tenant: i64,
     ids: &[i64],
 ) -> Result<HashMap<i64, Vec<OrderLine>>> {
     let rows = client
         .query(
             &format!(
                 "SELECT order_id,{LINE_COLUMNS} FROM supply_chain_purchasing_order_lines \
-                 WHERE order_id = ANY($1) AND superseded_by_amendment_id IS NULL ORDER BY order_id,line_number"
+                 WHERE tenant_id=$1 AND order_id = ANY($2) AND superseded_by_amendment_id IS NULL ORDER BY order_id,line_number"
             ),
-            &[&ids],
+            &[&tenant, &ids],
         )
         .await?;
     let mut lines: HashMap<i64, Vec<OrderLine>> = HashMap::new();
@@ -241,7 +242,7 @@ async fn complete(
     orders: &mut [Order],
 ) -> Result<()> {
     let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
-    let mut lines = current_lines(client, &ids).await?;
+    let mut lines = current_lines(client, scope.tenant(), &ids).await?;
     let mut charges = order_charges(client, &ids).await?;
     let supplier_ids: Vec<i64> = orders.iter().map(|order| order.supplier_id).collect();
     let suppliers: HashMap<i64, Supplier> =
@@ -357,8 +358,8 @@ fn order_sort(browse: &crate::ListBrowse) -> String {
         "company" => "c.name",
         "reference" => "o.reference",
         "supplier" => "s.name",
-        "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.superseded_by_amendment_id IS NULL)",
-        "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.superseded_by_amendment_id IS NULL))",
+        "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL)",
+        "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL))",
         "expected" => "o.expected_on",
         "status" => "o.status",
         _ => "o.order_number",
@@ -550,6 +551,7 @@ async fn history(client: &(impl GenericClient + Sync), order: &mut Order) -> Res
         .query(
             &format!(
                 "SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_order_lines WHERE order_id=$1 \
+                 AND tenant_id=(SELECT tenant_id FROM supply_chain_purchasing_orders WHERE id=$1) \
                  AND (amendment_id IS NOT NULL OR superseded_by_amendment_id IS NOT NULL) ORDER BY id"
             ),
             &[&order.id],
@@ -711,7 +713,7 @@ async fn current(
     else {
         return Ok(None);
     };
-    order.lines = current_lines(client, &[order.id])
+    order.lines = current_lines(client, scope.tenant(), &[order.id])
         .await?
         .remove(&order.id)
         .unwrap_or_default();
