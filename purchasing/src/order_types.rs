@@ -182,6 +182,8 @@ pub struct OrderLine {
     pub tax_code_id: Option<i64>,
     pub tax_rate: Option<Decimal>,
     pub received_quantity: Decimal,
+    /// Quantity billed before entry, independent of receipts and later bills.
+    pub already_billed_quantity: Decimal,
     pub amendment_id: Option<i64>,
     pub superseded_by_amendment_id: Option<i64>,
     /// The supplier price agreement that filled a blank unit price, when one did.
@@ -274,6 +276,9 @@ pub struct NewOrderLine {
     pub description: String,
     pub external_item_ref: String,
     pub quantity: String,
+    /// For loaders creating an order in code. Blank means zero on creation.
+    /// Leave blank on replacement to keep the line's billing history.
+    pub already_billed_quantity: String,
     pub unit: String,
     pub unit_price: String,
     pub unit_weight: String,

@@ -70,18 +70,22 @@ async fn stock_events(db: &Db) -> Result<i64> {
         .await?
         .try_get(0)?)
 }
-/// The received quantity in the latest order event, which Finance matches on.
-async fn finance_received(db: &Db, order: &Order) -> Result<Decimal> {
-    let text: String = db
+/// Exact quantities in the latest order snapshot consumed by Payables.
+async fn finance_quantities(db: &Db, order: &Order) -> Result<(Decimal, Decimal)> {
+    let row = db
         .get()
         .await?
         .query_one(
-            "SELECT payload->'lines'->0->>'received_quantity' FROM base_events WHERE tenant_id=$1 AND name='supply_chain/purchasing.order_status_changed' AND subject=$2 ORDER BY id DESC LIMIT 1",
-            &[&TENANT, &format!("order:{}", order.id)],
+            "SELECT payload->'lines'->0->>'received_quantity', payload->'lines'->0->>'already_billed_quantity' \
+             FROM base_events WHERE tenant_id=$1 AND name='supply_chain/purchasing.order_status_changed' \
+             AND subject=$2 AND payload->'lines'->0->>'id'=$3 ORDER BY id DESC LIMIT 1",
+            &[&TENANT, &format!("order:{}", order.id), &order.lines[0].id.to_string()],
         )
-        .await?
-        .try_get(0)?;
-    Ok(text.parse()?)
+        .await?;
+    Ok((
+        row.try_get::<_, &str>(0)?.parse()?,
+        row.try_get::<_, &str>(1)?.parse()?,
+    ))
 }
 
 async fn page(
@@ -136,21 +140,25 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         .first()
         .map(|s| s.id)
         .ok_or("no active supplier")?;
-    let order = bought(
-        p.create_order(
-            db,
-            manager,
-            COMPANY,
-            &NewOrder {
-                supplier_id: Some(supplier),
-                currency_code: "MYR".into(),
-                reference: "Opening order".into(),
-                lines: vec![order_line("Opening item", "10", "unit", "4.50", None)],
-                ..NewOrder::default()
-            },
-        )
-        .await?,
-    )?;
+    let mut input = NewOrder {
+        supplier_id: Some(supplier),
+        currency_code: "MYR".into(),
+        reference: "Part-billed order".into(),
+        lines: vec![order_line("Opening item", "10", "unit", "4.50", None)],
+        ..NewOrder::default()
+    };
+    for invalid in ["-1", "0.00001", "10000000000000000"] {
+        input.lines[0].already_billed_quantity = invalid.into();
+        check(
+            matches!(p.create_order(db, manager, COMPANY, &input).await?,
+                buying::Outcome::Refused(buying::Refusal::Invalid(errors))
+                if errors.iter().any(|e| e.line == Some(1) && e.field == "already_billed_quantity")),
+            "invalid billing history cannot inflate or round the quantity left to bill",
+        )?;
+    }
+    input.lines[0].already_billed_quantity = "3.1251".into();
+    let billed: Decimal = "3.1251".parse()?;
+    let order = bought(p.create_order(db, manager, COMPANY, &input).await?)?;
     bought(p.submit_order(db, manager, COMPANY, order.id).await?)?;
     bought(p.approve_order(db, admin, COMPANY, order.id, "").await?)?;
     let order = bought(p.send_order(db, manager, COMPANY, order.id).await?)?;
@@ -263,8 +271,9 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "the order counts the goods as received",
     )?;
     check(
-        finance_received(db, &order).await? == Decimal::from(4),
-        "the order event carries the received quantity that Finance matches bills on",
+        current.lines[0].already_billed_quantity == billed
+            && finance_quantities(db, &order).await? == (Decimal::from(4), billed),
+        "the order and its event show 4 received and 3.1251 already billed, leaving 0.8749",
     )?;
     let postings: Vec<Receipt> = {
         let mut after = None;
@@ -424,7 +433,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             && reversal.kind_text() == "Opening receipt reversal"
             && reopened.status == OrderStatus::PartiallyReceived
             && reopened.lines[0].received_quantity == Decimal::from(6)
-            && finance_received(db, &order).await? == Decimal::from(6)
+            && finance_quantities(db, &order).await? == (Decimal::from(6), billed)
             && stock_events(db).await? == stock,
         "a reversal takes the goods off the order and records no Receiving event",
     )?;
@@ -452,8 +461,10 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     )?;
     let normal = kept(r.post_receipt(db, manager, COMPANY, normal.id).await?)?;
     check(
-        !normal.opening && stock_events(db).await? == stock + 1,
-        "a normal receipt keeps its event and carries no opening mark",
+        !normal.opening
+            && stock_events(db).await? == stock + 1
+            && finance_quantities(db, &order).await? == (Decimal::from(7), billed),
+        "a normal receipt increases received quantity and keeps the prior billing unchanged",
     )?;
     let client = bilibi_walkthrough_fixture::checking().await?;
     check(

@@ -72,8 +72,16 @@ pub(crate) async fn prepare_insert(
         currency_code: &currency_code,
         on: amendable.expected_on.as_deref(),
     });
-    let valid_lines =
-        validate_lines(client, tenant, company_id, &mut checks, &input.lines, ask).await?;
+    let valid_lines = validate_lines(
+        client,
+        tenant,
+        company_id,
+        &mut checks,
+        &input.lines,
+        None,
+        ask,
+    )
+    .await?;
     let valid_charges = validate_charges(
         client,
         scope,
@@ -237,6 +245,7 @@ fn build_from_request(
                     .unwrap_or_else(|| "0".into()),
                 unit_weight: String::new(),
                 tax_code_id: None,
+                already_billed_quantity: String::new(),
             })
             .collect(),
     };
@@ -299,6 +308,17 @@ pub(crate) async fn update(
     let supplier_id = input.supplier_id.unwrap_or(current.supplier_id);
     refuse!(active_supplier(tx.sql(), tenant, company_id, supplier_id).await?);
     let mut checks = Checks::default();
+    if supplier_id != current.supplier_id
+        && current
+            .lines
+            .iter()
+            .any(|line| !line.already_billed_quantity.is_zero())
+    {
+        checks.take(Err::<(), _>(FieldError::new(
+            "supplier_id",
+            "cannot change because the supplier has already billed this order",
+        )));
+    }
     let currency_code = match &input.currency_code {
         Some(value) => checks.take(currency_code(value)),
         None => current.currency_code.clone(),
@@ -316,9 +336,18 @@ pub(crate) async fn update(
         on: amendable.expected_on.as_deref(),
     });
     let valid_lines = match &input.lines {
-        Some(lines) => {
-            Some(validate_lines(tx.sql(), tenant, company_id, &mut checks, lines, ask).await?)
-        }
+        Some(lines) => Some(
+            validate_lines(
+                tx.sql(),
+                tenant,
+                company_id,
+                &mut checks,
+                lines,
+                Some(&current.lines),
+                ask,
+            )
+            .await?,
+        ),
         None => None,
     };
     let valid_charges = match &input.charges {

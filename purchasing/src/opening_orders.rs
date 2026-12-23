@@ -37,6 +37,9 @@ fn same(recorded: &Order, input: &NewOpeningOrder) -> bool {
                     && text(&line.external_item_ref, &given.external_item_ref)
                     && line.unit == given.unit.trim()
                     && number("quantity", &given.quantity) == Some(Some(line.quantity))
+                    && number("already_billed_quantity", &given.already_billed_quantity)
+                        .map(Option::unwrap_or_default)
+                        == Some(line.already_billed_quantity)
                     && number("unit_price", &given.unit_price) == Some(Some(line.unit_price))
                     && number("unit_weight", &given.unit_weight) == Some(line.unit_weight)
                     && line.tax_code_id == given.tax_code_id

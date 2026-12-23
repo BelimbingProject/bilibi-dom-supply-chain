@@ -380,7 +380,7 @@ pub async fn run(
                         unit: "pcs".into(),
                         unit_price: "100.00".into(),
                         unit_weight: "2.0".into(),
-                        tax_code_id: None,
+                        ..NewOrderLine::default()
                     },
                     NewOrderLine {
                         description: "Cast iron housing".into(),
@@ -389,7 +389,7 @@ pub async fn run(
                         unit: "pcs".into(),
                         unit_price: "40.00".into(),
                         unit_weight: "10.0".into(),
-                        tax_code_id: None,
+                        ..NewOrderLine::default()
                     },
                 ],
                 charges: vec![NewOrderCharge {

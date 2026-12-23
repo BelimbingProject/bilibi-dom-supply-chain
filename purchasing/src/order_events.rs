@@ -124,7 +124,7 @@ async fn snapshot(
     let rows = tx
         .sql()
         .query(
-            "SELECT id,quantity,unit_price,superseded_by_amendment_id,unit,received_quantity \
+            "SELECT id,quantity,unit_price,superseded_by_amendment_id,unit,received_quantity,already_billed_quantity \
          FROM supply_chain_purchasing_order_lines \
          WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
             &[&tx.context().tenant, &company, &order.id],
@@ -143,6 +143,7 @@ async fn snapshot(
             "superseded_by_amendment_id": row.try_get::<_, Option<i64>>(3)?,
             "unit": row.try_get::<_, String>(4)?,
             "received_quantity": received_quantity.to_string(),
+            "already_billed_quantity": row.try_get::<_, Decimal>(6)?.to_string(),
             "currency_code": order.currency_code,
             "order_status": order.status.as_str(),
         }));

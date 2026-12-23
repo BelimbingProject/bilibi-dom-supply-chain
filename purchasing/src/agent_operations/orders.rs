@@ -75,6 +75,7 @@ fn order_lines(value: &Value) -> Vec<NewOrderLine> {
             unit_price: bilibi_agent_api::text_field(line, "unit_price"),
             unit_weight: bilibi_agent_api::text_field(line, "unit_weight"),
             tax_code_id: line["tax_code_id"].as_i64(),
+            already_billed_quantity: String::new(),
         })
         .collect()
 }
@@ -164,6 +165,7 @@ pub(super) fn preview_lines(review: &mut Value, lines: &[orders::ValidLine], min
                 "description": line.description,
                 "external_item_ref": line.external_item_ref,
                 "quantity": line.quantity.normalize().to_string(),
+                "already_billed_quantity": line.already_billed_quantity.normalize().to_string(),
                 "unit": line.unit,
                 "unit_price": line.unit_price.normalize().to_string(),
                 "unit_weight": line.unit_weight.map(|weight| weight.normalize().to_string()),
