@@ -414,17 +414,19 @@ impl Returns {
                 let quantity_name = format!("return[lines][{row}][quantity]");
                 let line = Field::named(&line_name)
                     .id(format!("return_line_{row}_id"))
+                    .label("Received line")
                     .aria_label(format!("Line {} order line", row + 1))
                     .value(value(&line_name));
-                let line = if let Some(options) = &received {
-                    line.kind(InputKind::Select)
+                let line = match &received {
+                    Some(options) => line
+                        .kind(InputKind::Select)
                         .prompt("Choose a received line")
-                        .options(options.clone())
-                } else {
-                    line.hint("The id of a received line on that order.")
+                        .options(options.clone()),
+                    None => line.hint("The id of a received line on that order."),
                 };
                 let quantity = Field::named(&quantity_name)
                     .id(format!("return_line_{row}_quantity"))
+                    .label("Quantity")
                     .aria_label(format!("Line {} quantity", row + 1))
                     .attr("inputmode", "decimal")
                     .value(value(&quantity_name))
@@ -510,9 +512,7 @@ impl Returns {
         .render()
         .map_err(|_| Error::Internal)
     }
-}
 
-impl Returns {
     fn capture(&mut self, payload: &Value) {
         self.form = payload
             .as_object()

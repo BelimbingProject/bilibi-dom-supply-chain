@@ -72,6 +72,7 @@ pub(crate) fn pricing_revision(lines: &[ValidLine]) -> String {
 
 /// numeric(20, 4): sixteen digits before the point.
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0);
+const NO_PRICE_AGREEMENT: &str = "No active price agreement matched this supplier, currency, item reference, and quantity; enter a unit price.";
 
 fn unit_price(value: &str) -> std::result::Result<Decimal, FieldError> {
     let price = crate::validate::decimal("unit_price", value, 4)?
@@ -123,7 +124,7 @@ pub(crate) async fn validate_lines(
                         Ok(None) => (
                             checks.take_line(
                                 number,
-                                Err(FieldError::new("unit_price", crate::validate::BLANK)),
+                                Err(FieldError::new("unit_price", NO_PRICE_AGREEMENT)),
                             ),
                             None,
                         ),
