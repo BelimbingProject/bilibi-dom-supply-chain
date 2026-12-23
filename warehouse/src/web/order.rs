@@ -86,6 +86,7 @@ pub(super) struct OrderPage {
     receipts_grid: Grid,
     history_grid: Grid,
     display: DisplayContext,
+    actors: HashMap<i64, String>,
 }
 
 impl OrderPage {
@@ -175,6 +176,7 @@ impl OrderPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
+            actors: HashMap::new(),
         })
     }
 
@@ -220,6 +222,12 @@ impl OrderPage {
             Err(e) => return Err(e),
         };
         if let Some(o) = &self.order {
+            let ids = o.events.iter().flat_map(|e| {
+                [Some(e.actor_user_id), e.actor_impersonator_id]
+                    .into_iter()
+                    .flatten()
+            });
+            self.actors = self.core.resolve_users(db, scope, ids).await?;
             self.lines_grid.columns.load(&o.lines, |l| l.id.to_string());
             let slines: Vec<_> = o.shipments.iter().flat_map(|s| &s.lines).collect();
             self.shipments_grid
@@ -233,6 +241,7 @@ impl OrderPage {
                 .columns
                 .load(&o.events, |e| e.id.to_string());
         } else {
+            self.actors.clear();
             self.pending = None;
             self.editing = false;
             self.ship.open = false;
@@ -672,7 +681,8 @@ impl OrderPage {
         view.lines_table = render_lines_table(&self.lines_grid, o)?;
         view.shipments_table = render_shipments_table(&self.shipments_grid, &self.display, o)?;
         view.receipts_table = render_receipts_table(&self.receipts_grid, &self.display, o)?;
-        view.history_table = render_history_table(&self.history_grid, &self.display, o)?;
+        view.history_table =
+            render_history_table(&self.history_grid, &self.display, o, &self.actors)?;
 
         if self.editing {
             let (fields, notes) = build_header_fields("edit", "edit", &self.edit_form);

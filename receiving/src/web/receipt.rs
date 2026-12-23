@@ -95,6 +95,7 @@ pub(super) struct ReceiptPage {
     history: Grid,
     display: DisplayContext,
     panels: Vec<ReceiptPanel>,
+    actors: HashMap<i64, String>,
 }
 impl ReceiptPage {
     pub(super) fn new(
@@ -144,6 +145,7 @@ impl ReceiptPage {
             )?,
             display: DisplayContext::anonymous(),
             panels: Vec::new(),
+            actors: HashMap::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -159,18 +161,7 @@ impl ReceiptPage {
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         self.grants(db, scope).await?;
-        let client = db.get().await?;
-        let locale = self
-            .core
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        self.display = self
-            .core
-            .display
-            .display(&**client, scope, None, locale)
-            .await?;
+        self.display = self.core.display_context(db, scope).await?;
         if !rows_changed {
             return Ok(());
         }
@@ -187,6 +178,20 @@ impl ReceiptPage {
         self.panels.clear();
         if let Some(r) = &self.receipt {
             self.panels = resolve_panels(db, scope, &self.core.panels, r).await?;
+            let ids = [
+                Some(r.created_by_user_id),
+                r.created_by_impersonator_id,
+                r.posted_by_user_id,
+                r.posted_by_impersonator_id,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(r.events.iter().flat_map(|e| {
+                [Some(e.actor_user_id), e.actor_impersonator_id]
+                    .into_iter()
+                    .flatten()
+            }));
+            self.actors = self.core.resolve_users(db, scope, ids).await?;
             self.landed_summaries = self
                 .core
                 .receiving
@@ -196,6 +201,7 @@ impl ReceiptPage {
             self.lines.columns.load(&r.lines, |l| l.id.to_string());
             self.history.columns.load(&r.events, |e| e.id.to_string());
         } else {
+            self.actors.clear();
             self.landed_summaries.clear();
             self.pending = None;
         }
@@ -348,10 +354,9 @@ impl ReceiptPage {
     }
     fn facts(&self, r: &Receipt) -> Result<Html> {
         let actor = |user: Option<i64>, impersonator: Option<i64>| {
-            format!(
-                "user {}{}",
-                user.map_or("—".into(), |u| u.to_string()),
-                impersonator.map_or(String::new(), |id| format!(" (as user {id})"))
+            user.map_or_else(
+                || "—".into(),
+                |u| super::actor_label(&self.actors, u, impersonator),
             )
         };
         let link = |id: &str, href: &str, body: String, after: Html| {
@@ -675,6 +680,7 @@ impl ReceiptPage {
             EmptyState::missing("No lines", "A receipt records at least one line."),
         )?;
         view.actions = self.actions(r)?;
+        let actor = |u, imp| super::actor_label(&self.actors, u, imp);
         let mut events: Vec<_> = r.events.iter().collect();
         sort(&mut events, &self.history.list, |a, b, c| match c {
             "status" => a.to_status.as_str().cmp(b.to_status.as_str()),
@@ -682,7 +688,8 @@ impl ReceiptPage {
                 .from_status
                 .map(ReceiptStatus::as_str)
                 .cmp(&b.from_status.map(ReceiptStatus::as_str)),
-            "actor" => a.actor_user_id.cmp(&b.actor_user_id),
+            "actor" => actor(a.actor_user_id, a.actor_impersonator_id)
+                .cmp(&actor(b.actor_user_id, b.actor_impersonator_id)),
             "reason" => a.reason.cmp(&b.reason),
             _ => a.occurred_at.cmp(&b.occurred_at),
         });
@@ -703,19 +710,11 @@ impl ReceiptPage {
                     )
                     .slot(
                         "from",
-                        Html::text(
-                            &e.from_status
-                                .map_or("—".into(), |s| format!("from {}", label(s.as_str()))),
-                        ),
+                        Html::text(&e.from_status.map_or("—".into(), |s| label(s.as_str()))),
                     )
                     .slot(
                         "actor",
-                        Html::text(&format!(
-                            "by user {}{}",
-                            e.actor_user_id,
-                            e.actor_impersonator_id
-                                .map_or(String::new(), |id| format!(" (as user {id})"))
-                        )),
+                        Html::text(&actor(e.actor_user_id, e.actor_impersonator_id)),
                     )
                     .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
             })
