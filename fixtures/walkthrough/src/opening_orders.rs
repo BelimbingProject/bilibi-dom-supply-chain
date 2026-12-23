@@ -179,14 +179,20 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         (order(" ", vec![steel("10")]), "blank", "no reference"),
         (order("OLD-PO-1", vec![]), "line", "no line"),
         (order("OLD-PO-1", vec![unpriced]), "blank", "no unit price"),
+        (
+            order("OLD-PO-1", vec![steel("1_0")]),
+            "invalid",
+            "underscore quantity",
+        ),
     ] {
         let outcome = p.record_opening_order(db, manager, COMPANY, &input).await?;
         let refused = matches!(&outcome, Outcome::Refused(reason) if reason.text().contains(text));
         check(refused, &format!("refused: {label}"))?;
     }
+    let bad_review = plans.preview(db, &browser, &operation("1_0")).await?;
     check(
-        records(db).await? == before,
-        "refused opening orders write nothing",
+        bad_review["valid"] == false && records(db).await? == before,
+        "refused opening orders and underscore previews write nothing",
     )?;
 
     let review = plans.preview(db, &browser, &operation("10")).await?;
