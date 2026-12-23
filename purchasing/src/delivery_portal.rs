@@ -112,7 +112,7 @@ fn actor(portal: &PortalScope) -> (i64, Option<i64>) {
 }
 
 /// The order statuses the supplier portal shows: an open order is one the
-/// supplier can still ship against.
+/// supplier can still ship against, so an opening order is left out.
 const OPEN: [crate::OrderStatus; 2] = [
     crate::OrderStatus::Sent,
     crate::OrderStatus::PartiallyReceived,
@@ -138,7 +138,10 @@ pub(crate) async fn supplier_orders(
                     supplier_id: Some(*supplier),
                     limit: crate::MAX_LIMIT,
                 };
-                orders.extend(crate::orders::list(client, portal.scope(), *company, query).await?);
+                orders.extend(
+                    crate::orders::list_non_opening(client, portal.scope(), *company, query)
+                        .await?,
+                );
             }
         }
     }
@@ -165,7 +168,7 @@ pub(crate) async fn supplier_order(
     let Some(order) = crate::orders::get(client, portal.scope(), company, order_id).await? else {
         return Ok(None);
     };
-    if !party.ids.contains(&order.supplier_id) || !open(order.status) {
+    if !party.ids.contains(&order.supplier_id) || !open(order.status) || order.opening {
         return Ok(None);
     }
     Ok(Some(order))
@@ -347,7 +350,7 @@ pub(crate) async fn create_supplier_notice(
         .query_opt(
             "SELECT supplier_id FROM supply_chain_purchasing_orders \
              WHERE tenant_id=$1 AND company_id=$2 AND id=$3 \
-               AND status IN ('sent','partially_received')",
+               AND status IN ('sent','partially_received') AND NOT opening",
             &[&portal.scope().tenant(), &company, &input.order_id],
         )
         .await?

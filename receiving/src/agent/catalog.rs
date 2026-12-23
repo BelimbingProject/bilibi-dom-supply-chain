@@ -85,15 +85,6 @@ static OPERATIONS: &[Operation] = &[
         &writes::CREATE_OP
     ),
     op!(
-        writes::RECORD_OPENING_KEY,
-        "Record an opening receipt",
-        "Record goods received before the company started here. The order counts them as received and stock does not change.",
-        &["receipt", "receiving", "opening", "migration"],
-        crate::RECORD_OPENING,
-        writes::opening_schema,
-        &writes::RECORD_OPENING_OP
-    ),
-    op!(
         writes::POST,
         "Post a goods receipt",
         "Post a draft goods receipt and update the order.",
@@ -182,7 +173,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Tolerance, draft receipts, posting, cancellation and reversal share one operation each with the pages.",
     keywords: &["receiving", "receipt", "tolerance"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. List receipts and open a receipt with the view capability. The tolerance also requires the configuration grant. The receipt list matches the page: at most 100 rows, newest number first, with an optional status of draft, posted or cancelled. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. Every write requires the page view grant and the action grant. Save may send received_on; omit it to use UTC today, and a blank received_on is refused. Reverse sends only the reason the page sends. Quantities are decimal text. Unknown fields are refused. Post takes expected_revision from the draft detail's posting_revision. Cancel and reverse send a reason. Use supply_chain.receiving.receipt.record_opening only for goods that arrived before the company started here and that the opening balance already counts: it records and posts in one step, the order counts the goods as received, a bill can then be matched, and no stock moves. It needs the supply-chain.receiving.opening-receipts.record grant. Send a reference that names the receipt in the previous system. Sending the same reference and details again returns the first receipt with already_recorded true; the same reference with other details is refused. To correct one, reverse it and record it again under a new reference. A missing grant or a stale receipt changes nothing.",
+    body: "Use the supply_chain.receiving.configure and supply_chain.receiving.receipt operations for the same writes the Goods receipts pages perform. List receipts and open a receipt with the view capability. The tolerance also requires the configuration grant. The receipt list matches the page: at most 100 rows, newest number first, with an optional status of draft, posted or cancelled. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including receipt history, order quantities and the goods-received facts. Every write requires the page view grant and the action grant. Save may send received_on; omit it to use UTC today, and a blank received_on is refused. Reverse sends only the reason the page sends. Quantities are decimal text. Unknown fields are refused. Post takes expected_revision from the draft detail's posting_revision. Cancel and reverse send a reason. An opening receipt holds goods that arrived before the company started here. No operation records one. The order counts its goods as received and no stock moves. A missing grant or a stale receipt changes nothing.",
 }];
 
 inventory::submit! {

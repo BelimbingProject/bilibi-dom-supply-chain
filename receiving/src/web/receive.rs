@@ -89,7 +89,7 @@ impl Receive {
         let order_companies = super::purchasing_view_companies(p, db, scope, &ids).await?;
         self.order = match self.order_id {
             Some(id) => match p.get_order_in_tenant(db, scope, id).await {
-                Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status)),
+                Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status) && !o.opening),
                 Err(Error::Forbidden | Error::NotFound) => None,
                 Err(e) => return Err(e),
             },

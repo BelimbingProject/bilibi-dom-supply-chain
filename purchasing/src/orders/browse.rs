@@ -10,7 +10,7 @@ use tokio_postgres::GenericClient;
 fn order_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "company" => "c.name",
-        "reference" => "o.reference",
+        "reference" => "COALESCE(NULLIF(o.reference, ''), o.opening_reference)",
         "supplier" => "s.name",
         "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL)",
         "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL))",
@@ -46,10 +46,12 @@ pub(crate) async fn browse(
           AND ($3::text IS NULL OR o.status=$3)
           AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
                OR COALESCE(o.reference, '') ILIKE $4 ESCAPE '\'
+               OR COALESCE(o.opening_reference, '') ILIKE $4 ESCAPE '\'
                OR s.name ILIKE $4 ESCAPE '\'
                OR s.code ILIKE $4 ESCAPE '\')
           AND ($5::text IS NULL
                OR (o.status IN ('sent', 'partially_received')
+                   AND NOT o.opening
                    AND o.expected_on IS NOT NULL
                    AND o.expected_on < $5::text::date))"#;
     let total: i64 = client
@@ -107,6 +109,7 @@ pub(crate) async fn browse(
 }
 
 /// Sent and partially received orders, newest number first, at most `limit`.
+/// Opening orders are left out: they take no normal goods receipt.
 pub(crate) async fn receivable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -124,7 +127,7 @@ pub(crate) async fn receivable(
                JOIN supply_chain_purchasing_suppliers s
                  ON s.id=o.supplier_id AND s.company_id=o.company_id AND s.tenant_id=o.tenant_id
                WHERE o.tenant_id=$1 AND o.company_id = ANY($2) AND o.company_id > 0
-                 AND o.status = ANY($3)
+                 AND o.status = ANY($3) AND NOT o.opening
                  AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
                       OR COALESCE(o.reference, '') ILIKE $4 ESCAPE '\'
                       OR s.name ILIKE $4 ESCAPE '\'

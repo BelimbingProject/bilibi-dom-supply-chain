@@ -109,6 +109,9 @@ pub(crate) fn decimal(field: &'static str, value: &str, places: u32) -> Check<Op
     if value.is_empty() {
         return Ok(None);
     }
+    if value.contains('_') {
+        return Err(FieldError::new(field, INVALID));
+    }
     let number = Decimal::from_str_exact(value).map_err(|_| FieldError::new(field, INVALID))?;
     if number.round_dp(places) != number {
         return Err(FieldError::new(

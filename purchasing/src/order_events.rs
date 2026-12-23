@@ -87,6 +87,11 @@ async fn publish_with(
     let (Some(before), Outcome::Saved(order)) = (before, outcome) else {
         return Ok(());
     };
+    // Payables would take an opening order for goods received and not billed,
+    // and let a bill from the previous system match again. It never hears of one.
+    if order.opening {
+        return Ok(());
+    }
     let result = snapshot(events, tx, company, before, order, return_id).await;
     if let Err(error) = result {
         // Events may refuse during preflight, before mutate poisons the tx.

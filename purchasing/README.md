@@ -39,6 +39,7 @@ records; the schema is private.
 | `find_order_by_number` | `supply-chain.purchasing.view` | The order with that number in the company, as `get_order` returns it |
 | `get_order_line` | `supply-chain.purchasing.view` | One current or superseded line with its order's ID, number, status, supplier and currency (`OrderLineFacts`), or `None` |
 | `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `expected_on`, lines (with optional `unit_weight`), optional expected `charges`, and an optional `custom_fields` patch for `purchase_order`. A blank line price is filled from an active agreement |
+| `record_opening_order` | `supply-chain.purchasing.opening-orders.record` | An order that finished before the company started here, sent in one step; see [Opening orders](#opening-orders) |
 | `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request; without `lines` its lines are copied at a unit price of zero. The order's `custom_fields` start empty |
 | `update_order` | `supply-chain.purchasing.orders.manage` | Changes a draft's given fields (`OrderChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_order` | `supply-chain.purchasing.orders.manage` | Draft to submitted; needs a line and an active supplier |
@@ -57,8 +58,8 @@ records; the schema is private.
 | `create_price_agreement` | `supply-chain.purchasing.configuration.manage` | Adds an agreement for an active supplier. Optional `max_quantity` is an exclusive ceiling (blank means none; it must be above the minimum quantity). The price applies below `max_quantity`. An active overlap of supplier, item, currency, minimum quantity and dates is refused; agreements with different minimum quantities are tiers, capped or not, and the highest minimum that applies wins. An inactive agreement does not block that break |
 | `update_price_agreement` | `supply-chain.purchasing.configuration.manage` | Changes the given minimum quantity, maximum quantity (blank removes it), unit price, dates or `active` flag. Supplier, item and currency stay. A missing agreement is an invalid `price_agreement_id`. The same overlap rule as create |
 | `list_returns` | `supply-chain.purchasing.view` | Returns with their lines, newest number first. `ReturnQuery` takes a status, an `order_id` and a `limit` (clamped to 1 to 500; the default query uses 100) |
-| `browse_orders` | `supply-chain.purchasing.view` | One page of orders plus the count of every match. Optional `overdue_before` keeps only `sent` or `partially_received` orders with `expected_on` strictly before that date. `ListBrowse` carries search (number, reference, supplier name or code), a column id, direction, offset (0 to 100,000,000) and limit (1 to 100). A limit or offset outside those bounds is `Error::Invalid`. `list_orders` stays capped |
-| `receivable_orders` | `supply-chain.purchasing.view` | Sent and partially received orders for the receive form, newest number first, at most `limit` (1 to 50). Search matches number, reference, supplier name or code across every such order |
+| `browse_orders` | `supply-chain.purchasing.view` | One page of orders plus the count of every match. Optional `overdue_before` keeps only non-opening `sent` or `partially_received` orders with `expected_on` strictly before that date. `ListBrowse` carries search (number, reference, opening reference, supplier name or code), a column id, direction, offset (0 to 100,000,000) and limit (1 to 100). A limit or offset outside those bounds is `Error::Invalid`. `list_orders` stays capped |
+| `receivable_orders` | `supply-chain.purchasing.view` | Non-opening sent and partially received orders for the receive form, newest number first, at most `limit` (1 to 50). Search matches number, reference, supplier name or code across every such order |
 | `browse_price_agreements` | `supply-chain.purchasing.view` | One page of agreements plus the count. Search matches supplier name, supplier code or item reference. `list_price_agreements` stays capped |
 | `browse_requests` | `supply-chain.purchasing.view` | One page of requests with lines plus the count. Search matches number, title, category or a line description. `list_requests` stays capped |
 | `browse_returns` | `supply-chain.purchasing.view` | One page of returns with lines plus the count. Search matches return number, order number or reason. `list_returns` stays capped |
@@ -81,7 +82,7 @@ format", "has more than 4 decimal places", "is invalid"; a line's field
 carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`, `OwnRequest`,
-`OwnOrder`, `OwnReturn`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
+`OwnOrder`, `OpeningReferenceUsed`, `OpeningOrder`, `OwnReturn`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.
@@ -109,9 +110,11 @@ portal roles described under [Delivery portal](#delivery-portal):
 | `supply-chain.purchasing.orders.manage` | manage |
 | `supply-chain.purchasing.orders.approve` | approve |
 | `supply-chain.purchasing.orders.receive` | receive |
+| `supply-chain.purchasing.opening-orders.record` | record |
 
 The Authz domain is `supply-chain` (a capability segment may not carry an
-underscore); the module declares the verbs `approve` and `receive`.
+underscore); the module declares the verbs `approve`, `receive` and `record`. The Staff
+role holds every staff capability except `opening-orders.record`.
 
 ## Suppliers and tax codes
 
@@ -282,6 +285,22 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+## Opening orders
+
+A company that moves from another system may need the goods receipts of orders that are already finished there. A receipt needs an order, so record the order first with `record_opening_order`. Then record its receipts as [opening receipts](../receiving/README.md#opening-receipts).
+
+- **One step, one person.** The call records the order and takes it to sent. It was approved in the previous system, so no second person approves it here. History names who recorded it.
+- **For loaders in code.** No page and no AI operation records an opening order, because an AI connection does only what a person can do on screen. A loader calls `record_opening_order`, or `record_opening_order_in` to save its own record in the same transaction. Let people start the loader from a page under the same permission.
+- **Own capability.** The write needs `supply-chain.purchasing.opening-orders.record`. Tenant Owner holds it; the Staff role does not.
+- **No order events.** Finance Payables never learns of the order, so it cannot count the goods as received and not billed. A bill that names an opening order line is held as an unknown line, not matched and paid again.
+- **No everyday work.** An opening order is not amended and takes no normal goods receipt or purchase return. The receive form, the overdue filter, delivery notices and the supplier portal leave it out. Close and cancel work as on any order.
+- **Safe to rerun.** `opening_reference` names the order in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first order with `already_recorded: true`, even after it closed. The same reference with other facts is refused.
+- **Prices.** Every line states its unit price; a blank one is refused, never filled from a price agreement.
+- **Date.** An order holds no order date, and this Domain keeps no date on which the company started here, so no date is checked.
+- **Labels.** The order list, the header of the order page and History show "Opening order". The page also shows the reference. The list shows it when the order has no other reference, and the search finds it.
+
+Migration `supply-chain-purchasing-012-opening-orders` adds `opening` and `opening_reference` to orders. Existing orders keep `opening = false`. PostgreSQL keeps both values fixed and the reference unique in the company.
+
 ## Delivery portal
 
 Suppliers and freight forwarders sign in to the tenant's customer portal
@@ -429,7 +448,7 @@ Purchasing declares three Base event types. Each facade write records its events
 | `supply_chain/purchasing.order_approved` | Each successful approval, including fresh approval after an amendment |
 | `supply_chain/purchasing.order_amended` | Every amendment, including header-only changes: even identical replacement lines have new identities |
 
-Initial draft creation and draft editing publish nothing. Refused/unauthorized writes publish nothing. Receipts, reversals and posted purchase returns that change line `received_quantity` without changing status still publish `order_status_changed` with the updated net `received_quantity` on every line. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal or return.
+Initial draft creation and draft editing publish nothing. An [opening order](#opening-orders) never publishes, whatever happens to it. Refused/unauthorized writes publish nothing. Receipts, reversals and posted purchase returns that change line `received_quantity` without changing status still publish `order_status_changed` with the updated net `received_quantity` on every line. Approval records all `order_status_changed` parts before all `order_approved` parts; a resubmitting amendment records all status parts before all amendment parts. Header-only amendments emit only `order_amended`. Every part describes the final post-operation state, including receipt quantities after a reversal or return.
 
 All three use version **1** and subject **`order:<order_id>`**. The Base envelope carries tenant, publisher, event name/version, idempotency key and recording time. The payload is:
 
@@ -538,7 +557,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
   live transport posts a form without the button that submitted it.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
-- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable with a reference column, searched and paged in SQL (number, reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
+- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable with a reference column, searched and paged in SQL (number, reference, opening reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
 - **Price agreements**: one list of effective-dated unit prices (showing minimum and optional "Below quantity"), searched and paged in SQL (supplier or item reference; 25, 50 or 100 rows). The form asks for supplier, item reference, currency, minimum quantity, optional "Below quantity" (the price applies below it), unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new overlapping agreement. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
 - **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list and one return page. The list is searched and paged in SQL (return number, order number or reason; 25, 50 or 100 rows; newest number first). The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
 - **Purchase request**: the record search and the request number open. It shows the title, status, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
@@ -568,7 +587,7 @@ This fixture uses the launcher's `ai@agent.my` administrator, creates a second a
 
 ## Tenant follow-up rules
 
-`supply_chain/purchasing.order_approved` is offered as a Watchers trigger over `supply_chain_rule_orders` (`id`, `company_id`, `revision`, `status`, `label`, `currency`). `supply_chain.purchasing.order.follow_up` creates a private Core activity on the approved purchase order, using `record_id`, `expected_revision`, `assignee_user_id` and `title`. The operation rechecks `supply-chain.purchasing.view` and `supply-chain.purchasing.followup.manage`, the writable company, current revision and approved status under the source locks. It approves, sends and amends nothing.
+`supply_chain/purchasing.order_approved` is offered as a Watchers trigger over `supply_chain_rule_orders` (`id`, `company_id`, `revision`, `status`, `label`, `currency`, `opening`, `opening_reference`). `supply_chain.purchasing.order.follow_up` creates a private Core activity on the approved purchase order, using `record_id`, `expected_revision`, `assignee_user_id` and `title`. The operation rechecks `supply-chain.purchasing.view` and `supply-chain.purchasing.followup.manage`, the writable company, current revision and approved status under the source locks. It approves, sends and amends nothing.
 
 The new `rule_revision` column advances on every source-row update, independently of the amendment count. `watchers` holds the two Purchasing keys above, `watchers.run.execute` and `core.activity.system.create` as installed, and event delivery (`domain-events`) is on unless withdrawn. The human approving or re-enabling the watcher must also hold `core.activity.manage` with All reach; this does not grant the principal that permission. Draft and approve a watcher through Base Watchers; select the company with a `company_id` condition when needed. The recipient must be active with a desk in the source company. Only repeated execution of the same watcher action for one immutable logical event shares a task; different watchers, separate events and manual requests create independent tasks, including requests made after an earlier task is deleted (Platform `apps/core/activity/README.md`, Follow-up operations).
 

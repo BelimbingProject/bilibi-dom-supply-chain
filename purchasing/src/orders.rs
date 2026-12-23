@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields";
+const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference";
 const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight";
 const LINE_COUNT: usize = 14;
 const CHARGE_COLUMNS: &str =
@@ -68,6 +68,8 @@ fn from_row(row: &Row) -> Result<Order> {
         inserted_at: row.try_get(20)?,
         updated_at: row.try_get(21)?,
         custom_fields: crate::custom::object(row.try_get(22)?)?,
+        opening: row.try_get(23)?,
+        opening_reference: row.try_get(24)?,
         lines: Vec::new(),
         subtotal: Decimal::ZERO,
         tax_total: Decimal::ZERO,
@@ -127,6 +129,7 @@ pub(crate) fn to_json(order: &Order) -> Value {
         "submitted_by_user_id": order.submitted_by_user_id,
         "approved_by_user_id": order.approved_by_user_id,
         "custom_fields": order.custom_fields,
+        "opening": order.opening, "opening_reference": order.opening_reference,
     })
 }
 
@@ -283,19 +286,40 @@ pub(crate) async fn list(
     company_id: i64,
     query: OrderQuery,
 ) -> Result<Vec<Order>> {
+    list_filtered(client, scope, company_id, query, false).await
+}
+
+pub(crate) async fn list_non_opening(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    query: OrderQuery,
+) -> Result<Vec<Order>> {
+    list_filtered(client, scope, company_id, query, true).await
+}
+
+async fn list_filtered(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    query: OrderQuery,
+    exclude_opening: bool,
+) -> Result<Vec<Order>> {
     let status = query.status.map(OrderStatus::as_str);
     let mut orders = client
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
                  WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 AND ($4::bigint IS NULL OR supplier_id=$4) ORDER BY order_number DESC LIMIT $5"
+                 AND ($4::bigint IS NULL OR supplier_id=$4) \
+                 AND (NOT $5::bool OR NOT opening) ORDER BY order_number DESC LIMIT $6"
             ),
             &[
                 &scope.tenant(),
                 &company_id,
                 &status,
                 &query.supplier_id,
+                &exclude_opening,
                 &query.limit,
             ],
         )
@@ -484,6 +508,25 @@ pub(crate) async fn get(
     order_id: i64,
 ) -> Result<Option<Order>> {
     full(client, scope, company_id, "id", order_id).await
+}
+
+/// The opening order the company recorded under `reference`, if any.
+pub(crate) async fn by_opening_reference(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    reference: &str,
+) -> Result<Option<Order>> {
+    let row = client
+        .query_opt(
+            "SELECT id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND company_id=$2 AND opening_reference=$3",
+            &[&scope.tenant(), &company_id, &reference],
+        )
+        .await?;
+    match row {
+        Some(row) => get(client, scope, company_id, row.try_get(0)?).await,
+        None => Ok(None),
+    }
 }
 
 pub(crate) async fn find_by_number(

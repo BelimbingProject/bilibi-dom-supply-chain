@@ -282,11 +282,12 @@ async fn browse_requests(
 }
 
 impl Purchasing {
-    /// Purchase orders matching `browse.search` (number, reference, supplier
-    /// name or code), ordered by a list column, one page at a time.
-    /// `status` `None` is every status. When `overdue_before` is `Some(date)`,
-    /// keeps only open-delivery orders (`sent` or `partially_received`) whose
-    /// `expected_on` is strictly before `date`. Capability [`VIEW`].
+    /// Purchase orders matching `browse.search` (number, reference, opening
+    /// reference, supplier name or code), ordered by a list column, one page at
+    /// a time. `status` `None` is every status. When `overdue_before` is
+    /// `Some(date)`, keeps only non-opening open-delivery orders (`sent` or
+    /// `partially_received`) whose `expected_on` is strictly before `date`.
+    /// Capability [`VIEW`].
     pub async fn browse_orders(
         &self,
         db: &Db,
@@ -308,10 +309,10 @@ impl Purchasing {
         orders::browse(&**client, scope, companies, status, overdue_before, browse).await
     }
 
-    /// Sent and partially received orders for the receive form. A blank
-    /// search returns the newest `limit` (1 to 50). A search matches order
-    /// number, reference, supplier name or supplier code across every such
-    /// order, still at most `limit` rows. Capability [`VIEW`].
+    /// Non-opening sent and partially received orders for the receive form. A
+    /// blank search returns the newest `limit` (1 to 50). A search matches
+    /// order number, reference, supplier name or supplier code across every
+    /// such order, still at most `limit` rows. Capability [`VIEW`].
     pub async fn receivable_orders(
         &self,
         db: &Db,

@@ -1,12 +1,17 @@
 //! Opening receipts: goods that arrived before the company started here. One
 //! call records and posts the receipt, so an opening draft never exists. The
 //! order counts the goods as received, and Purchasing's order event tells
-//! Finance. No Receiving event is recorded, because Inventory would add stock
-//! that the opening balance already holds.
-use crate::lifecycle::{accepted, insert, order, purchasing, refuse, Draft, Header};
+//! Finance on a normal order (an opening order publishes none). No Receiving
+//! event is recorded, because Inventory would add stock that the opening
+//! balance already holds.
+use crate::lifecycle::{accepted, insert, purchasing, receivable, refuse, Draft, Header};
 use crate::validate::{self, text};
 use crate::*;
 use rust_decimal::Decimal;
+
+/// An opening order finished before the company started here and publishes no
+/// payable event, so its lines take up to twice their ordered quantity.
+const OPENING_ORDER_TOLERANCE: Decimal = Decimal::ONE_HUNDRED;
 
 /// What a new opening receipt would write, or the one the reference holds.
 pub(crate) enum Prepared {
@@ -62,13 +67,17 @@ pub(crate) async fn prepare(
             "can't be in the future",
         )])));
     }
-    let order = match order(service, client, scope, company, receipt.order_id).await? {
+    let order = match receivable(service, client, scope, company, receipt.order_id).await? {
         Ok(order) => order,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let tolerance = records::settings(client, scope.tenant(), company)
-        .await?
-        .over_receipt_tolerance_percent;
+    let tolerance = if order.opening {
+        OPENING_ORDER_TOLERANCE
+    } else {
+        records::settings(client, scope.tenant(), company)
+            .await?
+            .over_receipt_tolerance_percent
+    };
     let lines = match validate::lines(&order, &receipt.lines, tolerance) {
         Ok(lines) => lines,
         Err(refusal) => return Ok(Err(refusal)),
@@ -121,7 +130,9 @@ fn same(recorded: &Receipt, input: &NewReceipt, header: &Header) -> bool {
                         && given.rejection_reason.trim()
                             == line.rejection_reason.as_deref().unwrap_or("")
                         && (given.unit_weight.trim().is_empty()
-                            || quantity("unit_weight", &given.unit_weight) == line.unit_weight)
+                            || validate::number("unit_weight", &given.unit_weight, false)
+                                .ok()
+                                .is_some_and(|weight| line.unit_weight == Some(weight)))
                 })
         })
 }

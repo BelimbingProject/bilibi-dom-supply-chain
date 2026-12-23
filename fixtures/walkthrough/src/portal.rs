@@ -12,7 +12,8 @@ use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
     DeliveryChanges, FreightChanges, FreightStatus, NewDeliveryLine, NewDeliveryNotice,
-    NewForwarder, NewFreightBill, NewOrder, NewOrderLine, Outcome, Purchasing, SERVICE,
+    NewForwarder, NewFreightBill, NewOpeningOrder, NewOrder, NewOrderLine, Outcome, Purchasing,
+    SERVICE,
 };
 use bilibi_tenancy::{Authentication, PortalScope, Scope};
 
@@ -181,7 +182,7 @@ pub async fn run(
         .query_opt(
             "SELECT id FROM supply_chain_purchasing_orders \
              WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
-               AND status IN ('sent','partially_received') ORDER BY id LIMIT 1",
+               AND status IN ('sent','partially_received') AND NOT opening ORDER BY id LIMIT 1",
             &[&TENANT, &COMPANY, &supplier_a],
         )
         .await?
@@ -238,6 +239,51 @@ pub async fn run(
             .await?
             .is_none(),
         "supplier B cannot open supplier A's order",
+    )?;
+    println!("portal proof: an opening order is not the supplier's");
+    let opening = NewOpeningOrder {
+        opening_reference: "PORTAL-OLD-1".into(),
+        supplier_id: Some(supplier_a),
+        currency_code: "MYR".into(),
+        lines: vec![NewOrderLine {
+            description: "Portal proof finished goods".into(),
+            quantity: "3".into(),
+            unit: "piece".into(),
+            unit_price: "2".into(),
+            ..NewOrderLine::default()
+        }],
+        ..NewOpeningOrder::default()
+    };
+    let opening = match purchasing
+        .record_opening_order(db, admin, COMPANY, &opening)
+        .await?
+    {
+        Outcome::Saved(opening) => opening.order,
+        _ => return Err(Error::Internal),
+    };
+    let listed = purchasing.portal_supplier_orders(db, &portal_a).await?;
+    let opened = purchasing
+        .portal_supplier_order(db, &portal_a, opening.id)
+        .await?;
+    let notice = purchasing
+        .portal_create_notice(
+            db,
+            &portal_a,
+            &NewDeliveryNotice {
+                order_id: opening.id,
+                lines: vec![NewDeliveryLine {
+                    order_line_id: opening.lines[0].id,
+                    quantity: "1".into(),
+                }],
+                ..NewDeliveryNotice::default()
+            },
+        )
+        .await;
+    check(
+        listed.iter().all(|own| own.id != opening.id)
+            && opened.is_none()
+            && matches!(notice, Err(Error::NotFound)),
+        "supplier A neither sees an opening order nor sends goods against it",
     )?;
     println!("portal proof: a non-open order is not the supplier's");
     let draft = match purchasing

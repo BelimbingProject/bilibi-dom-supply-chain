@@ -176,6 +176,13 @@ async fn transition(
             target: to.as_str(),
         }));
     }
+    let order = match locked(tx, scope, company_id, current.order_id).await? {
+        Ok(order) => order,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    if order.opening {
+        return Ok(Outcome::Refused(Refusal::OpeningOrder));
+    }
     let actor = actor(scope);
     let to_status = to.as_str();
     let from_status = from.as_str();
@@ -304,13 +311,16 @@ pub(crate) async fn post(
             target: "posted",
         }));
     }
-    if current.submitted_by_user_id == Some(scope.user()) {
-        return Ok(Outcome::Refused(Refusal::OwnReturn));
-    }
     let order = match locked(tx, scope, company_id, current.order_id).await? {
         Ok(order) => order,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
+    if order.opening {
+        return Ok(Outcome::Refused(Refusal::OpeningOrder));
+    }
+    if current.submitted_by_user_id == Some(scope.user()) {
+        return Ok(Outcome::Refused(Refusal::OwnReturn));
+    }
     let mut applied = Vec::new();
     for line in &current.lines {
         let Some(order_line) = order

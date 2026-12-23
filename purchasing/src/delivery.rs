@@ -408,7 +408,7 @@ pub(crate) async fn create_notice(
         .sql()
         .query_opt(
             "SELECT status FROM supply_chain_purchasing_orders \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND supplier_id=$4",
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND supplier_id=$4 AND NOT opening",
             &[&tenant, &company_id, &input.order_id, &supplier_id],
         )
         .await?;

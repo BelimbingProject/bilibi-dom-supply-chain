@@ -90,6 +90,7 @@ struct Instant {
 #[template(path = "order_subtitle.html")]
 struct Subtitle<'a> {
     badge: Html,
+    opening: bool,
     supplier: &'a str,
     currency: &'a str,
 }
@@ -378,7 +379,10 @@ impl OrderPage {
         };
         let mut buttons = vec![];
         let mut forms = vec![];
-        if self.can_manage && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent) {
+        if self.can_manage
+            && !o.opening
+            && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent)
+        {
             buttons.push(render(&Button {
                 id: "order-amend",
                 event: "amend_open",
@@ -440,12 +444,13 @@ impl OrderPage {
         {
             add("order-close", "Close", Action::Close, "Closing reason")?;
         }
-        let returning = self.can_manage
+        if self.can_manage
+            && !o.opening
             && matches!(
                 o.status,
                 OrderStatus::PartiallyReceived | OrderStatus::Closed
-            );
-        if returning {
+            )
+        {
             buttons.push(super::returns::return_goods_button(o.id)?);
         }
         let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
@@ -531,6 +536,7 @@ impl OrderPage {
         if let Some(o) = &self.order {
             view.status_line = render(&Subtitle {
                 badge: badge(o.status)?,
+                opening: o.opening,
                 supplier: supplier(o),
                 currency: &o.currency_code,
             })?;
@@ -555,9 +561,13 @@ impl OrderPage {
                     .collect::<Vec<_>>()
                     .join("; ")
             };
+            let opening = o
+                .opening_reference
+                .as_deref()
+                .map(|reference| ("Opening reference", Html::text(reference)));
             view.facts = render(&Facts {
                 id: "order-facts",
-                items: vec![
+                items: [
                     ("Supplier", Html::text(supplier(o))),
                     (
                         "Supplier reference",
@@ -583,6 +593,7 @@ impl OrderPage {
                     ("Custom fields", Html::text(&self.custom_line)),
                 ]
                 .into_iter()
+                .chain(opening)
                 .map(|(title, value)| Fact {
                     title,
                     value,

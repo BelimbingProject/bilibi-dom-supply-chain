@@ -305,6 +305,8 @@ pub enum Refusal {
     ReceiptHasLandedCosts,
     OpeningReferenceUsed(i64),
     OpeningReceiptLandedCost(i64),
+    /// A normal receipt names an opening order.
+    OpeningOrder,
     NoExchangeRate {
         from: String,
         to: String,
@@ -364,6 +366,7 @@ impl Refusal {
             Self::OpeningReferenceUsed(number) => format!(
                 "Goods receipt #{number} already uses this reference with different details."
             ),
+            Self::OpeningOrder => "This is an opening order. The opening balance already includes its goods.".into(),
             Self::OpeningReceiptLandedCost(number) => format!(
                 "Goods receipt #{number} is an opening receipt and takes no landed cost. The opening balance already includes it."
             ),

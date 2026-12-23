@@ -408,17 +408,18 @@ pub(crate) async fn insert_header(
     amendable: &Amendable,
     actor: (i64, Option<i64>),
     custom_fields: &serde_json::Value,
+    opening_reference: Option<&str>,
 ) -> Result<Order> {
     let row = sql
         .query_one(
             &format!(
-                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,custom_fields,inserted_at,updated_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,$11,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,custom_fields,opening,opening_reference,inserted_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,$11,$12::text IS NOT NULL,$12,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
             ),
             &[
                 &tenant, &company_id, &request_id, &supplier_id, &currency_code,
                 &amendable.reference, &amendable.notes, &amendable.expected_on, &actor.0, &actor.1,
-                custom_fields,
+                custom_fields, &opening_reference,
             ],
         )
         .await?;
