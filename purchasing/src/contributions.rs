@@ -104,6 +104,7 @@ inventory::submit! {
         ("supply-chain-purchasing-011-price-agreement-item-ref-ci", include_str!("../migrations/011-price-agreement-item-ref-ci.sql")),
         ("supply-chain-purchasing-012-opening-orders", include_str!("../migrations/012-opening-orders.sql")),
         ("supply-chain-purchasing-013-already-billed-quantity", include_str!("../migrations/013-already-billed-quantity.sql")),
+        ("supply-chain-purchasing-014-delivery-notice-documents", include_str!("../migrations/014-delivery-notice-documents.sql")),
 ],
         services: &[
             Service {
@@ -122,11 +123,13 @@ inventory::submit! {
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,
                         parties,
+                        services.get("base/tenancy.authentication")?,
                         services.get("base/notifications.sink")?,
                         services.get(bilibi_media::SERVICE)?,
                     )))
                 },
             },
+            crate::web::delivery_documents::DOWNLOAD_SERVICE,
             Service {
                 id: PAGES,
                 factory: |services| {
@@ -135,6 +138,7 @@ inventory::submit! {
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
+                        services.get("base/tenancy.authentication")?,
                         services.get("base/notifications.sink")?,
                         services.get(bilibi_media::SERVICE)?,
                     );
@@ -157,6 +161,7 @@ inventory::submit! {
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?,
+                        services.get("base/tenancy.authentication")?,
                         services.get("base/notifications.sink")?,
                         services.get(bilibi_media::SERVICE)?,
                     );
@@ -297,7 +302,7 @@ inventory::submit! {
         pending: Pending::Temporary {
             events: &[
                 "create_notice", "save_notice", "submit_notice", "cancel_notice",
-                "upload_note", "create_bill", "update_bill", "submit_bill",
+                "upload_document", "create_bill", "update_bill", "submit_bill",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",

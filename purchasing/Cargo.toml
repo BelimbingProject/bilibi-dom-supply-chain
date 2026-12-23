@@ -43,6 +43,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio-postgres.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 # Cargo makes a member of every path dependency of a member, dev-dependencies

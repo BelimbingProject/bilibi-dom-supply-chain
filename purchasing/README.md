@@ -363,13 +363,18 @@ with the supplier's or forwarder's company.
   assigning a forwarder needs `.orders.manage`; forwarder configuration needs
   `.configuration.manage`. Each decision writes a history row and an audited
   change in the same transaction, and tells the supplier or forwarder account
-  that submitted the record; a submission tells the accounts holding the
-  approve capability.
-- **Delivery notes** are private Media assets stored by the facade itself
-  (`Media::put_upload`) and referenced by id from the notice. The asset id is
-  never taken from a request, and its short-lived signed link is made only
-  after the caller's party or staff capability is checked, so another party
-  cannot reach the file.
+  that submitted the record. A submission tells eligible staff who can view
+  and approve records in the buying company. The submission still commits
+  when nobody can receive a notification.
+- **Delivery documents** appear on the supplier notice page and the staff
+  notice record. A supplier can upload or replace a delivery note, packing
+  list, shipping document and certificate of analysis while the notice is a
+  draft. Base Media checks each upload for PDF content. Each slot points to
+  one private attachment. Media checks supplier or staff access and file
+  safety on every download.
+- Migration `supply-chain-purchasing-014-delivery-notice-documents` moves
+  existing delivery notes into the delivery-note slot and keeps the same
+  Media asset and file bytes.
 
 Migration `supply-chain-purchasing-008-delivery-portal` creates
 `supply_chain_purchasing_forwarders`, `_delivery_notices`, `_delivery_notice_lines`,

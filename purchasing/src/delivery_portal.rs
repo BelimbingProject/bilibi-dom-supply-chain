@@ -429,52 +429,11 @@ pub(crate) async fn create_forwarder_bill(
     Ok(outcome)
 }
 
-/// Stores a supplier's delivery note as a private Media asset and keeps its
-/// id on the supplier's own draft notice. The asset id is made here, never
-/// taken from a request, so a notice cannot point at another party's file.
-pub(crate) async fn upload_delivery_note(
-    facade: &Purchasing,
-    db: &mut Db,
-    portal: &PortalScope,
-    notice_id: i64,
-    filename: String,
-    bytes: Vec<u8>,
-) -> Result<Outcome<DeliveryNotice>> {
-    let directory = format!("supply-chain/delivery-notes/{notice_id}");
-    let asset = facade
-        .media
-        .put_upload(
-            db,
-            portal.scope(),
-            "local",
-            &directory,
-            bilibi_media::Upload { filename, bytes },
-            Some(serde_json::json!({"notice_id": notice_id})),
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
-    let outcome = supplier_notice_write(
-        facade,
-        db,
-        portal,
-        notice_id,
-        NoticeAction::DeliveryNote(Some(asset.id)),
-    )
-    .await;
-    if !matches!(&outcome, Ok(Outcome::Saved(_))) {
-        let _ = facade
-            .media
-            .delete_asset(db, portal.scope(), asset.id)
-            .await;
-    }
-    outcome
-}
-
 pub(crate) enum NoticeAction<'a> {
     Update(&'a DeliveryChanges),
     Submit,
     Cancel,
-    DeliveryNote(Option<i64>),
+    Document(crate::DeliveryDocumentKind, &'a str),
 }
 
 impl NoticeAction<'_> {
@@ -483,7 +442,7 @@ impl NoticeAction<'_> {
             Self::Update(_) => "supply_chain.purchasing.notice.update",
             Self::Submit => "supply_chain.purchasing.notice.submit",
             Self::Cancel => "supply_chain.purchasing.notice.cancel",
-            Self::DeliveryNote(_) => "supply_chain.purchasing.notice.delivery_note",
+            Self::Document(..) => "supply_chain.purchasing.notice.document",
         }
     }
 }
@@ -500,13 +459,36 @@ pub(crate) async fn supplier_notice_write(
     let client = db.get_mut().await?;
     let name = action.name();
     let mut tx = begin(facade, client, portal, name).await?;
-    let party = recheck(&tx, portal, true).await?;
+    let (company, _, _) =
+        crate::delivery_documents::supplier_binding(tx.sql(), portal, notice_id).await?;
+    if !writable(&tx, portal, company).await? {
+        tx.rollback().await?;
+        return Ok(Outcome::CompanyArchived);
+    }
+    let live = PortalScope::seal(
+        facade
+            .authentication
+            .reprove(tx.sql(), portal.scope())
+            .await?,
+    )?;
+    bilibi_authz::authorize_portal(
+        tx.sql(),
+        &live,
+        crate::contributions::PORTAL_SUPPLIER_MANAGE,
+    )
+    .await?;
+    let (bound_company, supplier_id, _) =
+        crate::delivery_documents::supplier_binding(tx.sql(), &live, notice_id).await?;
+    if bound_company != company {
+        tx.rollback().await?;
+        return Err(Error::NotFound);
+    }
     let Some(locked) = crate::delivery::lock_notice(
         &mut tx,
-        portal.scope().tenant(),
+        live.scope().tenant(),
         notice_id,
-        None,
-        Some(&party.ids),
+        Some(company),
+        Some(&[supplier_id]),
         None,
     )
     .await?
@@ -514,11 +496,7 @@ pub(crate) async fn supplier_notice_write(
         tx.rollback().await?;
         return Err(Error::NotFound);
     };
-    if !writable(&tx, portal, locked.company_id).await? {
-        tx.rollback().await?;
-        return Ok(Outcome::CompanyArchived);
-    }
-    let tenant = portal.scope().tenant();
+    let portal = &live;
     let outcome = match action {
         NoticeAction::Update(changes) => {
             crate::delivery_writes::update_notice(
@@ -540,21 +518,14 @@ pub(crate) async fn supplier_notice_write(
             )
             .await?;
             if let Outcome::Saved(notice) = &outcome {
-                let holders =
-                    bilibi_authz::holders(tx.sql(), tenant, crate::APPROVE_ORDERS, 50).await?;
-                facade
-                    .notifications
-                    .notify(
-                        &mut tx,
-                        portal.scope(),
-                        &holders,
-                        &bilibi_notifications::Notice::new(format!(
-                            "Delivery notice {} was submitted.",
-                            notice.notice_number
-                        ))
-                        .url("/supply-chain/delivery-notices"),
-                    )
-                    .await?;
+                notify_approvers(
+                    facade,
+                    &mut tx,
+                    portal,
+                    company,
+                    format!("Delivery notice {} was submitted.", notice.notice_number),
+                )
+                .await?;
             }
             outcome
         }
@@ -568,13 +539,15 @@ pub(crate) async fn supplier_notice_write(
             )
             .await?
         }
-        NoticeAction::DeliveryNote(asset) => {
-            crate::delivery_writes::set_delivery_note(
+        NoticeAction::Document(kind, attachment) => {
+            crate::delivery_documents::set_document(
+                facade,
                 &mut tx,
                 portal.scope(),
                 notice_id,
                 &locked,
-                asset,
+                kind,
+                attachment,
             )
             .await?
         }
@@ -624,7 +597,6 @@ pub(crate) async fn forwarder_bill_write(
         tx.rollback().await?;
         return Ok(Outcome::CompanyArchived);
     }
-    let tenant = portal.scope().tenant();
     let outcome = match action {
         BillAction::Update(changes) => {
             crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes).await?
@@ -634,25 +606,113 @@ pub(crate) async fn forwarder_bill_write(
                 crate::freight::submit(&mut tx, portal.scope(), bill_id, &locked, actor(portal))
                     .await?;
             if let Outcome::Saved(bill) = &outcome {
-                let holders =
-                    bilibi_authz::holders(tx.sql(), tenant, crate::APPROVE_ORDERS, 50).await?;
-                facade
-                    .notifications
-                    .notify(
-                        &mut tx,
-                        portal.scope(),
-                        &holders,
-                        &bilibi_notifications::Notice::new(format!(
-                            "Freight bill {} was submitted.",
-                            bill.bill_number
-                        ))
-                        .url("/supply-chain/delivery-notices"),
-                    )
-                    .await?;
+                notify_approvers(
+                    facade,
+                    &mut tx,
+                    portal,
+                    locked.company_id,
+                    format!("Freight bill {} was submitted.", bill.bill_number),
+                )
+                .await?;
             }
             outcome
         }
     };
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
+}
+
+/// Enumerate potential approvers in the buying company, then apply live staff
+/// standing and the effective grant checks before passing recipients to Base.
+async fn notify_approvers(
+    facade: &Purchasing,
+    tx: &mut MutationTransaction<'_>,
+    portal: &PortalScope,
+    company: i64,
+    title: String,
+) -> Result<()> {
+    const LIMIT: usize = 50;
+    const PAGE: i64 = 100;
+    let scope = portal.scope();
+    let tenant = scope.tenant();
+    let mut after = 0_i64;
+    let mut recipients = Vec::new();
+    while recipients.len() < LIMIT {
+        let candidates = tx
+            .sql()
+            .query(
+                "SELECT user_id FROM (
+                SELECT user_id FROM principal_capabilities
+                WHERE tenant_id=$1 AND capability=$3 AND is_allowed
+                UNION
+                SELECT p.user_id FROM authz_roles_for($1,NULL,$2) p
+                JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                WHERE (r.grant_all AND p.company_id IS NULL) OR EXISTS (
+                    SELECT 1 FROM role_capabilities c
+                    WHERE c.tenant_id=p.tenant_id AND c.role_id=p.role_id AND c.capability=$3
+                )
+             ) candidates WHERE user_id>$4 ORDER BY user_id LIMIT $5",
+                &[&tenant, &company, &crate::APPROVE_ORDERS, &after, &PAGE],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect::<Vec<i64>>();
+        let Some(&last) = candidates.last() else {
+            break;
+        };
+        after = last;
+        let staff = facade
+            .authentication
+            .live_staff(tx.sql(), scope, &candidates)
+            .await?;
+        for account in staff {
+            let effective = bilibi_authz::effective_capabilities_in_company(
+                tx.sql(),
+                scope,
+                account,
+                Some(company),
+            )
+            .await?;
+            if effective.allowed.contains(crate::APPROVE_ORDERS)
+                && effective.allowed.contains(crate::VIEW)
+            {
+                recipients.push(account);
+                if recipients.len() == LIMIT {
+                    break;
+                }
+            }
+        }
+        if candidates.len() < PAGE as usize {
+            break;
+        }
+    }
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    // Hold standing through the sink's active-account check so a concurrent
+    // account deletion cannot undo submission.
+    let recipients = tx
+        .sql()
+        .query(
+            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2)
+         AND kind='staff' AND deleted_at IS NULL AND status='active' ORDER BY id FOR SHARE",
+            &[&tenant, &recipients],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect::<Vec<i64>>();
+    if !recipients.is_empty() {
+        facade
+            .notifications
+            .notify(
+                tx,
+                scope,
+                &recipients,
+                &bilibi_notifications::Notice::new(title).url("/supply-chain/delivery-notices"),
+            )
+            .await?;
+    }
+    Ok(())
 }

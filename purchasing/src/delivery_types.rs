@@ -165,7 +165,7 @@ pub struct DeliveryNotice {
     pub notes: Option<String>,
     /// A private Media asset; a signed link is made only for a reader who may
     /// see this notice.
-    pub delivery_note_asset_id: Option<i64>,
+    pub(crate) documents: std::collections::BTreeMap<DeliveryDocumentKind, String>,
     pub version: i64,
     pub submitted_at: Option<SystemTime>,
     pub decided_at: Option<SystemTime>,
@@ -281,5 +281,54 @@ impl Default for DeliveryQuery {
             order_id: None,
             limit: crate::DEFAULT_LIMIT,
         }
+    }
+}
+
+/// The four document slots on a delivery notice.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryDocumentKind {
+    DeliveryNote,
+    PackingList,
+    ShippingDocument,
+    CertificateOfAnalysis,
+}
+
+impl DeliveryDocumentKind {
+    pub const ALL: [Self; 4] = [
+        Self::DeliveryNote,
+        Self::PackingList,
+        Self::ShippingDocument,
+        Self::CertificateOfAnalysis,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DeliveryNote => "delivery_note",
+            Self::PackingList => "packing_list",
+            Self::ShippingDocument => "shipping_document",
+            Self::CertificateOfAnalysis => "certificate_of_analysis",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::DeliveryNote => "Delivery note",
+            Self::PackingList => "Packing list",
+            Self::ShippingDocument => "Shipping document",
+            Self::CertificateOfAnalysis => "Certificate of analysis",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+impl DeliveryNotice {
+    pub fn has_document(&self, kind: DeliveryDocumentKind) -> bool {
+        self.documents.contains_key(&kind)
     }
 }

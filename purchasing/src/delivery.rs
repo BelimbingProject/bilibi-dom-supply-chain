@@ -23,7 +23,7 @@ use tokio_postgres::{GenericClient, Row};
 
 pub(crate) const NOTICE_SELECT: &str = "SELECT n.id,n.company_id,n.notice_number,n.order_id,o.order_number,\
  n.supplier_id,s.code,n.forwarder_id,f.code,f.name,n.status,n.reference,\
- to_char(n.expected_on,'YYYY-MM-DD'),n.notes,n.delivery_note_asset_id,n.version,n.submitted_at,\
+ to_char(n.expected_on,'YYYY-MM-DD'),n.notes,n.documents,n.version,n.submitted_at,\
  n.decided_at,n.decision_reason,n.decided_by_user_id,n.created_by_user_id,\
  n.created_by_impersonator_id,n.inserted_at,n.updated_at \
  FROM supply_chain_purchasing_delivery_notices n \
@@ -51,7 +51,7 @@ pub(crate) fn notice_from_row(row: &Row) -> Result<DeliveryNotice> {
         reference: row.try_get(11)?,
         expected_on: row.try_get(12)?,
         notes: row.try_get(13)?,
-        delivery_note_asset_id: row.try_get(14)?,
+        documents: serde_json::from_value(row.try_get(14)?).map_err(|_| Error::Internal)?,
         version: row.try_get(15)?,
         submitted_at: row.try_get(16)?,
         decided_at: row.try_get(17)?,
@@ -74,7 +74,7 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
         "supplier_id": notice.supplier_id, "forwarder_id": notice.forwarder_id,
         "status": notice.status.as_str(), "reference": notice.reference,
         "expected_on": notice.expected_on, "notes": notice.notes,
-        "delivery_note_asset_id": notice.delivery_note_asset_id, "version": notice.version,
+        "documents": notice.documents, "version": notice.version,
         "submitted_at": notice.submitted_at, "decided_at": notice.decided_at,
         "decision_reason": notice.decision_reason,
     })

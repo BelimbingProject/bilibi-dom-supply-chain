@@ -21,6 +21,7 @@ mod browse;
 mod contributions;
 mod custom;
 mod delivery;
+mod delivery_documents;
 mod delivery_portal;
 mod delivery_types;
 mod delivery_writes;
@@ -53,9 +54,9 @@ pub use contributions::{
     RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
 };
 pub use delivery_types::{
-    DeliveryChanges, DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
-    Forwarder, ForwarderChanges, FreightBill, FreightChanges, FreightEvent, FreightStatus,
-    NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
+    DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
+    DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
+    FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
@@ -535,6 +536,7 @@ pub struct Purchasing {
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
     notifications: Arc<bilibi_notifications::NotificationBoundary>,
     media: Arc<bilibi_media::Media>,
 }
@@ -543,6 +545,7 @@ impl Purchasing {
         mutations: Arc<MutationBoundary>,
         events: Arc<Events>,
         parties: Arc<bilibi_tenancy::PartyProofs>,
+        authentication: Arc<bilibi_tenancy::Authentication>,
         notifications: Arc<bilibi_notifications::NotificationBoundary>,
         media: Arc<bilibi_media::Media>,
     ) -> Self {
@@ -550,6 +553,7 @@ impl Purchasing {
             mutations,
             events,
             parties,
+            authentication,
             notifications,
             media,
         }
@@ -1969,57 +1973,6 @@ impl Purchasing {
             delivery_portal::NoticeAction::Cancel,
         )
         .await
-    }
-
-    /// Stores a delivery note the supplier uploaded for its own draft notice,
-    /// as a private Media asset, and keeps its id on the notice. The asset is
-    /// created here, so no caller can point the notice at someone else's file.
-    pub async fn portal_upload_delivery_note(
-        &self,
-        db: &mut Db,
-        portal: &bilibi_tenancy::PortalScope,
-        notice_id: i64,
-        filename: String,
-        bytes: Vec<u8>,
-    ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
-        delivery_portal::upload_delivery_note(self, db, portal, notice_id, filename, bytes).await
-    }
-
-    /// A signed, short-lived link to the delivery note of the supplier's own
-    /// notice, or `None` when it has none.
-    pub async fn portal_delivery_note_url(
-        &self,
-        db: &Db,
-        portal: &bilibi_tenancy::PortalScope,
-        notice_id: i64,
-    ) -> Result<Option<String>> {
-        let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        let Some(notice) =
-            delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await?
-        else {
-            return Ok(None);
-        };
-        match notice.delivery_note_asset_id {
-            Some(id) => Ok(Some(
-                self.media
-                    .stream_url(&**client, portal.scope(), id)
-                    .await
-                    .map_err(|_| Error::Internal)?,
-            )),
-            None => Ok(None),
-        }
     }
 
     // -- Forwarder portal --------------------------------------------------

@@ -1,6 +1,6 @@
 //! The delivery notice's writes: a supplier edits, submits and cancels its
-//! own draft; staff accept or reject a submitted one, assign its forwarder and
-//! keep its delivery note. The caller locks the notice first (`delivery`).
+//! own draft; staff accept or reject a submitted one and assign a forwarder.
+//! The caller locks the notice first (`delivery`).
 use crate::delivery::{
     get_notice, lock_notice, notice_from_row, notice_json, transition_refusal,
     validate_notice_lines, LockedNotice, NOTICE_SELECT,
@@ -453,58 +453,6 @@ pub(crate) async fn assign_forwarder(
                 id: notice_id,
                 old: notice_json(&before),
                 new: json!({"forwarder_id": forwarder_id}),
-            };
-            Ok(((), vec![change]))
-        })
-    })
-    .await?;
-    Ok(Outcome::Saved(
-        get_notice(tx.sql(), scope, company_id, notice_id)
-            .await?
-            .ok_or(Error::Internal)?,
-    ))
-}
-
-/// Sets (or clears) the delivery-note asset a supplier uploaded. The asset
-/// itself is stored by Media; this row is the only reference to it.
-pub(crate) async fn set_delivery_note(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    notice_id: i64,
-    locked: &LockedNotice,
-    asset_id: Option<i64>,
-) -> Result<Outcome<DeliveryNotice>> {
-    let tenant = scope.tenant();
-    if locked.status != DeliveryStatus::Draft {
-        return Ok(Outcome::Refused(transition_refusal(
-            locked.status,
-            "edited",
-        )));
-    }
-    let company_id = locked.company_id;
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let before = sql
-                .query_one(
-                    &format!(
-                        "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"
-                    ),
-                    &[&tenant, &company_id, &notice_id],
-                )
-                .await?;
-            let before = notice_from_row(&before)?;
-            sql.execute(
-                "UPDATE supply_chain_purchasing_delivery_notices SET delivery_note_asset_id=$3, \
-                   version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$4 AND status='draft'",
-                &[&tenant, &company_id, &asset_id, &notice_id],
-            )
-            .await?;
-            let change = Change {
-                kind: "supply_chain.purchasing.delivery_notice".into(),
-                id: notice_id,
-                old: notice_json(&before),
-                new: json!({"delivery_note_asset_id": asset_id}),
             };
             Ok(((), vec![change]))
         })

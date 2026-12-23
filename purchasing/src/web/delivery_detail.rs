@@ -1,7 +1,7 @@
 //! Selected delivery notice detail card, rejection form and confirmation
 //! dialog for `/supply-chain/delivery-notices`.
 use super::render;
-use crate::{DeliveryNotice, DeliveryStatus, Forwarder, FreightStatus};
+use crate::{DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Forwarder, FreightStatus};
 use bilibi_database::Result;
 use bilibi_ui::{Button, ButtonVariant, ConfirmDialog, Fact, Facts, Field, Form, Html, InputKind};
 
@@ -26,7 +26,7 @@ pub(super) fn selected_card(
         return Ok(Html::EMPTY);
     };
     let display = bilibi_datetime::DisplayContext::anonymous();
-    let facts = render(&Facts {
+    let mut facts = Facts {
         id: "notice-facts",
         items: vec![
             Fact {
@@ -59,16 +59,22 @@ pub(super) fn selected_card(
                         .map_or("—".into(), |d| super::format_date(&display, d)),
                 ),
             },
-            Fact {
-                title: "Delivery note",
-                id: "notice-document",
-                value: Html::text(match notice.delivery_note_asset_id {
-                    Some(_) => "Uploaded",
-                    None => "None",
-                }),
-            },
         ],
-    })?;
+    };
+    for kind in DeliveryDocumentKind::ALL {
+        let value = match notice.documents.get(&kind) {
+            Some(id) => {
+                super::delivery_documents::download_link(kind, &format!("/media/attachments/{id}"))?
+            }
+            None => Html::text("None"),
+        };
+        facts.items.push(Fact {
+            title: kind.label(),
+            id: kind.as_str(),
+            value,
+        });
+    }
+    let facts = render(&facts)?;
     let lines = notice
         .lines
         .iter()
