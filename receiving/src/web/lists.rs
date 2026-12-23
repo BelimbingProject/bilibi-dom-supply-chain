@@ -1,6 +1,6 @@
-//! What the receiving lists share: the FlexTable each list is drawn with,
-//! the built-in sortable columns it hosts, the in-memory sort over the
-//! facade's bounded rows, the two-line cell and a detail page's grid.
+//! Shared receiving list helpers: SQL-paged and bounded FlexTables,
+//! built-in sortable columns, in-memory sorting for bounded and detail
+//! grids, the two-line cell and a detail page's grid.
 use super::render;
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -111,6 +111,7 @@ impl Table<'_> {
 }
 
 /// A searched, paged FlexTable. `phone` names the columns a phone shows first.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paged_table(
     id: &str,
     caption: &str,

@@ -178,8 +178,9 @@ impl Receiving {
     }
 
     /// Receipts matching number, order number, delivery note, opening
-    /// reference or supplier name, one page at a time. `list_receipts` stays
-    /// capped. Capability [`VIEW`].
+    /// reference or (where the caller also holds Purchasing `view`) supplier
+    /// name or code, one page at a time. `list_receipts` stays capped.
+    /// Capability [`VIEW`].
     pub async fn browse_receipts(
         &self,
         db: &Db,

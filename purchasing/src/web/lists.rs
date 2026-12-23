@@ -1,6 +1,5 @@
-//! What both pages' lists share: the FlexTable each list is drawn with,
-//! the built-in columns it hosts, the in-memory sort over the facade's
-//! bounded rows, and the two-line cell.
+//! Shared list helpers: SQL-paged and bounded FlexTables, built-in columns,
+//! in-memory sorting for bounded and detail lists, and the two-line cell.
 use super::render;
 use crate::ListBrowse;
 use askama::Template;
@@ -124,6 +123,7 @@ pub(super) fn table(
 }
 
 /// A searched, paged FlexTable. `phone` names the columns a phone shows first.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paged_table(
     id: &str,
     caption: &str,

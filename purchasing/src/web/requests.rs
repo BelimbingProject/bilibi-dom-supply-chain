@@ -55,9 +55,9 @@ const TABS: [&str; 6] = [
     "cancelled",
 ];
 
-/// The tab is Bilimbi's `status` query value, `all` by default; sorting is
-/// on the columns Bilimbi shows, in memory over the facade's bounded list,
-/// newest number first as the facade orders it.
+/// The tab is Bilimbi's `status` query value, `all` by default; search,
+/// sorting and paging run in SQL through `browse_requests`, newest number
+/// first by default.
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
         sortable: BTreeMap::from([

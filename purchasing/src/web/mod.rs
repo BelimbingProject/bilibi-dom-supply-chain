@@ -647,6 +647,7 @@ pub(super) fn company_filter(
 }
 
 /// Search plus the company combobox, on one toolbar.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn list_toolbar(
     id: &str,
     search_id: &str,

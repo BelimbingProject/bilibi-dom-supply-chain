@@ -218,7 +218,9 @@ fn receipt_sort(sort: &str, descending: bool) -> String {
 
 /// One page of receipts. `supplier_ids` are purchasing suppliers whose name
 /// or code matched the search; this query does not read purchasing tables.
-/// `sort_sql` is a whitelist fragment from [`receipt_sort`].
+/// `sort` is mapped to an ORDER BY expression through [`receipt_sort`]'s
+/// whitelist.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn browse(
     c: &(impl GenericClient + Sync),
     tenant: i64,

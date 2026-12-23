@@ -8,7 +8,7 @@ Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a se
 
 | Operations | Capability suffix under `supply-chain.receiving` |
 | --- | --- |
-| `get_settings`, `list_receipts`, `get_receipt`, `find_receipt_by_number`, `order_receipts`, `order_line_receipts`, `list_postings` | `view` |
+| `get_settings`, `list_receipts`, `browse_receipts`, `get_receipt`, `find_receipt_by_number`, `order_receipts`, `order_line_receipts`, `list_postings` | `view` |
 | `configure` | `configuration.manage` |
 | `create_receipt`, `update_receipt`, `cancel_receipt` | `receipts.manage` |
 | `post_receipt`, `reverse_receipt` | `receipts.post-receipt` |
@@ -45,7 +45,7 @@ Migration `supply-chain-receiving-001-receipts` creates receipts, receipt lines,
 
 ## Reads
 
-- `list_receipts` sorts by number descending, with optional status/order filter and 1–500 limit (default 100). It includes lines in receipt-line order and empty history. `browse_receipts` searches number, order number, delivery note, opening reference or supplier name and returns one page (limit 1 to 100) plus the count of every match. Single reads/writes also include history in event-ID order and derived original/reversal links.
+- `list_receipts` sorts by number descending, with optional status/order filter and 1–500 limit (default 100). It includes lines in receipt-line order and empty history. `browse_receipts` searches number, order number, delivery note, opening reference or (where the caller also holds Purchasing `view`) supplier name or code, and returns one page (limit 1 to 100, offset 0 to 100,000,000) plus the count of every match. Single reads/writes also include history in event-ID order and derived original/reversal links.
 - `list_postings(PostingQuery)` leaves out opening receipts and returns `{posting_id, posted_at, receipt}` ascending by posting-history ID, strictly after the cursor. The timestamp is that history row's database timestamp; nested history is empty. Omitted cursor starts at zero; explicitly supplied cursors must be positive. Receipt/outbox IDs are not cursors. Reversal links in old posting views can become populated later.
 - `order_receipts`/`order_line_receipts` aggregate posted lines, including superseded order lines, adding normal and subtracting reversal accepted **and rejected** quantities. Contributions keep positive-direction quantities and sort by header posting timestamp then receipt ID. Latest contributing snapshots supply order facts. No matching line returns its supplied ID, null facts, zero quantities and no receipts; no matching order returns an empty list. These historical summaries intentionally return all contributions for the requested order/line, matching Bilimbi.
 
