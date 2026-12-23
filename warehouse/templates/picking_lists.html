@@ -59,7 +59,7 @@
 <form id="picking-so-location-form" data-event="confirm_create_from_sales_order">
 {% call forms::input(field=pick_so.location) %}{% endcall %}
 {%- if !pick_so.suggestions.is_empty() %}
-<datalist id="picking-so-location-options">{%- for code in pick_so.suggestions %}<option value="{{ code }}"></option>{%- endfor %}</datalist>
+<datalist id="picking-so-location-options">{%- for opt in pick_so.suggestions %}<option value="{{ opt.code }}"{% if !opt.label.is_empty() %} label="{{ opt.label }}"{% endif %}></option>{%- endfor %}</datalist>
 {%- endif %}
 {%- if pick_so.can_configure %}
 {% call forms::input(field=pick_so.save_as_default) %}{% endcall %}

@@ -509,7 +509,7 @@ impl Returns {
             ),
         )?;
         let actions = if self.can_manage {
-            super::lists::create_action("open-return", "purchase return", "open_return")?
+            super::lists::create_action("open-return", "Purchase return", "open_return")?
         } else {
             Html::EMPTY
         };

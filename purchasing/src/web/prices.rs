@@ -536,7 +536,7 @@ impl Prices {
             ),
         )?;
         let actions = if self.can_configure {
-            super::lists::create_action("open-agreement", "price agreement", "open_agreement")?
+            super::lists::create_action("open-agreement", "Price agreement", "open_agreement")?
         } else {
             Html::EMPTY
         };

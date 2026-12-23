@@ -4,6 +4,7 @@ use super::{
     allowed_companies, company_choices, or_empty, packing_address, packing_badge, pick_company,
     picking_address, render, text, CompanyName, Core, Flash,
 };
+use crate::display_names::LocationNames;
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
@@ -81,6 +82,7 @@ pub(super) struct PackingLists {
     company_query: Option<String>,
     company_search: String,
     packing_lists: Vec<PackingList>,
+    locations: LocationNames,
     flash: Flash,
 }
 
@@ -115,6 +117,7 @@ impl PackingLists {
             company_query: query.get("company").cloned(),
             company_search: String::new(),
             packing_lists: Vec::new(),
+            locations: LocationNames::default(),
             flash: Flash::default(),
         })
     }
@@ -134,7 +137,7 @@ impl PackingLists {
             .unwrap_or("")
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if !self.rows_changed {
             return Ok(());
         }
@@ -169,6 +172,7 @@ impl PackingLists {
         )?;
         self.table_columns
             .load(&self.packing_lists, |p| p.id.to_string());
+        self.locations = self.core.resolve_locations(db, scope, &listed).await;
         Ok(())
     }
 
@@ -231,6 +235,10 @@ impl PackingLists {
         let toolbar = render(&FilterToolbar::new("packing-filters", controls))?;
 
         let needle = self.list.search.trim().to_lowercase();
+        let locations = &self.locations;
+        fn warehouse_label<'a>(locations: &'a LocationNames, pk: &'a PackingList) -> &'a str {
+            locations.display(pk.company_id, &pk.warehouse_location_code)
+        }
         let mut filtered: Vec<&PackingList> = self
             .packing_lists
             .iter()
@@ -238,6 +246,9 @@ impl PackingLists {
                 needle.is_empty()
                     || format!("pkg-{}", pk.packing_number).contains(&needle)
                     || format!("pkl-{}", pk.picking_number).contains(&needle)
+                    || warehouse_label(locations, pk)
+                        .to_lowercase()
+                        .contains(&needle)
                     || pk.warehouse_location_code.to_lowercase().contains(&needle)
                     || pk
                         .sales_order_number
@@ -252,7 +263,7 @@ impl PackingLists {
                 .company_name(a.company_id)
                 .cmp(self.company_name(b.company_id)),
             "picking" => a.picking_number.cmp(&b.picking_number),
-            "warehouse" => a.warehouse_location_code.cmp(&b.warehouse_location_code),
+            "warehouse" => warehouse_label(locations, a).cmp(warehouse_label(locations, b)),
             "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
             "packages" => a.packages.len().cmp(&b.packages.len()),
             "status" => a.status.as_str().cmp(b.status.as_str()),
@@ -287,7 +298,7 @@ impl PackingLists {
                             body: Html::text(&format!("PKL-{}", pk.picking_number)),
                         })?,
                     )
-                    .slot("warehouse", Html::text(&pk.warehouse_location_code))
+                    .slot("warehouse", Html::text(warehouse_label(locations, pk)))
                     .slot(
                         "sales_order",
                         Html::text(pk.sales_order_number.as_deref().unwrap_or("—")),

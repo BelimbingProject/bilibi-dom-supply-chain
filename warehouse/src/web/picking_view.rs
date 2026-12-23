@@ -1,8 +1,11 @@
 //! Table renderers for Picking lists (`/supply-chain/picking-lists`) and
 //! Picking list detail (`/supply-chain/picking-lists/{id}`).
-use super::lists::{sort, Grid};
+use super::lists::{sort, Grid, TwoLineCell};
 use super::{label, packing_address, packing_badge, picking_address, picking_badge, render};
-use crate::picking_contributions::{PACKING_LIST_RECORD_KIND, PICKING_LIST_RECORD_KIND};
+use crate::display_names::{CustomerNames, LocationNames};
+use crate::picking_contributions::{
+    PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
+};
 use crate::{
     ConfirmedSalesOrder, PackingEvent, PackingList, PackingPackage, PackingPackageLine,
     PickingAllocation, PickingEvent, PickingList, PickingListLine,
@@ -11,8 +14,9 @@ use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_ui::{
-    list_state::ParamNames, Button, ButtonVariant, EmptyState, Field, Filter, FlexRow, FlexTable,
-    Html, InputKind, ListColumns, ListSpec, ListState, Pagination, RecordLink, SortDir, TableEmpty,
+    list_state::ParamNames, Button, ButtonVariant, Cluster, EmptyState, Filter, FlexRow, FlexTable,
+    Html, ListColumns, ListSpec, ListState, Pagination, RecordLink, RowMode, SortDir, Tab,
+    TableEmpty, Tabs,
 };
 use rust_decimal::Decimal;
 use std::{
@@ -75,69 +79,55 @@ pub(super) fn parse_picking_lists_state(query: &HashMap<String, String>) -> Resu
     ListState::parse(query, PICKING_LISTS_SPEC.clone()).map_err(|_| Error::Internal)
 }
 
-#[derive(Template)]
-#[template(path = "record_actions.html")]
-struct Actions {
-    buttons: Vec<Html>,
-    forms: Vec<ActionForm>,
-    final_note: Option<String>,
-    forbidden_note: Option<String>,
-}
-
-pub(super) struct ActionForm {
-    pub id: &'static str,
-    pub action: Field,
-    pub reason: Field,
-    pub button: Html,
-}
-
-pub(super) fn render_record_actions(
-    buttons: Vec<Html>,
-    forms: Vec<ActionForm>,
-    is_terminal: bool,
-    status_str: &str,
-    record_label: &str,
-    forbidden_action: &str,
-) -> Result<Html> {
-    let final_note = is_terminal.then(|| {
-        format!(
-            "This {record_label} is {}.",
-            label(status_str).to_lowercase()
-        )
-    });
-    let forbidden_note = (!is_terminal && buttons.is_empty() && forms.is_empty())
-        .then(|| bilibi_ui::forbidden(forbidden_action));
-    render(&Actions {
-        buttons,
-        forms,
-        final_note,
-        forbidden_note,
+pub(super) fn render_picking_lists_header(can_configure: bool, can_manage: bool) -> Result<Html> {
+    let mut header_buttons = Vec::new();
+    if can_configure {
+        header_buttons.push(render(&Button {
+            id: "open-picking-settings",
+            button_type: "button",
+            event: "open_settings",
+            body: Html::text("Default picking location"),
+            ..Button::default()
+        })?);
+    }
+    if can_manage {
+        header_buttons.push(render(&Button {
+            id: "new-picking-list",
+            button_type: "button",
+            variant: ButtonVariant::Primary,
+            event: "open_picking",
+            body: Html::text("New picking list"),
+            ..Button::default()
+        })?);
+    }
+    render(&Cluster {
+        parts: header_buttons,
     })
 }
 
-pub(super) fn cancel_action_form(
-    form_id: &'static str,
-    reason_id: &'static str,
-    button_id: &'static str,
-    button_label: &str,
-) -> Result<ActionForm> {
-    Ok(ActionForm {
-        id: form_id,
-        action: Field::named("action")
-            .kind(InputKind::Hidden)
-            .value("cancel"),
-        reason: Field::named("reason")
-            .id(reason_id)
-            .label("Cancel reason")
-            .required()
-            .wrapper_class("mb-0"),
-        button: render(&Button {
-            id: button_id,
-            button_type: "submit",
-            variant: ButtonVariant::Danger,
-            body: Html::text(button_label),
-            ..Button::default()
-        })?,
+pub(super) fn render_picking_lists_tabs(
+    current: &str,
+    lists_count: usize,
+    orders_count: usize,
+) -> Result<Html> {
+    let lists_addr = format!("{PICKING_LISTS_PATH}?tab=lists");
+    let orders_addr = format!("{PICKING_LISTS_PATH}?tab=orders");
+    render(&Tabs {
+        id: "picking-lists-tabs",
+        label: "Picking views",
+        class: "mt-5",
+        tabs: vec![
+            Tab {
+                id: "picking-tab-lists",
+                count: lists_count.to_string(),
+                ..Tab::patch(&lists_addr, "All lists", current == "lists")
+            },
+            Tab {
+                id: "picking-tab-orders",
+                count: orders_count.to_string(),
+                ..Tab::patch(&orders_addr, "Confirmed sales orders", current == "orders")
+            },
+        ],
     })
 }
 
@@ -160,15 +150,31 @@ pub(super) fn render_sales_orders_table(
     list: &mut ListState,
     columns: &ListColumns,
     orders: &[ConfirmedSalesOrder],
+    customers: &CustomerNames,
     needle: &str,
     can_manage: bool,
     company_name: impl Fn(i64) -> String,
 ) -> Result<Html> {
+    fn order_customer_label<'a>(
+        customers: &'a CustomerNames,
+        o: &'a ConfirmedSalesOrder,
+    ) -> &'a str {
+        customers
+            .display(
+                o.customer_kind.as_deref(),
+                o.customer_id,
+                o.customer_code.as_deref(),
+            )
+            .unwrap_or("—")
+    }
     let mut filtered: Vec<&ConfirmedSalesOrder> = orders
         .iter()
         .filter(|o| {
             needle.is_empty()
                 || o.sales_order_number.to_lowercase().contains(needle)
+                || order_customer_label(customers, o)
+                    .to_lowercase()
+                    .contains(needle)
                 || o.customer_code
                     .as_deref()
                     .unwrap_or("")
@@ -179,7 +185,7 @@ pub(super) fn render_sales_orders_table(
     sort(&mut filtered, list, |a, b, col| match col {
         "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
         "order" => a.sales_order_number.cmp(&b.sales_order_number),
-        "customer" => a.customer_code.cmp(&b.customer_code),
+        "customer" => order_customer_label(customers, a).cmp(order_customer_label(customers, b)),
         "lines" => a.lines.len().cmp(&b.lines.len()),
         "open_qty" => {
             let qa: Decimal = a.lines.iter().map(|l| l.open_quantity()).sum();
@@ -197,10 +203,7 @@ pub(super) fn render_sales_orders_table(
             let mut row = FlexRow::new(o.id.to_string())
                 .slot("company", Html::text(&company_name(o.company_id)))
                 .slot("order", Html::text(&o.sales_order_number))
-                .slot(
-                    "customer",
-                    Html::text(o.customer_code.as_deref().unwrap_or("—")),
-                )
+                .slot("customer", Html::text(order_customer_label(customers, o)))
                 .slot("lines", Html::text(&o.lines.len().to_string()))
                 .slot("open_qty", Html::text(&super::format_qty(open_total)));
             if can_manage {
@@ -241,23 +244,44 @@ pub(super) fn render_sales_orders_table(
     render(&table)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_picking_lists_table(
     list: &mut ListState,
     columns: &ListColumns,
     lists: &[PickingList],
+    locations: &LocationNames,
+    customers: &CustomerNames,
     needle: &str,
     framed: bool,
     company_name: impl Fn(i64) -> String,
 ) -> Result<Html> {
+    fn warehouse_label<'a>(locations: &'a LocationNames, p: &'a PickingList) -> &'a str {
+        locations.display(p.company_id, &p.warehouse_location_code)
+    }
+    fn list_customer_label<'a>(customers: &'a CustomerNames, p: &'a PickingList) -> &'a str {
+        customers
+            .display(
+                p.customer_kind.as_deref(),
+                p.customer_id,
+                p.customer_code.as_deref(),
+            )
+            .unwrap_or("")
+    }
     let mut filtered: Vec<&PickingList> = lists
         .iter()
         .filter(|p| {
             needle.is_empty()
                 || format!("pkl-{}", p.picking_number).contains(needle)
+                || warehouse_label(locations, p)
+                    .to_lowercase()
+                    .contains(needle)
                 || p.warehouse_location_code.to_lowercase().contains(needle)
                 || p.sales_order_number
                     .as_deref()
                     .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+                || list_customer_label(customers, p)
                     .to_lowercase()
                     .contains(needle)
                 || p.customer_code
@@ -269,7 +293,7 @@ pub(super) fn render_picking_lists_table(
         .collect();
     sort(&mut filtered, list, |a, b, col| match col {
         "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
-        "warehouse" => a.warehouse_location_code.cmp(&b.warehouse_location_code),
+        "warehouse" => warehouse_label(locations, a).cmp(warehouse_label(locations, b)),
         "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
         "lines" => a.lines.len().cmp(&b.lines.len()),
         "progress" => {
@@ -300,7 +324,7 @@ pub(super) fn render_picking_lists_table(
                         body: Html::text(&format!("PKL-{}", p.picking_number)),
                     })?,
                 )
-                .slot("warehouse", Html::text(&p.warehouse_location_code))
+                .slot("warehouse", Html::text(warehouse_label(locations, p)))
                 .slot(
                     "sales_order",
                     Html::text(p.sales_order_number.as_deref().unwrap_or("—")),
@@ -349,10 +373,20 @@ pub(super) fn render_detail_tables(
     packings_grid: &Grid,
     history_grid: &Grid,
 ) -> Result<(Html, Html, Html, Html)> {
+    let compact_lines = lines_grid.columns.mode() == RowMode::Compact;
+    fn item_sort(l: &PickingListLine) -> &str {
+        l.description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(&l.item_ref)
+    }
     let mut lines: Vec<&PickingListLine> = list.lines.iter().collect();
     sort(&mut lines, &lines_grid.list, |a, b, col| match col {
         "bin" => a.bin_code.cmp(&b.bin_code),
-        "item" => a.item_ref.cmp(&b.item_ref),
+        "item" => item_sort(a)
+            .cmp(item_sort(b))
+            .then(a.item_ref.cmp(&b.item_ref)),
         "unit" => a.unit.cmp(&b.unit),
         "requested" => a.requested_quantity.cmp(&b.requested_quantity),
         "picked" => a.picked_quantity.cmp(&b.picked_quantity),
@@ -367,14 +401,22 @@ pub(super) fn render_detail_tables(
     let line_rows: Vec<FlexRow> = lines
         .into_iter()
         .map(|l| {
-            let item = match l.description.as_deref() {
-                Some(d) if !d.is_empty() => format!("{} — {d}", l.item_ref),
-                _ => l.item_ref.clone(),
+            let item = match l
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
+                Some(desc) => render(&TwoLineCell {
+                    first: Html::text(desc),
+                    second: (!compact_lines).then_some(l.item_ref.as_str()),
+                })?,
+                None => Html::text(&l.item_ref),
             };
-            FlexRow::new(l.id.to_string())
+            Ok(FlexRow::new(l.id.to_string())
                 .slot("seq", Html::text(&l.pick_sequence.to_string()))
                 .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
-                .slot("item", Html::text(&item))
+                .slot("item", item)
                 .slot("unit", Html::text(&l.unit))
                 .slot(
                     "requested",
@@ -389,14 +431,14 @@ pub(super) fn render_detail_tables(
                 .slot(
                     "short_reason",
                     Html::text(l.short_reason.as_deref().unwrap_or("—")),
-                )
+                ))
         })
-        .collect();
-    let lines_table = lines_grid.table_phone(
+        .collect::<Result<Vec<_>>>()?;
+    let lines_table = lines_grid.table_phone_table(
         "Pick lines",
         line_rows,
         EmptyState::missing("No lines", "This picking list has no lines."),
-        &["item", "bin", "requested", "remaining"],
+        &["item", "requested", "remaining"],
     )?;
 
     let mut allocs: Vec<&PickingAllocation> = list.allocations.iter().collect();
@@ -650,12 +692,24 @@ pub(super) fn render_packing_tables(
     Ok((packages_table, items_table, history_table))
 }
 
-pub(super) fn render_picking_facts(list: &PickingList) -> Result<Html> {
+pub(super) fn render_picking_facts(
+    list: &PickingList,
+    locations: &LocationNames,
+    customers: &CustomerNames,
+) -> Result<Html> {
+    let warehouse_name = locations.display(list.company_id, &list.warehouse_location_code);
+    let customer_name = customers
+        .display(
+            list.customer_kind.as_deref(),
+            list.customer_id,
+            list.customer_code.as_deref(),
+        )
+        .unwrap_or("—");
     let mut fact_items = vec![
         bilibi_ui::Fact {
             title: "Warehouse location",
             id: "fact-warehouse",
-            value: Html::text(&list.warehouse_location_code),
+            value: Html::text(warehouse_name),
         },
         bilibi_ui::Fact {
             title: "Sales order",
@@ -665,7 +719,7 @@ pub(super) fn render_picking_facts(list: &PickingList) -> Result<Html> {
         bilibi_ui::Fact {
             title: "Customer",
             id: "fact-customer",
-            value: Html::text(list.customer_code.as_deref().unwrap_or("—")),
+            value: Html::text(customer_name),
         },
         bilibi_ui::Fact {
             title: "Reference",

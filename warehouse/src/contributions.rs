@@ -137,6 +137,7 @@ inventory::submit! {
                             s.get(bilibi_templates::SERVICE)?,
                             s.get(bilibi_branding::SERVICE)?,
                             s.get("base/settings.store")?,
+                            s.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?,
                         )),
                     )))
                 },
@@ -151,6 +152,7 @@ inventory::submit! {
                             s.get(bilibi_templates::SERVICE)?,
                             s.get(bilibi_branding::SERVICE)?,
                             s.get("base/settings.store")?,
+                            s.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?,
                         )),
                     )))
                 },
@@ -164,6 +166,7 @@ inventory::submit! {
                             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
                             s.get::<bilibi_locale::Locales>("base/locale.locales")?,
                             s.get(bilibi_agent_api::page::SERVICE)?,
+                            s.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?,
                             s.get("base/principal_directory.directory")?,
                         ),
                     ))))

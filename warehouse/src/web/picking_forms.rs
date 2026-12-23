@@ -556,6 +556,64 @@ pub(super) fn create_packing_payload(
     })
 }
 
+pub(super) fn draft_edit_lines(list: &PickingList) -> Vec<DraftPickLine> {
+    list.lines
+        .iter()
+        .map(|l| DraftPickLine {
+            source_order_line_number: l.source_order_line_number,
+            product_id: l.product_id,
+            item_ref: l.item_ref.clone(),
+            description: l.description.clone().unwrap_or_default(),
+            unit: l.unit.clone(),
+            bin_code: l.bin_code.clone().unwrap_or_default(),
+            pick_sequence: l.pick_sequence.to_string(),
+            quantity: l.requested_quantity.to_string(),
+        })
+        .collect()
+}
+
+pub(super) fn initial_confirm_pick_rows(list: &PickingList) -> Vec<DraftConfirmPickRow> {
+    let mut rows: Vec<DraftConfirmPickRow> = list
+        .lines
+        .iter()
+        .filter(|l| l.remaining_quantity() > rust_decimal::Decimal::ZERO)
+        .map(|l| DraftConfirmPickRow {
+            line_id: l.id.to_string(),
+            lot_code: String::new(),
+            quantity: l.remaining_quantity().to_string(),
+            short_quantity: String::new(),
+            short_reason: String::new(),
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(DraftConfirmPickRow::default());
+    }
+    rows
+}
+
+pub(super) fn initial_pack_rows(list: &PickingList) -> Vec<DraftPackRow> {
+    let mut rows: Vec<DraftPackRow> = list
+        .allocations
+        .iter()
+        .filter(|a| a.unpacked_quantity() > rust_decimal::Decimal::ZERO)
+        .map(|a| DraftPackRow {
+            package_type: "Carton".into(),
+            allocation_id: a.id.to_string(),
+            quantity: a.unpacked_quantity().to_string(),
+            weight_unit: "kg".into(),
+            dimension_unit: "cm".into(),
+            ..Default::default()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(DraftPackRow {
+            package_type: "Carton".into(),
+            ..Default::default()
+        });
+    }
+    rows
+}
+
 pub(super) fn build_packing_header_fields(
     form_name: &str,
     prefix: &str,

@@ -6,6 +6,13 @@ use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, Field, InputKind};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub(super) struct LocationOption {
+    pub code: String,
+    pub label: String,
+}
 
 pub(super) struct PendingSalesOrderPick {
     pub company_id: i64,
@@ -13,14 +20,14 @@ pub(super) struct PendingSalesOrderPick {
     pub sales_order_number: String,
     pub location_code: String,
     pub save_as_default: bool,
-    pub suggestions: Vec<String>,
+    pub suggestions: Vec<LocationOption>,
 }
 
 pub(super) struct SalesOrderPickModal {
     pub open: bool,
     pub description: String,
     pub location: Field,
-    pub suggestions: Vec<String>,
+    pub suggestions: Vec<LocationOption>,
     pub can_configure: bool,
     pub save_as_default: Field,
     pub settings_href: String,
@@ -119,7 +126,19 @@ pub(super) async fn start_from_sales_order(
             .find(|o| o.company_id == cid && o.sales_order_id == so_id)
             .map(|o| o.sales_order_number.clone())
             .unwrap_or_else(|| format!("#{so_id}"));
-        let suggestions = or_empty(core.warehouse.list_location_codes(db, scope, cid).await)?;
+        let known = or_empty(core.warehouse.list_location_codes(db, scope, cid).await)?;
+        let factory_locations = core.resolve_locations(db, scope, &[cid]).await;
+        let mut by_code: BTreeMap<String, String> = BTreeMap::new();
+        for (code, name) in factory_locations.for_company(cid) {
+            by_code.insert(code, name);
+        }
+        for code in known {
+            by_code.entry(code).or_default();
+        }
+        let suggestions = by_code
+            .into_iter()
+            .map(|(code, label)| LocationOption { code, label })
+            .collect();
         return Ok(SalesOrderPickOutcome::Opened(PendingSalesOrderPick {
             company_id: cid,
             sales_order_id: so_id,

@@ -5,6 +5,7 @@
 //! One authorized facade over private SQL, validation, lifecycle and v1 events.
 mod agent;
 mod contributions;
+mod display_names;
 mod events;
 mod fulfill;
 mod lifecycle;
@@ -83,6 +84,10 @@ pub struct Warehouse {
 }
 
 impl Warehouse {
+    pub(crate) fn parties(&self) -> &PartyProofs {
+        &self.parties
+    }
+
     pub async fn get_in_transit_location(
         &self,
         db: &Db,

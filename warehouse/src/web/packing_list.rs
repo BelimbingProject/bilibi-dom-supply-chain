@@ -4,8 +4,12 @@
 use super::calls;
 use super::lists::Grid;
 use super::picking_forms::build_packing_header_fields;
-use super::picking_view::{cancel_action_form, render_packing_tables, render_record_actions};
+use super::picking_view::render_packing_tables;
+use super::record_actions::{
+    render_cancel_dialog, render_record_actions, CancelDialogSpec, CancelDraft,
+};
 use super::{capabilities, or_none, packing_badge, picking_address, render, text, Core, Flash};
+use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{PACKING_LISTS_PATH, PICKING_LIST_RECORD_KIND};
 use crate::{PackingList, PACK, PICKING_MANAGE};
 use askama::Template;
@@ -43,13 +47,15 @@ struct View<'a> {
 enum PendingDialog {
     None,
     Complete(i32),
-    Cancel(String, i32),
+    Cancel(CancelDraft),
 }
 
 pub(super) struct PackingListPage {
     core: Arc<Core>,
     id: i64,
     packing: Option<PackingList>,
+    customers: CustomerNames,
+    locations: LocationNames,
     can_manage: bool,
     can_pack: bool,
     display: DisplayContext,
@@ -73,6 +79,8 @@ impl PackingListPage {
             core,
             id,
             packing: None,
+            customers: CustomerNames::default(),
+            locations: LocationNames::default(),
             can_manage: false,
             can_pack: false,
             display: DisplayContext::anonymous(),
@@ -134,20 +142,22 @@ impl PackingListPage {
         Ok(())
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
-        let client = db.get().await?;
-        let locale = self
-            .core
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        self.display = self
-            .core
-            .display
-            .display(&**client, scope, None, locale)
-            .await?;
+        {
+            let client = db.get().await?;
+            let locale = self
+                .core
+                .locales
+                .resolve(&**client, scope, None)
+                .await?
+                .locale;
+            self.display = self
+                .core
+                .display
+                .display(&**client, scope, None, locale)
+                .await?;
+        }
 
         self.packing = if self.id > 0 {
             or_none(
@@ -160,6 +170,14 @@ impl PackingListPage {
             None
         };
         if let Some(pk) = &self.packing {
+            let cid = pk.company_id;
+            let c_ref = [(
+                pk.customer_kind.as_deref(),
+                pk.customer_id,
+                pk.customer_code.as_deref(),
+            )];
+            self.customers = self.core.resolve_customers(db, scope, &c_ref).await?;
+            self.locations = self.core.resolve_locations(db, scope, &[cid]).await;
             self.packages_grid
                 .columns
                 .load(&pk.packages, |p| p.id.to_string());
@@ -175,6 +193,8 @@ impl PackingListPage {
                 .columns
                 .load(&pk.events, |e| e.id.to_string());
         } else {
+            self.customers = CustomerNames::default();
+            self.locations = LocationNames::default();
             self.editing = false;
             self.dialog = PendingDialog::None;
         }
@@ -234,6 +254,17 @@ impl PackingListPage {
             class: "text-link hover:underline",
             body: Html::text(&format!("PKL-{}", packing.picking_number)),
         })?;
+        let warehouse_name = self
+            .locations
+            .display(packing.company_id, &packing.warehouse_location_code);
+        let customer_name = self
+            .customers
+            .display(
+                packing.customer_kind.as_deref(),
+                packing.customer_id,
+                packing.customer_code.as_deref(),
+            )
+            .unwrap_or("—");
         let mut fact_items = vec![
             Fact {
                 title: "Picking list",
@@ -243,7 +274,7 @@ impl PackingListPage {
             Fact {
                 title: "Warehouse location",
                 id: "fact-warehouse",
-                value: Html::text(&packing.warehouse_location_code),
+                value: Html::text(warehouse_name),
             },
             Fact {
                 title: "Sales order",
@@ -253,7 +284,7 @@ impl PackingListPage {
             Fact {
                 title: "Customer",
                 id: "fact-customer",
-                value: Html::text(packing.customer_code.as_deref().unwrap_or("—")),
+                value: Html::text(customer_name),
             },
             Fact {
                 title: "Ship to",
@@ -284,7 +315,6 @@ impl PackingListPage {
         })?;
 
         let mut buttons = Vec::new();
-        let mut forms = Vec::new();
         if self.can_manage && packing.status.can_edit() {
             buttons.push(render(&Button {
                 id: "edit-packing-list",
@@ -305,16 +335,17 @@ impl PackingListPage {
             })?);
         }
         if self.can_manage && packing.status.can_cancel() {
-            forms.push(cancel_action_form(
-                "packing-cancel-form",
-                "packing-cancel-reason",
-                "cancel-packing-btn",
-                "Cancel packing list",
-            )?);
+            buttons.push(render(&Button {
+                id: "cancel-packing-btn",
+                button_type: "button",
+                variant: ButtonVariant::Danger,
+                event: "open_cancel",
+                body: Html::text("Cancel packing list"),
+                ..Button::default()
+            })?);
         }
         let actions = render_record_actions(
             buttons,
-            forms,
             packing.status.is_terminal(),
             packing.status.as_str(),
             "packing list",
@@ -349,20 +380,26 @@ impl PackingListPage {
                     cancel_event: "dismiss",
                 })?
             }
-            PendingDialog::Cancel(_, _) => {
+            PendingDialog::Cancel(draft) => {
                 let consequence = format!(
                     "Draft packing list PKG-{} will be cancelled.",
                     packing.packing_number
                 );
-                render(&ConfirmDialog {
-                    id: "cancel-packing-dialog",
-                    consequence: &consequence,
-                    detail: "Picked quantities reserved by this draft will be released. This cannot be undone.",
-                    confirm: "Cancel packing list",
-                    working: "Cancelling…",
-                    confirm_event: "confirm_cancel_packing",
-                    cancel_event: "dismiss",
-                })?
+                render_cancel_dialog(
+                    CancelDialogSpec {
+                        id: "cancel-packing-dialog",
+                        form_id: "packing-cancel-form",
+                        reason_id: "packing-cancel-reason",
+                        consequence: &consequence,
+                        detail: "Picked quantities reserved by this draft will be released. This cannot be undone.",
+                        confirm: "Cancel packing list",
+                        working: "Cancelling…",
+                        confirm_event: "confirm_cancel_packing",
+                        cancel_event: "dismiss",
+                    },
+                    draft,
+                    self.flash.map(),
+                )?
             }
         };
 
@@ -405,7 +442,10 @@ impl PackingListPage {
                         .and_then(Value::as_str),
                 );
             }
-            "dismiss" => self.dialog = PendingDialog::None,
+            "dismiss" => {
+                self.dialog = PendingDialog::None;
+                self.flash = Flash::default();
+            }
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
@@ -482,16 +522,14 @@ impl PackingListPage {
                     self.dialog = PendingDialog::Complete(pk.revision);
                 }
             }
-            "transition" => {
+            "open_cancel" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = &self.packing {
-                    let reason = text(payload, "reason").trim().to_owned();
-                    if reason.is_empty() {
-                        self.flash.error("Enter a cancellation reason.");
-                    } else {
-                        self.dialog = PendingDialog::Cancel(reason, pk.revision);
+                    if pk.status.can_cancel() {
+                        self.flash = Flash::default();
+                        self.dialog = PendingDialog::Cancel(CancelDraft::new(pk.revision));
                     }
                 }
             }
@@ -528,14 +566,17 @@ impl PackingListPage {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel packing lists");
-                } else if let (Some(pk), PendingDialog::Cancel(reason, rev)) =
-                    (self.packing.clone(), self.dialog.clone())
+                } else if let (Some(pk), PendingDialog::Cancel(draft)) =
+                    (self.packing.clone(), &mut self.dialog)
                 {
-                    self.dialog = PendingDialog::None;
+                    let submitted = text(payload, "reason");
+                    let Some(reason) = draft.validate(submitted) else {
+                        return Ok(());
+                    };
                     let input = json!({
                         "company_id": pk.company_id,
                         "id": pk.id,
-                        "expected_revision": rev,
+                        "expected_revision": draft.revision,
                         "reason": reason,
                     });
                     match calls::submit(
@@ -549,7 +590,10 @@ impl PackingListPage {
                     )
                     .await?
                     {
-                        Ok(_) => self.flash.success("Packing list cancelled."),
+                        Ok(_) => {
+                            self.dialog = PendingDialog::None;
+                            self.flash.success("Packing list cancelled.");
+                        }
                         Err(msg) => self.flash.error(msg),
                     }
                 }

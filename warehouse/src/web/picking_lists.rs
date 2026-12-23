@@ -12,13 +12,14 @@ use super::picking_so_modal::{
     SalesOrderPickOutcome,
 };
 use super::picking_view::{
-    parse_picking_lists_state, render_picking_lists_table, render_sales_orders_table,
+    parse_picking_lists_state, render_picking_lists_header, render_picking_lists_table,
+    render_picking_lists_tabs, render_sales_orders_table,
 };
 use super::{
     allowed_companies, capabilities, company_choices, or_empty, pick_company, picking_address,
     render, text, CompanyName, Core, Flash,
 };
-use crate::picking_contributions::PICKING_LISTS_PATH;
+use crate::display_names::{CustomerNames, LocationNames};
 use crate::{
     ConfirmedSalesOrder, PickingList, PickingListQuery, PickingStatus, SalesOrderQuery, CONFIGURE,
     PICKING_MANAGE, VIEW,
@@ -29,8 +30,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, Choice, Cluster, ColumnsOutcome, Field, FilterToolbar, FlashMap,
-    Html, ListColumns, ListState, StatusKind, Tab, Tabs, ToolbarControl,
+    params, Choice, ColumnsOutcome, Field, FilterToolbar, FlashMap, Html, ListColumns, ListState,
+    StatusKind, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -68,6 +69,8 @@ pub(super) struct PickingLists {
     company_search: String,
     picking_lists: Vec<PickingList>,
     sales_orders: Vec<ConfirmedSalesOrder>,
+    customers: CustomerNames,
+    locations: LocationNames,
     creating: bool,
     create_form: HashMap<String, String>,
     create_company: Option<i64>,
@@ -128,6 +131,8 @@ impl PickingLists {
             company_search: String::new(),
             picking_lists: Vec::new(),
             sales_orders: Vec::new(),
+            customers: CustomerNames::default(),
+            locations: LocationNames::default(),
             creating: false,
             create_form: HashMap::new(),
             create_company: None,
@@ -176,7 +181,7 @@ impl PickingLists {
         Ok(())
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
         if !self.rows_changed {
             return Ok(());
@@ -223,6 +228,29 @@ impl PickingLists {
                 )
                 .await,
         )?;
+        let customer_refs: Vec<_> = self
+            .picking_lists
+            .iter()
+            .map(|p| {
+                (
+                    p.customer_kind.as_deref(),
+                    p.customer_id,
+                    p.customer_code.as_deref(),
+                )
+            })
+            .chain(self.sales_orders.iter().map(|o| {
+                (
+                    o.customer_kind.as_deref(),
+                    o.customer_id,
+                    o.customer_code.as_deref(),
+                )
+            }))
+            .collect();
+        self.customers = self
+            .core
+            .resolve_customers(db, scope, &customer_refs)
+            .await?;
+        self.locations = self.core.resolve_locations(db, scope, &listed).await;
         if self.tab() == "orders" {
             self.order_columns
                 .load(&self.sales_orders, |o| o.id.to_string());
@@ -246,53 +274,12 @@ impl PickingLists {
     }
 
     pub(super) fn render(&mut self) -> Result<String> {
-        let mut header_buttons = Vec::new();
-        if self.can_configure {
-            header_buttons.push(render(&Button {
-                id: "open-picking-settings",
-                button_type: "button",
-                event: "open_settings",
-                body: Html::text("Default picking location"),
-                ..Button::default()
-            })?);
-        }
-        if self.can_manage {
-            header_buttons.push(render(&Button {
-                id: "new-picking-list",
-                button_type: "button",
-                variant: ButtonVariant::Primary,
-                event: "open_picking",
-                body: Html::text("New picking list"),
-                ..Button::default()
-            })?);
-        }
-        let actions = render(&Cluster {
-            parts: header_buttons,
-        })?;
-
-        let lists_addr = format!("{PICKING_LISTS_PATH}?tab=lists");
-        let orders_addr = format!("{PICKING_LISTS_PATH}?tab=orders");
-        let tabs = render(&Tabs {
-            id: "picking-lists-tabs",
-            label: "Picking views",
-            class: "mt-5",
-            tabs: vec![
-                Tab {
-                    id: "picking-tab-lists",
-                    count: self.picking_lists.len().to_string(),
-                    ..Tab::patch(&lists_addr, "All lists", self.tab() == "lists")
-                },
-                Tab {
-                    id: "picking-tab-orders",
-                    count: self.sales_orders.len().to_string(),
-                    ..Tab::patch(
-                        &orders_addr,
-                        "Confirmed sales orders",
-                        self.tab() == "orders",
-                    )
-                },
-            ],
-        })?;
+        let actions = render_picking_lists_header(self.can_configure, self.can_manage)?;
+        let tabs = render_picking_lists_tabs(
+            self.tab(),
+            self.picking_lists.len(),
+            self.sales_orders.len(),
+        )?;
 
         let form = self.list.filters_form();
         let mut controls = vec![ToolbarControl::search(
@@ -358,6 +345,7 @@ impl PickingLists {
                 &mut self.list,
                 &self.order_columns,
                 &self.sales_orders,
+                &self.customers,
                 &needle,
                 self.can_manage,
                 company_lookup,
@@ -367,6 +355,8 @@ impl PickingLists {
                 &mut self.list,
                 &self.list_columns,
                 &self.picking_lists,
+                &self.locations,
+                &self.customers,
                 &needle,
                 self.framed,
                 company_lookup,
