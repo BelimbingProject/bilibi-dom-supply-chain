@@ -1,0 +1,80 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Senarai kutipan"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "field",
+      "field": "warehouse"
+    },
+    {
+      "type": "field",
+      "field": "sales_order"
+    },
+    {
+      "type": "field",
+      "field": "customer"
+    },
+    {
+      "type": "field",
+      "field": "reference",
+      "label": "Rujukan"
+    },
+    {
+      "type": "field",
+      "field": "notes",
+      "label": "Nota"
+    },
+    {
+      "type": "field",
+      "field": "line_summary"
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "seq"
+        },
+        {
+          "field": "bin"
+        },
+        {
+          "field": "item"
+        },
+        {
+          "field": "unit"
+        },
+        {
+          "field": "requested"
+        },
+        {
+          "field": "picked"
+        },
+        {
+          "field": "remaining"
+        },
+        {
+          "field": "short_reason"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "Dikutip oleh _______________________"
+    },
+    {
+      "type": "paragraph",
+      "text": "Disemak oleh _______________________"
+    }
+  ]
+}

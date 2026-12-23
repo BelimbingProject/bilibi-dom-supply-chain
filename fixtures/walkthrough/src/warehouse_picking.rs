@@ -4,14 +4,20 @@
 //! AI Connect plan parity, and live browser data seeding.
 use bilibi_agent_api::plans::{PlanAuthority, PlannedOperation, Plans};
 use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::Services;
 use bilibi_supply_chain_warehouse::{
     ConfirmPickInput, NewPackingList, NewPackingPackage, NewPackingPackageLine, NewPickAllocation,
     NewPickingList, NewPickingListLine, Outcome, PackingListChanges, PackingStatus, PickingStatus,
     ShortPickInput, Warehouse, PACKING_COMPLETED,
 };
 use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    download::{Disposition, DownloadRequest, DownloadService},
+    page::{LiveInput, LiveRequest, PageRequest, PageService},
+};
 use rust_decimal::Decimal;
 use serde_json::json;
+use std::collections::HashMap;
 
 const COMPANY: i64 = 1;
 
@@ -45,15 +51,183 @@ fn refused<T>(outcome: Outcome<T>, label: &str) -> Result<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn stage_confirmed_sales_order(
+    db: &Db,
+    tenant: i64,
+    company: i64,
+    sales_order_id: i64,
+    sales_order_number: &str,
+    event_id: i64,
+    item_ref: &str,
+    description: &str,
+    quantity: Decimal,
+) -> Result<()> {
+    let client = db.get().await?;
+    let wso_id: i64 = client
+        .query_one(
+            "INSERT INTO supply_chain_warehouse_sales_orders \
+             (tenant_id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
+              status,customer_code,part_count,parts_received) \
+             VALUES($1,$2,$3,$4,1,'confirmed','CUST-PICK',1,1) RETURNING id",
+            &[&tenant, &company, &sales_order_id, &sales_order_number],
+        )
+        .await?
+        .try_get(0)?;
+    let event_key = format!("walkthrough:so:{sales_order_id}:1");
+    client
+        .execute(
+            "INSERT INTO supply_chain_warehouse_sales_order_lines \
+             (tenant_id,company_id,warehouse_sales_order_id,sales_order_id,line_number,\
+              event_id,event_key,item_ref,description,unit,ordered_quantity) \
+             VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,'pcs',$9)",
+            &[
+                &tenant,
+                &company,
+                &wso_id,
+                &sales_order_id,
+                &event_id,
+                &event_key,
+                &item_ref,
+                &description,
+                &quantity,
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn exercise_picking_and_packing(
+    services: &Services,
     db: &mut Db,
     warehouse: &Warehouse,
     plans: &Plans,
     admin: &Scope,
     manager: &Scope,
+    viewer: &Scope,
+    credential: &str,
     authority: &dyn PlanAuthority,
 ) -> Result<()> {
-    // 1. Configure default picking location.
+    // 0. Creating a picking list from a confirmed sales order before any default
+    // picking location is set opens the location chooser modal (no dead end).
+    check(
+        warehouse
+            .get_default_picking_location(db, manager, COMPANY)
+            .await?
+            .is_none(),
+        "default picking location starts unset",
+    )?;
+    stage_confirmed_sales_order(
+        db,
+        manager.tenant(),
+        COMPANY,
+        999,
+        "SO-2026-0999",
+        900_999,
+        "SEAL-99",
+        "Walkthrough Seal 99",
+        Decimal::from(15),
+    )
+    .await?;
+    let pages = services.get::<PageService<Scope, Error>>("supply_chain/warehouse.pages")?;
+    let empty: HashMap<String, String> = HashMap::new();
+    let orders_tab = HashMap::from([("tab".to_owned(), "orders".to_owned())]);
+    let mut live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "picking_lists",
+            scope: Some(manager),
+            path: &empty,
+            query: &orders_tab,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let orders_body = live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    check(
+        orders_body.html.contains("pick-so-999")
+            && orders_body.html.contains("Create picking list"),
+        "confirmed sales orders tab renders Create picking list row action",
+    )?;
+    let open_modal = json!({
+        "type": "create_from_sales_order",
+        "key": format!("{COMPANY}:999"),
+    });
+    let modal_body = live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&open_modal),
+        })
+        .await?;
+    check(
+        modal_body.redirect.is_none()
+            && modal_body.html.contains("picking-so-location-modal")
+            && modal_body.html.contains("Choose picking location")
+            && modal_body.html.contains("SO-2026-0999")
+            && modal_body.html.contains("picking-so-location-options")
+            && modal_body
+                .html
+                .contains(&format!("/system/settings?company={COMPANY}")),
+        "missing default picking location opens chooser modal with suggestions and settings link",
+    )?;
+    let submit_modal = json!({
+        "type": "confirm_create_from_sales_order",
+        "pick_so[warehouse_location_code]": "south-wh",
+        "pick_so[save_as_default]": "false",
+    });
+    let created_body = live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&submit_modal),
+        })
+        .await?;
+    let created_id: i64 = created_body
+        .redirect
+        .as_deref()
+        .and_then(|to| to.strip_prefix("/supply-chain/picking-lists/"))
+        .and_then(|raw| raw.parse().ok())
+        .ok_or(Error::Internal)?;
+    let from_so = warehouse
+        .get_picking_list(db, manager, COMPANY, created_id)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        from_so.warehouse_location_code == "SOUTH-WH"
+            && from_so.sales_order_id == Some(999)
+            && from_so.sales_order_number.as_deref() == Some("SO-2026-0999")
+            && from_so.lines.len() == 1
+            && from_so.lines[0].item_ref == "SEAL-99",
+        "modal created picking list from sales order with chosen uppercase location",
+    )?;
+    check(
+        warehouse
+            .get_default_picking_location(db, manager, COMPANY)
+            .await?
+            .is_none(),
+        "default picking location stays unset when save_as_default is false",
+    )?;
+    let known_locations = warehouse.list_location_codes(db, manager, COMPANY).await?;
+    check(
+        known_locations.iter().any(|c| c == "SOUTH-WH")
+            && known_locations.iter().any(|c| c == "MAIN"),
+        "list_location_codes includes picking and transfer order locations",
+    )?;
+
+    // 1. Configure default picking location and verify 1-click creation from a sales order.
     let loc = kept(
         warehouse
             .configure_default_picking_location(db, admin, COMPANY, Some("main-wh"))
@@ -69,6 +243,45 @@ pub(crate) async fn exercise_picking_and_packing(
     check(
         read_loc.as_deref() == Some("MAIN-WH"),
         "default picking location readable by staff",
+    )?;
+    stage_confirmed_sales_order(
+        db,
+        manager.tenant(),
+        COMPANY,
+        1000,
+        "SO-2026-1000",
+        901_000,
+        "GASKET-100",
+        "Walkthrough Gasket 100",
+        Decimal::from(10),
+    )
+    .await?;
+    let one_click = json!({
+        "type": "create_from_sales_order",
+        "key": format!("{COMPANY}:1000"),
+    });
+    let one_click_body = live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&one_click),
+        })
+        .await?;
+    let one_click_id: i64 = one_click_body
+        .redirect
+        .as_deref()
+        .and_then(|to| to.strip_prefix("/supply-chain/picking-lists/"))
+        .and_then(|raw| raw.parse().ok())
+        .ok_or(Error::Internal)?;
+    let from_so_default = warehouse
+        .get_picking_list(db, manager, COMPANY, one_click_id)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        from_so_default.warehouse_location_code == "MAIN-WH"
+            && from_so_default.sales_order_id == Some(1000),
+        "configured default picking location keeps 1-click sales order picking creation",
     )?;
 
     // 2. Create a picking list with bin codes (verify default pick sequence sorts by bin).
@@ -373,6 +586,42 @@ pub(crate) async fn exercise_picking_and_packing(
     check(
         pkl_final.status == PickingStatus::Packed,
         "picking list moved to packed once all allocations packed",
+    )?;
+
+    // Verify picking list PDF download renders a valid PDF and fails closed for unauthorized users.
+    let picking_pdf =
+        services.get::<DownloadService<Scope, Error>>("supply_chain/warehouse.picking-print")?;
+    let pdf_path = HashMap::from([("id".to_owned(), pkl_final.id.to_string())]);
+    let pdf = picking_pdf
+        .0
+        .serve(DownloadRequest {
+            operation: "picking_list_pdf",
+            scope: manager,
+            path: &pdf_path,
+            query: &empty,
+            db,
+        })
+        .await?;
+    check(
+        pdf.content_type == "application/pdf"
+            && pdf.disposition == Disposition::Inline
+            && pdf.filename == format!("picking-list-{}.pdf", pkl_final.picking_number)
+            && pdf.bytes.starts_with(b"%PDF-"),
+        "picking list PDF download renders inline PDF document",
+    )?;
+    let denied_pdf = picking_pdf
+        .0
+        .serve(DownloadRequest {
+            operation: "picking_list_pdf",
+            scope: viewer,
+            path: &pdf_path,
+            query: &empty,
+            db,
+        })
+        .await;
+    check(
+        matches!(denied_pdf, Err(Error::Forbidden)),
+        "picking list PDF download fails closed for unauthorized viewer",
     )?;
 
     // Verify 3 durable `packing_completed` v1 events recorded in base_events (one per packed line).

@@ -19,6 +19,7 @@ const PACKING_LIST_TABLE: &str = "supply_chain_warehouse_packing_lists";
 
 pub(crate) const PICKING_LISTS_PATH: &str = "/supply-chain/picking-lists";
 pub(crate) const PICKING_LIST_PATH: &str = "/supply-chain/picking-lists/{id}";
+pub(crate) const PICKING_LIST_PDF_PATH: &str = "/supply-chain/picking-lists/{id}/pdf";
 pub(crate) const PACKING_LISTS_PATH: &str = "/supply-chain/packing-lists";
 pub(crate) const PACKING_LIST_PATH: &str = "/supply-chain/packing-lists/{id}";
 pub(crate) const PACKING_LIST_PDF_PATH: &str = "/supply-chain/packing-lists/{id}/pdf";
@@ -97,6 +98,20 @@ inventory::submit! {
             operation: "packing_list",
             access: Access::Capability(VIEW),
             framed: true,
+        },
+    )
+}
+
+inventory::submit! {
+    Contribution::new(
+        DOWNLOADS,
+        "supply_chain/warehouse.picking_list_pdf",
+        provenance!(),
+        &Download {
+            path: PICKING_LIST_PDF_PATH,
+            service: crate::picking_print::SERVICE,
+            operation: "picking_list_pdf",
+            access: Access::Capability(VIEW),
         },
     )
 }

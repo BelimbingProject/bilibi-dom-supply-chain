@@ -127,6 +127,20 @@ inventory::submit! {
                 },
             },
             Service {
+                id: crate::picking_print::SERVICE,
+                factory: |s| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(
+                        Arc::new(crate::picking_print::PickingPrint::new(
+                            s.get::<Warehouse>(SERVICE)?,
+                            s.get("base/artifacts.store")?,
+                            s.get(bilibi_templates::SERVICE)?,
+                            s.get(bilibi_branding::SERVICE)?,
+                            s.get("base/settings.store")?,
+                        )),
+                    )))
+                },
+            },
+            Service {
                 id: crate::packing_print::SERVICE,
                 factory: |s| {
                     Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(
@@ -271,6 +285,14 @@ inventory::submit! {
                 ("save_picking_settings", crate::agent::CONFIGURE_PICKING_LOC),
                 ("save_picking_list", crate::agent::PICKING_CREATE),
                 ("create_from_sales_order", crate::agent::PICKING_CREATE),
+                (
+                    "confirm_create_from_sales_order",
+                    crate::agent::PICKING_CREATE,
+                ),
+                (
+                    "confirm_create_from_sales_order",
+                    crate::agent::CONFIGURE_PICKING_LOC,
+                ),
                 ("update_picking_list", crate::agent::PICKING_UPDATE),
                 ("save_pick", crate::agent::PICKING_CONFIRM),
                 ("confirm_cancel_picking", crate::agent::PICKING_CANCEL),
