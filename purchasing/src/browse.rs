@@ -40,6 +40,8 @@ pub struct ReceivableOrder {
     pub supplier_name: String,
 }
 
+/// Validates `browse` bounds (limit 1 to 100, offset 0 to 100,000,000) and
+/// returns the escaped `ILIKE` search pattern, offset and limit.
 pub fn browse_bounds(browse: &ListBrowse) -> Result<(Option<String>, i64, i64)> {
     prepare(browse)
 }

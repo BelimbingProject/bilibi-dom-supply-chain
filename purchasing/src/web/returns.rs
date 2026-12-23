@@ -1,6 +1,6 @@
-//! Purchase returns: the list and draft form at `/supply-chain/purchase-returns`,
-//! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
-//! cancel run at once. Posting needs someone other than the submitter.
+//! Purchase returns list and draft form at `/supply-chain/purchase-returns`.
+//! The single-return page at `/supply-chain/purchase-returns/{id}` lives in
+//! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, render, text, Core, Flash};
 use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, MANAGE_ORDERS};

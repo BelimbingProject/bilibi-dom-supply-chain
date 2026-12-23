@@ -1,4 +1,5 @@
-//! Resolves registered `EMBEDS` header and footer panels for a Receiving receipt.
+//! Receipt action controls, confirmation dialog, and registered `EMBEDS`
+//! header and footer panels for `/supply-chain/receipts/{id}`.
 use super::{label, render, RecordPanel};
 use crate::{Receipt, ReceiptKind, ReceiptStatus};
 use askama::Template;

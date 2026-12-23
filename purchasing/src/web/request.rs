@@ -1,6 +1,7 @@
-//! One purchase request at `/supply-chain/purchase-requests/{id}`. The list
-//! stays the only menu item; this page is where search and the list open a
-//! request, including its custom field values.
+//! One purchase request at `/supply-chain/purchase-requests/{id}`, plus the
+//! list row actions and confirmation dialog shared with `requests.rs`. The
+//! list stays the only menu item; this page is where search and the list open
+//! a request, including its custom field values.
 use super::lists::{columns, table};
 use super::{render, Core, Flash};
 use crate::{Request, RequestLine, RequestStatus, Supplier};
