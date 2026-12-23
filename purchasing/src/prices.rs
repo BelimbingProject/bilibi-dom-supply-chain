@@ -213,7 +213,7 @@ async fn overlaps(
     Ok(client
         .query_opt(
             "SELECT 1 FROM supply_chain_purchasing_price_agreements \
-             WHERE tenant_id=$9 AND company_id=$1 AND supplier_id=$2 AND external_item_ref=$3 AND currency_code=$4 \
+             WHERE tenant_id=$9 AND company_id=$1 AND supplier_id=$2 AND lower(external_item_ref)=lower($3) AND currency_code=$4 \
                AND min_quantity=$5 AND id <> $6 AND active \
                AND effective_on <= COALESCE($8::text::date, DATE '9999-12-31') \
                AND $7::text::date <= COALESCE(effective_until, DATE '9999-12-31')",
@@ -431,7 +431,7 @@ pub(crate) async fn quote(
         .query_opt(
             "SELECT id, unit_price FROM supply_chain_purchasing_price_agreements \
              WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 AND currency_code=$4 \
-               AND external_item_ref=$5 AND active \
+               AND lower(external_item_ref)=lower($5) AND active \
                AND effective_on <= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date) \
                AND (effective_until IS NULL OR effective_until >= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date)) \
                AND min_quantity <= $7 AND (max_quantity IS NULL OR $7 < max_quantity) \

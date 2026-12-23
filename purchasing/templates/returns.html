@@ -9,30 +9,27 @@
 {% call ui::header(actions=actions) %}Purchase returns{% endcall %}
 {%- if creating %}
 {% call dialog::modal(id="return-editor", title="New purchase return", cancel_event="close_return", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
-<form id="return-form" data-event="return_form" data-submit-event="save_return" data-change class="p-4">
+{% call forms::form(id="return-form", event="return_form", submit_event="save_return", change=true) %}
 {{ company }}
-<div class="grid gap-x-4 sm:grid-cols-2">
-{%- for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
-</div>
-<div class="overflow-x-auto">
-<table id="return-form-lines" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Received line</th><th class="px-1 py-1">Quantity</th></tr></thead>
-<tbody>
+{% call forms::field_row(fields=fields) %}{% endcall %}
+<div id="return-form-lines" class="space-y-2">
 {%- for row in lines %}
-<tr>{% for field in row %}<td class="px-1 py-0.5">{% call forms::input(field=field) %}{% endcall %}</td>{% endfor %}</tr>
+{% let heading_id = "return-form-line-{}"|format(loop.index) %}
+{% let heading_text = "Line {}"|format(loop.index) %}
+{% call forms::section(labelledby=heading_id, heading=heading_text) %}
+{% call forms::field_row(fields=row, columns=2) %}{% endcall %}
+{% endcall %}
 {%- endfor %}
-</tbody>
-</table>
 </div>
-<p class="mb-3 mt-1 text-xs text-ink-muted">Rows without a line are ignored.</p>
-<div class="flex items-center gap-4 pt-2">
+<p class="text-xs text-ink-muted">Rows without a line are ignored.</p>
+<div class="flex flex-wrap items-center gap-2 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
 {% call ui::button(button_type="button", event="close_return") %}Cancel{% endcall %}
 </div>
-</form>
+{% endcall %}
 {% endcall %}
 {%- endif %}
 {{ company_filter }}
-{% call ui::card(id="returns", inner_class="p-0", class="mt-5") %}{{ returns }}{% endcall %}
+{% call ui::card(id="returns", inner_class="p-0") %}{{ returns }}{% endcall %}
 {% endcall %}
 </div>

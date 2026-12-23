@@ -87,6 +87,7 @@ inventory::submit! {
         ("supply-chain-purchasing-008-delivery-portal", include_str!("../migrations/008-delivery-portal.sql")),
         ("supply-chain-purchasing-009-price-agreement-max-quantity", include_str!("../migrations/009-price-agreement-max-quantity.sql")),
         ("supply-chain-purchasing-010-kept-money", include_str!("../migrations/010-kept-money.sql")),
+        ("supply-chain-purchasing-011-price-agreement-item-ref-ci", include_str!("../migrations/011-price-agreement-item-ref-ci.sql")),
 ],
         services: &[
             Service {

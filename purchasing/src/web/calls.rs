@@ -160,9 +160,13 @@ fn fields_text(fields: &BTreeMap<String, Vec<String>>) -> String {
         .iter()
         .flat_map(|(field, messages)| {
             let label = label(field);
-            messages
-                .iter()
-                .map(move |message| format!("{label} {message}."))
+            messages.iter().map(move |message| {
+                if message.ends_with(['.', '!', '?']) {
+                    format!("{label}: {message}")
+                } else {
+                    format!("{label} {message}.")
+                }
+            })
         })
         .collect::<Vec<_>>()
         .join(" ")

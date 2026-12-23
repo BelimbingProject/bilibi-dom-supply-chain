@@ -3,7 +3,8 @@ use super::lists::{columns, sort, table};
 use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, Supplier, TaxCode, MANAGE_ORDERS,
+    NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, PriceAgreement, Supplier, TaxCode,
+    MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -94,6 +95,7 @@ struct View<'a> {
     fields: Vec<Field>,
     notes: Field,
     custom: Vec<Html>,
+    item_ref_suggestions: Vec<String>,
     lines: Vec<[Field; 6]>,
     company: Html,
     company_filter: Html,
@@ -119,6 +121,7 @@ pub(super) struct Orders {
     company_search: String,
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
+    agreements: Vec<PriceAgreement>,
     display: bilibi_datetime::DisplayContext,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -161,6 +164,7 @@ impl Orders {
             company_search: String::new(),
             suppliers: vec![],
             taxes: vec![],
+            agreements: vec![],
             display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
             redirect: None,
@@ -223,6 +227,7 @@ impl Orders {
         if !self.can_manage || !self.creating {
             self.suppliers.clear();
             self.taxes.clear();
+            self.agreements.clear();
             return Ok(());
         }
         let writable: Vec<i64> = self
@@ -251,11 +256,27 @@ impl Orders {
         let Some(company) = company else {
             self.suppliers.clear();
             self.taxes.clear();
+            self.agreements.clear();
             return Ok(());
         };
         let p = &self.core.purchasing;
         self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
         self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
+        let supplier_id = self
+            .form
+            .get("order[supplier_id]")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|id| *id > 0 && self.suppliers.iter().any(|s| s.id == *id));
+        self.agreements = match supplier_id {
+            Some(supplier) => or_empty(
+                p.list_price_agreements(db, scope, company, Some(supplier), crate::MAX_LIMIT)
+                    .await,
+            )?
+            .into_iter()
+            .filter(|agreement| agreement.active)
+            .collect(),
+            None => Vec::new(),
+        };
         Ok(())
     }
     async fn event(
@@ -434,50 +455,70 @@ impl Orders {
             field("reference", "Supplier reference"),
             field("expected_on", "Expected delivery").kind(InputKind::Date),
         ];
+        let today = super::order_prices::utc_today();
+        let currency = value("order[currency_code]");
+        let has_supplier = self
+            .form
+            .get("order[supplier_id]")
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .is_some_and(|id| id > 0 && self.suppliers.iter().any(|s| s.id == id));
+        let item_ref_suggestions =
+            super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
         let lines = (0..5)
             .map(|row| {
+                let item_ref = value(&line_name(row, "external_item_ref"));
+                let qty = value(&line_name(row, "quantity"));
+                let (price_placeholder, price_hint) = super::order_prices::unit_price_guidance(
+                    &self.agreements,
+                    has_supplier,
+                    &currency,
+                    &item_ref,
+                    &qty,
+                    &today,
+                );
                 [
                     "description",
+                    "external_item_ref",
                     "quantity",
                     "unit",
                     "unit_price",
                     "tax_code_id",
-                    "external_item_ref",
                 ]
                 .map(|name| {
+                    let (title, aria) = match name {
+                        "description" => ("Description", "description"),
+                        "external_item_ref" => ("Item reference", "item reference"),
+                        "quantity" => ("Quantity", "quantity"),
+                        "unit" => ("Unit", "unit"),
+                        "unit_price" => ("Unit price", "unit price"),
+                        _ => ("Tax code", "tax code"),
+                    };
                     let control = Field::named(line_name(row, name))
                         .id(format!("order_lines_{row}_{name}"))
-                        .aria_label(format!(
-                            "Line {} {}",
-                            row + 1,
-                            match name {
-                                "unit_price" => "unit price",
-                                "tax_code_id" => "tax code",
-                                "external_item_ref" => "item reference",
-                                other => other,
-                            }
-                        ))
+                        .label(title)
+                        .aria_label(format!("Line {} {aria}", row + 1))
                         .value(value(&line_name(row, name)));
                     match name {
-                        "quantity" => control.attr("inputmode", "decimal").wrapper_class("w-24"),
-                        "unit_price" => control
-                            .attr("inputmode", "decimal")
-                            .wrapper_class("w-28")
-                            .hint("Leave blank to use the supplier price agreement."),
-                        "unit" => control.wrapper_class("w-24"),
-                        // A grid cell keeps no field margin (`mb-4` by default),
-                        // or the select rides above its row's inputs.
-                        "tax_code_id" => control
-                            .kind(InputKind::Select)
-                            .prompt("None")
-                            .options(
-                                self.taxes
-                                    .iter()
-                                    .map(|t| Choice::new(&t.code, t.id.to_string()))
-                                    .collect(),
-                            )
-                            .wrapper_class("w-auto"),
-                        _ => control.wrapper_class("w-full"),
+                        "external_item_ref" if !item_ref_suggestions.is_empty() => {
+                            control.attr("list", "order-item-ref-suggestions")
+                        }
+                        "quantity" => control.attr("inputmode", "decimal"),
+                        "unit_price" => {
+                            let control = control
+                                .attr("inputmode", "decimal")
+                                .hint(price_hint.clone());
+                            match &price_placeholder {
+                                Some(placeholder) => control.placeholder(placeholder.clone()),
+                                None => control,
+                            }
+                        }
+                        "tax_code_id" => control.kind(InputKind::Select).prompt("None").options(
+                            self.taxes
+                                .iter()
+                                .map(|t| Choice::new(&t.code, t.id.to_string()))
+                                .collect(),
+                        ),
+                        _ => control,
                     }
                 })
             })
@@ -496,7 +537,7 @@ impl Orders {
         let tabs = render(&Tabs {
             id: "order-tabs",
             label: "Order statuses",
-            class: "mt-5",
+            class: "",
             tabs: TABS
                 .iter()
                 .zip(&hrefs)
@@ -618,6 +659,7 @@ impl Orders {
             fields,
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             custom: self.custom_controls.clone(),
+            item_ref_suggestions,
             lines,
             company,
             company_filter,

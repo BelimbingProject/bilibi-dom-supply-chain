@@ -35,12 +35,16 @@ use std::{
 const DENIED: &str = "You do not have permission to work on purchase requests.";
 /// How many line rows the draft form offers (Bilimbi `Forms.line_rows/0`).
 const LINE_ROWS: usize = 5;
-const LINE_FIELDS: [&str; 5] = [
-    "description",
-    "quantity",
-    "unit",
-    "estimated_unit_price",
-    "external_item_ref",
+const LINE_FIELDS: [(&str, &str, &str); 5] = [
+    ("description", "Description", "description"),
+    ("quantity", "Quantity", "quantity"),
+    ("unit", "Unit", "unit"),
+    (
+        "estimated_unit_price",
+        "Est. unit price",
+        "estimated unit price",
+    ),
+    ("external_item_ref", "Item reference", "item reference"),
 ];
 const TABS: [&str; 6] = [
     "all",
@@ -590,22 +594,16 @@ impl Requests {
         )?;
         let lines = (0..LINE_ROWS)
             .map(|row| {
-                LINE_FIELDS.map(|field| {
-                    let label = match field {
-                        "external_item_ref" => "item reference",
-                        "estimated_unit_price" => "estimated unit price",
-                        other => other,
-                    };
+                LINE_FIELDS.map(|(field, title, aria)| {
                     let control = Field::named(line_name(row, field))
                         .id(format!("request_lines_{row}_{field}"))
-                        .aria_label(format!("Line {} {label}", row + 1))
+                        .label(title)
+                        .aria_label(format!("Line {} {aria}", row + 1))
                         .value(value(&line_name(row, field)));
-                    match field {
-                        "quantity" | "estimated_unit_price" => {
-                            control.attr("inputmode", "decimal").wrapper_class("w-24")
-                        }
-                        "unit" => control.wrapper_class("w-24"),
-                        _ => control.wrapper_class("w-full"),
+                    if matches!(field, "quantity" | "estimated_unit_price") {
+                        control.attr("inputmode", "decimal")
+                    } else {
+                        control
                     }
                 })
             })
@@ -677,7 +675,7 @@ impl Requests {
         render(&Tabs {
             id: "request-tabs",
             label: "Request statuses",
-            class: "mt-5",
+            class: "",
             tabs,
         })
     }

@@ -151,14 +151,7 @@ impl Refusal {
             Self::Invalid(errors) if errors.is_empty() => "Check the values entered.".into(),
             Self::Invalid(errors) => errors
                 .iter()
-                .map(|error| {
-                    let field = error.field.replace('_', " ");
-                    let label = match error.line {
-                        Some(_) => format!("Lines {field}"),
-                        None => capitalize(&field),
-                    };
-                    format!("{label} {}.", error.message)
-                })
+                .map(validate::format_field_error)
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::SupplierNotFound => "That supplier is no longer available.".into(),
@@ -189,14 +182,6 @@ impl Refusal {
             }
             Self::SubmitRefused(message) => message.clone(),
         }
-    }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

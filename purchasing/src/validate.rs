@@ -256,3 +256,23 @@ impl Checks {
         }
     }
 }
+
+/// Formats one field error into reader-facing copy without doubling terminal punctuation.
+pub(crate) fn format_field_error(error: &FieldError) -> String {
+    let field = error.field.replace('_', " ");
+    let label = match error.line {
+        Some(_) => format!("Lines {field}"),
+        None => {
+            let mut chars = field.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        }
+    };
+    if error.message.ends_with(['.', '!', '?']) {
+        format!("{label}: {}", error.message)
+    } else {
+        format!("{label} {}.", error.message)
+    }
+}

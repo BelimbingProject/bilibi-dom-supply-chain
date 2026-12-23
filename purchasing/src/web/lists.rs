@@ -70,11 +70,22 @@ pub(super) fn table(
     table.caption = caption;
     table.framed = false;
     table.actions = actions;
-    // The first named column is the phone card's name, then the status chip,
-    // then one key field. Other lists keep the shared default.
-    if matches!(id, "suppliers-table" | "tax-codes-table") {
-        table.phone_columns = vec!["name", "state", "code"];
-    }
+    // The first named column is the phone card's name, then the status chip
+    // (when present), then up to four key fields. Other lists keep the default.
+    table.phone_columns = match id {
+        "suppliers-table" | "tax-codes-table" => vec!["name", "state", "code"],
+        "order-lines-table" => vec!["description", "quantity", "price", "total", "received"],
+        "orders-table" => vec!["number", "status", "supplier", "total", "expected"],
+        "return-lines-table" => vec!["description", "quantity", "price", "amount"],
+        "request-lines-table" => vec![
+            "description",
+            "quantity",
+            "unit",
+            "estimated_unit_price",
+            "item",
+        ],
+        _ => Vec::new(),
+    };
     if none {
         table.empty = Some(TableEmpty::State(empty));
     }

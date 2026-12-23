@@ -8,8 +8,8 @@ use crate::{COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    NewPriceAgreement, NewSupplier, Outcome, PriceAgreement, PriceAgreementChanges, Purchasing,
-    SERVICE,
+    NewOrder, NewOrderLine, NewPriceAgreement, NewSupplier, Outcome, PriceAgreement,
+    PriceAgreementChanges, Purchasing, Refusal, SERVICE,
 };
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -566,5 +566,118 @@ pub async fn run(
             .is_err(),
         "a user without view capability is refused",
     )?;
+
+    // Case-insensitive & trimmed item reference matching, overlap prevention,
+    // and actionable error when a blank order-line unit price has no match.
+    let ci_sup = supplier(purchasing, db, manager, COMPANY, "CI-PRICE-CO").await?;
+    let bolt = saved(
+        purchasing
+            .create_price_agreement(
+                db,
+                manager,
+                COMPANY,
+                &tier(ci_sup, "BOLT-M8", "1", "100", "12.50"),
+            )
+            .await?,
+        "uppercase BOLT-M8 agreement",
+    )?;
+    check(
+        quote(purchasing, db, manager, ci_sup, "bolt-m8", 10).await? == Some(d(1250, 2)),
+        "lowercase bolt-m8 matches BOLT-M8",
+    )?;
+    check(
+        quote(purchasing, db, manager, ci_sup, "  Bolt-M8  ", 10).await? == Some(d(1250, 2)),
+        "trimmed mixed-case Bolt-M8 matches BOLT-M8",
+    )?;
+    refused(
+        &purchasing
+            .create_price_agreement(
+                db,
+                manager,
+                COMPANY,
+                &tier(ci_sup, "bolt-m8", "1", "", "11"),
+            )
+            .await?,
+        "overlaps",
+        "lowercase bolt-m8 overlaps BOLT-M8",
+    )?;
+    refused(
+        &purchasing
+            .create_price_agreement(
+                db,
+                manager,
+                COMPANY,
+                &tier(ci_sup, "  Bolt-M8 ", "1", "", "11"),
+            )
+            .await?,
+        "overlaps",
+        "trimmed mixed-case Bolt-M8 overlaps BOLT-M8",
+    )?;
+    match purchasing
+        .create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                supplier_id: Some(ci_sup),
+                currency_code: "MYR".into(),
+                lines: vec![NewOrderLine {
+                    description: "M8 bolt".into(),
+                    external_item_ref: "bolt-m8".into(),
+                    quantity: "10".into(),
+                    unit: "pcs".into(),
+                    ..NewOrderLine::default()
+                }],
+                ..NewOrder::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(order) => {
+            let line = order.lines.first().ok_or(Error::Internal)?;
+            check(
+                line.unit_price == d(1250, 2) && line.price_agreement_id == Some(bolt.id),
+                "blank order-line price resolves lowercase bolt-m8 from BOLT-M8 agreement",
+            )?;
+        }
+        other => {
+            eprintln!("price limit proof: lowercase bolt-m8 order not saved ({other:?})");
+            return Err(Error::Internal);
+        }
+    }
+    let expected_no_match =
+        "No active price agreement matched this supplier, currency, item reference, and quantity; enter a unit price.";
+    match purchasing
+        .create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                supplier_id: Some(ci_sup),
+                currency_code: "MYR".into(),
+                lines: vec![NewOrderLine {
+                    description: "Unmatched item".into(),
+                    external_item_ref: "NO-SUCH-PART".into(),
+                    quantity: "10".into(),
+                    unit: "pcs".into(),
+                    ..NewOrderLine::default()
+                }],
+                ..NewOrder::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Refused(refusal @ Refusal::Invalid(_)) => {
+            let text = refusal.text();
+            check(
+                text.contains(expected_no_match) && !text.ends_with(".."),
+                "blank unit_price with unmatched item ref emits actionable error",
+            )?;
+        }
+        other => {
+            eprintln!("price limit proof: unmatched item ref not refused ({other:?})");
+            return Err(Error::Internal);
+        }
+    }
     Ok(())
 }
