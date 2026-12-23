@@ -1,7 +1,7 @@
 //! Opening receipts: goods received before the company started here count on
 //! the order and reach Finance through the order event, while no Receiving
-//! event is recorded, so no subscriber moves stock. Runs through the reviewed
-//! operation an agent or a loader uses and through the facade.
+//! event is recorded, so no subscriber moves stock. A loader calls the facade;
+//! no reviewed operation records one.
 use crate::{agent::Browser, order_line, COMPANY, TENANT};
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_authz::grants::{Direct, Grants};
