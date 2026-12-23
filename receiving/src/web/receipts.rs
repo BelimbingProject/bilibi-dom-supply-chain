@@ -57,7 +57,7 @@ struct View<'a> {
     actions: Html,
     can_configure: bool,
     tolerance: String,
-    set_by: Option<i64>,
+    set_by: Option<&'a str>,
     percent: Field,
     company_filter: Html,
     tabs: Html,
@@ -74,6 +74,7 @@ pub(super) struct Receipts {
     framed: bool,
     percent: String,
     settings: Option<Settings>,
+    set_by_label: Option<String>,
     receipts: Vec<Receipt>,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
@@ -115,6 +116,7 @@ impl Receipts {
             framed,
             percent: String::new(),
             settings: None,
+            set_by_label: None,
             receipts: vec![],
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -166,6 +168,13 @@ impl Receipts {
                     Err(Error::Forbidden | Error::NotFound) => None,
                     Err(e) => return Err(e),
                 },
+                None => None,
+            };
+            self.set_by_label = match self.settings.as_ref().and_then(|s| s.set_by_user_id) {
+                Some(user_id) => {
+                    let names = self.core.resolve_users(db, scope, [user_id]).await?;
+                    Some(super::actor_label(&names, user_id, None))
+                }
                 None => None,
             };
         }
@@ -253,10 +262,13 @@ impl Receipts {
                             .map_err(|_| Error::Internal)?;
                         self.flash
                             .success(format!("Over-receipt tolerance set to {shown} %."));
+                        let user_id = saved.number("set_by_user_id")?;
                         let mut settings = self.settings.clone().unwrap_or_default();
                         settings.over_receipt_tolerance_percent = shown;
-                        settings.set_by_user_id = Some(saved.number("set_by_user_id")?);
+                        settings.set_by_user_id = Some(user_id);
                         self.settings = Some(settings);
+                        let names = self.core.resolve_users(db, scope, [user_id]).await?;
+                        self.set_by_label = Some(super::actor_label(&names, user_id, None));
                         self.percent.clear();
                     }
                     Err(message) => {
@@ -425,7 +437,7 @@ impl Receipts {
             tolerance: self.settings.as_ref().map_or("—".into(), |s| {
                 s.over_receipt_tolerance_percent.to_string()
             }),
-            set_by: self.settings.as_ref().and_then(|s| s.set_by_user_id),
+            set_by: self.set_by_label.as_deref(),
             percent: Field::in_form("settings", "over_receipt_tolerance_percent")
                 .label("Tolerance %")
                 .required()

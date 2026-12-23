@@ -90,6 +90,7 @@ inventory::submit! {
             "base/locale",
             "base/menu",
             "base/party_ids",
+            "base/principal_directory",
             "base/records",
             "base/search",
             "base/settings",
@@ -163,6 +164,7 @@ inventory::submit! {
                             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
                             s.get::<bilibi_locale::Locales>("base/locale.locales")?,
                             s.get(bilibi_agent_api::page::SERVICE)?,
+                            s.get("base/principal_directory.directory")?,
                         ),
                     ))))
                 },

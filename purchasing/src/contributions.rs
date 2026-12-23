@@ -67,7 +67,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/principal_directory", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
         migrations: &[
 
 
@@ -123,7 +123,13 @@ inventory::submit! {
                         services.get(bilibi_media::SERVICE)?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                        crate::web::Pages::new(purchasing, services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?, services.get::<bilibi_locale::Locales>("base/locale.locales")?, services.get(bilibi_agent_api::page::SERVICE)?)
+                        crate::web::Pages::new(
+                            purchasing,
+                            services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
+                            services.get::<bilibi_locale::Locales>("base/locale.locales")?,
+                            services.get(bilibi_agent_api::page::SERVICE)?,
+                            services.get("base/principal_directory.directory")?,
+                        )
                             .with_panels(crate::web::record_panels()?),
                     ))))
                 },

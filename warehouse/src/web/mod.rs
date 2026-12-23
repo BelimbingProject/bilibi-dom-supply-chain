@@ -25,13 +25,80 @@ use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Badge, BadgeKind, FlashMap, Html, StatusKind, NO_FLASH,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 pub(crate) struct Core {
     warehouse: Arc<Warehouse>,
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+}
+
+impl Core {
+    pub(super) async fn resolve_users(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        ids: impl IntoIterator<Item = i64>,
+    ) -> Result<HashMap<i64, String>> {
+        use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query};
+        let mut refs = Vec::new();
+        let mut unique = Vec::new();
+        for id in ids {
+            if id > 0 && !unique.contains(&id) {
+                if let Ok(principal) = PrincipalRef::new(PrincipalKind::User, id) {
+                    unique.push(id);
+                    refs.push(principal);
+                }
+            }
+        }
+        if refs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let client = db.get().await?;
+        let ranked = self
+            .directory
+            .rank(&**client, scope, &refs, &Query::default())
+            .await
+            .ok();
+        Ok(unique
+            .into_iter()
+            .zip(refs)
+            .map(|(id, principal)| {
+                let label = ranked
+                    .as_ref()
+                    .map(|r| r.label(principal))
+                    .unwrap_or_else(|| principal.durable_label());
+                (id, label)
+            })
+            .collect())
+    }
+}
+
+pub(super) fn actor_label(
+    names: &HashMap<i64, String>,
+    user_id: i64,
+    impersonator_id: Option<i64>,
+) -> String {
+    let lookup = |id: i64| {
+        names.get(&id).cloned().unwrap_or_else(|| {
+            bilibi_principal_directory::PrincipalRef::new(
+                bilibi_principal_directory::PrincipalKind::User,
+                id,
+            )
+            .map(|p| p.durable_label())
+            .unwrap_or_else(|_| format!("Account {id}"))
+        })
+    };
+    let user = lookup(user_id);
+    match impersonator_id.filter(|id| *id > 0) {
+        Some(imp) => format!("{user} (via {})", lookup(imp)),
+        None => user,
+    }
 }
 
 pub(crate) struct Pages(Arc<Core>);
@@ -42,12 +109,14 @@ impl Pages {
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
+        directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     ) -> Self {
         Self(Arc::new(Core {
             warehouse,
             display,
             locales,
             contracts,
+            directory,
         }))
     }
 }

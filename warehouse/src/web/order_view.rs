@@ -1,7 +1,7 @@
 //! Detail-page facts, actions, confirmation dialog, order lines and history
 //! tables for a transfer order.
 use super::lists::{sort, Grid};
-use super::{badge, format_date, label, render};
+use super::{actor_label, badge, format_date, label, render};
 use crate::{TransferOrder, TransferStatus};
 use askama::Template;
 use bilibi_database::Result;
@@ -10,7 +10,7 @@ use bilibi_ui::{
     Button, ButtonVariant, ConfirmDialog, EmptyState, Fact, Facts, Field, FlexRow, Html, InputKind,
 };
 use rust_decimal::Decimal;
-use std::time::SystemTime;
+use std::{collections::HashMap, time::SystemTime};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -336,6 +336,7 @@ pub(super) fn render_history_table(
     grid: &Grid,
     display: &DisplayContext,
     o: &TransferOrder,
+    actors: &HashMap<i64, String>,
 ) -> Result<Html> {
     let mut events: Vec<_> = o.events.iter().collect();
     sort(&mut events, &grid.list, |a, b, col| match col {
@@ -344,17 +345,18 @@ pub(super) fn render_history_table(
             .from_status
             .map_or("", TransferStatus::as_str)
             .cmp(b.from_status.map_or("", TransferStatus::as_str)),
-        "actor" => a.actor_user_id.cmp(&b.actor_user_id),
+        "actor" => actor_label(actors, a.actor_user_id, a.actor_impersonator_id).cmp(&actor_label(
+            actors,
+            b.actor_user_id,
+            b.actor_impersonator_id,
+        )),
         "reason" => a.reason.cmp(&b.reason),
         _ => a.id.cmp(&b.id),
     });
     let history_rows = events
         .into_iter()
         .map(|e| {
-            let by = match e.actor_impersonator_id {
-                Some(imp) => format!("User {} (via {})", e.actor_user_id, imp),
-                None => format!("User {}", e.actor_user_id),
-            };
+            let by = actor_label(actors, e.actor_user_id, e.actor_impersonator_id);
             Ok(FlexRow::new(e.id.to_string())
                 .slot(
                     "at",

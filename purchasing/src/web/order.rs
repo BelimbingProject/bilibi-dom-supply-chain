@@ -118,6 +118,7 @@ pub(super) struct OrderPage {
     display: DisplayContext,
     custom_line: String,
     panels: Vec<OrderPanel>,
+    actors: HashMap<i64, String>,
 }
 impl OrderPage {
     pub(super) fn new(
@@ -180,6 +181,7 @@ impl OrderPage {
             display: DisplayContext::anonymous(),
             custom_line: String::new(),
             panels: Vec::new(),
+            actors: HashMap::new(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -191,18 +193,7 @@ impl OrderPage {
         let grants = capabilities(db, &self.core, scope).await?;
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
-        let client = db.get().await?;
-        let locale = self
-            .core
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        self.display = self
-            .core
-            .display
-            .display(&**client, scope, None, locale)
-            .await?;
+        self.display = self.core.display_context(db, scope).await?;
         if !rows_changed {
             return Ok(());
         }
@@ -220,12 +211,27 @@ impl OrderPage {
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
             self.panels = resolve_panels(db, scope, &self.core.panels, o).await?;
+            let ids = o
+                .events
+                .iter()
+                .flat_map(|e| {
+                    [Some(e.actor_user_id), e.actor_impersonator_id]
+                        .into_iter()
+                        .flatten()
+                })
+                .chain(o.amendments.iter().flat_map(|a| {
+                    [Some(a.amended_by_user_id), a.amended_by_impersonator_id]
+                        .into_iter()
+                        .flatten()
+                }));
+            self.actors = self.core.resolve_users(db, scope, ids).await?;
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
             self.history.columns.load(&o.events, |e| e.id.to_string());
             self.amendments
                 .columns
                 .load(&o.amendments, |a| a.id.to_string());
         } else {
+            self.actors.clear();
             self.pending = None;
             self.amendment = None;
         }
@@ -633,6 +639,7 @@ impl OrderPage {
                 ),
             )?;
             view.actions = self.actions(o)?;
+            let actor = |u, imp| super::actor_label(&self.actors, u, imp);
             let mut events: Vec<_> = o.events.iter().collect();
             sort(&mut events, &self.history.list, |a, b, c| match c {
                 "status" => a.to_status.as_str().cmp(b.to_status.as_str()),
@@ -640,38 +647,31 @@ impl OrderPage {
                     .from_status
                     .map(OrderStatus::as_str)
                     .cmp(&b.from_status.map(OrderStatus::as_str)),
-                "actor" => a.actor_user_id.cmp(&b.actor_user_id),
+                "actor" => actor(a.actor_user_id, a.actor_impersonator_id)
+                    .cmp(&actor(b.actor_user_id, b.actor_impersonator_id)),
                 "reason" => a.reason.cmp(&b.reason),
                 _ => a.occurred_at.cmp(&b.occurred_at),
             });
-            let rows =
-                events
-                    .into_iter()
-                    .map(|e| {
-                        Ok(FlexRow::new(format!("order-event-{}", e.id))
-                            .slot(
-                                "at",
-                                self.instant(format!("order-event-at-{}", e.id), e.occurred_at)?,
-                            )
-                            .slot("status", badge(e.to_status)?)
-                            .slot(
-                                "from",
-                                Html::text(&e.from_status.map_or("—".into(), |s| {
-                                    format!("from {}", label(s.as_str()))
-                                })),
-                            )
-                            .slot(
-                                "actor",
-                                Html::text(&format!(
-                                    "by user {}{}",
-                                    e.actor_user_id,
-                                    e.actor_impersonator_id
-                                        .map_or(String::new(), |id| format!(" (as user {id})"))
-                                )),
-                            )
-                            .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+            let rows = events
+                .into_iter()
+                .map(|e| {
+                    Ok(FlexRow::new(format!("order-event-{}", e.id))
+                        .slot(
+                            "at",
+                            self.instant(format!("order-event-at-{}", e.id), e.occurred_at)?,
+                        )
+                        .slot("status", badge(e.to_status)?)
+                        .slot(
+                            "from",
+                            Html::text(&e.from_status.map_or("—".into(), |s| label(s.as_str()))),
+                        )
+                        .slot(
+                            "actor",
+                            Html::text(&actor(e.actor_user_id, e.actor_impersonator_id)),
+                        )
+                        .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
+                })
+                .collect::<Result<Vec<_>>>()?;
             view.history = self.history.table(
                 "History",
                 rows,
@@ -679,7 +679,8 @@ impl OrderPage {
             )?;
             let mut amendments: Vec<_> = o.amendments.iter().collect();
             sort(&mut amendments, &self.amendments.list, |a, b, c| match c {
-                "actor" => a.amended_by_user_id.cmp(&b.amended_by_user_id),
+                "actor" => actor(a.amended_by_user_id, a.amended_by_impersonator_id)
+                    .cmp(&actor(b.amended_by_user_id, b.amended_by_impersonator_id)),
                 "at" => a.occurred_at.cmp(&b.occurred_at),
                 "reason" => a.reason.cmp(&b.reason),
                 _ => a.amendment_number.cmp(&b.amendment_number),
@@ -694,7 +695,7 @@ impl OrderPage {
                         )
                         .slot(
                             "actor",
-                            Html::text(&format!("by user {}", a.amended_by_user_id)),
+                            Html::text(&actor(a.amended_by_user_id, a.amended_by_impersonator_id)),
                         )
                         .slot(
                             "at",

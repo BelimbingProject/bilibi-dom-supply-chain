@@ -46,7 +46,7 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
         migrations: &[
             ("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql")),
             ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),
@@ -67,6 +67,7 @@ inventory::submit! {
             s.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
             s.get::<bilibi_locale::Locales>("base/locale.locales")?,
             s.get(bilibi_agent_api::page::SERVICE)?,
+            s.get("base/principal_directory.directory")?,
         ).with_panels(crate::web::record_panels()?))))) }],
     }
 }
