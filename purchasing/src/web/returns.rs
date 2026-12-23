@@ -1,11 +1,9 @@
 //! Purchase returns: the list and draft form at `/supply-chain/purchase-returns`,
 //! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
 //! cancel run at once. Posting needs someone other than the submitter.
-use super::lists::{columns, sort, table};
-use super::{can, id, or_empty, render, text, Core, Flash};
-use crate::{
-    GoodsReturn, Order, OrderStatus, ReturnQuery, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS,
-};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages};
+use super::{can, id, render, text, Core, Flash};
+use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -26,10 +24,19 @@ use std::{
 const DENIED: &str = "You do not have permission to change purchase orders.";
 const PATH: &str = "/supply-chain/purchase-returns";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: ["company", "number", "order", "status", "reason", "lines"]
             .into_iter()
-            .map(|column| (column.to_owned(), SortDir::Asc))
+            .map(|column| {
+                (
+                    column.to_owned(),
+                    if column == "number" {
+                        SortDir::Desc
+                    } else {
+                        SortDir::Asc
+                    },
+                )
+            })
             .collect::<BTreeMap<_, _>>(),
         default_sort: Some("number".into()),
         param_names: ParamNames {
@@ -39,7 +46,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("purchase return list spec")
 });
@@ -84,6 +91,7 @@ pub(super) struct Returns {
     form: HashMap<String, String>,
     order: Option<Order>,
     returns: Vec<GoodsReturn>,
+    total: i64,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
     company_search: String,
@@ -112,6 +120,7 @@ impl Returns {
             form,
             order: None,
             returns: Vec::new(),
+            total: 0,
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
             company_search: String::new(),
@@ -195,11 +204,20 @@ impl Returns {
         if !self.rows_changed {
             return Ok(());
         }
-        self.returns = or_empty(
+        let mut page = super::or_page(
             purchasing
-                .list_returns_in(db, scope, &listed, ReturnQuery::default())
+                .browse_returns(db, scope, &listed, &browse_of(&self.list))
                 .await,
         )?;
+        if realign(&mut self.list, page.total) {
+            page = super::or_page(
+                purchasing
+                    .browse_returns(db, scope, &listed, &browse_of(&self.list))
+                    .await,
+            )?;
+        }
+        self.total = page.total;
+        self.returns = page.rows;
         self.columns
             .load(&self.returns, |goods| goods.id.to_string());
         Ok(())
@@ -222,7 +240,12 @@ impl Returns {
                     if !self.list.next_sort(&column) {
                         return Err(Error::Invalid);
                     }
+                    self.rows_changed = true;
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -237,6 +260,7 @@ impl Returns {
                 if let Some(value) = posted.get("company_search") {
                     self.company_search = value.clone();
                 }
+                self.list.apply_filters(&posted);
             }
             "return_form" => {
                 self.rows_changed = false;
@@ -394,8 +418,12 @@ impl Returns {
             &self.companies,
             &value("return[company_id]"),
         )?;
-        let company_filter = super::company_filter(
-            "return-company-filter",
+        let company_filter = super::list_toolbar(
+            "return-filters",
+            "return-search",
+            "Search purchase returns",
+            "Return number, order or reason",
+            &self.list,
             &self.companies,
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
@@ -434,18 +462,9 @@ impl Returns {
                 [line, quantity]
             })
             .collect();
-        let mut returns: Vec<_> = self.returns.iter().collect();
-        sort(&mut returns, &self.list, |a, b, column| match column {
-            "company" => super::company_name(&self.companies, a.company_id)
-                .cmp(&super::company_name(&self.companies, b.company_id)),
-            "order" => a.order_number.cmp(&b.order_number),
-            "status" => a.status.as_str().cmp(b.status.as_str()),
-            "reason" => a.reason.cmp(&b.reason),
-            "lines" => a.lines.len().cmp(&b.lines.len()),
-            _ => a.return_number.cmp(&b.return_number),
-        });
-        let rows = returns
-            .into_iter()
+        let rows = self
+            .returns
+            .iter()
             .map(|goods| {
                 let href = format!("{PATH}/{}", goods.id);
                 let order_href = format!("/supply-chain/purchase-orders/{}", goods.order_id);
@@ -481,7 +500,8 @@ impl Returns {
                     .slot("lines", Html::text(&goods.lines.len().to_string())))
             })
             .collect::<Result<Vec<_>>>()?;
-        let returns = table(
+        let searching = !self.list.search.trim().is_empty();
+        let returns = paged_table(
             "purchase-returns-table",
             "Purchase returns",
             "returns_grid",
@@ -489,9 +509,19 @@ impl Returns {
             &self.list,
             rows,
             false,
+            &["number", "status", "order"],
+            self.total,
             EmptyState::missing(
-                "No purchase returns yet",
-                "Return goods from a partially received or closed purchase order.",
+                if searching {
+                    "No purchase returns match this search."
+                } else {
+                    "No purchase returns yet"
+                },
+                if searching {
+                    "Try a return number, an order number or a reason.".into()
+                } else {
+                    "Return goods from a partially received or closed purchase order.".into()
+                },
             ),
         )?;
         let actions = if self.can_manage {

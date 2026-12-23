@@ -331,6 +331,16 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+fn or_page<T>(result: Result<crate::ListPage<T>>) -> Result<crate::ListPage<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(crate::ListPage {
+            rows: vec![],
+            total: 0,
+        }),
+        other => other,
+    }
+}
+
 /// The one message a page shows, and the flash-group dismissal that clears it.
 #[derive(Default)]
 struct Flash(Option<(StatusKind, String)>);
@@ -633,6 +643,52 @@ pub(super) fn company_filter(
             search,
             company_choices(companies, search, picked.value.parse().ok(), false, true),
         )],
+    ))
+}
+
+/// Search plus the company combobox, on one toolbar.
+pub(super) fn list_toolbar(
+    id: &str,
+    search_id: &str,
+    search_label: &str,
+    placeholder: &str,
+    list: &bilibi_ui::ListState,
+    companies: &[CompanyName],
+    selected: &str,
+    company_search: &str,
+) -> Result<Html> {
+    let form = list.filters_form();
+    let picked = companies
+        .iter()
+        .find(|company| company.id.to_string() == selected)
+        .map(|company| Choice::new(&company.name, selected))
+        .unwrap_or_else(|| Choice::new("All companies", ""));
+    render(&FilterToolbar::new(
+        id,
+        vec![
+            ToolbarControl::search(
+                search_id,
+                "search",
+                search_label,
+                form.get("search").map_or("", String::as_str),
+                placeholder,
+            ),
+            ToolbarControl::combobox(
+                &format!("{id}-company"),
+                "company",
+                "Company",
+                &picked,
+                "",
+                company_search,
+                company_choices(
+                    companies,
+                    company_search,
+                    picked.value.parse().ok(),
+                    false,
+                    true,
+                ),
+            ),
+        ],
     ))
 }
 

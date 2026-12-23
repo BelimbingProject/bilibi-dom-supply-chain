@@ -4,12 +4,41 @@
 use super::render;
 use askama::Template;
 use bilibi_database::{Error, Result};
+use bilibi_supply_chain_purchasing::ListBrowse;
 use bilibi_ui::{
     list_state::ParamNames, params, BuiltinColumn, ColumnsOutcome, EmptyState, FlexRow, FlexTable,
-    Html, ListColumns, ListSpec, ListState, SortDir, TableEmpty,
+    Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, SortDir, TableEmpty,
 };
 use serde_json::Value;
 use std::{cmp::Ordering, collections::HashMap};
+
+pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+
+/// Search and pages on a list spec. Page sizes are 25, 50 and 100.
+pub(super) fn with_pages(mut spec: ListSpec) -> ListSpec {
+    spec.page_sizes = PAGE_SIZES.to_vec();
+    spec.default_page_size = 25;
+    spec.page_size_param = "per_page".into();
+    spec.omit_blank.push("search".into());
+    spec
+}
+
+pub(super) fn browse_of(list: &ListState) -> ListBrowse {
+    ListBrowse {
+        search: list.search.clone(),
+        sort: list.sort_by.clone().unwrap_or_default(),
+        descending: list.sort_dir == Some(SortDir::Desc),
+        offset: i64::try_from(list.offset()).unwrap_or(0),
+        limit: i64::try_from(list.page_size).unwrap_or(25).clamp(1, 100),
+    }
+}
+
+/// Moves the list onto the last page when the address is past the matches.
+pub(super) fn realign(list: &mut ListState, total: i64) -> bool {
+    let total = u64::try_from(total.max(0)).unwrap_or(0);
+    let pages = total.div_ceil(list.page_size.max(1));
+    list.clamp_to_last_page(pages, true)
+}
 
 /// A list cell with a quieter second line, left out of a compact row by the
 /// caller (a reversal's original, a reversed receipt's reversal).
@@ -77,6 +106,41 @@ impl Table<'_> {
         }
         render(&table)
     }
+}
+
+/// A searched, paged FlexTable. `phone` names the columns a phone shows first.
+pub(super) fn paged_table(
+    id: &str,
+    caption: &str,
+    event: &str,
+    columns: &ListColumns,
+    list: &ListState,
+    rows: Vec<FlexRow>,
+    phone: &[&str],
+    total: i64,
+    empty: EmptyState,
+) -> Result<Html> {
+    let none = rows.is_empty();
+    let pager = format!("{id}-pager");
+    let counts = PageCounts::new(
+        list.page,
+        list.page_size,
+        u64::try_from(total.max(0)).unwrap_or(0),
+    );
+    let mut table = FlexTable::new(id, columns.flex_columns(), rows)
+        .sorted(list.sort_by.as_deref(), list.sort_dir)
+        .phone_columns(phone)
+        .pagination(Pagination::new(&pager, counts, &PAGE_SIZES));
+    table.event = event;
+    table.zoom = columns.zoom;
+    table.suggestions = columns.flex_suggestions();
+    table.caption = caption;
+    table.framed = false;
+    table.actions = false;
+    if none {
+        table.empty = Some(TableEmpty::State(empty));
+    }
+    render(&table)
 }
 
 /// One FlexTable of a detail page, sorted under its own query names so

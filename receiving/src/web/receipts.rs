@@ -1,18 +1,18 @@
 //! Goods receipts list and over-receipt tolerance form (Bilimbi
 //! `Receiving.Web.ReceiptsLive`).
-use super::lists::{columns, sort, Table, TwoLineCell};
-use super::{badge, capabilities, label, or_empty, render, text, Core, Flash};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
+use super::{badge, capabilities, label, or_page, render, text, Core, Flash};
 use crate::contributions::{RECEIPTS_PATH, RECEIVE_PATH};
-use crate::{Receipt, ReceiptQuery, ReceiptStatus, Settings, CONFIGURE, MANAGE_RECEIPTS};
+use crate::{Receipt, ReceiptStatus, Settings, CONFIGURE, MANAGE_RECEIPTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Field, Filter,
-    FilterToolbar, FlashMap, FlexRow, Html, ListColumns, ListSpec, ListState, RecordLink, RowMode,
-    SortDir, Tab, Tabs, ToolbarControl,
+    params, BuiltinColumn, Button, ButtonVariant, Choice, ColumnsOutcome, EmptyState, Field,
+    Filter, FilterToolbar, FlashMap, FlexRow, Html, ListColumns, ListSpec, ListState, RecordLink,
+    RowMode, SortDir, Tab, Tabs, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -23,12 +23,13 @@ use std::{
 const TABS: [&str; 4] = ["all", "draft", "posted", "cancelled"];
 const DENIED: &str = "You do not have permission to configure receiving.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: BTreeMap::from([
             ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
             ("kind".into(), SortDir::Asc),
             ("order".into(), SortDir::Desc),
+            ("note".into(), SortDir::Asc),
             ("received".into(), SortDir::Desc),
             ("lines".into(), SortDir::Desc),
             ("status".into(), SortDir::Asc),
@@ -42,7 +43,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("goods receipts list spec")
 });
@@ -76,6 +77,8 @@ pub(super) struct Receipts {
     settings: Option<Settings>,
     set_by_label: Option<String>,
     receipts: Vec<Receipt>,
+    total: i64,
+    supplier_names: HashMap<i64, String>,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
     company_search: String,
@@ -94,22 +97,8 @@ impl Receipts {
         Ok(Self {
             core,
             list: parse(query)?,
-            columns: ListColumns::mount(
-                "receipts-table",
-                columns(
-                    &[
-                        ("company", "Company"),
-                        ("number", "Number"),
-                        ("kind", "Kind"),
-                        ("order", "Order"),
-                        ("received", "Received on"),
-                        ("lines", "Lines"),
-                        ("status", "Status"),
-                    ],
-                    &[],
-                ),
-            )
-            .map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount("receipts-table", receipt_columns())
+                .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
             can_configure: false,
@@ -118,6 +107,8 @@ impl Receipts {
             settings: None,
             set_by_label: None,
             receipts: vec![],
+            total: 0,
+            supplier_names: HashMap::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
             company_search: String::new(),
@@ -178,18 +169,45 @@ impl Receipts {
                 None => None,
             };
         }
-        self.receipts = or_empty(
-            r.list_receipts_in(
+        let mut page = or_page(
+            r.browse_receipts(
                 db,
                 scope,
                 &listed,
-                ReceiptQuery {
-                    status: ReceiptStatus::parse(self.tab()),
-                    ..ReceiptQuery::default()
-                },
+                ReceiptStatus::parse(self.tab()),
+                &browse_of(&self.list),
             )
             .await,
         )?;
+        if realign(&mut self.list, page.total) {
+            page = or_page(
+                r.browse_receipts(
+                    db,
+                    scope,
+                    &listed,
+                    ReceiptStatus::parse(self.tab()),
+                    &browse_of(&self.list),
+                )
+                .await,
+            )?;
+        }
+        self.total = page.total;
+        self.receipts = page.rows;
+        let supplier_ids: Vec<i64> = self
+            .receipts
+            .iter()
+            .map(|receipt| receipt.supplier_id)
+            .collect();
+        self.supplier_names = match self
+            .core
+            .purchasing
+            .supplier_names(db, scope, &listed, &supplier_ids)
+            .await
+        {
+            Ok(names) => names,
+            Err(Error::Forbidden | Error::NotFound) => HashMap::new(),
+            Err(error) => return Err(error),
+        };
         self.columns.load(&self.receipts, |r| r.id.to_string());
         Ok(())
     }
@@ -207,8 +225,12 @@ impl Receipts {
                     &params::string_values_checked(payload, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
-                    self.list.next_sort(&column);
+                    self.rows_changed = self.list.next_sort(&column);
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -296,7 +318,9 @@ impl Receipts {
         let hrefs: Vec<_> = TABS
             .iter()
             .map(|t| {
-                let mut query = HashMap::from([("status".into(), (*t).into())]);
+                let mut query = self.list.to_params();
+                query.insert("status".into(), (*t).into());
+                query.remove("page");
                 if let Some(company) = &self.company_query {
                     query.insert("company".into(), company.clone());
                 }
@@ -323,7 +347,6 @@ impl Receipts {
                 .collect(),
         })?;
         let compact = self.columns.mode() == RowMode::Compact;
-        let mut receipts: Vec<_> = self.receipts.iter().collect();
         let company_name = |receipt: &Receipt| {
             self.companies
                 .iter()
@@ -331,17 +354,9 @@ impl Receipts {
                 .map(|company| company.name.as_str())
                 .unwrap_or("")
         };
-        sort(&mut receipts, &self.list, |a, b, c| match c {
-            "company" => company_name(a).cmp(company_name(b)),
-            "kind" => a.kind_text().cmp(b.kind_text()),
-            "order" => a.order_number.cmp(&b.order_number),
-            "received" => a.received_on.cmp(&b.received_on),
-            "lines" => a.lines.len().cmp(&b.lines.len()),
-            "status" => a.status.as_str().cmp(b.status.as_str()),
-            _ => a.receipt_number.cmp(&b.receipt_number),
-        });
-        let rows = receipts
-            .into_iter()
+        let rows = self
+            .receipts
+            .iter()
             .map(|r| {
                 let of = r
                     .reverses_receipt_number
@@ -372,6 +387,28 @@ impl Receipts {
                         })?,
                     )
                     .slot("order", Html::text(&format!("PO #{}", r.order_number)))
+                    .slot(
+                        "supplier",
+                        Html::text(
+                            self.supplier_names
+                                .get(&r.supplier_id)
+                                .map(String::as_str)
+                                .unwrap_or("—"),
+                        ),
+                    )
+                    .slot(
+                        "note",
+                        Html::text(
+                            r.supplier_reference
+                                .as_deref()
+                                .filter(|note| !note.is_empty())
+                                .or(r
+                                    .opening_reference
+                                    .as_deref()
+                                    .filter(|note| !note.is_empty()))
+                                .unwrap_or("—"),
+                        ),
+                    )
                     .cell(
                         "received",
                         super::date_cell(&self.display, Some(r.received_on.as_str())),
@@ -386,18 +423,25 @@ impl Receipts {
                     ))
             })
             .collect::<Result<Vec<_>>>()?;
-        let receipts = Table {
-            id: "receipts-table",
-            caption: "Goods receipts",
-            event: "receipts_grid",
-            columns: &self.columns,
-            list: &self.list,
-        }
-        .render(
+        let searching = !self.list.search.trim().is_empty();
+        let receipts = paged_table(
+            "receipts-table",
+            "Goods receipts",
+            "receipts_grid",
+            &self.columns,
+            &self.list,
             rows,
+            &["number", "status", "order", "supplier", "received"],
+            self.total,
             EmptyState::missing(
-                "No goods receipts here",
-                if self.tab() == "all" {
+                if searching {
+                    "No goods receipts match this search."
+                } else {
+                    "No goods receipts here"
+                },
+                if searching {
+                    "Try a number, an order, a supplier or a delivery note.".into()
+                } else if self.tab() == "all" {
                     "Receipts recorded against purchase orders appear here.".into()
                 } else {
                     format!("No receipt is {}.", label(self.tab()).to_lowercase())
@@ -411,23 +455,33 @@ impl Receipts {
             .find(|company| company.id.to_string() == selected)
             .map(|company| Choice::new(&company.name, selected))
             .unwrap_or_else(|| Choice::new("All companies", ""));
+        let form = self.list.filters_form();
         let company_filter = render(&FilterToolbar::new(
             "receipt-company-filter",
-            vec![ToolbarControl::combobox(
-                "receipt-company",
-                "company",
-                "Company",
-                &picked,
-                "",
-                &self.company_search,
-                super::company_choices(
-                    &self.companies,
-                    &self.company_search,
-                    picked.value.parse().ok(),
-                    false,
-                    true,
+            vec![
+                ToolbarControl::search(
+                    "receipt-search",
+                    "search",
+                    "Search goods receipts",
+                    form.get("search").map_or("", String::as_str),
+                    "Number, order, supplier or delivery note",
                 ),
-            )],
+                ToolbarControl::combobox(
+                    "receipt-company",
+                    "company",
+                    "Company",
+                    &picked,
+                    "",
+                    &self.company_search,
+                    super::company_choices(
+                        &self.companies,
+                        &self.company_search,
+                        picked.value.parse().ok(),
+                        false,
+                        true,
+                    ),
+                ),
+            ],
         ))?;
         View {
             flash: self.flash.map(),
@@ -479,4 +533,22 @@ impl LiveState<Scope, Error> for Receipts {
             })
         })
     }
+}
+
+fn receipt_columns() -> Vec<BuiltinColumn> {
+    let mut columns = columns(
+        &[
+            ("company", "Company"),
+            ("number", "Number"),
+            ("kind", "Kind"),
+            ("order", "Order"),
+            ("note", "Delivery note"),
+            ("received", "Received on"),
+            ("lines", "Lines"),
+            ("status", "Status"),
+        ],
+        &[],
+    );
+    columns.insert(4, BuiltinColumn::new("supplier", "Supplier"));
+    columns
 }

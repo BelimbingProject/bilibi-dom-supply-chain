@@ -304,6 +304,18 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+fn or_page<T>(
+    result: Result<bilibi_supply_chain_purchasing::ListPage<T>>,
+) -> Result<bilibi_supply_chain_purchasing::ListPage<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(bilibi_supply_chain_purchasing::ListPage {
+            rows: vec![],
+            total: 0,
+        }),
+        other => other,
+    }
+}
+
 /// The one message a page shows, and the flash-group dismissal that clears it.
 #[derive(Default)]
 struct Flash(Option<(StatusKind, String)>);

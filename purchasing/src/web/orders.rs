@@ -1,10 +1,9 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
-use super::lists::{columns, sort, table};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    NewOrder, NewOrderLine, Order, OrderQuery, OrderStatus, PriceAgreement, Supplier, TaxCode,
-    MANAGE_ORDERS,
+    NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -33,10 +32,11 @@ const TABS: [&str; 8] = [
     "cancelled",
 ];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: BTreeMap::from([
             ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
+            ("reference".into(), SortDir::Asc),
             ("supplier".into(), SortDir::Asc),
             ("lines".into(), SortDir::Desc),
             ("total".into(), SortDir::Desc),
@@ -52,7 +52,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("purchase orders list spec")
 });
@@ -114,6 +114,7 @@ pub(super) struct Orders {
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     orders: Vec<Order>,
+    total: i64,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
     /// allowed company. Never stores company 0.
@@ -141,6 +142,7 @@ impl Orders {
                     &[
                         ("company", "Company"),
                         ("number", "Number"),
+                        ("reference", "Reference"),
                         ("supplier", "Supplier"),
                         ("lines", "Lines"),
                         ("total", "Total"),
@@ -159,6 +161,7 @@ impl Orders {
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             orders: vec![],
+            total: 0,
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
             company_search: String::new(),
@@ -205,18 +208,30 @@ impl Orders {
             Some(id) => vec![id],
             None => allowed,
         };
-        self.orders = or_empty(
-            p.list_orders_in(
+        let mut page = super::or_page(
+            p.browse_orders(
                 db,
                 scope,
                 &listed,
-                OrderQuery {
-                    status: OrderStatus::parse(self.tab()),
-                    ..OrderQuery::default()
-                },
+                OrderStatus::parse(self.tab()),
+                &browse_of(&self.list),
             )
             .await,
         )?;
+        if realign(&mut self.list, page.total) {
+            page = super::or_page(
+                p.browse_orders(
+                    db,
+                    scope,
+                    &listed,
+                    OrderStatus::parse(self.tab()),
+                    &browse_of(&self.list),
+                )
+                .await,
+            )?;
+        }
+        self.total = page.total;
+        self.orders = page.rows;
         self.load_form_company(db, scope).await?;
         self.columns.load(&self.orders, |o| o.id.to_string());
         Ok(())
@@ -293,8 +308,12 @@ impl Orders {
                     &params::string_values_checked(payload, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
-                    self.list.next_sort(&column);
+                    self.rows_changed = self.list.next_sort(&column);
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -526,7 +545,9 @@ impl Orders {
         let hrefs: Vec<_> = TABS
             .iter()
             .map(|t| {
-                let mut query = HashMap::from([("status".into(), (*t).into())]);
+                let mut query = self.list.to_params();
+                query.insert("status".into(), (*t).into());
+                query.remove("page");
                 if let Some(company) = &self.company_query {
                     query.insert("company".into(), company.clone());
                 }
@@ -552,7 +573,6 @@ impl Orders {
                 })
                 .collect(),
         })?;
-        let mut orders: Vec<_> = self.orders.iter().collect();
         let company_name = |order: &Order| {
             self.companies
                 .iter()
@@ -560,17 +580,9 @@ impl Orders {
                 .map(|company| company.name.as_str())
                 .unwrap_or("")
         };
-        sort(&mut orders, &self.list, |a, b, c| match c {
-            "company" => company_name(a).cmp(company_name(b)),
-            "supplier" => supplier(a).cmp(supplier(b)),
-            "lines" => a.lines.len().cmp(&b.lines.len()),
-            "total" => a.total.cmp(&b.total),
-            "expected" => a.expected_on.cmp(&b.expected_on),
-            "status" => a.status.as_str().cmp(b.status.as_str()),
-            _ => a.order_number.cmp(&b.order_number),
-        });
-        let rows = orders
-            .into_iter()
+        let rows = self
+            .orders
+            .iter()
             .map(|o| {
                 Ok(FlexRow::new(o.id.to_string())
                     .slot("company", Html::text(company_name(o)))
@@ -584,6 +596,10 @@ impl Orders {
                             class: "text-link hover:underline",
                             body: Html::text(&format!("PO #{}", o.order_number)),
                         })?,
+                    )
+                    .slot(
+                        "reference",
+                        Html::text(o.reference.as_deref().unwrap_or("—")),
                     )
                     .slot(
                         "supplier",
@@ -605,7 +621,8 @@ impl Orders {
                     .slot("status", badge(o.status)?))
             })
             .collect::<Result<Vec<_>>>()?;
-        let orders = table(
+        let searching = !self.list.search.trim().is_empty();
+        let orders = paged_table(
             "orders-table",
             "Purchase orders",
             "orders_grid",
@@ -613,9 +630,17 @@ impl Orders {
             &self.list,
             rows,
             false,
+            &["number", "status", "supplier", "reference"],
+            self.total,
             EmptyState::missing(
-                "No purchase orders here",
-                if self.tab() == "all" {
+                if searching {
+                    "No purchase orders match this search."
+                } else {
+                    "No purchase orders here"
+                },
+                if searching {
+                    "Try a number, a reference or a supplier.".into()
+                } else if self.tab() == "all" {
                     "Orders you draft appear here.".into()
                 } else {
                     format!("No order is {}.", label(self.tab()).to_lowercase())
@@ -634,23 +659,33 @@ impl Orders {
             .find(|company| company.id.to_string() == selected)
             .map(|company| Choice::new(&company.name, selected))
             .unwrap_or_else(|| Choice::new("All companies", ""));
+        let form = self.list.filters_form();
         let company_filter = render(&FilterToolbar::new(
-            "order-company-filter",
-            vec![ToolbarControl::combobox(
-                "order-company-filter",
-                "company",
-                "Company",
-                &picked,
-                "",
-                &self.company_search,
-                super::company_choices(
-                    &self.companies,
-                    &self.company_search,
-                    picked.value.parse().ok(),
-                    false,
-                    true,
+            "order-filters",
+            vec![
+                ToolbarControl::search(
+                    "order-search",
+                    "search",
+                    "Search purchase orders",
+                    form.get("search").map_or("", String::as_str),
+                    "Number, reference or supplier",
                 ),
-            )],
+                ToolbarControl::combobox(
+                    "order-company-filter",
+                    "company",
+                    "Company",
+                    &picked,
+                    "",
+                    &self.company_search,
+                    super::company_choices(
+                        &self.companies,
+                        &self.company_search,
+                        picked.value.parse().ok(),
+                        false,
+                        true,
+                    ),
+                ),
+            ],
         ))?;
         View {
             flash: self.flash.map(),

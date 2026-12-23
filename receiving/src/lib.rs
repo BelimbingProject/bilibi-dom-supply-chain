@@ -177,6 +177,54 @@ impl Receiving {
         records::list_in(&**c, scope.tenant(), companies, query).await
     }
 
+    /// Receipts matching number, order number, delivery note, opening
+    /// reference or supplier name, one page at a time. `list_receipts` stays
+    /// capped. Capability [`VIEW`].
+    pub async fn browse_receipts(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        status: Option<ReceiptStatus>,
+        browse: &bilibi_supply_chain_purchasing::ListBrowse,
+    ) -> Result<bilibi_supply_chain_purchasing::ListPage<Receipt>> {
+        let (pattern, offset, limit) = bilibi_supply_chain_purchasing::browse_bounds(browse)?;
+        if companies.is_empty() {
+            return Ok(bilibi_supply_chain_purchasing::ListPage {
+                rows: vec![],
+                total: 0,
+            });
+        }
+        {
+            let c = db.get().await?;
+            self.purchasing
+                .prove_listed(&**c, scope, companies, VIEW)
+                .await?;
+        }
+        let supplier_ids = if pattern.is_some() {
+            self.purchasing
+                .supplier_ids_matching(db, scope, companies, &browse.search)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let c = db.get().await?;
+        let (rows, total) = records::browse(
+            &**c,
+            scope.tenant(),
+            companies,
+            status.map(ReceiptStatus::as_str),
+            pattern.as_deref(),
+            &supplier_ids,
+            &browse.sort,
+            browse.descending,
+            offset,
+            limit,
+        )
+        .await?;
+        Ok(bilibi_supply_chain_purchasing::ListPage { rows, total })
+    }
+
     /// One receipt in the tenant, authorized against the company that owns it.
     pub async fn get_receipt_in_tenant(
         &self,

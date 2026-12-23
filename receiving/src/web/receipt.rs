@@ -24,6 +24,8 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 const DENIED: &str = "You do not have permission to change goods receipts.";
+const NEED_RECEIVE: &str = "Posting accepted quantities needs permission to receive purchase orders. Ask an administrator.";
+#[derive(Clone)]
 struct Pending {
     action: Action,
     reason: String,
@@ -52,6 +54,7 @@ struct Actions {
     forms: Vec<ActionForm>,
     final_status: Option<String>,
     forbidden: bool,
+    post_note: Option<&'static str>,
 }
 struct ActionForm {
     id: &'static str,
@@ -88,6 +91,7 @@ pub(super) struct ReceiptPage {
     landed_summaries: Vec<ReceiptLineLandedSummary>,
     can_manage: bool,
     can_post: bool,
+    can_receive: bool,
     pending: Option<Pending>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -110,6 +114,7 @@ impl ReceiptPage {
             landed_summaries: Vec::new(),
             can_manage: false,
             can_post: false,
+            can_receive: false,
             pending: None,
             flash: Flash::default(),
             redirect: None,
@@ -157,6 +162,7 @@ impl ReceiptPage {
         let grants = capabilities(db, scope).await?;
         self.can_manage = grants.contains(MANAGE_RECEIPTS);
         self.can_post = grants.contains(POST_RECEIPTS);
+        self.can_receive = grants.contains(bilibi_supply_chain_purchasing::RECEIVE_ORDERS);
         Ok(())
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
@@ -279,7 +285,13 @@ impl ReceiptPage {
                             reason: text(payload, "reason").chars().take(4096).collect(),
                         });
                     } else if let Some(pending) = self.pending.take() {
-                        self.run(db, scope, credential, pending).await?;
+                        // A transport error puts the held action back. A
+                        // refusal does the same inside `run`, so the dialog
+                        // and the typed reason stay.
+                        if let Err(error) = self.run(db, scope, credential, pending.clone()).await {
+                            self.pending = Some(pending);
+                            return Err(error);
+                        }
                     }
                 }
                 return Ok(true);
@@ -321,9 +333,9 @@ impl ReceiptPage {
         match super::calls::submit(
             db, &self.core, scope, credential, "confirm", contract, input,
         )
-        .await?
+        .await
         {
-            Ok(saved) => match pending.action {
+            Ok(Ok(saved)) => match pending.action {
                 Action::Post => self
                     .flash
                     .success("Receipt posted, and received quantities on the order are updated."),
@@ -338,7 +350,22 @@ impl ReceiptPage {
                     ))
                 }
             },
-            Err(message) => self.flash.error(message),
+            Ok(Err(message)) => {
+                let needs_receive = message == super::calls::PERMISSION
+                    && matches!(pending.action, Action::Post)
+                    && !self.can_receive
+                    && self.receipt.as_ref().is_some_and(accepts_quantity);
+                self.flash.error(if needs_receive {
+                    NEED_RECEIVE.to_owned()
+                } else {
+                    message
+                });
+                self.pending = Some(pending);
+            }
+            Err(error) => {
+                self.pending = Some(pending);
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -485,20 +512,25 @@ impl ReceiptPage {
         let reversible = reversible(r);
         let draft = r.status == ReceiptStatus::Draft;
         let mut forms = vec![];
+        let held = self.pending.as_ref();
         let mut add = |id: &'static str, label: &str, action: Action, reason_label: &str| {
+            let mut reason = Field::named("reason")
+                .id(format!("{id}-reason"))
+                .aria_label(reason_label)
+                .placeholder("Reason")
+                .required()
+                .attr("maxlength", "500")
+                .wrapper_class("w-48");
+            if held.is_some_and(|pending| pending.action.key() == action.key()) {
+                reason = reason.value(held.map(|pending| pending.reason.as_str()).unwrap_or(""));
+            }
             forms.push(ActionForm {
                 id,
                 action: Field::named("action")
                     .id(format!("{id}-action"))
                     .kind(InputKind::Hidden)
                     .value(action.key()),
-                reason: Field::named("reason")
-                    .id(format!("{id}-reason"))
-                    .aria_label(reason_label)
-                    .placeholder("Reason")
-                    .required()
-                    .attr("maxlength", "500")
-                    .wrapper_class("w-48"),
+                reason,
                 button: render(&Button {
                     button_type: "submit",
                     variant: ButtonVariant::Danger,
@@ -524,7 +556,8 @@ impl ReceiptPage {
                 "Reversal reason",
             )?;
         }
-        let post = if self.can_post && draft {
+        let needs_receive = draft && accepts_quantity(r) && !self.can_receive;
+        let post = if self.can_post && draft && !needs_receive {
             render(&Button {
                 id: "receipt-post",
                 button_type: "button",
@@ -538,6 +571,7 @@ impl ReceiptPage {
         } else {
             Html::EMPTY
         };
+        let post_note = (self.can_post && needs_receive).then_some(NEED_RECEIVE);
         let finished = r.status == ReceiptStatus::Cancelled
             || (r.status == ReceiptStatus::Posted && !reversible);
         render(&Actions {
@@ -551,6 +585,7 @@ impl ReceiptPage {
                 }
             }),
             forbidden: !self.can_manage && !self.can_post && (draft || reversible),
+            post_note,
         })
     }
     fn dialog(&self, r: &Receipt) -> Result<Html> {
@@ -776,4 +811,13 @@ fn reversible(r: &Receipt) -> bool {
     r.status == ReceiptStatus::Posted
         && r.kind == ReceiptKind::Receipt
         && r.reversed_by_receipt_id.is_none()
+}
+
+/// Posting accepted quantity changes the purchase order, so it needs
+/// `orders.receive` as well as `post-receipt`.
+fn accepts_quantity(receipt: &Receipt) -> bool {
+    receipt
+        .lines
+        .iter()
+        .any(|line| line.received_quantity > rust_decimal::Decimal::ZERO)
 }

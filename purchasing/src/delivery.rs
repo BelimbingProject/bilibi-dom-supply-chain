@@ -204,6 +204,70 @@ pub(crate) async fn list_notices(
     Ok(notices)
 }
 
+fn notice_sort(browse: &crate::ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "order" => "o.order_number",
+        "supplier" => "s.name",
+        "status" => "n.status",
+        "forwarder" => "f.name",
+        "expected" => "n.expected_on",
+        _ => "n.notice_number",
+    };
+    crate::browse::order_sql(expr, browse.descending, "n.id DESC")
+}
+
+pub(crate) async fn browse_notices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<DeliveryNotice>> {
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let tenant = scope.tenant();
+    let from = r#"FROM supply_chain_purchasing_delivery_notices n
+        JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id
+        JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id
+        LEFT JOIN supply_chain_purchasing_forwarders f ON f.id=n.forwarder_id AND f.company_id=n.company_id
+        WHERE n.tenant_id=$1 AND n.company_id=$2
+          AND ($3::text IS NULL OR n.notice_number::text ILIKE $3 ESCAPE '\'
+               OR o.order_number::text ILIKE $3 ESCAPE '\'
+               OR s.code ILIKE $3 ESCAPE '\'
+               OR s.name ILIKE $3 ESCAPE '\'
+               OR COALESCE(n.reference, '') ILIKE $3 ESCAPE '\'
+               OR COALESCE(f.name, '') ILIKE $3 ESCAPE '\')"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &company_id, &pattern],
+        )
+        .await?
+        .get(0);
+    let mut notices = client
+        .query(
+            &format!(
+                "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2
+                   AND ($3::text IS NULL OR n.notice_number::text ILIKE $3 ESCAPE '\\'
+                        OR o.order_number::text ILIKE $3 ESCAPE '\\'
+                        OR s.code ILIKE $3 ESCAPE '\\'
+                        OR s.name ILIKE $3 ESCAPE '\\'
+                        OR COALESCE(n.reference, '') ILIKE $3 ESCAPE '\\'
+                        OR COALESCE(f.name, '') ILIKE $3 ESCAPE '\\')
+                 ORDER BY {} LIMIT $4 OFFSET $5",
+                notice_sort(browse)
+            ),
+            &[&tenant, &company_id, &pattern, &limit, &offset],
+        )
+        .await?
+        .iter()
+        .map(notice_from_row)
+        .collect::<Result<Vec<_>>>()?;
+    load_notice_details(client, scope, &mut notices).await?;
+    Ok(crate::ListPage {
+        rows: notices,
+        total,
+    })
+}
+
 pub(crate) async fn get_notice(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

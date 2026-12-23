@@ -4,25 +4,56 @@
 //!
 //! Every write-shaped event checks its capability again, and the facade's
 //! operation checks it once more inside the write. A refusal is a flash.
-use super::lists::{columns, table};
+use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::{
-    DeliveryNotice, DeliveryQuery, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome,
-    Refusal, APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
+    DeliveryNotice, DeliveryStatus, FieldError, Forwarder, FreightStatus, Outcome, Refusal,
+    APPROVE_ORDERS, CONFIGURE, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
-    FlexRow, Form, Html, InputKind, ListColumns, ListSpec, ListState,
+    Button, ButtonVariant, ColumnsOutcome, ConfirmDialog, EmptyState, Fact, Facts, Field,
+    FilterToolbar, FlashMap, FlexRow, Form, Html, InputKind, ListColumns, ListSpec, ListState,
+    SortDir, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
+
+static NOTICE_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    with_pages(ListSpec {
+        sortable: [
+            "number",
+            "order",
+            "supplier",
+            "status",
+            "forwarder",
+            "expected",
+        ]
+        .into_iter()
+        .map(|column| {
+            (
+                column.to_owned(),
+                if column == "number" || column == "order" || column == "expected" {
+                    SortDir::Desc
+                } else {
+                    SortDir::Asc
+                },
+            )
+        })
+        .collect(),
+        default_sort: Some("number".into()),
+        omit_defaults: true,
+        ..ListSpec::default()
+    })
+    .shared()
+    .expect("delivery notice list spec")
+});
 
 const DENIED: &str = "You do not have permission to change delivery notices.";
 const FORWARDER_FIELDS: [&str; 5] = ["code", "name", "contact_name", "email", "phone"];
@@ -35,6 +66,7 @@ struct View<'a> {
     forwarder_open: bool,
     forwarder_fields: Vec<Field>,
     forwarders: Html,
+    notice_toolbar: Html,
     notices: Html,
     selected: Html,
     dialog: Html,
@@ -54,6 +86,7 @@ pub(super) struct Deliveries {
     core: Arc<Core>,
     forwarders: Vec<Forwarder>,
     notices: Vec<DeliveryNotice>,
+    notice_total: i64,
     selected: Option<DeliveryNotice>,
     forwarder_form: HashMap<String, String>,
     forwarder_errors: BTreeMap<String, Vec<String>>,
@@ -104,6 +137,7 @@ impl Deliveries {
             core,
             forwarders: Vec::new(),
             notices: Vec::new(),
+            notice_total: 0,
             selected: None,
             forwarder_form: HashMap::new(),
             forwarder_errors: BTreeMap::new(),
@@ -113,11 +147,8 @@ impl Deliveries {
             rows_changed: true,
             forwarder_columns,
             notice_columns,
-            notice_list: ListState::parse(
-                query,
-                ListSpec::default().shared().map_err(|_| Error::Internal)?,
-            )
-            .map_err(|_| Error::Internal)?,
+            notice_list: ListState::parse(query, NOTICE_SPEC.clone())
+                .map_err(|_| Error::Internal)?,
             pending: None,
             flash: Flash::default(),
         })
@@ -136,16 +167,42 @@ impl Deliveries {
             Err(Error::Forbidden | Error::NotFound) => Vec::new(),
             Err(error) => return Err(error),
         };
-        self.notices = match purchasing
-            .list_delivery_notices(db, scope, company, DeliveryQuery::default())
+        let mut page = match purchasing
+            .browse_delivery_notices(db, scope, company, &browse_of(&self.notice_list))
             .await
         {
-            Ok(rows) => rows,
-            Err(Error::Forbidden | Error::NotFound) => Vec::new(),
+            Ok(page) => page,
+            Err(Error::Forbidden | Error::NotFound) => crate::ListPage {
+                rows: vec![],
+                total: 0,
+            },
             Err(error) => return Err(error),
         };
-        self.selected = match self.selected.as_ref().map(|notice| notice.id) {
-            Some(id) => self.notices.iter().find(|notice| notice.id == id).cloned(),
+        if realign(&mut self.notice_list, page.total) {
+            page = match purchasing
+                .browse_delivery_notices(db, scope, company, &browse_of(&self.notice_list))
+                .await
+            {
+                Ok(page) => page,
+                Err(Error::Forbidden | Error::NotFound) => crate::ListPage {
+                    rows: vec![],
+                    total: 0,
+                },
+                Err(error) => return Err(error),
+            };
+        }
+        self.notice_total = page.total;
+        self.notices = page.rows;
+        let kept = self.selected.clone();
+        self.selected = match kept.as_ref().map(|notice| notice.id) {
+            Some(id) => match self.notices.iter().find(|notice| notice.id == id).cloned() {
+                Some(notice) => Some(notice),
+                None => match purchasing.get_delivery_notice(db, scope, company, id).await {
+                    Ok(notice) => notice,
+                    Err(Error::Forbidden | Error::NotFound) => None,
+                    Err(error) => return Err(error),
+                },
+            },
             None => None,
         };
         self.forwarder_columns
@@ -184,6 +241,19 @@ impl Deliveries {
                         return Err(Error::Invalid);
                     }
                 }
+            }
+            "filters" => {
+                let posted = bilibi_ui::params::form_values_checked(
+                    payload,
+                    "filters",
+                    bilibi_ui::params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                self.notice_list.apply_filters(&posted);
+            }
+            "page" => {
+                self.notice_list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
@@ -454,6 +524,7 @@ impl Deliveries {
             forwarder_open: self.forwarder_open,
             forwarder_fields,
             forwarders: self.forwarders_table()?,
+            notice_toolbar: self.notice_toolbar()?,
             notices: self.notices_table()?,
             selected: self.selected_card()?,
             dialog: self.dialog()?,
@@ -551,7 +622,8 @@ impl Deliveries {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-        table(
+        let searching = !self.notice_list.search.trim().is_empty();
+        paged_table(
             "delivery-notices-table",
             "Delivery notices",
             "notices_grid",
@@ -559,11 +631,35 @@ impl Deliveries {
             &self.notice_list,
             rows,
             true,
+            &["number", "status", "order", "supplier"],
+            self.notice_total,
             EmptyState::missing(
-                "No delivery notices yet.",
-                "Your suppliers create them on their portal.",
+                if searching {
+                    "No delivery notices match this search."
+                } else {
+                    "No delivery notices yet."
+                },
+                if searching {
+                    "Try a notice number, an order number, a supplier or a forwarder.".into()
+                } else {
+                    "Suppliers create them on the portal.".into()
+                },
             ),
         )
+    }
+
+    fn notice_toolbar(&self) -> Result<Html> {
+        let form = self.notice_list.filters_form();
+        render(&FilterToolbar::new(
+            "notice-filters",
+            vec![ToolbarControl::search(
+                "notice-search",
+                "search",
+                "Search delivery notices",
+                form.get("search").map_or("", String::as_str),
+                "Notice, order, supplier or forwarder",
+            )],
+        ))
     }
 
     fn selected_card(&self) -> Result<Html> {
@@ -776,11 +872,8 @@ impl LiveState<Scope, Error> for Deliveries {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.notice_list = ListState::parse(
-                        values,
-                        ListSpec::default().shared().map_err(|_| Error::Internal)?,
-                    )
-                    .map_err(|_| Error::Internal)?;
+                    self.notice_list = ListState::parse(values, NOTICE_SPEC.clone())
+                        .map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, payload).await?;

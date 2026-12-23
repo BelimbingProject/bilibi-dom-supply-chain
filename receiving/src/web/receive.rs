@@ -6,11 +6,12 @@ use crate::contributions::RECEIPTS_PATH;
 use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_supply_chain_purchasing::{Order, OrderQuery, OrderStatus};
+use bilibi_supply_chain_purchasing::{Order, OrderStatus, ReceivableOrder};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Choice, EmptyState, Field, FlashMap, Html, InputKind, StatusKind,
+    params, BackLink, Choice, EmptyState, Field, FilterToolbar, FlashMap, Html, InputKind,
+    StatusKind, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -30,7 +31,9 @@ struct View<'a> {
     flash: FlashMap<'a>,
     back: Html,
     can_manage: bool,
-    picker: Field,
+    picker: Html,
+    no_orders: bool,
+    no_match: bool,
     order: Option<&'a Order>,
     received_on: Field,
     supplier_reference: Field,
@@ -54,7 +57,8 @@ pub(super) struct Receive {
     core: Arc<Core>,
     order_id: Option<i64>,
     order: Option<Order>,
-    orders: Vec<Order>,
+    orders: Vec<ReceivableOrder>,
+    order_search: String,
     can_manage: bool,
     form: HashMap<String, String>,
     rows: HashMap<i64, HashMap<String, String>>,
@@ -68,6 +72,7 @@ impl Receive {
             order_id: chosen(query),
             order: None,
             orders: vec![],
+            order_search: String::new(),
             can_manage: false,
             form: HashMap::new(),
             rows: HashMap::new(),
@@ -80,29 +85,6 @@ impl Receive {
         let p = &self.core.purchasing;
         let companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
         let ids: Vec<i64> = companies.iter().map(|company| company.id).collect();
-        // Sent and partially received orders, newest first, as the facade
-        // lists one status at a time; an unreadable list is empty.
-        let mut orders = vec![];
-        for status in RECEIVABLE {
-            match p
-                .list_orders_in(
-                    db,
-                    scope,
-                    &ids,
-                    OrderQuery {
-                        status: Some(status),
-                        ..OrderQuery::default()
-                    },
-                )
-                .await
-            {
-                Ok(list) => orders.extend(list),
-                Err(Error::Forbidden | Error::NotFound) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        orders.sort_by_key(|o| std::cmp::Reverse(o.order_number));
-        self.orders = orders;
         self.order = match self.order_id {
             Some(id) => match p.get_order_in_tenant(db, scope, id).await {
                 Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status)),
@@ -111,6 +93,36 @@ impl Receive {
             },
             None => None,
         };
+        // At most 50 matches. The order already open stays a choice even
+        // when the search would leave it out.
+        let mut orders = match p
+            .receivable_orders(db, scope, &ids, &self.order_search, 50)
+            .await
+        {
+            Ok(list) => list,
+            Err(Error::Forbidden | Error::NotFound) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        if let Some(order) = &self.order {
+            if !orders.iter().any(|choice| choice.id == order.id) {
+                orders.insert(
+                    0,
+                    ReceivableOrder {
+                        id: order.id,
+                        company_id: order.company_id,
+                        order_number: order.order_number,
+                        reference: order.reference.clone(),
+                        status: order.status,
+                        supplier_name: order
+                            .supplier
+                            .as_ref()
+                            .map(|supplier| supplier.name.clone())
+                            .unwrap_or_default(),
+                    },
+                );
+            }
+        }
+        self.orders = orders;
         Ok(())
     }
     async fn event(
@@ -122,8 +134,19 @@ impl Receive {
     ) -> Result<()> {
         match text(payload, "type") {
             "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
-            "choose" => {
-                self.order_id = params::positive_id(Some(text(payload, "picker[order_id]")))
+            "filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(value) = posted.get("order_search") {
+                    self.order_search = value.clone();
+                }
+                if let Some(value) = posted.get("order") {
+                    let next = params::positive_id(Some(value.as_str()));
+                    if next != self.order_id {
+                        self.rows.clear();
+                    }
+                    self.order_id = next;
+                }
             }
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
@@ -236,20 +259,27 @@ impl Receive {
                 .label(title)
                 .value(value(name).unwrap_or_default())
         };
-        let mut picker = Field::in_form("picker", "order_id")
-            .label("Order")
-            .kind(InputKind::Select)
-            .prompt("Choose a sent order")
-            .value(self.order_id.map_or(String::new(), |id| id.to_string()))
-            .options(
+        let picked = self
+            .orders
+            .iter()
+            .find(|order| Some(order.id) == self.order_id)
+            .map(|order| Choice::new(order_label(order), order.id.to_string()))
+            .unwrap_or_else(|| Choice::new("Choose a sent order", ""));
+        let picker = render(&FilterToolbar::new(
+            "order-filters",
+            vec![ToolbarControl::combobox(
+                "order-picker-order",
+                "order",
+                "Order",
+                &picked,
+                "",
+                &self.order_search,
                 self.orders
                     .iter()
-                    .map(|o| Choice::new(order_label(o), o.id.to_string()))
+                    .map(|order| Choice::new(order_label(order), order.id.to_string()))
                     .collect(),
-            );
-        if self.orders.is_empty() {
-            picker = picker.hint("No sent or partially received order to receive against.");
-        }
+            )],
+        ))?;
         let lines = self.order.as_ref().map_or(vec![], |order| {
             order
                 .lines
@@ -299,6 +329,8 @@ impl Receive {
             })?,
             can_manage: self.can_manage,
             picker,
+            no_orders: self.orders.is_empty() && self.order_search.trim().is_empty(),
+            no_match: self.orders.is_empty() && !self.order_search.trim().is_empty(),
             order: self.order.as_ref(),
             received_on: field("received_on", "Received on")
                 .required()
@@ -335,7 +367,13 @@ impl LiveState<Scope, Error> for Receive {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(q) => self.order_id = chosen(q),
+                LiveInput::Params(q) => {
+                    let next = chosen(q);
+                    if next != self.order_id {
+                        self.rows.clear();
+                    }
+                    self.order_id = next;
+                }
                 LiveInput::Event(p) => {
                     self.event(request.db, request.scope, request.credential, p)
                         .await?
@@ -365,16 +403,24 @@ impl LiveState<Scope, Error> for Receive {
 fn chosen(query: &HashMap<String, String>) -> Option<i64> {
     params::positive_id(query.get("order").map(String::as_str))
 }
-fn order_label(order: &Order) -> String {
-    format!(
-        "PO #{} · {} · {}",
-        order.order_number,
-        order
-            .supplier
-            .as_ref()
-            .map_or("supplier", |s| s.name.as_str()),
-        label(order.status.as_str())
-    )
+fn order_label(order: &ReceivableOrder) -> String {
+    let supplier = if order.supplier_name.is_empty() {
+        "supplier"
+    } else {
+        order.supplier_name.as_str()
+    };
+    let status = label(order.status.as_str());
+    match order
+        .reference
+        .as_deref()
+        .filter(|reference| !reference.is_empty())
+    {
+        Some(reference) => format!(
+            "PO #{} · {reference} · {supplier} · {status}",
+            order.order_number
+        ),
+        None => format!("PO #{} · {supplier} · {status}", order.order_number),
+    }
 }
 /// UTC today, the form's default receipt date (Bilimbi `Date.utc_today/0`).
 fn today() -> String {

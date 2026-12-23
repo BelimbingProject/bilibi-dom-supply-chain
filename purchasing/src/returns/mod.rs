@@ -261,6 +261,87 @@ pub(crate) async fn list_in(
     Ok(goods)
 }
 
+const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id),r.company_id";
+
+fn return_sort(browse: &crate::ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "company" => "c.name",
+        "order" => "(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id)",
+        "status" => "r.status",
+        "reason" => "r.reason",
+        "lines" => "(SELECT count(*) FROM supply_chain_purchasing_return_lines l WHERE l.return_id=r.id)",
+        _ => "r.return_number",
+    };
+    crate::browse::order_sql(expr, browse.descending, "r.id DESC")
+}
+
+pub(crate) async fn browse(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<GoodsReturn>> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let from = r#"FROM supply_chain_purchasing_returns r
+        LEFT JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id
+        WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0
+          AND ($3::text IS NULL OR r.return_number::text ILIKE $3 ESCAPE '\'
+               OR COALESCE(r.reason, '') ILIKE $3 ESCAPE '\'
+               OR EXISTS (
+                    SELECT 1 FROM supply_chain_purchasing_orders o
+                    WHERE o.id=r.order_id AND o.company_id=r.company_id
+                      AND o.order_number::text ILIKE $3 ESCAPE '\'
+               ))"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &companies, &pattern],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {RETURN_COLUMNS} {from} ORDER BY {} LIMIT $4 OFFSET $5",
+                return_sort(browse)
+            ),
+            &[&tenant, &companies, &pattern, &limit, &offset],
+        )
+        .await?;
+    let mut goods = Vec::with_capacity(rows.len());
+    for row in &rows {
+        goods.push(from_row(row)?);
+    }
+    let ids: Vec<i64> = goods.iter().map(|row| row.id).collect();
+    if !ids.is_empty() {
+        let lines = client
+            .query(
+                &format!(
+                    "SELECT return_id,{LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE return_id = ANY($1) ORDER BY return_id, id"
+                ),
+                &[&ids],
+            )
+            .await?;
+        for row in &lines {
+            let return_id: i64 = row.try_get(0)?;
+            let line = GoodsReturnLine {
+                id: row.try_get(1)?,
+                order_line_id: row.try_get(2)?,
+                description: row.try_get(3)?,
+                quantity: row.try_get(4)?,
+                unit_price: row.try_get(5)?,
+            };
+            if let Some(one) = goods.iter_mut().find(|one| one.id == return_id) {
+                one.lines.push(line);
+            }
+        }
+    }
+    Ok(crate::ListPage { rows: goods, total })
+}
+
 /// The company that owns `id` in this tenant, or `None` when it is not here.
 /// Company 0 is never returned.
 pub(crate) async fn company_of(

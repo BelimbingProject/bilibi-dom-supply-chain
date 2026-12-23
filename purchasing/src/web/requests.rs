@@ -8,12 +8,12 @@
 //! shared operation checks it once more. Submitting, deciding and cancelling
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
-use super::lists::{columns, sort, table, TwoLineCell};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::{capabilities, id, or_empty, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestQuery, RequestStatus, Supplier,
+    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestStatus, Supplier,
     APPROVE_REQUESTS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
 };
 use askama::Template;
@@ -59,7 +59,7 @@ const TABS: [&str; 6] = [
 /// on the columns Bilimbi shows, in memory over the facade's bounded list,
 /// newest number first as the facade orders it.
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: BTreeMap::from([
             ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
@@ -77,7 +77,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("purchase request list spec")
 });
@@ -145,6 +145,7 @@ pub(super) struct Requests {
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     requests: Vec<Request>,
+    total: i64,
     suppliers: Vec<Supplier>,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -196,6 +197,7 @@ impl Requests {
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             requests: Vec::new(),
+            total: 0,
             suppliers: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -250,11 +252,21 @@ impl Requests {
         if !self.rows_changed {
             return Ok(());
         }
-        let query = RequestQuery {
-            status: RequestStatus::parse(self.tab()),
-            ..RequestQuery::default()
-        };
-        self.requests = or_empty(purchasing.list_requests_in(db, scope, &listed, query).await)?;
+        let status = RequestStatus::parse(self.tab());
+        let mut page = super::or_page(
+            purchasing
+                .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
+                .await,
+        )?;
+        if realign(&mut self.list, page.total) {
+            page = super::or_page(
+                purchasing
+                    .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
+                    .await,
+            )?;
+        }
+        self.total = page.total;
+        self.requests = page.rows;
         self.suppliers = if self.can_order {
             or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
         } else {
@@ -286,7 +298,12 @@ impl Requests {
                     if !self.list.next_sort(&column) {
                         return Err(Error::Invalid);
                     }
+                    self.rows_changed = true;
                 }
+            }
+            "page" => {
+                self.list
+                    .put_page(payload.get("page").and_then(Value::as_str));
             }
             "clear-flash" => {
                 self.rows_changed = false;
@@ -586,8 +603,12 @@ impl Requests {
             &self.companies,
             &value("request[company_id]"),
         )?;
-        let company_filter = super::company_filter(
-            "request-company-filter",
+        let company_filter = super::list_toolbar(
+            "request-filters",
+            "request-search",
+            "Search purchase requests",
+            "Number or title",
+            &self.list,
             &self.companies,
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
@@ -645,7 +666,9 @@ impl Requests {
         let hrefs: Vec<String> = TABS
             .iter()
             .map(|tab| {
-                let mut query = HashMap::from([("status".to_owned(), (*tab).to_owned())]);
+                let mut query = self.list.to_params();
+                query.insert("status".to_owned(), (*tab).to_owned());
+                query.remove("page");
                 if let Some(company) = &self.company_query {
                     query.insert("company".to_owned(), company.clone());
                 }
@@ -682,23 +705,9 @@ impl Requests {
 
     fn table(&self) -> Result<Html> {
         let compact = self.columns.mode() == RowMode::Compact;
-        let mut requests: Vec<&Request> = self.requests.iter().collect();
-        sort(
-            &mut requests,
-            &self.list,
-            |a: &&Request, b: &&Request, column| match column {
-                "company" => super::company_name(&self.companies, a.company_id)
-                    .cmp(&super::company_name(&self.companies, b.company_id)),
-                "title" => a.title.cmp(&b.title),
-                "lines" => a.lines.len().cmp(&b.lines.len()),
-                "needed_by" => a.needed_on.cmp(&b.needed_on),
-                "status" => a.status.as_str().cmp(b.status.as_str()),
-                _ => a.request_number.cmp(&b.request_number),
-            },
-        );
-        let mut rows = Vec::with_capacity(requests.len());
+        let mut rows = Vec::with_capacity(self.requests.len());
         let mut any_actions = false;
-        for request in requests {
+        for request in &self.requests {
             let title = render(&TwoLineCell {
                 first: &request.title,
                 second: request.decision_reason.as_deref().filter(|_| !compact),
@@ -729,7 +738,10 @@ impl Requests {
             any_actions |= !row.actions.is_empty();
             rows.push(row);
         }
-        let reason = if self.tab() == "all" {
+        let searching = !self.list.search.trim().is_empty();
+        let reason = if searching {
+            "Try a number, a title or a line description.".to_owned()
+        } else if self.tab() == "all" {
             "Requests you create appear here.".to_owned()
         } else {
             format!(
@@ -737,7 +749,7 @@ impl Requests {
                 super::request::status_label(self.tab()).to_lowercase()
             )
         };
-        table(
+        paged_table(
             "requests-table",
             "Purchase requests",
             "requests_grid",
@@ -745,7 +757,16 @@ impl Requests {
             &self.list,
             rows,
             any_actions || self.can_manage || self.can_approve || self.can_order,
-            EmptyState::missing("No purchase requests here", reason),
+            &["number", "status", "title"],
+            self.total,
+            EmptyState::missing(
+                if searching {
+                    "No purchase requests match this search."
+                } else {
+                    "No purchase requests here"
+                },
+                reason,
+            ),
         )
     }
 

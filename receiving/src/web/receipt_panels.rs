@@ -50,13 +50,13 @@ pub(super) fn confirm_dialog(r: &Receipt, action: Action) -> Result<Html> {
     let (consequence, detail, confirm, working) = match action {
         Action::Post => (
             format!("Goods receipt {n} will be posted against PO {po}."),
-            "Its accepted quantities count as received on the order, and the receipt is fixed from then on; a mistake is corrected by a reversal. This cannot be undone.".to_owned(),
+            "Accepted quantities count as received on the order, and the receipt is fixed from then on. A mistake is corrected by a reversal. This cannot be undone.".to_owned(),
             "Post",
             "Posting…",
         ),
         Action::Cancel => (
             format!("Draft goods receipt {n} will be cancelled."),
-            "It keeps its number and history and is never posted. This cannot be undone.".to_owned(),
+            "The number and history stay, and the receipt is never posted. This cannot be undone.".to_owned(),
             "Cancel receipt",
             "Cancelling…",
         ),
@@ -65,7 +65,7 @@ pub(super) fn confirm_dialog(r: &Receipt, action: Action) -> Result<Html> {
             if r.opening {
                 format!("A reversal receipt takes the accepted quantities back off PO {po}. Stock does not change. This cannot be undone.")
             } else {
-                format!("A reversal receipt takes its accepted quantities back off PO {po}; the goods are received again with a new receipt. This cannot be undone.")
+                format!("A reversal receipt takes the accepted quantities back off PO {po}. The goods are received again with a new receipt. This cannot be undone.")
             },
             "Reverse",
             "Reversing…",

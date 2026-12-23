@@ -199,6 +199,97 @@ pub(crate) async fn list_in(
         .collect())
 }
 
+fn receipt_sort(sort: &str, descending: bool) -> String {
+    let expr = match sort {
+        "company" => "c.name",
+        "kind" => "r.kind",
+        "order" => "r.order_number",
+        "received" => "r.received_on",
+        "lines" => "(SELECT count(*) FROM supply_chain_receiving_receipt_lines l WHERE l.tenant_id=r.tenant_id AND l.company_id=r.company_id AND l.receipt_id=r.id)",
+        "status" => "r.status",
+        "note" => "r.supplier_reference",
+        _ => "r.receipt_number",
+    };
+    format!(
+        "{expr} {} NULLS LAST, r.id DESC",
+        if descending { "DESC" } else { "ASC" }
+    )
+}
+
+/// One page of receipts. `supplier_ids` are purchasing suppliers whose name
+/// or code matched the search; this query does not read purchasing tables.
+/// `sort_sql` is a whitelist fragment from [`receipt_sort`].
+pub(crate) async fn browse(
+    c: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    status: Option<&str>,
+    pattern: Option<&str>,
+    supplier_ids: &[i64],
+    sort: &str,
+    descending: bool,
+    offset: i64,
+    limit: i64,
+) -> Result<(Vec<Receipt>, i64)> {
+    if companies.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::NotFound);
+    }
+    let order_by = receipt_sort(sort, descending);
+    let from = r#"FROM supply_chain_receiving_receipts r
+        LEFT JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id
+        WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0
+          AND ($3::text IS NULL OR r.status=$3)
+          AND ($4::text IS NULL OR r.receipt_number::text ILIKE $4 ESCAPE '\'
+               OR r.order_number::text ILIKE $4 ESCAPE '\'
+               OR COALESCE(r.supplier_reference, '') ILIKE $4 ESCAPE '\'
+               OR COALESCE(r.opening_reference, '') ILIKE $4 ESCAPE '\'
+               OR r.supplier_id = ANY($5))"#;
+    let total: i64 = c
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &companies, &status, &pattern, &supplier_ids],
+        )
+        .await?
+        .get(0);
+    let rows = c
+        .query(
+            &format!("SELECT {HEADER} {from} ORDER BY {order_by} LIMIT $6 OFFSET $7"),
+            &[
+                &tenant,
+                &companies,
+                &status,
+                &pattern,
+                &supplier_ids,
+                &limit,
+                &offset,
+            ],
+        )
+        .await?;
+    let mut order = Vec::new();
+    let mut grouped: HashMap<i64, Vec<Row>> = HashMap::new();
+    for row in rows {
+        let receipt = header(&row)?;
+        order.push(receipt.id);
+        grouped.entry(receipt.company_id).or_default().push(row);
+    }
+    let mut by_id = HashMap::new();
+    for (company, group) in grouped {
+        for receipt in load(c, tenant, company, &group, false).await? {
+            by_id.insert(receipt.id, receipt);
+        }
+    }
+    Ok((
+        order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect(),
+        total,
+    ))
+}
+
 /// The company that owns `receipt_id` in this tenant, or `None` when it is
 /// not here. Company 0 is never returned.
 pub(crate) async fn company_of(
