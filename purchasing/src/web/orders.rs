@@ -639,9 +639,9 @@ impl Orders {
                     "No purchase orders here"
                 },
                 if searching {
-                    "Try a number, a reference or a supplier.".into()
+                    "Try a number, a reference or a supplier.".to_owned()
                 } else if self.tab() == "all" {
-                    "Orders you draft appear here.".into()
+                    "Orders you draft appear here.".to_owned()
                 } else {
                     format!("No order is {}.", label(self.tab()).to_lowercase())
                 },

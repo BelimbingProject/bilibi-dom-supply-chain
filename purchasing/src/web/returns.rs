@@ -1,7 +1,7 @@
 //! Purchase returns: the list and draft form at `/supply-chain/purchase-returns`,
 //! and one return at `/supply-chain/purchase-returns/{id}`. Submit, post and
 //! cancel run at once. Posting needs someone other than the submitter.
-use super::lists::{browse_of, columns, paged_table, realign, with_pages};
+use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, id, render, text, Core, Flash};
 use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
@@ -518,9 +518,9 @@ impl Returns {
                     "No purchase returns yet"
                 },
                 if searching {
-                    "Try a return number, an order number or a reason.".into()
+                    "Try a return number, an order number or a reason."
                 } else {
-                    "Return goods from a partially received or closed purchase order.".into()
+                    "Return goods from a partially received or closed purchase order."
                 },
             ),
         )?;

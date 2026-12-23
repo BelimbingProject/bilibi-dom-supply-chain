@@ -530,9 +530,9 @@ impl Prices {
                     "No price agreements yet"
                 },
                 if searching {
-                    "Try a supplier or an item reference.".into()
+                    "Try a supplier or an item reference."
                 } else {
-                    "Add the unit price a supplier charges for an item.".into()
+                    "Add the unit price a supplier charges for an item."
                 },
             ),
         )?;

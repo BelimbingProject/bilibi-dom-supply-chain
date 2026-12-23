@@ -640,9 +640,9 @@ impl Deliveries {
                     "No delivery notices yet."
                 },
                 if searching {
-                    "Try a notice number, an order number, a supplier or a forwarder.".into()
+                    "Try a notice number, an order number, a supplier or a forwarder."
                 } else {
-                    "Suppliers create them on the portal.".into()
+                    "Suppliers create them on the portal."
                 },
             ),
         )

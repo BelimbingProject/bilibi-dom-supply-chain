@@ -440,9 +440,9 @@ impl Receipts {
                     "No goods receipts here"
                 },
                 if searching {
-                    "Try a number, an order, a supplier or a delivery note.".into()
+                    "Try a number, an order, a supplier or a delivery note.".to_owned()
                 } else if self.tab() == "all" {
-                    "Receipts recorded against purchase orders appear here.".into()
+                    "Receipts recorded against purchase orders appear here.".to_owned()
                 } else {
                     format!("No receipt is {}.", label(self.tab()).to_lowercase())
                 },
