@@ -58,6 +58,7 @@ pub(super) struct Receive {
     order_id: Option<i64>,
     order: Option<Order>,
     orders: Vec<ReceivableOrder>,
+    has_matches: bool,
     order_search: String,
     can_manage: bool,
     form: HashMap<String, String>,
@@ -72,6 +73,7 @@ impl Receive {
             order_id: chosen(query),
             order: None,
             orders: vec![],
+            has_matches: false,
             order_search: String::new(),
             can_manage: false,
             form: HashMap::new(),
@@ -104,6 +106,7 @@ impl Receive {
             Err(Error::Forbidden | Error::NotFound) => Vec::new(),
             Err(e) => return Err(e),
         };
+        self.has_matches = !orders.is_empty();
         if let Some(order) = &self.order {
             if !orders.iter().any(|choice| choice.id == order.id) {
                 orders.insert(
@@ -331,7 +334,7 @@ impl Receive {
             can_manage: self.can_manage,
             picker,
             no_orders: self.orders.is_empty() && self.order_search.trim().is_empty(),
-            no_match: self.orders.is_empty() && !self.order_search.trim().is_empty(),
+            no_match: !self.has_matches && !self.order_search.trim().is_empty(),
             order: self.order.as_ref(),
             received_on: field("received_on", "Received on")
                 .required()

@@ -16,8 +16,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, Html, InputKind,
-    ListColumns, ListSpec, ListState, SortDir, ToolbarControl,
+    BuiltinColumn, Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow,
+    Html, InputKind, ListColumns, ListSpec, ListState, SortDir, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -107,22 +107,20 @@ impl Deliveries {
             ),
         )
         .map_err(|_| Error::Internal)?;
-        let notice_columns = ListColumns::mount(
-            "delivery-notices-table",
-            columns(
-                &[
-                    ("number", "Notice"),
-                    ("order", "Order"),
-                    ("supplier", "Supplier"),
-                    ("status", "Status"),
-                    ("forwarder", "Forwarder"),
-                    ("expected", "Expected"),
-                    ("actions", ""),
-                ],
-                &["number"],
-            ),
-        )
-        .map_err(|_| Error::Internal)?;
+        let mut notice_defs = columns(
+            &[
+                ("number", "Notice"),
+                ("order", "Order"),
+                ("supplier", "Supplier"),
+                ("status", "Status"),
+                ("forwarder", "Forwarder"),
+                ("expected", "Expected"),
+            ],
+            &["number"],
+        );
+        notice_defs.push(BuiltinColumn::new("actions", ""));
+        let notice_columns = ListColumns::mount("delivery-notices-table", notice_defs)
+            .map_err(|_| Error::Internal)?;
         Ok(Self {
             core,
             forwarders: Vec::new(),
