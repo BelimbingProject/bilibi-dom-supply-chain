@@ -5,14 +5,17 @@ use super::calls;
 use super::lists::Grid;
 use super::picking_forms::{
     build_confirm_pick_rows, build_pack_rows, build_packing_header_fields, build_pick_line_rows,
-    build_picking_header_fields, confirm_pick_payload, create_packing_payload, picking_lines_json,
-    read_confirm_pick_form, read_pack_form, read_picking_draft_form, ConfirmPickRowView,
-    DraftConfirmPickRow, DraftPackRow, DraftPickLine, DraftPickLineRow, PackRowView,
+    build_picking_header_fields, confirm_pick_payload, create_packing_payload, draft_edit_lines,
+    initial_confirm_pick_rows, initial_pack_rows, picking_lines_json, read_confirm_pick_form,
+    read_pack_form, read_picking_draft_form, ConfirmPickRowView, DraftConfirmPickRow, DraftPackRow,
+    DraftPickLine, DraftPickLineRow, PackRowView,
 };
-use super::picking_view::{
-    cancel_action_form, render_detail_tables, render_picking_facts, render_record_actions,
+use super::picking_view::{render_detail_tables, render_picking_facts};
+use super::record_actions::{
+    render_cancel_dialog, render_record_actions, CancelDialogSpec, CancelDraft,
 };
 use super::{capabilities, or_none, packing_address, picking_badge, render, text, Core, Flash};
+use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::PICKING_LISTS_PATH;
 use crate::{PackingList, PackingListQuery, PickingList, PickingStatus, PICK, PICKING_MANAGE};
 use askama::Template;
@@ -21,8 +24,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, Cluster, ConfirmDialog, EmptyState, Field, FlashMap,
-    Html, StatusKind,
+    params, BackLink, Button, ButtonVariant, Cluster, EmptyState, Field, FlashMap, Html,
+    StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -60,6 +63,8 @@ pub(super) struct PickingListPage {
     id: i64,
     list: Option<PickingList>,
     packings: Vec<PackingList>,
+    customers: CustomerNames,
+    locations: LocationNames,
     can_manage: bool,
     can_pick: bool,
     display: DisplayContext,
@@ -75,7 +80,7 @@ pub(super) struct PickingListPage {
     packing: bool,
     pack_form: HashMap<String, String>,
     pack_rows: Vec<DraftPackRow>,
-    pending_cancel: Option<(String, i32)>,
+    pending_cancel: Option<CancelDraft>,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -92,6 +97,8 @@ impl PickingListPage {
             id,
             list: None,
             packings: Vec::new(),
+            customers: CustomerNames::default(),
+            locations: LocationNames::default(),
             can_manage: false,
             can_pick: false,
             display: DisplayContext::anonymous(),
@@ -176,20 +183,22 @@ impl PickingListPage {
         Ok(())
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
-        let client = db.get().await?;
-        let locale = self
-            .core
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        self.display = self
-            .core
-            .display
-            .display(&**client, scope, None, locale)
-            .await?;
+        {
+            let client = db.get().await?;
+            let locale = self
+                .core
+                .locales
+                .resolve(&**client, scope, None)
+                .await?
+                .locale;
+            self.display = self
+                .core
+                .display
+                .display(&**client, scope, None, locale)
+                .await?;
+        }
 
         self.list = if self.id > 0 {
             or_none(
@@ -202,13 +211,21 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
+            let cid = list.company_id;
+            let c_ref = [(
+                list.customer_kind.as_deref(),
+                list.customer_id,
+                list.customer_code.as_deref(),
+            )];
+            self.customers = self.core.resolve_customers(db, scope, &c_ref).await?;
+            self.locations = self.core.resolve_locations(db, scope, &[cid]).await;
             self.packings = self
                 .core
                 .warehouse
                 .list_packing_lists(
                     db,
                     scope,
-                    list.company_id,
+                    cid,
                     PackingListQuery {
                         status: None,
                         picking_list_id: Some(list.id),
@@ -230,6 +247,8 @@ impl PickingListPage {
                 .load(&list.events, |e| e.id.to_string());
         } else {
             self.packings.clear();
+            self.customers = CustomerNames::default();
+            self.locations = LocationNames::default();
             self.editing = false;
             self.picking = false;
             self.packing = false;
@@ -290,10 +309,9 @@ impl PickingListPage {
                 back,
             ],
         })?;
-        let facts = render_picking_facts(list)?;
+        let facts = render_picking_facts(list, &self.locations, &self.customers)?;
 
         let mut buttons = Vec::new();
-        let mut forms = Vec::new();
         if self.can_manage && list.status == PickingStatus::Draft {
             buttons.push(render(&Button {
                 id: "edit-picking-list",
@@ -336,16 +354,17 @@ impl PickingListPage {
             })?);
         }
         if self.can_manage && list.status.can_cancel() {
-            forms.push(cancel_action_form(
-                "picking-cancel-form",
-                "picking-cancel-reason",
-                "cancel-picking-btn",
-                "Cancel picking list",
-            )?);
+            buttons.push(render(&Button {
+                id: "cancel-picking-btn",
+                button_type: "button",
+                variant: ButtonVariant::Danger,
+                event: "open_cancel",
+                body: Html::text("Cancel picking list"),
+                ..Button::default()
+            })?);
         }
         let actions = render_record_actions(
             buttons,
-            forms,
             list.status.is_terminal(),
             list.status.as_str(),
             "picking list",
@@ -367,20 +386,26 @@ impl PickingListPage {
         let (pack_header_fields, pack_notes) =
             build_packing_header_fields("pack", "pack", &self.pack_form);
 
-        let dialog = if self.pending_cancel.is_some() {
+        let dialog = if let Some(draft) = &self.pending_cancel {
             let consequence = format!(
                 "Picking list PKL-{} will be cancelled.",
                 list.picking_number
             );
-            render(&ConfirmDialog {
-                id: "cancel-picking-dialog",
-                consequence: &consequence,
-                detail: "It keeps its number and history and can no longer be picked. This cannot be undone.",
-                confirm: "Cancel picking list",
-                working: "Cancelling…",
-                confirm_event: "confirm_cancel_picking",
-                cancel_event: "dismiss",
-            })?
+            render_cancel_dialog(
+                CancelDialogSpec {
+                    id: "cancel-picking-dialog",
+                    form_id: "picking-cancel-form",
+                    reason_id: "picking-cancel-reason",
+                    consequence: &consequence,
+                    detail: "It keeps its number and history and can no longer be picked. This cannot be undone.",
+                    confirm: "Cancel picking list",
+                    working: "Cancelling…",
+                    confirm_event: "confirm_cancel_picking",
+                    cancel_event: "dismiss",
+                },
+                draft,
+                self.flash.map(),
+            )?
         } else {
             Html::EMPTY
         };
@@ -433,7 +458,10 @@ impl PickingListPage {
                         .and_then(Value::as_str),
                 );
             }
-            "dismiss" => self.pending_cancel = None,
+            "dismiss" => {
+                self.pending_cancel = None;
+                self.flash = Flash::default();
+            }
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
@@ -451,20 +479,7 @@ impl PickingListPage {
                     );
                     self.edit_form
                         .insert("notes".into(), list.notes.clone().unwrap_or_default());
-                    self.edit_lines = list
-                        .lines
-                        .iter()
-                        .map(|l| DraftPickLine {
-                            source_order_line_number: l.source_order_line_number,
-                            product_id: l.product_id,
-                            item_ref: l.item_ref.clone(),
-                            description: l.description.clone().unwrap_or_default(),
-                            unit: l.unit.clone(),
-                            bin_code: l.bin_code.clone().unwrap_or_default(),
-                            pick_sequence: l.pick_sequence.to_string(),
-                            quantity: l.requested_quantity.to_string(),
-                        })
-                        .collect();
+                    self.edit_lines = draft_edit_lines(list);
                 }
             }
             "close_edit" => self.editing = false,
@@ -531,21 +546,7 @@ impl PickingListPage {
                     self.flash.forbidden("confirm picks");
                 } else if let Some(list) = &self.list {
                     self.picking = true;
-                    self.pick_rows = list
-                        .lines
-                        .iter()
-                        .filter(|l| l.remaining_quantity() > Decimal::ZERO)
-                        .map(|l| DraftConfirmPickRow {
-                            line_id: l.id.to_string(),
-                            lot_code: String::new(),
-                            quantity: l.remaining_quantity().to_string(),
-                            short_quantity: String::new(),
-                            short_reason: String::new(),
-                        })
-                        .collect();
-                    if self.pick_rows.is_empty() {
-                        self.pick_rows.push(DraftConfirmPickRow::default());
-                    }
+                    self.pick_rows = initial_confirm_pick_rows(list);
                 }
             }
             "close_pick" => self.picking = false,
@@ -611,25 +612,7 @@ impl PickingListPage {
                 } else if let Some(list) = &self.list {
                     self.packing = true;
                     self.pack_form.clear();
-                    self.pack_rows = list
-                        .allocations
-                        .iter()
-                        .filter(|a| a.unpacked_quantity() > Decimal::ZERO)
-                        .map(|a| DraftPackRow {
-                            package_type: "Carton".into(),
-                            allocation_id: a.id.to_string(),
-                            quantity: a.unpacked_quantity().to_string(),
-                            weight_unit: "kg".into(),
-                            dimension_unit: "cm".into(),
-                            ..Default::default()
-                        })
-                        .collect();
-                    if self.pack_rows.is_empty() {
-                        self.pack_rows.push(DraftPackRow {
-                            package_type: "Carton".into(),
-                            ..Default::default()
-                        });
-                    }
+                    self.pack_rows = initial_pack_rows(list);
                 }
             }
             "close_pack" => self.packing = false,
@@ -693,16 +676,14 @@ impl PickingListPage {
                     }
                 }
             }
-            "transition" => {
+            "open_cancel" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
-                    let reason = text(payload, "reason").trim().to_owned();
-                    if reason.is_empty() {
-                        self.flash.error("Enter a cancellation reason.");
-                    } else {
-                        self.pending_cancel = Some((reason, list.revision));
+                    if list.status.can_cancel() {
+                        self.flash = Flash::default();
+                        self.pending_cancel = Some(CancelDraft::new(list.revision));
                     }
                 }
             }
@@ -710,13 +691,17 @@ impl PickingListPage {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
-                } else if let (Some(list), Some((reason, rev))) =
-                    (self.list.clone(), self.pending_cancel.take())
+                } else if let (Some(list), Some(draft)) =
+                    (self.list.clone(), self.pending_cancel.as_mut())
                 {
+                    let submitted = text(payload, "reason");
+                    let Some(reason) = draft.validate(submitted) else {
+                        return Ok(());
+                    };
                     let input = json!({
                         "company_id": list.company_id,
                         "id": list.id,
-                        "expected_revision": rev,
+                        "expected_revision": draft.revision,
                         "reason": reason,
                     });
                     match calls::submit(
@@ -730,7 +715,10 @@ impl PickingListPage {
                     )
                     .await?
                     {
-                        Ok(_) => self.flash.success("Picking list cancelled."),
+                        Ok(_) => {
+                            self.pending_cancel = None;
+                            self.flash.success("Picking list cancelled.");
+                        }
                         Err(msg) => self.flash.error(msg),
                     }
                 }

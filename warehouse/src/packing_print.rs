@@ -1,7 +1,9 @@
 //! Packing list PDF download backed by Base Templates and Base Artifacts.
 use crate::contributions::VIEW;
+use crate::display_names::{resolve_customers, resolve_locations};
 use crate::packing_layout::{CONTRACT, KEY};
 use crate::{PackingList, PackingPackage, PackingStatus, Warehouse};
+use bilibi_agent_api::Registry;
 use bilibi_artifacts::{Artifacts, Operation, Owner, PdfOptions, Reference};
 use bilibi_branding::Branding;
 use bilibi_database::{Error, Result};
@@ -21,6 +23,7 @@ pub(crate) struct PackingPrint {
     templates: Arc<Templates>,
     branding: Arc<Branding>,
     settings: Arc<Settings>,
+    registry: Arc<Registry>,
 }
 
 impl PackingPrint {
@@ -30,6 +33,7 @@ impl PackingPrint {
         templates: Arc<Templates>,
         branding: Arc<Branding>,
         settings: Arc<Settings>,
+        registry: Arc<Registry>,
     ) -> Self {
         Self {
             warehouse,
@@ -37,6 +41,7 @@ impl PackingPrint {
             templates,
             branding,
             settings,
+            registry,
         }
     }
 }
@@ -107,6 +112,8 @@ fn format_dimensions(pkg: &PackingPackage) -> Option<String> {
 fn document(
     compiled: &CompiledPrint<'_>,
     packing: &PackingList,
+    warehouse_name: &str,
+    customer_name: Option<&str>,
     packed_date: Option<Date>,
     malay: bool,
     accent: bilibi_ui::Accent,
@@ -193,10 +200,7 @@ fn document(
         ("number", PrintValue::Text(&number)),
         ("status", PrintValue::Text(status)),
         ("picking_list", PrintValue::Text(&picking_label)),
-        (
-            "warehouse",
-            PrintValue::Text(&packing.warehouse_location_code),
-        ),
+        ("warehouse", PrintValue::Text(warehouse_name)),
         ("ship_to", PrintValue::Text(ship_to)),
         ("package_summary", PrintValue::Text(&package_summary)),
         ("lines", PrintValue::Rows(&rows)),
@@ -207,7 +211,7 @@ fn document(
     if let Some(so) = packing.sales_order_number.as_deref() {
         values.push(("sales_order", PrintValue::Text(so)));
     }
-    if let Some(cust) = packing.customer_code.as_deref() {
+    if let Some(cust) = customer_name {
         values.push(("customer", PrintValue::Text(cust)));
     }
     if let Some(reference) = packing.reference.as_deref() {
@@ -234,6 +238,26 @@ impl Download<Scope, Error> for PackingPrint {
                 .await?
                 .ok_or(Error::NotFound)?;
             let company = OrganisationId::new(packing.company_id).map_err(|_| Error::Invalid)?;
+            let locations =
+                resolve_locations(&self.registry, r.db, r.scope, &[packing.company_id]).await;
+            let customers = resolve_customers(
+                self.warehouse.parties(),
+                r.db,
+                r.scope,
+                &[(
+                    packing.customer_kind.as_deref(),
+                    packing.customer_id,
+                    packing.customer_code.as_deref(),
+                )],
+            )
+            .await?;
+            let warehouse_name =
+                locations.display(packing.company_id, &packing.warehouse_location_code);
+            let customer_name = customers.display(
+                packing.customer_kind.as_deref(),
+                packing.customer_id,
+                packing.customer_code.as_deref(),
+            );
             let packed_date = packing.packed_at.and_then(|when| {
                 jiff::Timestamp::try_from(when)
                     .ok()
@@ -271,6 +295,8 @@ impl Download<Scope, Error> for PackingPrint {
             let inline = document(
                 &compiled,
                 &packing,
+                warehouse_name,
+                customer_name,
                 packed_date,
                 selected.language.split('-').next() == Some("ms"),
                 accent,

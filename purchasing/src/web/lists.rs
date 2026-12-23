@@ -218,7 +218,7 @@ pub(super) fn paged_table(
     render(&table)
 }
 
-/// The header "+ noun" button that opens a create dialog.
+/// The header "+ Noun" button that opens a create dialog.
 pub(super) fn create_action(id: &str, noun: &str, event: &str) -> Result<Html> {
     render(&bilibi_ui::CreateButton {
         noun,

@@ -645,7 +645,8 @@ pub(crate) async fn exercise_picking_and_packing(
         "3 durable packing_completed v1 events recorded for 3 packed lot lines",
     )?;
 
-    // 9. Leave an open in-progress picking list for interactive browser verification.
+    // 9. Leave an open in-progress picking list for interactive browser verification
+    //    (linked to Core company 1 so browser proof shows a resolved customer name).
     let open_pkl = kept(
         warehouse
             .create_picking_list(
@@ -655,6 +656,8 @@ pub(crate) async fn exercise_picking_and_packing(
                 &NewPickingList {
                     warehouse_location_code: "MAIN-WH".into(),
                     sales_order_number: "SO-2026-1002".into(),
+                    customer_kind: "company".into(),
+                    customer_id: Some(COMPANY),
                     customer_code: "CUST-BETA".into(),
                     reference: "OUTBOUND-WAVE-2".into(),
                     lines: vec![NewPickingListLine {
@@ -693,6 +696,91 @@ pub(crate) async fn exercise_picking_and_packing(
     check(
         partial.lines[0].remaining_quantity() == Decimal::from(8),
         "live picking list has 8 remaining for browser proof",
+    )?;
+
+    // 10. Verify picking detail page renders resolved customer name, compact phone
+    //     table on pick lines, and opens the cancel reason box only when cancelling.
+    let expected_customer: String = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT COALESCE(NULLIF(btrim(legal_name), ''), name) \
+                 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                &[&manager.tenant(), &COMPANY],
+            )
+            .await?
+            .try_get(0)?
+    };
+    let detail_path = HashMap::from([("id".to_owned(), open_pkl.id.to_string())]);
+    let mut detail = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "picking_list",
+            scope: Some(manager),
+            path: &detail_path,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let resting = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    check(
+        resting.html.contains(&expected_customer)
+            && !resting.html.contains("CUST-BETA")
+            && resting.html.contains("data-phone-table")
+            && resting.html.contains("cancel-picking-btn")
+            && !resting.html.contains("picking-cancel-reason"),
+        "picking detail shows resolved customer name, compact phone table, and hides cancel reason until cancelling",
+    )?;
+    let open_cancel = json!({ "type": "open_cancel" });
+    let cancel_open = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&open_cancel),
+        })
+        .await?;
+    check(
+        cancel_open.html.contains("cancel-picking-dialog")
+            && cancel_open.html.contains("picking-cancel-reason"),
+        "open_cancel reveals cancel reason dialog",
+    )?;
+    let blank_cancel = json!({ "type": "confirm_cancel_picking", "reason": "   " });
+    let cancel_err = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&blank_cancel),
+        })
+        .await?;
+    check(
+        cancel_err.html.contains("cancel-picking-dialog")
+            && cancel_err.html.contains("Enter a cancellation reason."),
+        "blank cancel reason keeps dialog open with inline error",
+    )?;
+    let dismiss = json!({ "type": "dismiss" });
+    let after_dismiss = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&dismiss),
+        })
+        .await?;
+    check(
+        !after_dismiss.html.contains("picking-cancel-reason"),
+        "dismiss hides cancel reason dialog again",
     )?;
 
     Ok(())

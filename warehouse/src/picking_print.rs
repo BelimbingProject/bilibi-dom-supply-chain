@@ -1,7 +1,9 @@
 //! Picking list PDF download backed by Base Templates and Base Artifacts.
 use crate::contributions::VIEW;
+use crate::display_names::{resolve_customers, resolve_locations};
 use crate::picking_layout::{CONTRACT, KEY};
 use crate::{PickingList, PickingListLine, PickingStatus, Warehouse};
+use bilibi_agent_api::Registry;
 use bilibi_artifacts::{Artifacts, Operation, Owner, PdfOptions, Reference};
 use bilibi_branding::Branding;
 use bilibi_database::{Error, Result};
@@ -21,6 +23,7 @@ pub(crate) struct PickingPrint {
     templates: Arc<Templates>,
     branding: Arc<Branding>,
     settings: Arc<Settings>,
+    registry: Arc<Registry>,
 }
 
 impl PickingPrint {
@@ -30,6 +33,7 @@ impl PickingPrint {
         templates: Arc<Templates>,
         branding: Arc<Branding>,
         settings: Arc<Settings>,
+        registry: Arc<Registry>,
     ) -> Self {
         Self {
             warehouse,
@@ -37,6 +41,7 @@ impl PickingPrint {
             templates,
             branding,
             settings,
+            registry,
         }
     }
 }
@@ -87,6 +92,8 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 fn document(
     compiled: &CompiledPrint<'_>,
     list: &PickingList,
+    warehouse_name: &str,
+    customer_name: Option<&str>,
     malay: bool,
     accent: bilibi_ui::Accent,
 ) -> Result<bilibi_artifacts::InlineDocument> {
@@ -169,14 +176,14 @@ fn document(
     let mut values = vec![
         ("number", PrintValue::Text(&number)),
         ("status", PrintValue::Text(status)),
-        ("warehouse", PrintValue::Text(&list.warehouse_location_code)),
+        ("warehouse", PrintValue::Text(warehouse_name)),
         ("line_summary", PrintValue::Text(&line_summary)),
         ("lines", PrintValue::Rows(&rows)),
     ];
     if let Some(so) = non_blank(list.sales_order_number.as_deref()) {
         values.push(("sales_order", PrintValue::Text(so)));
     }
-    if let Some(cust) = non_blank(list.customer_code.as_deref()) {
+    if let Some(cust) = non_blank(customer_name) {
         values.push(("customer", PrintValue::Text(cust)));
     }
     if let Some(reference) = non_blank(list.reference.as_deref()) {
@@ -206,6 +213,25 @@ impl Download<Scope, Error> for PickingPrint {
                 .await?
                 .ok_or(Error::NotFound)?;
             let company = OrganisationId::new(list.company_id).map_err(|_| Error::Invalid)?;
+            let locations =
+                resolve_locations(&self.registry, r.db, r.scope, &[list.company_id]).await;
+            let customers = resolve_customers(
+                self.warehouse.parties(),
+                r.db,
+                r.scope,
+                &[(
+                    list.customer_kind.as_deref(),
+                    list.customer_id,
+                    list.customer_code.as_deref(),
+                )],
+            )
+            .await?;
+            let warehouse_name = locations.display(list.company_id, &list.warehouse_location_code);
+            let customer_name = customers.display(
+                list.customer_kind.as_deref(),
+                list.customer_id,
+                list.customer_code.as_deref(),
+            );
 
             let (selected, accent) = {
                 let client = r.db.get().await?;
@@ -238,6 +264,8 @@ impl Download<Scope, Error> for PickingPrint {
             let inline = document(
                 &compiled,
                 &list,
+                warehouse_name,
+                customer_name,
                 selected.language.split('-').next() == Some("ms"),
                 accent,
             )?;

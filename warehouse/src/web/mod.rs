@@ -16,7 +16,9 @@ mod picking_list;
 mod picking_lists;
 mod picking_so_modal;
 mod picking_view;
+mod record_actions;
 
+use crate::display_names::{resolve_customers, resolve_locations, CustomerNames, LocationNames};
 use crate::{PackingStatus, PickingStatus, TransferStatus, Warehouse};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -35,10 +37,29 @@ pub(crate) struct Core {
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    registry: Arc<bilibi_agent_api::Registry>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
 }
 
 impl Core {
+    pub(super) async fn resolve_customers(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        refs: &[(Option<&str>, Option<i64>, Option<&str>)],
+    ) -> Result<CustomerNames> {
+        resolve_customers(self.warehouse.parties(), db, scope, refs).await
+    }
+
+    pub(super) async fn resolve_locations(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> LocationNames {
+        resolve_locations(&self.registry, db, scope, companies).await
+    }
+
     pub(super) async fn resolve_users(
         &self,
         db: &bilibi_database::Db,
@@ -109,6 +130,7 @@ impl Pages {
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
+        registry: Arc<bilibi_agent_api::Registry>,
         directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     ) -> Self {
         Self(Arc::new(Core {
@@ -116,6 +138,7 @@ impl Pages {
             display,
             locales,
             contracts,
+            registry,
             directory,
         }))
     }

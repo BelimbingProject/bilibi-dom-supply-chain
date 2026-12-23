@@ -497,10 +497,10 @@ impl Suppliers {
         )?;
         let actions = if self.can_configure {
             let mut actions =
-                super::lists::create_action("open-supplier", "supplier", "open_supplier")?;
+                super::lists::create_action("open-supplier", "Supplier", "open_supplier")?;
             actions.push(&super::lists::create_action(
                 "open-tax-code",
-                "tax code",
+                "Tax code",
                 "open_tax_code",
             )?);
             actions

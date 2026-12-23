@@ -618,7 +618,7 @@ impl Requests {
         }
         if self.can_manage {
             let create =
-                super::lists::create_action("open-request", "purchase request", "open_request")?;
+                super::lists::create_action("open-request", "Purchase request", "open_request")?;
             actions.push(&create);
         }
         View {

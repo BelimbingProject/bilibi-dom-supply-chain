@@ -682,7 +682,7 @@ impl Orders {
             ),
         )?;
         let actions = if self.can_manage {
-            super::lists::create_action("open-order", "purchase order", "open_order")?
+            super::lists::create_action("open-order", "Purchase order", "open_order")?
         } else {
             Html::EMPTY
         };
