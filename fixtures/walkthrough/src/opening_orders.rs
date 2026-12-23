@@ -1,11 +1,11 @@
 //! Opening orders: an order that finished before the company started here is
 //! recorded and sent in one step by one person, publishes no order event, and
-//! takes opening receipts but no normal ones. Runs through the reviewed
-//! operation a loader uses and through the facade.
-use crate::{agent::Browser, order_line, COMPANY, TENANT};
-use bilibi_agent_api::plans::{PlannedOperation, Plans};
+//! takes opening receipts but no normal ones. A loader calls the facade, in its
+//! own transaction or not; no reviewed operation records one.
+use crate::{order_line, COMPANY, TENANT};
+use bilibi_agent_api::Registry;
 use bilibi_authz::grants::{Direct, Grants};
-use bilibi_database::{Db, Error};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{
@@ -18,7 +18,7 @@ use bilibi_supply_chain_receiving::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{PageRequest, PageService};
 use rust_decimal::Decimal;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -98,7 +98,7 @@ async fn page(
 pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Result<()> {
     let p = services.get::<Purchasing>(buying::SERVICE)?;
     let r = services.get::<Receiving>(receiving::SERVICE)?;
-    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let sessions = services.get::<Sessions>("base/session.sessions")?;
     let login = services
@@ -109,10 +109,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    let browser = Browser {
-        sessions: &sessions,
-        token: &login.token,
-    };
     let manager = sessions.check(&**db.get().await?, &login.token).await?;
     let manager = &manager;
     let supplier = p
@@ -131,16 +127,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         ..NewOpeningOrder::default()
     };
     let steel = |quantity: &str| order_line("Finished steel", quantity, "unit", "4.50", None);
-    let operation = |quantity: &str| {
-        [PlannedOperation {
-            key: RECORD.into(),
-            input: json!({
-                "company_id": COMPANY, "opening_reference": "OLD-PO-1", "supplier_id": supplier,
-                "currency_code": "MYR", "reference": "Finished order", "expected_on": "2024-02-01",
-                "lines": [{"description": "Finished steel", "quantity": quantity, "unit": "unit", "unit_price": "4.50"}],
-            }),
-        }]
-    };
 
     let staff = db.get().await?.query_one("SELECT count(*) FILTER (WHERE rc.capability=$1), count(*) FILTER (WHERE rc.capability=$2) FROM roles r JOIN role_capabilities rc ON rc.role_id=r.id WHERE r.tenant_id=$3 AND r.code='staff'", &[&buying::APPROVE_ORDERS, &buying::RECORD_OPENING_ORDERS, &TENANT]).await?;
     check(
@@ -160,9 +146,22 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     let facade = p
         .record_opening_order(db, manager, COMPANY, &order("OLD-PO-1", vec![steel("10")]))
         .await;
-    let planned = plans.commit(db, manager, &browser, &operation("10")).await;
+    let loaded = {
+        let mut tx = mutations
+            .begin(db.get_mut().await?, manager.mutation_context("proof.load"))
+            .await?;
+        p.record_opening_order_in(
+            &mut tx,
+            manager,
+            COMPANY,
+            &order("OLD-PO-1", vec![steel("10")]),
+        )
+        .await
+    };
     check(
-        matches!(facade, Err(Error::Forbidden)) && planned.is_err() && records(db).await? == before,
+        matches!(facade, Err(Error::Forbidden))
+            && matches!(loaded, Err(Error::Forbidden))
+            && records(db).await? == before,
         "a user without the capability is refused at both doors and nothing is written",
     )?;
     grants
@@ -189,28 +188,73 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         let refused = matches!(&outcome, Outcome::Refused(reason) if reason.text().contains(text));
         check(refused, &format!("refused: {label}"))?;
     }
-    let bad_review = plans.preview(db, &browser, &operation("1_0")).await?;
     check(
-        bad_review["valid"] == false && records(db).await? == before,
-        "refused opening orders and underscore previews write nothing",
+        records(db).await? == before,
+        "refused opening orders write nothing",
     )?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    for key in [RECORD, RECORD_RECEIPT] {
+        let known = registry.describe(&**db.get().await?, manager, key).await;
+        check(
+            matches!(known, Err(bilibi_agent_api::Error::UnknownOperation)),
+            &format!("no operation {key} exists for an AI connection"),
+        )?;
+    }
 
-    let review = plans.preview(db, &browser, &operation("10")).await?;
+    // A loader saves the order and its receipt with its own record or not at
+    // all: both doors join its transaction and leave the commit to it.
+    {
+        let mut tx = mutations
+            .begin(db.get_mut().await?, manager.mutation_context("proof.load"))
+            .await?;
+        let new = order("OLD-PO-1", vec![steel("10")]);
+        let loaded = bought(
+            p.record_opening_order_in(&mut tx, manager, COMPANY, &new)
+                .await?,
+        )?
+        .order;
+        let receipt = NewOpeningReceipt {
+            reference: "OLD-GR-1".into(),
+            receipt: NewReceipt {
+                order_id: loaded.id,
+                received_on: Some("2024-03-15".into()),
+                lines: vec![NewReceiptLine {
+                    order_line_id: loaded.lines[0].id,
+                    received_quantity: "4".into(),
+                    ..NewReceiptLine::default()
+                }],
+                ..NewReceipt::default()
+            },
+        };
+        let receipt = kept(
+            r.record_opening_receipt_in(&mut tx, manager, COMPANY, &receipt)
+                .await?,
+        )?;
+        let on_order = p
+            .get_order_on(tx.sql(), manager, COMPANY, loaded.id)
+            .await?
+            .ok_or("loaded order missing")?;
+        check(
+            receipt.receipt.opening && on_order.lines[0].received_quantity == Decimal::from(4),
+            "one transaction holds an order and its receipt",
+        )?;
+        tx.rollback().await?;
+    }
     check(
-        review["valid"] == true && records(db).await? == before,
-        "the review accepts the order and writes nothing",
+        records(db).await? == before,
+        "a loader that rolls back leaves neither",
     )?;
-    let saved = plans
-        .commit(db, manager, &browser, &operation("10"))
-        .await?;
-    let record = &saved["results"][0]["result"]["result"]["record"];
-    let id = record["id"].as_i64().ok_or("no order id")?;
+    let saved = bought(
+        p.record_opening_order(db, manager, COMPANY, &order("OLD-PO-1", vec![steel("10")]))
+            .await?,
+    )?;
+    let id = saved.order.id;
     let recorded = p
         .get_order(db, manager, COMPANY, id)
         .await?
         .ok_or("opening order missing")?;
     check(
-        record["already_recorded"] == false
+        !saved.already_recorded
             && recorded.opening
             && recorded.status == OrderStatus::Sent
             && recorded.opening_reference.as_deref() == Some("OLD-PO-1"),
@@ -230,12 +274,17 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     )?;
 
     let before = records(db).await?;
-    let again = plans
-        .commit(db, manager, &browser, &operation("10.0"))
-        .await?;
-    let again = &again["results"][0]["result"]["result"]["record"];
+    let again = bought(
+        p.record_opening_order(
+            db,
+            manager,
+            COMPANY,
+            &order("OLD-PO-1", vec![steel("10.0")]),
+        )
+        .await?,
+    )?;
     check(
-        again["id"] == id && again["already_recorded"] == true && records(db).await? == before,
+        again.order.id == id && again.already_recorded && records(db).await? == before,
         "a rerun returns the same order and writes nothing",
     )?;
     let changed = p
@@ -335,29 +384,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         reference: reference.into(),
         receipt: receipt(received_on, quantity),
     };
-    let receipt_preview = plans
-        .preview(
-            db,
-            &browser,
-            &[PlannedOperation {
-                key: RECORD_RECEIPT.into(),
-                input: json!({
-                    "company_id": COMPANY, "order_id": id, "reference": "OLD-GR-1",
-                    "received_on": "2024-03-15",
-                    "lines": [{"order_line_id": line, "received_quantity": "4"}],
-                }),
-            }],
-        )
-        .await?;
-    let effect = receipt_preview["results"][0]["preview"]["result"]["effect"]
-        .as_str()
-        .unwrap_or("");
-    check(
-        receipt_preview["valid"] == true
-            && effect.contains("No bill can be matched")
-            && effect.contains("stock does not change"),
-        "opening receipt preview on an opening order says no bill can be matched",
-    )?;
     let over_twice = r
         .record_opening_receipt(
             db,
@@ -431,6 +457,22 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         .split_once("id=\"order-events\"")
         .ok_or("no History table")?
         .1;
+    let mut bare = order("OLD-PO-2", vec![steel("1")]);
+    bare.reference = String::new();
+    bought(p.record_opening_order(db, manager, COMPANY, &bare).await?)?;
+    let listed = page(db, services, manager, "orders", HashMap::new()).await?;
+    check(
+        listed.contains("OLD-PO-2") && !list.contains("OLD-PO-2"),
+        "the list shows the opening reference of an order without a reference",
+    )?;
+    let header = detail
+        .split_once("id=\"order-facts\"")
+        .ok_or("no order facts")?
+        .0;
+    check(
+        header.contains("Opening order"),
+        "the header of the order page says Opening order",
+    )?;
     check(
         list.contains("Opening order")
             && detail.contains("Opening reference")

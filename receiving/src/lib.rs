@@ -337,6 +337,36 @@ impl Receiving {
         )
     }
 
+    /// [`Self::record_opening_receipt`] in the transaction of the caller, for a
+    /// loader that saves its own record beside the receipt. It never commits,
+    /// and the caller must roll back every refusal and error.
+    pub async fn record_opening_receipt_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        input: &NewOpeningReceipt,
+    ) -> Result<Outcome<OpeningReceipt>> {
+        let expected = scope.mutation_context("receipt");
+        let context = tx.context();
+        let principal = |p: &bilibi_database::Principal| (p.kind.clone(), p.id.clone());
+        if context.tenant != expected.tenant
+            || principal(&context.actor) != principal(&expected.actor)
+            || context.impersonator.as_ref().map(principal)
+                != expected.impersonator.as_ref().map(principal)
+        {
+            return Err(Error::Forbidden);
+        }
+        authorize(tx.sql(), scope, company_id, RECORD_OPENING).await?;
+        match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
+            Ok(_) => opening::record(self, tx, scope, company_id, input).await,
+            Err(WriteError::Archived) => Ok(Outcome::CompanyArchived),
+            Err(WriteError::NotFound) => Err(Error::NotFound),
+            Err(WriteError::Access(error)) => Err(error),
+            Err(_) => Err(Error::Internal),
+        }
+    }
+
     pub async fn update_receipt(
         &self,
         db: &mut Db,

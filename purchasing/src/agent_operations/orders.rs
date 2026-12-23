@@ -7,13 +7,11 @@ use super::support::{
 };
 use crate::agent_handler;
 use crate::money;
-use crate::opening_orders;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
 use crate::orders::{self};
 use crate::{
-    NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine, OpeningOrder, Order, OrderFromRequest,
-    APPROVE_ORDERS, MANAGE_ORDERS, RECORD_OPENING_ORDERS,
+    NewOrder, NewOrderCharge, NewOrderLine, Order, OrderFromRequest, APPROVE_ORDERS, MANAGE_ORDERS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
@@ -22,7 +20,6 @@ use serde_json::{json, Map, Value};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.order.create";
 pub(crate) const CREATE_FROM_REQUEST: &str = "supply_chain.purchasing.order.create_from_request";
-pub(crate) const RECORD_OPENING: &str = "supply_chain.purchasing.order.record_opening";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.order.submit";
 pub(crate) const APPROVE: &str = "supply_chain.purchasing.order.approve";
 pub(crate) const RETURN: &str = "supply_chain.purchasing.order.return";
@@ -271,81 +268,6 @@ async fn commit_create(
         scope,
         order_lifecycle::create(tx, scope, company_id, &order).await,
         |order| order_record(&order),
-    )
-}
-
-fn new_opening(input: &Value) -> NewOpeningOrder {
-    NewOpeningOrder {
-        opening_reference: bilibi_agent_api::text_field(input, "opening_reference"),
-        supplier_id: input["supplier_id"].as_i64(),
-        currency_code: bilibi_agent_api::text_field(input, "currency_code"),
-        reference: bilibi_agent_api::text_field(input, "reference"),
-        notes: bilibi_agent_api::text_field(input, "notes"),
-        expected_on: bilibi_agent_api::text_field(input, "expected_on"),
-        lines: order_lines(&input["lines"]),
-    }
-}
-
-fn opening_record(saved: OpeningOrder) -> Value {
-    let mut record = order_record(&saved.order);
-    record["already_recorded"] = json!(saved.already_recorded);
-    record
-}
-
-async fn preview_opening(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Value> {
-    let summary = "Record an opening purchase order";
-    let mut reviewed = review(client, scope, input, RECORD_OPENING_ORDERS, summary).await?;
-    let company_id = id(input, "company_id")?;
-    let order = new_opening(input);
-    let prepared = if let Some(tx) = client.transaction() {
-        opening_orders::prepare(tx, None, scope, company_id, &order).await
-    } else {
-        let sql = client.sql_client().await.map_err(db)?;
-        opening_orders::prepare(sql, None, scope, company_id, &order).await
-    }
-    .map_err(db)?;
-    reviewed["opening_reference"] = json!(order.opening_reference.trim());
-    match sql_refusal(scope, prepared)? {
-        opening_orders::Prepared::Recorded(recorded) => {
-            reviewed["already_recorded"] = json!(true);
-            reviewed["recorded_order_number"] = json!(recorded.order_number);
-            reviewed["effect"] = json!("This reference is already recorded. Nothing changes.");
-        }
-        opening_orders::Prepared::New { valid, .. } => {
-            let code = &valid.currency_code;
-            preview_order_lines(client, scope, &mut reviewed, &valid.lines, code).await?;
-            reviewed["already_recorded"] = json!(false);
-            reviewed["supplier_id"] = json!(valid.supplier_id);
-            reviewed["currency_code"] = json!(code);
-            reviewed["reference"] = json!(valid.header.reference);
-            reviewed["notes"] = json!(valid.header.notes);
-            reviewed["expected_on"] = json!(valid.header.expected_on);
-            reviewed["effect"] = json!(
-                "The order is recorded as sent under your name, with no approval by a second person. A bill cannot match it."
-            );
-        }
-    }
-    Ok(reviewed)
-}
-
-async fn commit_opening(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Output> {
-    let company_id = id(input, "company_id")?;
-    let order = new_opening(input);
-    company_write!(
-        tx,
-        scope,
-        company_id,
-        RECORD_OPENING_ORDERS,
-        opening_orders::record(tx, scope, company_id, &order),
-        opening_record
     )
 }
 
@@ -675,7 +597,6 @@ async fn commit_cancel(
 }
 
 agent_handler!(OrderCreate, preview_create, commit_create);
-agent_handler!(OrderRecordOpening, preview_opening, commit_opening);
 agent_handler!(
     OrderFromRequestOp,
     preview_from_request,
@@ -689,7 +610,6 @@ agent_handler!(OrderClose, preview_close, commit_close);
 agent_handler!(OrderCancel, preview_cancel, commit_cancel);
 
 pub(crate) static ORDER_CREATE: OrderCreate = OrderCreate;
-pub(crate) static ORDER_RECORD_OPENING: OrderRecordOpening = OrderRecordOpening;
 pub(crate) static ORDER_FROM_REQUEST: OrderFromRequestOp = OrderFromRequestOp;
 pub(crate) static ORDER_SUBMIT: OrderSubmit = OrderSubmit;
 pub(crate) static ORDER_APPROVE: OrderApprove = OrderApprove;
@@ -730,17 +650,6 @@ pub(crate) fn create_schema() -> Value {
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()},
         "charges":{"type":"array","items": charge_schema()}
-    }})
-}
-
-pub(crate) fn opening_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","opening_reference","supplier_id","currency_code","lines"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
-        "opening_reference":{"type":"string","description":"The order number or ID in the previous system, at most 100 characters. The same reference records once in a company."},
-        "supplier_id":{"type":"integer","minimum":1},
-        "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
-        "expected_on": text_prop(),
-        "lines":{"type":"array","description":"At least one. Every line states its unit price.","items": line_schema()}
     }})
 }
 

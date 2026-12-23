@@ -10,7 +10,7 @@ use tokio_postgres::GenericClient;
 fn order_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "company" => "c.name",
-        "reference" => "o.reference",
+        "reference" => "COALESCE(NULLIF(o.reference, ''), o.opening_reference)",
         "supplier" => "s.name",
         "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL)",
         "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL))",

@@ -1252,6 +1252,22 @@ impl Purchasing {
         )
     }
 
+    /// [`Self::record_opening_order`] in the transaction of the caller, for a
+    /// loader that saves its own record beside the order. It never commits,
+    /// and the caller must roll back every refusal and error.
+    pub async fn record_opening_order_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        order: &NewOpeningOrder,
+    ) -> Result<Outcome<OpeningOrder>> {
+        if !order_changes::caller_transaction(tx, scope, company_id, RECORD_OPENING_ORDERS).await? {
+            return Ok(Outcome::CompanyArchived);
+        }
+        opening_orders::record(tx, scope, company_id, order).await
+    }
+
     /// Changes a draft order's given header fields, and replaces its lines
     /// when `lines` is given. An order that is no longer a draft is refused
     /// as an invalid transition. Capability [`MANAGE_ORDERS`].
@@ -1542,7 +1558,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         tolerance_percent: Decimal,
     ) -> Result<Outcome<Order>> {
-        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::caller_transaction(tx, scope, company_id, RECEIVE_ORDERS).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;
@@ -1570,7 +1586,7 @@ impl Purchasing {
         lines: &[ReceiptLine],
         reason: &str,
     ) -> Result<Outcome<Order>> {
-        if !order_changes::receipt_transaction(tx, scope, company_id).await? {
+        if !order_changes::caller_transaction(tx, scope, company_id, RECEIVE_ORDERS).await? {
             return Ok(Outcome::CompanyArchived);
         }
         let before = order_events::before(tx, company_id, order_id).await?;

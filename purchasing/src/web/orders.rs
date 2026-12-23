@@ -613,7 +613,12 @@ impl Orders {
                     )
                     .slot(
                         "reference",
-                        Html::text(o.reference.as_deref().unwrap_or("—")),
+                        Html::text(
+                            o.reference
+                                .as_deref()
+                                .or(o.opening_reference.as_deref())
+                                .unwrap_or("—"),
+                        ),
                     )
                     .slot(
                         "supplier",

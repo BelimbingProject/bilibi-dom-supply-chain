@@ -21,7 +21,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const RECORD: &str = "supply_chain.receiving.receipt.record_opening";
 const REVERSE: &str = "supply_chain.receiving.receipt.reverse";
 
 fn check(holds: bool, label: &str) -> Result<()> {
@@ -169,16 +168,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             ..NewReceipt::default()
         },
     };
-    let operation = |reference: &str, quantity: &str| {
-        [PlannedOperation {
-            key: RECORD.into(),
-            input: json!({
-                "company_id": COMPANY, "order_id": order.id, "reference": reference,
-                "received_on": "2024-03-15", "supplier_reference": "DN-77",
-                "lines": [{"order_line_id": order.lines[0].id, "received_quantity": quantity}],
-            }),
-        }]
-    };
     let stock = stock_events(db).await?;
 
     // Without the grant, every other receiving capability is not enough.
@@ -200,14 +189,9 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     let facade = r
         .record_opening_receipt(db, manager, COMPANY, &opening("OLD-1", "2024-03-15", "4"))
         .await;
-    let planned = plans
-        .commit(db, manager, &browser, &operation("OLD-1", "4"))
-        .await;
     check(
-        matches!(facade, Err(bilibi_database::Error::Forbidden))
-            && planned.is_err()
-            && records(db).await? == before,
-        "a user without the capability is refused at both doors and nothing is written",
+        matches!(facade, Err(bilibi_database::Error::Forbidden)) && records(db).await? == before,
+        "a user without the capability is refused and nothing is written",
     )?;
     grants
         .set_direct(db, admin, manager.user(), receiving::RECORD_OPENING, None)
@@ -247,30 +231,17 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "refused opening receipts write nothing",
     )?;
 
-    // The reviewed operation, as an agent or a loader calls it.
-    let review = plans
-        .preview(db, &browser, &operation("OLD-1", "4"))
-        .await?;
-    let effect = review["results"][0]["preview"]["result"]["effect"]
-        .as_str()
-        .unwrap_or("");
-    check(
-        review["valid"] == true
-            && effect.contains("a bill can be matched")
-            && records(db).await? == before,
-        "the review accepts a past date and writes nothing",
+    let saved = kept(
+        r.record_opening_receipt(db, manager, COMPANY, &opening("OLD-1", "2024-03-15", "4"))
+            .await?,
     )?;
-    let saved = plans
-        .commit(db, manager, &browser, &operation("OLD-1", "4"))
-        .await?;
-    let record = &saved["results"][0]["result"]["result"]["record"];
-    let id = record["id"].as_i64().ok_or("no receipt id")?;
+    let id = saved.receipt.id;
     let receipt = r
         .get_receipt(db, manager, COMPANY, id)
         .await?
         .ok_or("opening receipt missing")?;
     check(
-        record["already_recorded"] == false
+        !saved.already_recorded
             && receipt.opening
             && receipt.kind == ReceiptKind::Receipt
             && receipt.status == ReceiptStatus::Posted
@@ -322,12 +293,12 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
 
     // A rerun answers with the first receipt; other details are refused.
     let before = records(db).await?;
-    let again = plans
-        .commit(db, manager, &browser, &operation("OLD-1", "4.0"))
-        .await?;
-    let again = &again["results"][0]["result"]["result"]["record"];
+    let again = kept(
+        r.record_opening_receipt(db, manager, COMPANY, &opening("OLD-1", "2024-03-15", "4.0"))
+            .await?,
+    )?;
     check(
-        again["id"] == id && again["already_recorded"] == true && records(db).await? == before,
+        again.receipt.id == id && again.already_recorded && records(db).await? == before,
         "a rerun returns the same receipt and writes nothing",
     )?;
     refused(

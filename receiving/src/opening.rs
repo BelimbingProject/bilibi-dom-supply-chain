@@ -18,7 +18,6 @@ pub(crate) enum Prepared {
     New {
         draft: Box<Draft>,
         tolerance: Decimal,
-        order_opening: bool,
     },
     Recorded(Box<Receipt>),
 }
@@ -106,7 +105,6 @@ pub(crate) async fn prepare(
             lines,
         }),
         tolerance,
-        order_opening: order.opening,
     }))
 }
 
@@ -148,9 +146,7 @@ pub(crate) async fn record(
 ) -> Result<Outcome<OpeningReceipt>> {
     let (draft, tolerance) = match refuse!(prepare(service, tx.sql(), scope, company, input).await?)
     {
-        Prepared::New {
-            draft, tolerance, ..
-        } => (*draft, tolerance),
+        Prepared::New { draft, tolerance } => (*draft, tolerance),
         Prepared::Recorded(receipt) => {
             return Ok(Outcome::Saved(OpeningReceipt {
                 receipt: *receipt,

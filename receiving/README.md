@@ -24,9 +24,10 @@ Statuses are `draft`, `posted`, `cancelled`; kinds are `receipt`, `reversal`. A 
 
 ## Opening receipts
 
-A company that moves from another system may have goods receipts that already happened, against orders it still needs or against [opening orders](../purchasing/README.md#opening-orders). Their stock is already in the opening balance. Record each one with `record_opening_receipt`, or with the operation `supply_chain.receiving.receipt.record_opening`. A normal receipt would add the stock a second time.
+A company that moves from another system may have goods receipts that already happened, against orders it still needs or against [opening orders](../purchasing/README.md#opening-orders). Their stock is already in the opening balance. Record each one with `record_opening_receipt`. A normal receipt would add the stock a second time.
 
-- **One step.** The call records and posts the receipt. There is no opening draft, and no page button.
+- **One step.** The call records and posts the receipt. There is no opening draft.
+- **For loaders in code.** No page and no AI operation records an opening receipt, because an AI connection does only what a person can do on screen. A loader calls `record_opening_receipt`, or `record_opening_receipt_in` to save its own record in the same transaction. Let people start the loader from a page under the same permission.
 - **On the order.** The accepted quantities count as received, under the same order status and line rules as a normal receipt. A normal order keeps the company over-receipt tolerance (`over_receipt_tolerance_percent`), and Purchasing publishes the usual order event with the new `received_quantity`, which Finance Payables matches bills on. An opening order takes up to twice its ordered quantity, the most Purchasing records, and publishes no order event.
 - **Opening orders take only opening receipts.** A normal receipt on an opening order is refused, because it would add stock that the opening balance already holds.
 - **No stock and no posting.** Receiving records no `goods_received` event, and no `receipt_reversed` event when the receipt is reversed. `list_postings` leaves both out. Any other reader of `Receipt` or `LineReceipt` must check `opening` before it treats a receipt as a goods movement.

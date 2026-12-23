@@ -11,7 +11,7 @@ use crate::orders::{
 use crate::validate::{reason, Checks};
 use crate::{
     authorize, FieldError, Order, OrderAmendment, OrderLine, OrderStatus, Outcome, ReceiptLine,
-    Refusal, RECEIVE_ORDERS,
+    Refusal,
 };
 use bilibi_company::WriteError;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -406,10 +406,11 @@ pub(crate) async fn reverse_receipt(
 
 /// A sibling's transaction must attribute the same tenant, user and
 /// impersonator as the scope used for the business rows and authorization.
-pub(crate) async fn receipt_transaction(
+pub(crate) async fn caller_transaction(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
+    capability: &str,
 ) -> Result<bool> {
     let expected = scope.mutation_context("receipt");
     let context = tx.context();
@@ -421,7 +422,7 @@ pub(crate) async fn receipt_transaction(
     {
         return Err(Error::Forbidden);
     }
-    authorize(tx.sql(), scope, company_id, RECEIVE_ORDERS).await?;
+    authorize(tx.sql(), scope, company_id, capability).await?;
     match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
         Ok(_) => Ok(true),
         Err(WriteError::Archived) => Ok(false),

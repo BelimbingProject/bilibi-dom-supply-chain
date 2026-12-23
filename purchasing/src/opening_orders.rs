@@ -3,7 +3,7 @@
 //! against it. It was approved in the previous system, so no second person
 //! approves it, and the history names who recorded it. It publishes no order
 //! event (`order_events`): Finance would take it for an order still to bill.
-use crate::order_lifecycle::{insert, prepare_insert, refuse, PreparedOrder};
+use crate::order_lifecycle::{insert, prepare_insert, refuse};
 use crate::orders::{self, transition, Stamps};
 use crate::validate::{decimal, required_text, BLANK};
 use crate::{
@@ -12,23 +12,21 @@ use crate::{
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::Map;
-use tokio_postgres::GenericClient;
+use tokio_postgres::Transaction;
 
 const REASON: &str = "Opening order: approved before the company started here.";
 
 /// What a new opening order would write, or the one the reference holds.
-pub(crate) enum Prepared {
+enum Prepared {
     New {
         reference: String,
         order: Box<NewOrder>,
-        valid: Box<PreparedOrder>,
     },
     Recorded(Box<Order>),
 }
 
-pub(crate) async fn prepare(
-    client: &(impl GenericClient + Sync),
-    lock: Option<&tokio_postgres::Transaction<'_>>,
+async fn prepare(
+    client: &Transaction<'_>,
     scope: &Scope,
     company_id: i64,
     input: &NewOpeningOrder,
@@ -74,11 +72,11 @@ pub(crate) async fn prepare(
         lines: input.lines.clone(),
         ..NewOrder::default()
     };
-    let valid = prepare_insert(client, lock, scope, company_id, &order, &Map::new()).await?;
-    Ok(valid.map(|valid| Prepared::New {
+    let valid =
+        prepare_insert(client, Some(client), scope, company_id, &order, &Map::new()).await?;
+    Ok(valid.map(|_| Prepared::New {
         reference,
         order: Box::new(order),
-        valid: Box::new(valid),
     }))
 }
 
@@ -116,11 +114,9 @@ pub(crate) async fn record(
     company_id: i64,
     input: &NewOpeningOrder,
 ) -> Result<Outcome<OpeningOrder>> {
-    let prepared = prepare(tx.sql(), Some(tx.sql()), scope, company_id, input).await?;
+    let prepared = prepare(tx.sql(), scope, company_id, input).await?;
     let (reference, order) = match refuse!(prepared) {
-        Prepared::New {
-            reference, order, ..
-        } => (reference, order),
+        Prepared::New { reference, order } => (reference, order),
         Prepared::Recorded(order) => {
             return Ok(Outcome::Saved(OpeningOrder {
                 order: *order,

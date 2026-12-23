@@ -1,12 +1,12 @@
-//! Configure, save, record opening receipts, post, cancel and reverse. Each
+//! Configure, save, post, cancel and reverse. Each
 //! calls the private write on the plan's transaction.
 use super::support::agent_handler;
 use super::support::{company_write, db, id, review, review_record};
 use super::{reads, service};
-use crate::{lifecycle, opening, records, validate};
+use crate::{lifecycle, records, validate};
 use crate::{
-    NewOpeningReceipt, NewReceipt, NewReceiptLine, OpeningReceipt, Receipt, Refusal, Reversal,
-    CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS, RECORD_OPENING,
+    NewReceipt, NewReceiptLine, Receipt, Refusal, Reversal, CONFIGURE, MANAGE_RECEIPTS,
+    POST_RECEIPTS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
@@ -17,7 +17,6 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const CONFIGURE_KEY: &str = "supply_chain.receiving.configure";
 pub(crate) const CREATE: &str = "supply_chain.receiving.receipt.create";
-pub(crate) const RECORD_OPENING_KEY: &str = "supply_chain.receiving.receipt.record_opening";
 pub(crate) const POST: &str = "supply_chain.receiving.receipt.post";
 pub(crate) const CANCEL: &str = "supply_chain.receiving.receipt.cancel";
 pub(crate) const REVERSE: &str = "supply_chain.receiving.receipt.reverse";
@@ -164,86 +163,6 @@ async fn commit_create(
         MANAGE_RECEIPTS,
         lifecycle::create(service, tx, scope, company_id, &receipt),
         receipt_record
-    )
-}
-
-fn new_opening(input: &Value, order_id: i64) -> NewOpeningReceipt {
-    NewOpeningReceipt {
-        reference: bilibi_agent_api::text_field(input, "reference"),
-        receipt: new_receipt(input, order_id),
-    }
-}
-
-fn opening_record(saved: OpeningReceipt) -> Value {
-    let reversed_by = saved.receipt.reversed_by_receipt_number;
-    let reference = saved.receipt.opening_reference.clone();
-    let mut record = receipt_record(saved.receipt);
-    record["opening"] = json!(true);
-    record["opening_reference"] = json!(reference);
-    record["already_recorded"] = json!(saved.already_recorded);
-    record["reversed_by_receipt_number"] = json!(reversed_by);
-    record
-}
-
-async fn preview_opening(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Value> {
-    let mut reviewed = review_record(
-        client,
-        scope,
-        input,
-        RECORD_OPENING,
-        "Record an opening receipt",
-        "order_id",
-    )
-    .await?;
-    let company_id = id(input, "company_id")?;
-    let receipt = new_opening(input, id(input, "order_id")?);
-    let service = service()?;
-    let prepared = if let Some(tx) = client.transaction() {
-        opening::prepare(service, tx, scope, company_id, &receipt).await
-    } else {
-        let sql = client.sql_client().await.map_err(db)?;
-        opening::prepare(service, sql, scope, company_id, &receipt).await
-    }
-    .map_err(db)?;
-    let (recorded, order_opening) = match prepared {
-        Ok(opening::Prepared::New { order_opening, .. }) => (None, order_opening),
-        Ok(opening::Prepared::Recorded(receipt)) => (Some(receipt.receipt_number), false),
-        Err(reason) => return Err(super::support::refusal(scope, reason)),
-    };
-    reviewed["reference"] = json!(receipt.reference.trim());
-    reviewed["received_on"] = json!(receipt.receipt.received_on);
-    reviewed["lines"] = json!(input.get("lines").cloned().unwrap_or(json!([])));
-    reviewed["already_recorded"] = json!(recorded.is_some());
-    reviewed["recorded_receipt_number"] = json!(recorded);
-    reviewed["effect"] = json!(if recorded.is_some() {
-        "This reference is already recorded. Nothing changes."
-    } else if order_opening {
-        "The opening order counts these goods as received. No bill can be matched and stock does not change."
-    } else {
-        "The order counts these goods as received, so a bill can be matched. Stock does not change."
-    });
-    Ok(reviewed)
-}
-
-async fn commit_opening(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Output> {
-    let company_id = id(input, "company_id")?;
-    let receipt = new_opening(input, id(input, "order_id")?);
-    let service = service()?;
-    company_write!(
-        tx,
-        scope,
-        company_id,
-        RECORD_OPENING,
-        opening::record(service, tx, scope, company_id, &receipt),
-        opening_record
     )
 }
 
@@ -496,14 +415,12 @@ async fn commit_reverse(
 
 agent_handler!(Configure, preview_configure, commit_configure);
 agent_handler!(Create, preview_create, commit_create);
-agent_handler!(RecordOpening, preview_opening, commit_opening);
 agent_handler!(Post, preview_post, commit_post);
 agent_handler!(Cancel, preview_cancel, commit_cancel);
 agent_handler!(Reverse, preview_reverse, commit_reverse);
 
 pub(crate) static CONFIGURE_OP: Configure = Configure;
 pub(crate) static CREATE_OP: Create = Create;
-pub(crate) static RECORD_OPENING_OP: RecordOpening = RecordOpening;
 pub(crate) static POST_OP: Post = Post;
 pub(crate) static CANCEL_OP: Cancel = Cancel;
 pub(crate) static REVERSE_OP: Reverse = Reverse;
@@ -534,18 +451,6 @@ pub(crate) fn create_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
         "received_on": text_prop(),
-        "supplier_reference": text_prop(),
-        "notes": text_prop(),
-        "lines":{"type":"array","items": line_schema()}
-    }})
-}
-
-pub(crate) fn opening_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id","reference","received_on","lines"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
-        "order_id":{"type":"integer","minimum":1},
-        "reference":{"type":"string","description":"The receipt number or ID in the previous system, at most 100 characters. The same reference records once in a company."},
-        "received_on":{"type":"string","description":"The day the goods arrived, YYYY-MM-DD, not in the future."},
         "supplier_reference": text_prop(),
         "notes": text_prop(),
         "lines":{"type":"array","items": line_schema()}

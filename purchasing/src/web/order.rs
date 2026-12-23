@@ -90,6 +90,7 @@ struct Instant {
 #[template(path = "order_subtitle.html")]
 struct Subtitle<'a> {
     badge: Html,
+    opening: bool,
     supplier: &'a str,
     currency: &'a str,
 }
@@ -535,6 +536,7 @@ impl OrderPage {
         if let Some(o) = &self.order {
             view.status_line = render(&Subtitle {
                 badge: badge(o.status)?,
+                opening: o.opening,
                 supplier: supplier(o),
                 currency: &o.currency_code,
             })?;
@@ -559,12 +561,10 @@ impl OrderPage {
                     .collect::<Vec<_>>()
                     .join("; ")
             };
-            let opening = o.opening_reference.as_deref().map(|reference| {
-                [
-                    ("Type", Html::text("Opening order")),
-                    ("Opening reference", Html::text(reference)),
-                ]
-            });
+            let opening = o
+                .opening_reference
+                .as_deref()
+                .map(|reference| ("Opening reference", Html::text(reference)));
             view.facts = render(&Facts {
                 id: "order-facts",
                 items: [
@@ -593,7 +593,7 @@ impl OrderPage {
                     ("Custom fields", Html::text(&self.custom_line)),
                 ]
                 .into_iter()
-                .chain(opening.into_iter().flatten())
+                .chain(opening)
                 .map(|(title, value)| Fact {
                     title,
                     value,

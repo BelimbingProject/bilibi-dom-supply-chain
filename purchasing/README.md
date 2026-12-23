@@ -287,16 +287,17 @@ request an order was made from; a request may be ordered more than once.
 
 ## Opening orders
 
-A company that moves from another system may need the goods receipts of orders that are already finished there. A receipt needs an order, so record the order first with `record_opening_order`, or with the operation `supply_chain.purchasing.order.record_opening`. Then record its receipts as [opening receipts](../receiving/README.md#opening-receipts).
+A company that moves from another system may need the goods receipts of orders that are already finished there. A receipt needs an order, so record the order first with `record_opening_order`. Then record its receipts as [opening receipts](../receiving/README.md#opening-receipts).
 
-- **One step, one person.** The call records the order and takes it to sent. It was approved in the previous system, so no second person approves it here. History names who recorded it. There is no page button.
+- **One step, one person.** The call records the order and takes it to sent. It was approved in the previous system, so no second person approves it here. History names who recorded it.
+- **For loaders in code.** No page and no AI operation records an opening order, because an AI connection does only what a person can do on screen. A loader calls `record_opening_order`, or `record_opening_order_in` to save its own record in the same transaction. Let people start the loader from a page under the same permission.
 - **Own capability.** The write needs `supply-chain.purchasing.opening-orders.record`. Tenant Owner holds it; the Staff role does not.
 - **No order events.** Finance Payables never learns of the order, so it cannot count the goods as received and not billed. A bill that names an opening order line is held as an unknown line, not matched and paid again.
 - **No everyday work.** An opening order is not amended and takes no normal goods receipt or purchase return. The receive form, the overdue filter, delivery notices and the supplier portal leave it out. Close and cancel work as on any order.
 - **Safe to rerun.** `opening_reference` names the order in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first order with `already_recorded: true`, even after it closed. The same reference with other facts is refused.
 - **Prices.** Every line states its unit price; a blank one is refused, never filled from a price agreement.
 - **Date.** An order holds no order date, and this Domain keeps no date on which the company started here, so no date is checked.
-- **Labels.** The order list, the order page and History show "Opening order". The page also shows the reference, and the list search finds it.
+- **Labels.** The order list, the header of the order page and History show "Opening order". The page also shows the reference. The list shows it when the order has no other reference, and the search finds it.
 
 Migration `supply-chain-purchasing-012-opening-orders` adds `opening` and `opening_reference` to orders. Existing orders keep `opening = false`. PostgreSQL keeps both values fixed and the reference unique in the company.
 
