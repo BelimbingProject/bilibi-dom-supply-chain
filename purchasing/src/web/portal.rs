@@ -449,7 +449,6 @@ impl PortalPage {
     fn orders_view(&self) -> Result<Html> {
         let mut body = render(&Header {
             title: t("Purchase orders"),
-            subtitle: "Your open purchase orders, and the delivery notices you sent.",
             ..Header::default()
         })?;
         let display = DisplayContext::anonymous();
@@ -537,7 +536,7 @@ impl PortalPage {
         let display = DisplayContext::anonymous();
         let mut body = render(&Header {
             title: t(format!("Purchase order #{}", order.order_number)),
-            subtitle: "What this order expects, and what you have noticed.",
+            subtitle: "What we ordered and what you have sent.",
             ..Header::default()
         })?;
         body.push(&render(&Facts {
@@ -664,7 +663,6 @@ impl PortalPage {
         };
         let mut body = render(&Header {
             title: t(format!("Delivery notice #{}", notice.notice_number)),
-            subtitle: "Your advance shipping notice for one purchase order.",
             ..Header::default()
         })?;
         body.push(&render(&Facts {
@@ -717,11 +715,11 @@ impl PortalPage {
             .collect::<Vec<_>>();
         body.push(&self.table_or_empty(
             "portal-notice-lines",
-            "Noticed lines",
+            "Delivery notice lines",
             &[
                 ("number", "#"),
                 ("description", "Description"),
-                ("quantity", "Noticed"),
+                ("quantity", "Quantity"),
                 ("open", "Open"),
                 ("unit", "Unit"),
             ],

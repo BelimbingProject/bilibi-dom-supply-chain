@@ -28,8 +28,6 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED: &str = "You do not have permission to change transfer orders.";
-
 #[derive(Template)]
 #[template(path = "order.html")]
 struct View<'a> {
@@ -305,7 +303,7 @@ impl OrderPage {
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change transfer orders");
                     return Ok(false);
                 }
                 if let Some(o) = self.order.clone() {
@@ -354,7 +352,7 @@ impl OrderPage {
             "update_order" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change transfer orders");
                     return Ok(true);
                 }
                 read_draft_form(
@@ -411,8 +409,7 @@ impl OrderPage {
             "open_ship" => {
                 self.grants(db, scope).await?;
                 if !self.can_ship {
-                    self.flash
-                        .error("You do not have permission to ship transfer orders.");
+                    self.flash.forbidden("ship transfer orders");
                     return Ok(false);
                 }
                 if let Some(o) = self.order.clone() {
@@ -445,8 +442,7 @@ impl OrderPage {
             "save_shipment" => {
                 self.grants(db, scope).await?;
                 if !self.can_ship {
-                    self.flash
-                        .error("You do not have permission to ship transfer orders.");
+                    self.flash.forbidden("ship transfer orders");
                     return Ok(true);
                 }
                 self.ship.read(payload);
@@ -496,8 +492,7 @@ impl OrderPage {
             "open_receive" => {
                 self.grants(db, scope).await?;
                 if !self.can_receive {
-                    self.flash
-                        .error("You do not have permission to receive transfer orders.");
+                    self.flash.forbidden("receive transfer orders");
                     return Ok(false);
                 }
                 if let Some(o) = self.order.clone() {
@@ -509,8 +504,7 @@ impl OrderPage {
             "save_receipt" => {
                 self.grants(db, scope).await?;
                 if !self.can_receive {
-                    self.flash
-                        .error("You do not have permission to receive transfer orders.");
+                    self.flash.forbidden("receive transfer orders");
                     return Ok(true);
                 }
                 self.receive.read(payload);
@@ -566,7 +560,7 @@ impl OrderPage {
                     self.pending.as_ref().map(|p| p.action)
                 };
                 if !self.can_manage && (kind == "transition" || action.is_some()) {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change transfer orders");
                     return Ok(true);
                 }
                 if let Some(action) = action {

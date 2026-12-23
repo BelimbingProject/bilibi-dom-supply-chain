@@ -20,7 +20,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) const DENIED: &str = "You do not have permission to change purchase orders.";
 pub(super) const PATH: &str = "/supply-chain/purchase-returns";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
@@ -256,7 +255,7 @@ impl Returns {
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change purchase orders");
                 } else {
                     self.creating = text(payload, "type") == "open_return";
                 }
@@ -264,7 +263,7 @@ impl Returns {
             "save_return" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change purchase orders");
                     return Ok(());
                 }
                 self.save(db, scope, credential, payload).await?;

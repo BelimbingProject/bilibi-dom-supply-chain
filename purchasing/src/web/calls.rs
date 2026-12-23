@@ -9,9 +9,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
-const PERMISSION: &str = "You no longer have permission to do that for this company.";
 const MISSING: &str = "That company is no longer available.";
-const CHANGED: &str = "This record changed. Review it and try again.";
 
 pub(crate) struct Wrote(Value);
 
@@ -82,13 +80,14 @@ fn field_map(
             }
             Ok(Err(fields))
         }
-        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
-            Ok(Err(one("record", PERMISSION)))
-        }
+        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => Ok(Err(one(
+            "record",
+            bilibi_ui::forbidden("do that for this company"),
+        ))),
         AgentError::NotFound | AgentError::Backend(Error::NotFound) => {
             Ok(Err(one("record", MISSING)))
         }
-        AgentError::Backend(Error::Conflict) => Ok(Err(one("record", CHANGED))),
+        AgentError::Backend(Error::Conflict) => Ok(Err(one("record", bilibi_ui::stale_record()))),
         AgentError::Backend(Error::Refused(text)) => Ok(Err(one("record", text))),
         _ => Err(Error::Internal),
     }
@@ -141,9 +140,11 @@ fn flash(error: bilibi_agent_api::Error) -> Result<std::result::Result<Wrote, St
             Err(error)
         }
         AgentError::InvalidInput(fields) => Ok(Err(fields_text(&fields))),
-        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => Ok(Err(PERMISSION.into())),
+        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
+            Ok(Err(bilibi_ui::forbidden("do that for this company")))
+        }
         AgentError::NotFound | AgentError::Backend(Error::NotFound) => Ok(Err(MISSING.into())),
-        AgentError::Backend(Error::Conflict) => Ok(Err(CHANGED.into())),
+        AgentError::Backend(Error::Conflict) => Ok(Err(bilibi_ui::stale_record().into())),
         AgentError::Backend(Error::Refused(text)) => Ok(Err(text)),
         _ => Err(Error::Internal),
     }

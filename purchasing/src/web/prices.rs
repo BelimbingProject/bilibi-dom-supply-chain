@@ -21,7 +21,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const DENIED: &str = "You do not have permission to configure purchasing.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
         sortable: [
@@ -245,7 +244,7 @@ impl Prices {
                 self.rows_changed = false;
                 if !self.can_configure {
                     self.creating = false;
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("configure purchasing");
                 } else {
                     self.creating = text(payload, "type") == "open_agreement";
                 }
@@ -253,7 +252,7 @@ impl Prices {
             "save_agreement" | "toggle_agreement" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("configure purchasing");
                     return Ok(());
                 }
                 if text(payload, "type") == "save_agreement" {

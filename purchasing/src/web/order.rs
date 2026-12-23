@@ -19,7 +19,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
-const DENIED: &str = "You do not have permission to change purchase orders.";
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -274,12 +273,12 @@ impl OrderPage {
                 // An unknown action is not permitted, as Bilimbi's `permitted?/3`.
                 let Some(action) = action else {
                     if text(payload, "type") == "transition" {
-                        self.flash.error(DENIED);
+                        self.flash.forbidden("change purchase orders");
                     }
                     return Ok(true);
                 };
                 if !action.permitted(self.can_manage, self.can_approve) {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("change purchase orders");
                 } else if text(payload, "type") == "transition" {
                     let revision = if matches!(action, Action::Submit) {
                         None
@@ -748,7 +747,7 @@ impl LiveState<Scope, Error> for OrderPage {
                     let grants = capabilities(request.db, &self.core, request.scope).await?;
                     if !grants.contains(MANAGE_ORDERS) {
                         self.amendment = None;
-                        self.flash.error(DENIED);
+                        self.flash.forbidden("change purchase orders");
                     } else if text(p, "type") == "amend_cancel" {
                         self.amendment = None;
                     } else if text(p, "type") == "amend_open" {

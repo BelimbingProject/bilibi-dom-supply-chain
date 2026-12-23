@@ -21,7 +21,6 @@ use std::{
 };
 
 const TABS: [&str; 4] = ["all", "draft", "posted", "cancelled"];
-const DENIED: &str = "You do not have permission to configure receiving.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
         sortable: BTreeMap::from([
@@ -256,7 +255,7 @@ impl Receipts {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED);
+                    self.flash.forbidden("configure receiving");
                     return Ok(());
                 }
                 let percent = text(payload, "settings[over_receipt_tolerance_percent]").to_owned();

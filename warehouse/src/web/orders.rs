@@ -30,9 +30,6 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED_CREATE: &str = "You do not have permission to create transfer orders.";
-const DENIED_CONFIG: &str = "You do not have permission to configure warehouse settings.";
-
 #[derive(Template)]
 #[template(path = "orders.html")]
 struct View<'a> {
@@ -329,7 +326,7 @@ impl Orders {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create transfer orders");
                     return Ok(());
                 }
                 self.creating = true;
@@ -389,7 +386,7 @@ impl Orders {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create transfer orders");
                     return Ok(());
                 }
                 read_draft_form(
@@ -435,7 +432,7 @@ impl Orders {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED_CONFIG);
+                    self.flash.forbidden("configure warehouse settings");
                     return Ok(());
                 }
                 self.configuring = true;
@@ -467,7 +464,7 @@ impl Orders {
                 self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED_CONFIG);
+                    self.flash.forbidden("configure warehouse settings");
                     return Ok(());
                 }
                 if let Ok(values) =

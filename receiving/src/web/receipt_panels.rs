@@ -10,8 +10,8 @@ use bilibi_ui::{page::PanelSpec, Button, ButtonVariant, ConfirmDialog, Field, Ht
 use std::collections::HashMap;
 
 pub(super) const HEADER_ACTION_SLOT: &str = "record.receiving_receipt.actions";
-pub(super) const NEED_RECEIVE: &str = "Posting accepted quantities needs permission to receive purchase orders. Ask an administrator.";
-pub(super) const NEED_RECEIVE_REVERSE: &str = "Reversing accepted quantities needs permission to receive purchase orders. Ask an administrator.";
+pub(super) const NEED_RECEIVE: &str = "Posting accepted quantities needs permission to receive purchase orders. Ask your administrator.";
+pub(super) const NEED_RECEIVE_REVERSE: &str = "Reversing accepted quantities needs permission to receive purchase orders. Ask your administrator.";
 
 #[derive(Template)]
 #[template(path = "receipt_actions.html")]

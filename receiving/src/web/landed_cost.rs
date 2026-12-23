@@ -16,8 +16,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED: &str = "You do not have permission to change landed costs.";
-
 #[derive(Clone, Copy)]
 enum Action {
     Post,
@@ -192,7 +190,7 @@ impl LandedCostPage {
             granted.contains(MANAGE_RECEIPTS),
             granted.contains(POST_RECEIPTS),
         ) {
-            self.flash.error(DENIED);
+            self.flash.forbidden("change landed costs");
             return Ok(());
         }
         let company = company_id(scope)?;
@@ -557,7 +555,7 @@ impl LandedCostPage {
                     });
                 }
                 if !self.can_post && !self.can_manage {
-                    final_note = Some("You have view-only access to landed costs.".into());
+                    final_note = Some(bilibi_ui::forbidden("change landed costs"));
                 }
             }
             LandedCostStatus::Posted
@@ -587,7 +585,7 @@ impl LandedCostPage {
                         })?,
                     });
                 } else {
-                    final_note = Some("Posted landed costs can only be reversed by users with posting permission.".into());
+                    final_note = Some(bilibi_ui::forbidden("reverse posted landed costs"));
                 }
             }
             _ => {
@@ -679,7 +677,7 @@ impl LiveState<Scope, Error> for LandedCostPage {
                             granted.contains(MANAGE_RECEIPTS),
                             granted.contains(POST_RECEIPTS),
                         ) {
-                            self.flash.error(DENIED);
+                            self.flash.forbidden("change landed costs");
                         } else {
                             self.pending = Some(Pending {
                                 action,

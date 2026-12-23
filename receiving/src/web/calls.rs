@@ -9,9 +9,11 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-pub(super) const PERMISSION: &str = "You no longer have permission to do that for this company.";
 const MISSING: &str = "That company is no longer available.";
-const CHANGED: &str = "This record changed. Review it and try again.";
+
+pub(super) fn permission() -> String {
+    bilibi_ui::forbidden("do that for this company")
+}
 
 pub(crate) struct Wrote(Value);
 
@@ -68,9 +70,9 @@ fn flash(error: bilibi_agent_api::Error) -> Result<std::result::Result<Wrote, St
             Err(error)
         }
         AgentError::InvalidInput(fields) => Ok(Err(fields_text(&fields))),
-        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => Ok(Err(PERMISSION.into())),
+        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => Ok(Err(permission())),
         AgentError::NotFound | AgentError::Backend(Error::NotFound) => Ok(Err(MISSING.into())),
-        AgentError::Backend(Error::Conflict) => Ok(Err(CHANGED.into())),
+        AgentError::Backend(Error::Conflict) => Ok(Err(bilibi_ui::stale_record().into())),
         AgentError::Backend(Error::Refused(text)) => Ok(Err(text)),
         _ => Err(Error::Internal),
     }

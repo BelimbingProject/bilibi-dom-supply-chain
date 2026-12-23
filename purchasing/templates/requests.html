@@ -27,7 +27,7 @@
 {% endcall %}
 {%- endfor %}
 </div>
-<p class="text-xs text-ink-muted">Rows without a description are ignored.</p>
+<p class="text-xs text-ink-muted">Blank lines are skipped.</p>
 <div class="flex flex-wrap items-center gap-2 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
 {% call ui::button(button_type="button", event="close_request") %}Cancel{% endcall %}

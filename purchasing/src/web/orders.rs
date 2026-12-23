@@ -340,8 +340,7 @@ impl Orders {
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
-                    self.flash
-                        .error("You do not have permission to draft purchase orders.");
+                    self.flash.forbidden("draft purchase orders");
                 } else {
                     self.creating = text(payload, "type") == "open_order";
                 }
@@ -369,8 +368,7 @@ impl Orders {
             "save_order" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
-                    self.flash
-                        .error("You do not have permission to draft purchase orders.");
+                    self.flash.forbidden("draft purchase orders");
                     return Ok(());
                 }
                 self.capture_order(payload);

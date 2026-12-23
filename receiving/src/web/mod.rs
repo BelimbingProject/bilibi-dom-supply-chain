@@ -319,6 +319,9 @@ impl Flash {
     fn error(&mut self, message: impl Into<String>) {
         self.0 = Some((StatusKind::Error, message.into()));
     }
+    fn forbidden(&mut self, action: &str) {
+        self.error(bilibi_ui::forbidden(action));
+    }
     fn clear(&mut self, key: Option<&str>) {
         if self
             .0

@@ -35,9 +35,6 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
-const DENIED_CREATE: &str = "You do not have permission to create picking lists.";
-const DENIED_CONFIG: &str = "You do not have permission to configure warehouse settings.";
-
 #[derive(Template)]
 #[template(path = "picking_lists.html")]
 struct View<'a> {
@@ -479,7 +476,7 @@ impl PickingLists {
             "open_picking" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create picking lists");
                 } else {
                     self.creating = true;
                     if self
@@ -529,7 +526,7 @@ impl PickingLists {
             "save_picking_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create picking lists");
                 } else {
                     read_picking_draft_form(
                         payload,
@@ -578,7 +575,7 @@ impl PickingLists {
             "create_from_sales_order" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create picking lists");
                 } else {
                     let key = text(payload, "key");
                     match start_from_sales_order(
@@ -609,7 +606,7 @@ impl PickingLists {
             "confirm_create_from_sales_order" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
-                    self.flash.error(DENIED_CREATE);
+                    self.flash.forbidden("create picking lists");
                 } else if let Some(pending) = &mut self.pending_so_pick {
                     match confirm_from_sales_order(
                         db,
@@ -637,7 +634,7 @@ impl PickingLists {
             "open_settings" => {
                 self.grants(db, scope).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED_CONFIG);
+                    self.flash.forbidden("configure warehouse settings");
                 } else {
                     self.configuring = true;
                     if self
@@ -677,7 +674,7 @@ impl PickingLists {
             "save_picking_settings" => {
                 self.grants(db, scope).await?;
                 if !self.can_configure {
-                    self.flash.error(DENIED_CONFIG);
+                    self.flash.forbidden("configure warehouse settings");
                 } else {
                     if let Ok(values) =
                         params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
