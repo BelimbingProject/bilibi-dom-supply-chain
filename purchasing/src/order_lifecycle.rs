@@ -308,21 +308,32 @@ pub(crate) async fn update(
     let supplier_id = input.supplier_id.unwrap_or(current.supplier_id);
     refuse!(active_supplier(tx.sql(), tenant, company_id, supplier_id).await?);
     let mut checks = Checks::default();
-    if supplier_id != current.supplier_id
-        && current
-            .lines
-            .iter()
-            .any(|line| !line.already_billed_quantity.is_zero())
-    {
-        checks.take(Err::<(), _>(FieldError::new(
-            "supplier_id",
-            "cannot change because the supplier has already billed this order",
-        )));
-    }
     let currency_code = match &input.currency_code {
         Some(value) => checks.take(currency_code(value)),
         None => current.currency_code.clone(),
     };
+    // A billed quantity was billed by this supplier in this currency. An
+    // empty currency was already refused as not a code.
+    if current
+        .lines
+        .iter()
+        .any(|line| !line.already_billed_quantity.is_zero())
+    {
+        for (field, changed) in [
+            ("supplier_id", supplier_id != current.supplier_id),
+            (
+                "currency_code",
+                !currency_code.is_empty() && currency_code != current.currency_code,
+            ),
+        ] {
+            if changed {
+                checks.take(Err::<(), _>(FieldError::new(
+                    field,
+                    "cannot change because the supplier has already billed this order",
+                )));
+            }
+        }
+    }
     let mut amendable = Amendable::of(&current);
     amendable.apply(
         &mut checks,
