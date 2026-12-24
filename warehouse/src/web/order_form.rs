@@ -1,6 +1,6 @@
 //! Shared draft transfer order form fields and line rows used by Create and Edit.
 use crate::{NewTransferOrder, NewTransferOrderLine};
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_ui::{params, Choice, Field, Html, InputKind};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -28,10 +28,9 @@ pub(super) fn read_draft_form(
     lines: &mut [DraftLine],
     selected_company: Option<&mut Option<i64>>,
     company_search: Option<&mut String>,
-) {
-    let Ok(values) = params::form_values_checked(payload, form_name, params::FIELD_LIMIT) else {
-        return;
-    };
+) -> Result<()> {
+    let values = params::form_values_checked(payload, form_name, params::FIELD_LIMIT)
+        .map_err(Error::refused)?;
     if let Some(company_slot) = selected_company {
         if let Some(id) = values
             .get("company_id")
@@ -74,6 +73,7 @@ pub(super) fn read_draft_form(
             line.quantity = v.clone();
         }
     }
+    Ok(())
 }
 
 pub(super) fn build_header_fields(

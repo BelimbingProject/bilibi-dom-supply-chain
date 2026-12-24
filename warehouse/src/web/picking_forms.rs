@@ -1,5 +1,6 @@
 //! Form models and JSON builders for picking list and packing list modals.
 use crate::{PickingAllocation, PickingList};
+use bilibi_database::{Error, Result};
 use bilibi_ui::{params, Choice, Field, InputKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -65,6 +66,7 @@ pub(super) fn build_picking_header_fields(
         .id(format!("{prefix}-notes"))
         .label("Notes")
         .kind(InputKind::Textarea)
+        .attr("maxlength", "1000")
         .value(val("notes"));
     (fields, notes)
 }
@@ -127,10 +129,9 @@ pub(super) fn read_picking_draft_form(
     header: &mut HashMap<String, String>,
     lines: &mut [DraftPickLine],
     selected_company: Option<&mut Option<i64>>,
-) {
-    let Ok(values) = params::form_values_checked(payload, form_name, params::FIELD_LIMIT) else {
-        return;
-    };
+) -> Result<()> {
+    let values = params::form_values_checked(payload, form_name, params::FIELD_LIMIT)
+        .map_err(Error::refused)?;
     if let Some(slot) = selected_company {
         if let Some(id) = values
             .get("company_id")
@@ -171,6 +172,7 @@ pub(super) fn read_picking_draft_form(
             line.quantity = v.clone();
         }
     }
+    Ok(())
 }
 
 pub(super) fn picking_lines_json(lines: &[DraftPickLine]) -> Vec<Value> {
@@ -284,6 +286,7 @@ pub(super) fn build_confirm_pick_rows(
                 short_reason: Field::in_form("pick", &format!("pick_{i}_short_reason"))
                     .id(format!("pick-row-reason-{i}"))
                     .label("Short reason")
+                    .attr("maxlength", "500")
                     .value(&row.short_reason)
                     .placeholder("Out of stock")
                     .wrapper_class("mb-0"),
@@ -292,10 +295,12 @@ pub(super) fn build_confirm_pick_rows(
         .collect()
 }
 
-pub(super) fn read_confirm_pick_form(payload: &Value, rows: &mut [DraftConfirmPickRow]) {
-    let Ok(values) = params::form_values_checked(payload, "pick", params::FIELD_LIMIT) else {
-        return;
-    };
+pub(super) fn read_confirm_pick_form(
+    payload: &Value,
+    rows: &mut [DraftConfirmPickRow],
+) -> Result<()> {
+    let values = params::form_values_checked(payload, "pick", params::FIELD_LIMIT)
+        .map_err(Error::refused)?;
     for (i, row) in rows.iter_mut().enumerate() {
         if let Some(v) = values.get(&format!("pick_{i}_line_id")) {
             row.line_id = v.clone();
@@ -313,6 +318,7 @@ pub(super) fn read_confirm_pick_form(payload: &Value, rows: &mut [DraftConfirmPi
             row.short_reason = v.clone();
         }
     }
+    Ok(())
 }
 
 pub(super) fn confirm_pick_payload(
@@ -478,10 +484,9 @@ pub(super) fn read_pack_form(
     payload: &Value,
     header: &mut HashMap<String, String>,
     rows: &mut [DraftPackRow],
-) {
-    let Ok(values) = params::form_values_checked(payload, "pack", params::FIELD_LIMIT) else {
-        return;
-    };
+) -> Result<()> {
+    let values = params::form_values_checked(payload, "pack", params::FIELD_LIMIT)
+        .map_err(Error::refused)?;
     for key in ["ship_to", "reference", "notes"] {
         if let Some(v) = values.get(key) {
             header.insert(key.into(), v.clone());
@@ -519,6 +524,7 @@ pub(super) fn read_pack_form(
             row.dimension_unit = v.clone();
         }
     }
+    Ok(())
 }
 
 pub(super) fn create_packing_payload(
@@ -624,6 +630,7 @@ pub(super) fn build_packing_header_fields(
         Field::in_form(form_name, "ship_to")
             .id(format!("{prefix}-ship-to"))
             .label("Ship-to address")
+            .attr("maxlength", "500")
             .value(val("ship_to")),
         Field::in_form(form_name, "reference")
             .id(format!("{prefix}-reference"))
@@ -634,6 +641,7 @@ pub(super) fn build_packing_header_fields(
         .id(format!("{prefix}-notes"))
         .label("Notes")
         .kind(InputKind::Textarea)
+        .attr("maxlength", "1000")
         .value(val("notes"));
     (fields, notes)
 }

@@ -490,7 +490,7 @@ impl PickingListPage {
                     &mut self.edit_form,
                     &mut self.edit_lines,
                     None,
-                );
+                )?;
             }
             "add_edit_line" => self.edit_lines.push(DraftPickLine::default()),
             "remove_edit_line" => {
@@ -511,7 +511,7 @@ impl PickingListPage {
                         &mut self.edit_form,
                         &mut self.edit_lines,
                         None,
-                    );
+                    )?;
                     let input = json!({
                         "company_id": list.company_id,
                         "id": list.id,
@@ -550,7 +550,7 @@ impl PickingListPage {
                 }
             }
             "close_pick" => self.picking = false,
-            "pick_form" => read_confirm_pick_form(payload, &mut self.pick_rows),
+            "pick_form" => read_confirm_pick_form(payload, &mut self.pick_rows)?,
             "add_pick_row" => {
                 let first_line = self
                     .list
@@ -579,7 +579,7 @@ impl PickingListPage {
                 if !self.can_pick {
                     self.flash.forbidden("confirm picks");
                 } else if let Some(list) = self.list.clone() {
-                    read_confirm_pick_form(payload, &mut self.pick_rows);
+                    read_confirm_pick_form(payload, &mut self.pick_rows)?;
                     let input = confirm_pick_payload(
                         list.company_id,
                         list.id,
@@ -616,7 +616,7 @@ impl PickingListPage {
                 }
             }
             "close_pack" => self.packing = false,
-            "pack_form" => read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows),
+            "pack_form" => read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows)?,
             "add_pack_row" => {
                 let first_alloc = self
                     .list
@@ -648,7 +648,7 @@ impl PickingListPage {
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = self.list.clone() {
-                    read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows);
+                    read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows)?;
                     let input = create_packing_payload(
                         list.company_id,
                         list.id,

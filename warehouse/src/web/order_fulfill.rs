@@ -2,7 +2,7 @@
 use super::format_date;
 use super::lists::{sort, Grid};
 use crate::TransferOrder;
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{params, Choice, EmptyState, Field, FlexRow, Html, InputKind};
 use rust_decimal::Decimal;
@@ -70,10 +70,9 @@ impl ShipState {
             .collect();
     }
 
-    pub(super) fn read(&mut self, payload: &Value) {
-        let Ok(values) = params::form_values_checked(payload, "ship", params::FIELD_LIMIT) else {
-            return;
-        };
+    pub(super) fn read(&mut self, payload: &Value) -> Result<()> {
+        let values = params::form_values_checked(payload, "ship", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         if let Some(v) = values.get("shipped_on") {
             self.date = v.clone();
         }
@@ -97,6 +96,7 @@ impl ShipState {
                 line.quantity = v.clone();
             }
         }
+        Ok(())
     }
 
     pub(super) fn controls(&self, o: &TransferOrder) -> (Field, Field, Field, Vec<ShipLineRow>) {
@@ -124,6 +124,7 @@ impl ShipState {
             .id("ship-notes")
             .label("Notes")
             .kind(InputKind::Textarea)
+            .attr("maxlength", "1000")
             .value(&self.notes);
         let rows = self
             .lines
@@ -198,11 +199,9 @@ impl ReceiveState {
         self.lines = rows;
     }
 
-    pub(super) fn read(&mut self, payload: &Value) {
-        let Ok(values) = params::form_values_checked(payload, "receive", params::FIELD_LIMIT)
-        else {
-            return;
-        };
+    pub(super) fn read(&mut self, payload: &Value) -> Result<()> {
+        let values = params::form_values_checked(payload, "receive", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         if let Some(v) = values.get("received_on") {
             self.date = v.clone();
         }
@@ -214,6 +213,7 @@ impl ReceiveState {
                 line.quantity = v.clone();
             }
         }
+        Ok(())
     }
 
     pub(super) fn controls(&self) -> (Field, Field, Vec<ReceiveLineRow>) {
@@ -226,6 +226,7 @@ impl ReceiveState {
             .id("receive-notes")
             .label("Notes")
             .kind(InputKind::Textarea)
+            .attr("maxlength", "1000")
             .value(&self.notes);
         let rows = self
             .lines
