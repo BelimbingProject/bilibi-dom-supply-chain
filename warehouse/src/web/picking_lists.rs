@@ -420,14 +420,9 @@ impl PickingLists {
         payload: &Value,
     ) -> Result<()> {
         match text(payload, "type") {
-            "clear-flash" | "dismiss_flash" => {
+            "clear-flash" => {
                 self.rows_changed = false;
-                self.flash.clear(
-                    payload
-                        .get("key")
-                        .or_else(|| payload.get("kind"))
-                        .and_then(Value::as_str),
-                );
+                self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
             "filters" | "filter" => {
                 let values =

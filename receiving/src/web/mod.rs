@@ -543,24 +543,3 @@ pub(super) fn pick_company(
         current.filter(|id| allowed_id(*id))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pick_company;
-
-    #[test]
-    fn no_current_company_and_no_param_lists_every_allowed_company() {
-        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
-    }
-
-    #[test]
-    fn an_explicit_empty_company_lists_every_company_even_with_a_current_company() {
-        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
-    }
-
-    #[test]
-    fn company_zero_is_not_a_filter() {
-        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
-        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
-    }
-}

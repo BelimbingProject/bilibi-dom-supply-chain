@@ -450,13 +450,8 @@ impl PickingListPage {
             "allocs_grid" => self.allocs_grid.event(payload)?,
             "packings_grid" => self.packings_grid.event(payload)?,
             "history_grid" => self.history_grid.event(payload)?,
-            "clear-flash" | "dismiss_flash" => {
-                self.flash.clear(
-                    payload
-                        .get("key")
-                        .or_else(|| payload.get("kind"))
-                        .and_then(Value::as_str),
-                );
+            "clear-flash" => {
+                self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
             "dismiss" => {
                 self.pending_cancel = None;

@@ -256,7 +256,7 @@ impl Deliveries {
                     self.forwarder_open = text(payload, "type") == "open_forwarder";
                 }
             }
-            "open_notice" | "close_notice" => {
+            "open_notice" => {
                 self.rows_changed = false;
                 let id: Option<i64> = text(payload, "id").parse().ok();
                 self.selected = id.and_then(|id| self.notices.iter().find(|n| n.id == id).cloned());
