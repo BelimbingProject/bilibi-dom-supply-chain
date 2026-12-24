@@ -21,6 +21,7 @@ mod browse;
 mod contributions;
 mod custom;
 mod delivery;
+mod delivery_documents;
 mod delivery_portal;
 mod delivery_types;
 mod delivery_writes;
@@ -53,9 +54,9 @@ pub use contributions::{
     RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
 };
 pub use delivery_types::{
-    DeliveryChanges, DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus,
-    Forwarder, ForwarderChanges, FreightBill, FreightChanges, FreightEvent, FreightStatus,
-    NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
+    DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
+    DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
+    FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
@@ -143,6 +144,9 @@ pub enum Refusal {
     ReturnNotFound,
     /// The delivery notice is not in this company, or not in the caller's reach.
     DeliveryNotFound,
+    /// A selected delivery document failed its security check and must be
+    /// replaced before submitting.
+    DeliveryDocumentQuarantined,
     /// The freight bill is not in this company, or not in the caller's reach.
     FreightBillNotFound,
     ForwarderNotFound,
@@ -186,6 +190,7 @@ impl Refusal {
             Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),
+            Self::DeliveryDocumentQuarantined => "Replace the PDF that failed the security check before submitting.".into(),
             Self::FreightBillNotFound => "That freight bill is no longer available.".into(),
             Self::ForwarderNotFound => "That forwarder is no longer available.".into(),
             Self::ForwarderInactive => "Choose an active forwarder.".into(),
@@ -535,6 +540,7 @@ pub struct Purchasing {
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
     notifications: Arc<bilibi_notifications::NotificationBoundary>,
     media: Arc<bilibi_media::Media>,
 }
@@ -543,6 +549,7 @@ impl Purchasing {
         mutations: Arc<MutationBoundary>,
         events: Arc<Events>,
         parties: Arc<bilibi_tenancy::PartyProofs>,
+        authentication: Arc<bilibi_tenancy::Authentication>,
         notifications: Arc<bilibi_notifications::NotificationBoundary>,
         media: Arc<bilibi_media::Media>,
     ) -> Self {
@@ -550,6 +557,7 @@ impl Purchasing {
             mutations,
             events,
             parties,
+            authentication,
             notifications,
             media,
         }
@@ -1672,7 +1680,7 @@ impl Purchasing {
     }
 
     /// Staff accept or reject a submitted notice; a rejection needs a reason.
-    /// Capability [`APPROVE_ORDERS`]. The supplier who submitted it is told.
+    /// Capability [`APPROVE_ORDERS`]. The creator account is told when still active.
     pub async fn decide_delivery_notice(
         &self,
         db: &mut Db,
@@ -1718,15 +1726,15 @@ impl Purchasing {
                         notice.notice_number,
                         if accept { "accepted" } else { "rejected" }
                     );
-                    self.notifications
-                        .notify(
-                            &mut tx,
-                            scope,
-                            &[notice.created_by_user_id],
-                            &bilibi_notifications::Notice::new(title)
-                                .url("/portal/supply-chain/notices"),
-                        )
-                        .await?;
+                    delivery_writes::notify_creator(
+                        &self.notifications,
+                        &mut tx,
+                        scope,
+                        notice.created_by_user_id,
+                        title,
+                        "/portal/supply-chain/notices",
+                    )
+                    .await?;
                 }
                 Ok(outcome)
             }
@@ -1761,7 +1769,7 @@ impl Purchasing {
     }
 
     /// Staff accept or reject a submitted freight bill; a rejection needs a
-    /// reason. Capability [`APPROVE_ORDERS`]. The forwarder is told.
+    /// reason. Capability [`APPROVE_ORDERS`]. The creator account is told when still active.
     pub async fn decide_freight_bill(
         &self,
         db: &mut Db,
@@ -1800,15 +1808,15 @@ impl Purchasing {
                         bill.bill_number,
                         if accept { "accepted" } else { "rejected" }
                     );
-                    self.notifications
-                        .notify(
-                            &mut tx,
-                            scope,
-                            &[bill.created_by_user_id],
-                            &bilibi_notifications::Notice::new(title)
-                                .url("/portal/supply-chain/freight-bills"),
-                        )
-                        .await?;
+                    delivery_writes::notify_creator(
+                        &self.notifications,
+                        &mut tx,
+                        scope,
+                        bill.created_by_user_id,
+                        title,
+                        "/portal/supply-chain/freight-bills",
+                    )
+                    .await?;
                 }
                 Ok(outcome)
             }
@@ -1825,10 +1833,11 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
     ) -> Result<Vec<Order>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        delivery_portal::supplier_orders(&**client, portal, &party).await
+        let live =
+            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+                .await?;
+        let party = delivery_portal::supplier(&**client, &live).await?;
+        delivery_portal::supplier_orders(&**client, &live, &party).await
     }
 
     /// One of the supplier's own open orders, or `None`.
@@ -1839,10 +1848,11 @@ impl Purchasing {
         order_id: i64,
     ) -> Result<Option<Order>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        delivery_portal::supplier_order(&**client, portal, &party, order_id).await
+        let live =
+            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+                .await?;
+        let party = delivery_portal::supplier(&**client, &live).await?;
+        delivery_portal::supplier_order(&**client, &live, &party, order_id).await
     }
 
     /// The supplier's own delivery notices.
@@ -1853,10 +1863,11 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        delivery_portal::supplier_notices(&**client, portal, &party, limit).await
+        let live =
+            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+                .await?;
+        let party = delivery_portal::supplier(&**client, &live).await?;
+        delivery_portal::supplier_notices(&**client, &live, &party, limit).await
     }
 
     /// One of the supplier's own notices, or `None`.
@@ -1867,10 +1878,11 @@ impl Purchasing {
         notice_id: i64,
     ) -> Result<Option<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await
+        let live =
+            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+                .await?;
+        let party = delivery_portal::supplier(&**client, &live).await?;
+        delivery_portal::supplier_notice(&**client, &live, &party, notice_id).await
     }
 
     /// The supplier creates a draft notice against its own open order.
@@ -1880,15 +1892,6 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         input: &NewDeliveryNotice,
     ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::create_supplier_notice(self, db, portal, input).await
     }
 
@@ -1900,15 +1903,6 @@ impl Purchasing {
         notice_id: i64,
         changes: &DeliveryChanges,
     ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::supplier_notice_write(
             self,
             db,
@@ -1919,22 +1913,14 @@ impl Purchasing {
         .await
     }
 
-    /// The supplier submits its own draft notice; staff are told.
+    /// The supplier submits its own draft notice and its selected delivery
+    /// documents; eligible buying-company staff are told.
     pub async fn portal_submit_notice(
         &self,
         db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         notice_id: i64,
     ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::supplier_notice_write(
             self,
             db,
@@ -1952,15 +1938,6 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         notice_id: i64,
     ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::supplier_notice_write(
             self,
             db,
@@ -1969,57 +1946,6 @@ impl Purchasing {
             delivery_portal::NoticeAction::Cancel,
         )
         .await
-    }
-
-    /// Stores a delivery note the supplier uploaded for its own draft notice,
-    /// as a private Media asset, and keeps its id on the notice. The asset is
-    /// created here, so no caller can point the notice at someone else's file.
-    pub async fn portal_upload_delivery_note(
-        &self,
-        db: &mut Db,
-        portal: &bilibi_tenancy::PortalScope,
-        notice_id: i64,
-        filename: String,
-        bytes: Vec<u8>,
-    ) -> Result<Outcome<DeliveryNotice>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_SUPPLIER_MANAGE,
-            )
-            .await?;
-        }
-        delivery_portal::upload_delivery_note(self, db, portal, notice_id, filename, bytes).await
-    }
-
-    /// A signed, short-lived link to the delivery note of the supplier's own
-    /// notice, or `None` when it has none.
-    pub async fn portal_delivery_note_url(
-        &self,
-        db: &Db,
-        portal: &bilibi_tenancy::PortalScope,
-        notice_id: i64,
-    ) -> Result<Option<String>> {
-        let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
-            .await?;
-        let party = delivery_portal::supplier(&**client, portal).await?;
-        let Some(notice) =
-            delivery_portal::supplier_notice(&**client, portal, &party, notice_id).await?
-        else {
-            return Ok(None);
-        };
-        match notice.delivery_note_asset_id {
-            Some(id) => Ok(Some(
-                self.media
-                    .stream_url(&**client, portal.scope(), id)
-                    .await
-                    .map_err(|_| Error::Internal)?,
-            )),
-            None => Ok(None),
-        }
     }
 
     // -- Forwarder portal --------------------------------------------------
@@ -2032,10 +1958,15 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW)
-            .await?;
-        let party = delivery_portal::forwarder(&**client, portal).await?;
-        delivery_portal::forwarder_notices(&**client, portal, &party, limit).await
+        let live = delivery_portal::reprove(
+            self,
+            &**client,
+            portal,
+            contributions::PORTAL_FORWARDER_VIEW,
+        )
+        .await?;
+        let party = delivery_portal::forwarder(&**client, &live).await?;
+        delivery_portal::forwarder_notices(&**client, &live, &party, limit).await
     }
 
     /// The forwarder's own freight bills.
@@ -2046,10 +1977,15 @@ impl Purchasing {
         limit: i64,
     ) -> Result<Vec<FreightBill>> {
         let client = db.get().await?;
-        bilibi_authz::authorize_portal(&**client, portal, contributions::PORTAL_FORWARDER_VIEW)
-            .await?;
-        let party = delivery_portal::forwarder(&**client, portal).await?;
-        delivery_portal::forwarder_bills(&**client, portal, &party, limit).await
+        let live = delivery_portal::reprove(
+            self,
+            &**client,
+            portal,
+            contributions::PORTAL_FORWARDER_VIEW,
+        )
+        .await?;
+        let party = delivery_portal::forwarder(&**client, &live).await?;
+        delivery_portal::forwarder_bills(&**client, &live, &party, limit).await
     }
 
     /// The forwarder drafts a freight bill for one of its assigned notices.
@@ -2059,15 +1995,6 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         input: &NewFreightBill,
     ) -> Result<Outcome<FreightBill>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_FORWARDER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::create_forwarder_bill(self, db, portal, input).await
     }
 
@@ -2079,15 +2006,6 @@ impl Purchasing {
         bill_id: i64,
         changes: &FreightChanges,
     ) -> Result<Outcome<FreightBill>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_FORWARDER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::forwarder_bill_write(
             self,
             db,
@@ -2098,22 +2016,13 @@ impl Purchasing {
         .await
     }
 
-    /// The forwarder submits its own draft bill; staff are told.
+    /// The forwarder submits its own draft bill; eligible buying-company staff are told.
     pub async fn portal_submit_freight_bill(
         &self,
         db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         bill_id: i64,
     ) -> Result<Outcome<FreightBill>> {
-        {
-            let client = db.get().await?;
-            bilibi_authz::authorize_portal(
-                &**client,
-                portal,
-                contributions::PORTAL_FORWARDER_MANAGE,
-            )
-            .await?;
-        }
         delivery_portal::forwarder_bill_write(
             self,
             db,

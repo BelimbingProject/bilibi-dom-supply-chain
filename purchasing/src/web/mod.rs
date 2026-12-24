@@ -9,6 +9,7 @@
 mod calls;
 mod deliveries;
 mod delivery_detail;
+pub(crate) mod delivery_documents;
 mod lists;
 mod order;
 mod order_amend;

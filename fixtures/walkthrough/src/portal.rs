@@ -1,12 +1,14 @@
 //! The portal isolation proof: two supplier customer accounts, each affiliated
 //! with its own supplier company, see and change only their own purchase
-//! orders, delivery notices and delivery-note files.
+//! orders, delivery notices and delivery documents.
 //!
 //! It runs through the same `Purchasing` facade the web portal calls, with the
 //! sealed `PortalScope` a portal session gets, so it proves the owner's checks
 //! rather than the page's. The same proof runs in the composed walkthrough and
 //! when only this Domain's modules are mounted (it uses Purchasing and Core
 //! services, nothing from another Domain).
+mod documents;
+
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
@@ -176,49 +178,29 @@ pub async fn run(
     grant(db, &mutations, &grants, &portal_b, "portal_customer").await?;
     grant(db, &mutations, &grants, &portal_b, "supplier_portal").await?;
 
-    println!("portal proof: finding an open order");
-    // An open order of supplier A.
-    let order = match client
-        .query_opt(
-            "SELECT id FROM supply_chain_purchasing_orders \
-             WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 \
-               AND status IN ('sent','partially_received') AND NOT opening ORDER BY id LIMIT 1",
-            &[&TENANT, &COMPANY, &supplier_a],
-        )
-        .await?
-    {
-        Some(row) => purchasing
-            .get_order(db, admin, COMPANY, row.get(0))
-            .await?
-            .ok_or(Error::Internal)?,
-        None => {
-            let new = NewOrder {
-                supplier_id: Some(supplier_a),
-                currency_code: "MYR".into(),
-                lines: vec![NewOrderLine {
-                    description: "Portal proof goods".into(),
-                    quantity: "10".into(),
-                    unit: "piece".into(),
-                    unit_price: "5".into(),
-                    ..NewOrderLine::default()
-                }],
-                ..NewOrder::default()
-            };
-            let order = match purchasing.create_order(db, admin, COMPANY, &new).await? {
-                Outcome::Saved(order) => order,
-                _ => return Err(Error::Internal),
-            };
-            let _ = purchasing
-                .submit_order(db, admin, COMPANY, order.id)
-                .await?;
-            let _ = purchasing
-                .approve_order(db, manager, COMPANY, order.id, "")
-                .await?;
-            match purchasing.send_order(db, admin, COMPANY, order.id).await? {
-                Outcome::Saved(order) => order,
-                _ => return Err(Error::Internal),
-            }
-        }
+    let new = NewOrder {
+        supplier_id: Some(supplier_a),
+        currency_code: "MYR".into(),
+        lines: vec![NewOrderLine {
+            description: "Portal proof goods".into(),
+            quantity: "10".into(),
+            unit: "piece".into(),
+            unit_price: "5".into(),
+            ..NewOrderLine::default()
+        }],
+        ..NewOrder::default()
+    };
+    let Outcome::Saved(order) = purchasing.create_order(db, admin, COMPANY, &new).await? else {
+        return Err(Error::Internal);
+    };
+    let _ = purchasing
+        .submit_order(db, admin, COMPANY, order.id)
+        .await?;
+    let _ = purchasing
+        .approve_order(db, manager, COMPANY, order.id, "")
+        .await?;
+    let Outcome::Saved(order) = purchasing.send_order(db, admin, COMPANY, order.id).await? else {
+        return Err(Error::Internal);
     };
     let line = order.lines.first().ok_or(Error::Internal)?.clone();
 
@@ -387,52 +369,6 @@ pub async fn run(
         ),
         "supplier B cannot submit supplier A's delivery notice",
     )?;
-    check(
-        matches!(
-            purchasing
-                .portal_upload_delivery_note(
-                    db,
-                    &portal_b,
-                    notice.id,
-                    "b.pdf".into(),
-                    b"supplier B's note".to_vec(),
-                )
-                .await,
-            Err(Error::NotFound)
-        ),
-        "supplier B cannot attach a delivery note to supplier A's notice",
-    )?;
-
-    match purchasing
-        .portal_upload_delivery_note(
-            db,
-            &portal_a,
-            notice.id,
-            "a.pdf".into(),
-            b"supplier A's delivery note".to_vec(),
-        )
-        .await?
-    {
-        Outcome::Saved(_) => {}
-        refusal => {
-            println!("supplier A could not upload a delivery note: {refusal:?}");
-            return Err(Error::Internal);
-        }
-    }
-    check(
-        purchasing
-            .portal_delivery_note_url(db, &portal_a, notice.id)
-            .await?
-            .is_some(),
-        "supplier A reaches its own delivery note",
-    )?;
-    check(
-        purchasing
-            .portal_delivery_note_url(db, &portal_b, notice.id)
-            .await?
-            .is_none(),
-        "supplier B cannot reach supplier A's delivery note",
-    )?;
     // The over-ship cap: a quantity above the open line quantity is refused.
     let oversized = NewDeliveryNotice {
         order_id: order.id,
@@ -451,17 +387,16 @@ pub async fn run(
         ),
         "a notice above the open quantity is refused",
     )?;
-    println!("portal proof: submitting the notice");
-    match purchasing
-        .portal_submit_notice(db, &portal_a, notice.id)
-        .await?
-    {
-        Outcome::Saved(_) => {}
-        refusal => {
-            println!("supplier A could not submit its notice: {refusal:?}");
-            return Err(Error::Internal);
-        }
-    }
+    documents::run(
+        &purchasing,
+        db,
+        client,
+        &portal_a,
+        &portal_b,
+        manager,
+        &notice,
+    )
+    .await?;
 
     println!("portal proof: forwarder and freight bill lifecycle");
     let forwarder = match purchasing
@@ -645,14 +580,34 @@ pub async fn run(
         ),
         "the forwarder submits its second bill",
     )?;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_F],
+        )
+        .await?;
+    let accepted_bill = purchasing
+        .decide_freight_bill(db, admin, COMPANY, second.id, true, None)
+        .await;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_F],
+        )
+        .await?;
     check(
-        matches!(
-            purchasing
-                .decide_freight_bill(db, admin, COMPANY, second.id, true, None)
-                .await?,
-            Outcome::Saved(_)
-        ),
-        "staff accept a submitted bill",
+        matches!(accepted_bill?, Outcome::Saved(_))
+            && client
+                .query_opt(
+                    "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",
+                    &[
+                        &TENANT,
+                        &format!("Freight bill {} was accepted.", second.bill_number),
+                    ],
+                )
+                .await?
+                .is_none(),
+        "staff accept a submitted bill when the creator account is inactive",
     )?;
     let bills = purchasing.portal_forwarder_bills(db, &portal_f, 10).await?;
     check(
@@ -663,6 +618,59 @@ pub async fn run(
                 .iter()
                 .any(|saved| saved.id == second.id && saved.status == FreightStatus::Accepted),
         "the forwarder sees its own decided bills",
+    )?;
+    let Outcome::Saved(extra) = purchasing
+        .portal_create_notice(
+            db,
+            &portal_a,
+            &NewDeliveryNotice {
+                order_id: order.id,
+                reference: "PROOF-INACTIVE-CREATOR".into(),
+                lines: vec![NewDeliveryLine {
+                    order_line_id: line.id,
+                    quantity: "1".into(),
+                }],
+                ..NewDeliveryNotice::default()
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let Outcome::Saved(extra) = purchasing
+        .portal_submit_notice(db, &portal_a, extra.id)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    client
+        .execute(
+            "UPDATE users SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_A],
+        )
+        .await?;
+    let decided_notice = purchasing
+        .decide_delivery_notice(db, admin, COMPANY, extra.id, true, None)
+        .await;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_A],
+        )
+        .await?;
+    check(
+        matches!(decided_notice?, Outcome::Saved(_))
+            && client
+                .query_opt(
+                    "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",
+                    &[
+                        &TENANT,
+                        &format!("Delivery notice {} was accepted.", extra.notice_number),
+                    ],
+                )
+                .await?
+                .is_none(),
+        "staff accept a delivery notice when the creator account is inactive",
     )?;
 
     println!("portal proof: isolated mode is the same run with only this Domain mounted");

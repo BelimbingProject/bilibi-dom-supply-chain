@@ -65,6 +65,7 @@ records; the schema is private.
 | `browse_returns` | `supply-chain.purchasing.view` | One page of returns with lines plus the count. Search matches return number, order number or reason. `list_returns` stays capped |
 | `browse_delivery_notices` | `supply-chain.purchasing.view` | One page of notices for one company plus the count. Search matches notice number, order number, supplier, reference or forwarder. `list_delivery_notices` stays capped |
 | `get_delivery_notice` | `supply-chain.purchasing.view` | One notice with lines, history and freight bills, or `None` |
+| `open_notice_document` | `supply-chain.purchasing.view` | Opens one delivery document PDF stream on a company's notice for reading, or `Error::NotFound` |
 | `supplier_ids_matching` | `supply-chain.purchasing.view` | Supplier ids whose name or code matches the search. A blank search matches nothing |
 | `supplier_names` | `supply-chain.purchasing.view` | Names for supplier ids the caller already holds. Missing ids are absent |
 | `get_return` | `supply-chain.purchasing.view` | One return with its lines, or `None` |
@@ -330,11 +331,12 @@ with the supplier's or forwarder's company.
   this tenant's `suppliers` and `forwarders` rows. Exactly one kind must match.
   No company, no row, or a company that is both supplier and forwarder is
   refused (`Error::Forbidden`). Several buying companies may each keep a row
-  for the same party; they are one party with several row ids. Every read
-  carries the tenant predicate and the bound party ids, and every write
-  repeats the binding inside its mutation transaction after locking the buying
-  company. A row of another party is answered as not found, never as a
-  refusal that reveals it exists.
+  for the same party; they are one party with several row ids. Every read and
+  write reproves live account standing and affiliation before checking
+  capabilities or reading records, carries the tenant predicate and the bound
+  party ids, and every write repeats the reproof and binding inside its
+  mutation transaction after locking the buying company. A row of another
+  party is answered as not found, never as a refusal that reveals it exists.
 - **Capabilities.** `supply-chain.purchasing.portal.supplier.view` and
   `.manage`, and `supply-chain.purchasing.portal.forwarder.view` and
   `.manage`, are portal-audience keys. The `supplier_portal` and
@@ -346,7 +348,8 @@ with the supplier's or forwarder's company.
   `.../notices/{id}`): the supplier's open purchase orders (sent or partially
   received), one order with its lines and open quantities, and its delivery
   notices (advance shipping notices). It creates and edits a draft notice,
-  submits or cancels it, and uploads a delivery note. A notice's line quantity
+  submits or cancels it, and uploads delivery documents (and downloads them at
+  `.../notices/{id}/documents/{kind}`). A notice's line quantity
   is capped at the open quantity: ordered, minus received, minus what the
   supplier's other submitted or accepted notices already claim. An over-ship
   is refused by field.
@@ -363,13 +366,28 @@ with the supplier's or forwarder's company.
   assigning a forwarder needs `.orders.manage`; forwarder configuration needs
   `.configuration.manage`. Each decision writes a history row and an audited
   change in the same transaction, and tells the supplier or forwarder account
-  that submitted the record; a submission tells the accounts holding the
-  approve capability.
-- **Delivery notes** are private Media assets stored by the facade itself
-  (`Media::put_upload`) and referenced by id from the notice. The asset id is
-  never taken from a request, and its short-lived signed link is made only
-  after the caller's party or staff capability is checked, so another party
-  cannot reach the file.
+  that created the record when that account is still active (otherwise the
+  decision commits without a notification). A submission tells eligible staff
+  who can view and approve records in the buying company. The submission still
+  commits when nobody can receive a notification.
+- **Delivery documents** appear on the supplier notice page and the staff
+  notice record. A supplier can upload or replace a delivery note, packing
+  list, shipping document and certificate of analysis while the notice is a
+  draft. Base Media checks each upload for PDF content. Each slot points to
+  one private attachment. Media checks supplier or staff access and file
+  safety on every download. Submission saves each selected PDF as submitted
+  evidence and refuses a quarantined PDF
+  (`Refusal::DeliveryDocumentQuarantined`) until it is replaced.
+- Migration `supply-chain-purchasing-014-delivery-notice-documents` moves
+  existing delivery notes into the delivery-note slot and keeps the same
+  Media asset and file bytes.
+
+Call `portal_upload_notice_document` with a `DeliveryDocumentKind` and a
+`bilibi_media::Upload` in place of `portal_upload_delivery_note`. Use
+`portal_open_notice_document` in place of `portal_delivery_note_url` for
+supplier downloads, or `open_notice_document` for staff downloads. To
+check a slot, call `DeliveryNotice::has_document(kind)`. Migration 014
+replaces the `delivery_note_asset_id` column and field with document slots.
 
 Migration `supply-chain-purchasing-008-delivery-portal` creates
 `supply_chain_purchasing_forwarders`, `_delivery_notices`, `_delivery_notice_lines`,

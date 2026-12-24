@@ -107,13 +107,19 @@ The S7 continuation prints the Purchasing outbox after approval, header-only and
 
 The same run then runs the delivery portal proof: two supplier customer
 accounts are affiliated with two supplier companies, and through the
-Purchasing facade one sees and changes only its own order, delivery notice and
-delivery-note file while the other is refused on every one of them; an
-over-ship is refused. A forwarder then drafts, edits and submits a freight
-bill, staff reject it without a reason (refused) and with one, the decided bill
-is no longer editable, and a second bill is accepted. It uses only Purchasing
-and Core services, so it runs the same in a composed checkout and with only
-this Domain mounted. It ends with the supplier-link proof: a second buying
+Purchasing facade one sees and changes only its own order, partial delivery
+notice and four PDF delivery documents (delivery note, packing list, shipping
+document and certificate of analysis, including replacing one and downloading
+each after submission as supplier and staff) while the other is refused on
+every one of them; an over-ship, non-PDF upload, quarantined PDF on submission,
+post-submit replacement and a deactivated supplier's stale scope are refused,
+submission keeps the four PDFs as submitted evidence and still commits when
+only a deleted approver holds the grant. A forwarder then drafts, edits
+and submits a freight bill, staff reject it without a reason (refused) and with
+one, the decided bill is no longer editable, and a second bill and an extra
+notice are accepted even with inactive creator accounts. It uses only
+Purchasing and Core services, so it runs the same in a composed checkout and
+with only this Domain mounted. It ends with the supplier-link proof: a second buying
 company links an existing Core vendor with `create_supplier_for_party` without
 creating a duplicate Core company, a repeated call returns the same supplier
 without recording an audit change, a missing capability, an archived buying
@@ -138,8 +144,7 @@ createdb -h 127.0.0.1 -p 5438 -U bilibi bilibi_sc_walkthrough
 export DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/bilibi_sc_walkthrough
 # Development mode skips the step-up check when the fixture assigns roles.
 export BILIBI_ENV=development
-# The delivery-note proof signs a link; Media needs exactly 64 hex characters.
-# Use the same key for the web run.
+# Base Media uses a 64-hex-character signing key; use the same key for the web run.
 export BILIBI_MEDIA_SIGNING_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 cargo run -p bilibi-supply-chain-walkthrough
 APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run

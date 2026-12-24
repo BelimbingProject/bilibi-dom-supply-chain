@@ -26,6 +26,7 @@ bilibi-domains.workspace = true
 bilibi-extensions.workspace = true
 bilibi-events.workspace = true
 bilibi-mail.workspace = true
+bilibi-media.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-ports.workspace = true
 bilibi-session.workspace = true
