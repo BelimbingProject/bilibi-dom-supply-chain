@@ -353,7 +353,7 @@ pub(crate) async fn create_supplier_notice(
     input: &NewDeliveryNotice,
 ) -> Result<Outcome<DeliveryNotice>> {
     let client = db.get_mut().await?;
-    let (live, party) = recheck_live(facade, &*client, portal, true).await?;
+    let (live, party) = recheck_live(facade, &**client, portal, true).await?;
     let mut tx = begin(
         facade,
         client,
@@ -415,7 +415,7 @@ pub(crate) async fn create_forwarder_bill(
     input: &NewFreightBill,
 ) -> Result<Outcome<crate::FreightBill>> {
     let client = db.get_mut().await?;
-    let (live, party) = recheck_live(facade, &*client, portal, false).await?;
+    let (live, party) = recheck_live(facade, &**client, portal, false).await?;
     let mut tx = begin(
         facade,
         client,
@@ -496,7 +496,7 @@ pub(crate) async fn supplier_notice_write(
     let name = action.name();
     let live = reprove(
         facade,
-        &*client,
+        &**client,
         portal,
         crate::contributions::PORTAL_SUPPLIER_MANAGE,
     )
@@ -617,7 +617,7 @@ pub(crate) async fn forwarder_bill_write(
 ) -> Result<Outcome<crate::FreightBill>> {
     let client = db.get_mut().await?;
     let name = action.name();
-    let (live, party) = recheck_live(facade, &*client, portal, false).await?;
+    let (live, party) = recheck_live(facade, &**client, portal, false).await?;
     let mut tx = begin(facade, client, &live, name).await?;
     let Some(locked) = crate::freight::lock(
         &mut tx,
