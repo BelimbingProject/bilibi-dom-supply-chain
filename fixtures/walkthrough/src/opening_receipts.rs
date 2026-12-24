@@ -159,6 +159,24 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     input.lines[0].already_billed_quantity = "3.1251".into();
     let billed: Decimal = "3.1251".parse()?;
     let order = bought(p.create_order(db, manager, COMPANY, &input).await?)?;
+    let currency = |code: &str| buying::OrderChanges {
+        currency_code: Some(code.into()),
+        ..buying::OrderChanges::default()
+    };
+    check(
+        matches!(p.update_order(db, manager, COMPANY, order.id, &currency("USD")).await?,
+            buying::Outcome::Refused(buying::Refusal::Invalid(errors))
+            if errors.len() == 1 && errors[0].field == "currency_code"),
+        "a billed draft keeps the currency the supplier billed in",
+    )?;
+    let order = bought(
+        p.update_order(db, manager, COMPANY, order.id, &currency("MYR"))
+            .await?,
+    )?;
+    check(
+        order.currency_code == "MYR" && order.lines[0].already_billed_quantity == billed,
+        "a billed draft accepts an update that names the same currency",
+    )?;
     bought(p.submit_order(db, manager, COMPANY, order.id).await?)?;
     bought(p.approve_order(db, admin, COMPANY, order.id, "").await?)?;
     let order = bought(p.send_order(db, manager, COMPANY, order.id).await?)?;
@@ -274,6 +292,24 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         current.lines[0].already_billed_quantity == billed
             && finance_quantities(db, &order).await? == (Decimal::from(4), billed),
         "the order and its event show 4 received and 3.1251 already billed, leaving 0.8749",
+    )?;
+    let order_page = services
+        .get::<PageService<Scope, bilibi_database::Error>>("supply_chain/purchasing.pages")?
+        .0
+        .render(PageRequest {
+            operation: "order",
+            scope: Some(manager),
+            path: &HashMap::from([("id".into(), order.id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+            db,
+        })
+        .await?
+        .html;
+    check(
+        order_page.contains("3.1251 already billed"),
+        "the order page shows the already billed quantity of the line",
     )?;
     let postings: Vec<Receipt> = {
         let mut after = None;

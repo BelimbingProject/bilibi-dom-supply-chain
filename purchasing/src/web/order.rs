@@ -624,10 +624,18 @@ impl OrderPage {
                                 second: l.external_item_ref.as_deref().filter(|_| !compact),
                             })?,
                         )
-                        .slot(
-                            "quantity",
-                            Html::text(&format!("{} {}", super::format_qty(l.quantity), l.unit)),
-                        )
+                        .slot("quantity", {
+                            let billed = (!l.already_billed_quantity.is_zero()).then(|| {
+                                format!(
+                                    "{} already billed",
+                                    super::format_qty(l.already_billed_quantity)
+                                )
+                            });
+                            render(&TwoLineCell {
+                                first: &format!("{} {}", super::format_qty(l.quantity), l.unit),
+                                second: billed.as_deref().filter(|_| !compact),
+                            })?
+                        })
                         .slot("price", Html::text(&super::format_price(l.unit_price)))
                         .slot(
                             "tax",

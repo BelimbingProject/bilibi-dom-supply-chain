@@ -299,7 +299,8 @@ The amount stays fixed as receipts, reversals and returns change the received
 quantity. When replacing draft lines or amending the order, leave the field
 blank. Keep each previously billed line at its original position with the same
 unit and item reference (or description if it has no reference), and keep
-the supplier. Purchasing carries its billed quantity to the new line ID.
+the supplier and currency. Purchasing carries the billed quantity to the new
+line ID. The order page shows it under the line quantity.
 Migration `supply-chain-purchasing-013-already-billed-quantity` gives existing
 lines zero because the company has supplied no prior billing quantity for them.
 
