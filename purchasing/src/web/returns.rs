@@ -287,7 +287,6 @@ impl Returns {
             .flatten()
             .filter(|(key, _)| key.starts_with("return["))
             .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-            .take(32)
             .collect();
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
         let lines: Vec<Value> = (0..5)
@@ -534,7 +533,6 @@ impl Returns {
             .flatten()
             .filter(|(key, _)| key.starts_with("return["))
             .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-            .take(32)
             .collect();
     }
 }

@@ -2,7 +2,7 @@
 //! confirmed sales order before a default picking location is set.
 use super::{calls, or_empty, picking_address, Core};
 use crate::ConfirmedSalesOrder;
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, Field, InputKind};
 use serde_json::{json, Value};
@@ -54,17 +54,16 @@ impl SalesOrderPickModal {
 }
 
 impl PendingSalesOrderPick {
-    pub(super) fn read_form(&mut self, payload: &Value) {
-        let Ok(values) = params::form_values_checked(payload, "pick_so", params::FIELD_LIMIT)
-        else {
-            return;
-        };
+    pub(super) fn read_form(&mut self, payload: &Value) -> Result<()> {
+        let values = params::form_values_checked(payload, "pick_so", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         if let Some(code) = values.get("warehouse_location_code") {
             self.location_code = code.clone();
         }
         if let Some(flag) = values.get("save_as_default") {
             self.save_as_default = flag == "true";
         }
+        Ok(())
     }
 
     pub(super) fn build_view(&self, can_configure: bool) -> SalesOrderPickModal {
@@ -171,7 +170,7 @@ pub(super) async fn confirm_from_sales_order(
     can_configure: bool,
     payload: &Value,
 ) -> Result<SalesOrderPickOutcome> {
-    pending.read_form(payload);
+    pending.read_form(payload)?;
     submit_sales_order_pick(
         db,
         core,

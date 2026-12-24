@@ -348,7 +348,7 @@ impl Orders {
                     &mut self.create_lines,
                     Some(&mut self.create_company),
                     Some(&mut self.create_company_search),
-                );
+                )?;
             }
             "add_create_line" => {
                 self.rows_changed = false;
@@ -359,7 +359,7 @@ impl Orders {
                     &mut self.create_lines,
                     Some(&mut self.create_company),
                     Some(&mut self.create_company_search),
-                );
+                )?;
                 if self.create_lines.len() < 50 {
                     self.create_lines.push(DraftLine::default());
                 }
@@ -373,7 +373,7 @@ impl Orders {
                     &mut self.create_lines,
                     Some(&mut self.create_company),
                     Some(&mut self.create_company_search),
-                );
+                )?;
                 if self.create_lines.len() > 1 {
                     if let Ok(idx) = text(payload, "value").parse::<usize>() {
                         if idx < self.create_lines.len() {
@@ -396,7 +396,7 @@ impl Orders {
                     &mut self.create_lines,
                     Some(&mut self.create_company),
                     Some(&mut self.create_company_search),
-                );
+                )?;
                 let Some(company) = self
                     .create_company
                     .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))
@@ -445,19 +445,17 @@ impl Orders {
             }
             "settings_form" => {
                 self.rows_changed = false;
-                if let Ok(values) =
-                    params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(id) = values
+                    .get("company_id")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0 && Some(*id) != self.settings_company)
                 {
-                    if let Some(id) = values
-                        .get("company_id")
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .filter(|id| *id > 0 && Some(*id) != self.settings_company)
-                    {
-                        self.settings_company = Some(id);
-                        self.load_settings_location(db, scope).await?;
-                    } else if let Some(code) = values.get("in_transit_location_code") {
-                        self.settings_location = code.clone();
-                    }
+                    self.settings_company = Some(id);
+                    self.load_settings_location(db, scope).await?;
+                } else if let Some(code) = values.get("in_transit_location_code") {
+                    self.settings_location = code.clone();
                 }
             }
             "save_settings" => {
@@ -467,19 +465,17 @@ impl Orders {
                     self.flash.forbidden("configure warehouse settings");
                     return Ok(());
                 }
-                if let Ok(values) =
-                    params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(id) = values
+                    .get("company_id")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
                 {
-                    if let Some(id) = values
-                        .get("company_id")
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .filter(|id| *id > 0)
-                    {
-                        self.settings_company = Some(id);
-                    }
-                    if let Some(code) = values.get("in_transit_location_code") {
-                        self.settings_location = code.clone();
-                    }
+                    self.settings_company = Some(id);
+                }
+                if let Some(code) = values.get("in_transit_location_code") {
+                    self.settings_location = code.clone();
                 }
                 let Some(company) = self
                     .settings_company

@@ -498,7 +498,7 @@ impl PickingLists {
                     &mut self.create_form,
                     &mut self.create_lines,
                     Some(&mut self.create_company),
-                );
+                )?;
                 self.rows_changed = false;
             }
             "add_create_line" => {
@@ -524,7 +524,7 @@ impl PickingLists {
                         &mut self.create_form,
                         &mut self.create_lines,
                         Some(&mut self.create_company),
-                    );
+                    )?;
                     let Some(company_id) = self
                         .create_company
                         .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))
@@ -645,9 +645,28 @@ impl PickingLists {
             }
             "close_settings" => self.configuring = false,
             "settings_form" => {
-                if let Ok(values) =
-                    params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(cid) = values
+                    .get("company_id")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
                 {
+                    self.settings_company = Some(cid);
+                }
+                if let Some(v) = values.get("default_picking_location_code") {
+                    self.settings_location = v.clone();
+                }
+                self.rows_changed = false;
+            }
+            "save_picking_settings" => {
+                self.grants(db, scope).await?;
+                if !self.can_configure {
+                    self.flash.forbidden("configure warehouse settings");
+                } else {
+                    let values =
+                        params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+                            .map_err(Error::refused)?;
                     if let Some(cid) = values
                         .get("company_id")
                         .and_then(|s| s.parse::<i64>().ok())
@@ -657,28 +676,6 @@ impl PickingLists {
                     }
                     if let Some(v) = values.get("default_picking_location_code") {
                         self.settings_location = v.clone();
-                    }
-                }
-                self.rows_changed = false;
-            }
-            "save_picking_settings" => {
-                self.grants(db, scope).await?;
-                if !self.can_configure {
-                    self.flash.forbidden("configure warehouse settings");
-                } else {
-                    if let Ok(values) =
-                        params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
-                    {
-                        if let Some(cid) = values
-                            .get("company_id")
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .filter(|id| *id > 0)
-                        {
-                            self.settings_company = Some(cid);
-                        }
-                        if let Some(v) = values.get("default_picking_location_code") {
-                            self.settings_location = v.clone();
-                        }
                     }
                     let Some(cid) = self
                         .settings_company

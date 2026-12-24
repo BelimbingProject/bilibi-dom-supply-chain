@@ -463,13 +463,11 @@ impl PackingListPage {
             }
             "close_edit" => self.editing = false,
             "edit_form" => {
-                if let Ok(values) =
-                    params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
-                {
-                    for key in ["ship_to", "reference", "notes"] {
-                        if let Some(v) = values.get(key) {
-                            self.edit_form.insert(key.into(), v.clone());
-                        }
+                let values = params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                for key in ["ship_to", "reference", "notes"] {
+                    if let Some(v) = values.get(key) {
+                        self.edit_form.insert(key.into(), v.clone());
                     }
                 }
             }
@@ -478,13 +476,11 @@ impl PackingListPage {
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = self.packing.clone() {
-                    if let Ok(values) =
-                        params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
-                    {
-                        for key in ["ship_to", "reference", "notes"] {
-                            if let Some(v) = values.get(key) {
-                                self.edit_form.insert(key.into(), v.clone());
-                            }
+                    let values = params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                    for key in ["ship_to", "reference", "notes"] {
+                        if let Some(v) = values.get(key) {
+                            self.edit_form.insert(key.into(), v.clone());
                         }
                     }
                     let input = json!({

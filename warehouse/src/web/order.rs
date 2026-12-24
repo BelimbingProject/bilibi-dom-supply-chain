@@ -318,7 +318,7 @@ impl OrderPage {
                 &mut self.edit_lines,
                 None,
                 None,
-            ),
+            )?,
             "add_edit_line" => {
                 read_draft_form(
                     payload,
@@ -327,7 +327,7 @@ impl OrderPage {
                     &mut self.edit_lines,
                     None,
                     None,
-                );
+                )?;
                 if self.edit_lines.len() < 50 {
                     self.edit_lines.push(DraftLine::default());
                 }
@@ -340,7 +340,7 @@ impl OrderPage {
                     &mut self.edit_lines,
                     None,
                     None,
-                );
+                )?;
                 if self.edit_lines.len() > 1 {
                     if let Ok(idx) = text(payload, "value").parse::<usize>() {
                         if idx < self.edit_lines.len() {
@@ -362,7 +362,7 @@ impl OrderPage {
                     &mut self.edit_lines,
                     None,
                     None,
-                );
+                )?;
                 let Some(o) = &self.order else {
                     return Ok(true);
                 };
@@ -417,9 +417,9 @@ impl OrderPage {
                 }
             }
             "close_ship" => self.ship.open = false,
-            "ship_form" => self.ship.read(payload),
+            "ship_form" => self.ship.read(payload)?,
             "add_ship_line" => {
-                self.ship.read(payload);
+                self.ship.read(payload)?;
                 if self.ship.lines.len() < 100 {
                     let default_id = self.ship.lines.last().map(|l| l.order_line_id).unwrap_or(0);
                     self.ship.lines.push(ShipLineInput {
@@ -430,7 +430,7 @@ impl OrderPage {
                 }
             }
             "remove_ship_line" => {
-                self.ship.read(payload);
+                self.ship.read(payload)?;
                 if self.ship.lines.len() > 1 {
                     if let Ok(idx) = text(payload, "value").parse::<usize>() {
                         if idx < self.ship.lines.len() {
@@ -445,7 +445,7 @@ impl OrderPage {
                     self.flash.forbidden("ship transfer orders");
                     return Ok(true);
                 }
-                self.ship.read(payload);
+                self.ship.read(payload)?;
                 let Some(o) = &self.order else {
                     return Ok(true);
                 };
@@ -500,14 +500,14 @@ impl OrderPage {
                 }
             }
             "close_receive" => self.receive.open = false,
-            "receive_form" => self.receive.read(payload),
+            "receive_form" => self.receive.read(payload)?,
             "save_receipt" => {
                 self.grants(db, scope).await?;
                 if !self.can_receive {
                     self.flash.forbidden("receive transfer orders");
                     return Ok(true);
                 }
-                self.receive.read(payload);
+                self.receive.read(payload)?;
                 let Some(o) = &self.order else {
                     return Ok(true);
                 };
@@ -570,7 +570,7 @@ impl OrderPage {
                         };
                         self.pending = Some(PendingConfirm {
                             action,
-                            reason: text(payload, "reason").chars().take(500).collect(),
+                            reason: text(payload, "reason").into(),
                             revision: o.revision,
                         });
                     } else if let Some(pending) = self.pending.take() {

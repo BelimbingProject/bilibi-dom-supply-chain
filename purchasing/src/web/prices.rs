@@ -562,7 +562,6 @@ fn form_fields(payload: &Value) -> HashMap<String, String> {
         .flatten()
         .filter(|(key, _)| key.starts_with("agreement["))
         .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-        .take(32)
         .collect()
 }
 
