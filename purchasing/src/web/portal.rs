@@ -280,15 +280,16 @@ impl PortalPage {
                 self.report(outcome)?;
             }
             "upload_document" if self.operation == "notice" => {
-                {
+                let live = {
                     let client = db.get().await?;
-                    bilibi_authz::authorize_portal(
+                    crate::delivery_portal::reprove(
+                        &self.purchasing,
                         &**client,
                         portal,
                         crate::contributions::PORTAL_SUPPLIER_MANAGE,
                     )
-                    .await?;
-                }
+                    .await?
+                };
                 let document = DeliveryDocumentKind::parse(&posted(payload, "document_kind"))
                     .ok_or(Error::Invalid)?;
                 let Some(file) = self.uploads.consume(document.as_str()).into_iter().next() else {
@@ -299,7 +300,7 @@ impl PortalPage {
                     .purchasing
                     .portal_upload_notice_document(
                         db,
-                        portal,
+                        &live,
                         self.id,
                         document,
                         bilibi_media::Upload {

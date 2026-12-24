@@ -225,6 +225,37 @@ pub(super) async fn run(
         ),
         "the submitted notice rejects a document replacement",
     )?;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &portal_a.scope().user()],
+        )
+        .await?;
+    let stale_open = purchasing
+        .portal_open_notice_document(db, portal_a, notice.id, DeliveryDocumentKind::DeliveryNote)
+        .await;
+    let stale_upload = purchasing
+        .portal_upload_notice_document(
+            db,
+            portal_a,
+            notice.id,
+            DeliveryDocumentKind::DeliveryNote,
+            pdf("stale"),
+        )
+        .await;
+    let stale_read = purchasing
+        .portal_supplier_notice(db, portal_a, notice.id)
+        .await;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &portal_a.scope().user()],
+        )
+        .await?;
+    check(
+        stale_open.is_err() && stale_upload.is_err() && stale_read.is_err(),
+        "a deactivated supplier cannot read, upload or download with a stale portal scope",
+    )?;
     println!(
         "portal proof: submitted delivery notice record {}",
         notice.id

@@ -464,3 +464,36 @@ pub(crate) async fn assign_forwarder(
             .ok_or(Error::Internal)?,
     ))
 }
+
+/// Notifies a record's creator when their account is still active, holding a
+/// share lock through the sink's standing check so an inactive creator does
+/// not roll back the decision.
+pub(crate) async fn notify_creator(
+    notifications: &bilibi_notifications::NotificationBoundary,
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    user_id: i64,
+    title: String,
+    url: &str,
+) -> Result<()> {
+    let active = tx
+        .sql()
+        .query_opt(
+            "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 \
+             AND deleted_at IS NULL AND status='active' FOR SHARE",
+            &[&scope.tenant(), &user_id],
+        )
+        .await?
+        .is_some();
+    if active {
+        notifications
+            .notify(
+                tx,
+                scope,
+                &[user_id],
+                &bilibi_notifications::Notice::new(title).url(url),
+            )
+            .await?;
+    }
+    Ok(())
+}

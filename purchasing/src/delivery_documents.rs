@@ -118,25 +118,27 @@ impl Purchasing {
         kind: DeliveryDocumentKind,
         file: Upload,
     ) -> Result<Outcome<DeliveryNotice>> {
-        {
+        let live = {
             let client = db.get().await?;
-            bilibi_authz::authorize_portal(
+            let live = crate::delivery_portal::reprove(
+                self,
                 &**client,
                 portal,
                 crate::contributions::PORTAL_SUPPLIER_MANAGE,
             )
             .await?;
-            let (_, _, status) = supplier_binding(&**client, portal, notice_id).await?;
+            let (_, _, status) = supplier_binding(&**client, &live, notice_id).await?;
             if status != DeliveryStatus::Draft {
                 return Ok(Outcome::Refused(transition_refusal(status, "edited")));
             }
-        }
+            live
+        };
         let id = notice_id.to_string();
         let attachment = self
             .media
             .upload_attachment(
                 db,
-                portal.scope(),
+                live.scope(),
                 subject(&id),
                 file,
                 Rules {
@@ -152,7 +154,7 @@ impl Purchasing {
         crate::delivery_portal::supplier_notice_write(
             self,
             db,
-            portal,
+            &live,
             notice_id,
             crate::delivery_portal::NoticeAction::Document(kind, &attachment.public_id),
         )
@@ -183,11 +185,23 @@ impl Purchasing {
         notice_id: i64,
         kind: DeliveryDocumentKind,
     ) -> Result<FileStream> {
-        let notice = self
-            .portal_supplier_notice(db, portal, notice_id)
-            .await?
-            .ok_or(Error::NotFound)?;
-        self.open_document(db, portal.scope(), &notice, kind).await
+        let (live, notice) = {
+            let client = db.get().await?;
+            let live = crate::delivery_portal::reprove(
+                self,
+                &**client,
+                portal,
+                crate::contributions::PORTAL_SUPPLIER_VIEW,
+            )
+            .await?;
+            let party = crate::delivery_portal::supplier(&**client, &live).await?;
+            let notice =
+                crate::delivery_portal::supplier_notice(&**client, &live, &party, notice_id)
+                    .await?
+                    .ok_or(Error::NotFound)?;
+            (live, notice)
+        };
+        self.open_document(db, live.scope(), &notice, kind).await
     }
 
     async fn open_document(

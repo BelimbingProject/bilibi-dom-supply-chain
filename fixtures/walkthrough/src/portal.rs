@@ -580,14 +580,34 @@ pub async fn run(
         ),
         "the forwarder submits its second bill",
     )?;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_F],
+        )
+        .await?;
+    let accepted_bill = purchasing
+        .decide_freight_bill(db, admin, COMPANY, second.id, true, None)
+        .await;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_F],
+        )
+        .await?;
     check(
-        matches!(
-            purchasing
-                .decide_freight_bill(db, admin, COMPANY, second.id, true, None)
-                .await?,
-            Outcome::Saved(_)
-        ),
-        "staff accept a submitted bill",
+        matches!(accepted_bill?, Outcome::Saved(_))
+            && client
+                .query_opt(
+                    "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",
+                    &[
+                        &TENANT,
+                        &format!("Freight bill {} was accepted.", second.bill_number),
+                    ],
+                )
+                .await?
+                .is_none(),
+        "staff accept a submitted bill when the creator account is inactive",
     )?;
     let bills = purchasing.portal_forwarder_bills(db, &portal_f, 10).await?;
     check(
@@ -598,6 +618,59 @@ pub async fn run(
                 .iter()
                 .any(|saved| saved.id == second.id && saved.status == FreightStatus::Accepted),
         "the forwarder sees its own decided bills",
+    )?;
+    let Outcome::Saved(extra) = purchasing
+        .portal_create_notice(
+            db,
+            &portal_a,
+            &NewDeliveryNotice {
+                order_id: order.id,
+                reference: "PROOF-INACTIVE-CREATOR".into(),
+                lines: vec![NewDeliveryLine {
+                    order_line_id: line.id,
+                    quantity: "1".into(),
+                }],
+                ..NewDeliveryNotice::default()
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let Outcome::Saved(extra) = purchasing
+        .portal_submit_notice(db, &portal_a, extra.id)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    client
+        .execute(
+            "UPDATE users SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_A],
+        )
+        .await?;
+    let decided_notice = purchasing
+        .decide_delivery_notice(db, admin, COMPANY, extra.id, true, None)
+        .await;
+    client
+        .execute(
+            "UPDATE users SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &USER_A],
+        )
+        .await?;
+    check(
+        matches!(decided_notice?, Outcome::Saved(_))
+            && client
+                .query_opt(
+                    "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",
+                    &[
+                        &TENANT,
+                        &format!("Delivery notice {} was accepted.", extra.notice_number),
+                    ],
+                )
+                .await?
+                .is_none(),
+        "staff accept a delivery notice when the creator account is inactive",
     )?;
 
     println!("portal proof: isolated mode is the same run with only this Domain mounted");
