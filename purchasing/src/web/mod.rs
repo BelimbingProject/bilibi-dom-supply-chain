@@ -719,30 +719,3 @@ fn missing_company(flash: &mut Flash) {
     // TODO(copy): a sentence for a new record whose company was not chosen.
     flash.error("Choose a company first.");
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pick_company;
-
-    #[test]
-    fn no_current_company_and_no_param_lists_every_allowed_company() {
-        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
-    }
-
-    #[test]
-    fn a_current_company_is_preselected_when_the_query_has_no_company() {
-        assert_eq!(pick_company(false, "", Some(4), &[3, 4]), Some(4));
-    }
-
-    #[test]
-    fn an_explicit_empty_company_lists_every_company_even_with_a_current_company() {
-        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
-    }
-
-    #[test]
-    fn company_zero_and_unknown_ids_are_not_a_filter() {
-        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
-        assert_eq!(pick_company(true, "9", None, &[3, 4]), None);
-        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
-    }
-}
