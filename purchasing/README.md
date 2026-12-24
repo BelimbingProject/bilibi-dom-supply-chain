@@ -376,9 +376,18 @@ with the supplier's or forwarder's company.
   draft. Base Media checks each upload for PDF content. Each slot points to
   one private attachment. Media checks supplier or staff access and file
   safety on every download.
+  Submission saves each selected PDF as submitted evidence. Replace a
+  quarantined PDF before submitting.
 - Migration `supply-chain-purchasing-014-delivery-notice-documents` moves
   existing delivery notes into the delivery-note slot and keeps the same
   Media asset and file bytes.
+
+Call `portal_upload_notice_document` with a `DeliveryDocumentKind` and a
+`bilibi_media::Upload` in place of `portal_upload_delivery_note`. Use
+`portal_open_notice_document` in place of `portal_delivery_note_url` for
+supplier downloads, or `open_notice_document` for staff downloads. To
+check a slot, call `DeliveryNotice::has_document(kind)`. Migration 014
+replaces the `delivery_note_asset_id` column and field with document slots.
 
 Migration `supply-chain-purchasing-008-delivery-portal` creates
 `supply_chain_purchasing_forwarders`, `_delivery_notices`, `_delivery_notice_lines`,

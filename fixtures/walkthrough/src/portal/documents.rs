@@ -2,7 +2,7 @@
 use super::{check, COMPANY, TENANT};
 use bilibi_database::{Db, Error, Result};
 use bilibi_supply_chain_purchasing::{
-    DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Outcome, Purchasing,
+    DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Outcome, Purchasing, Refusal,
 };
 use bilibi_tenancy::{PortalScope, Scope};
 use tokio::io::AsyncReadExt;
@@ -70,6 +70,34 @@ pub(super) async fn run(
             &format!("supplier uploaded {}", kind.as_str()),
         )?;
     }
+    // Simulate the scanner verdict without creating or storing a harmful file.
+    let marked = client
+        .execute(
+            "UPDATE base_media_assets asset SET scan_state='infected'
+         FROM base_media_attachments attachment, supply_chain_purchasing_delivery_notices notice
+         WHERE notice.tenant_id=$1 AND notice.id=$2
+           AND attachment.tenant_id=notice.tenant_id
+           AND attachment.public_id=notice.documents->>'packing_list'
+           AND asset.tenant_id=attachment.tenant_id AND asset.id=attachment.media_asset_id",
+            &[&TENANT, &notice.id],
+        )
+        .await?;
+    check(
+        marked == 1,
+        "the proof marks the packing list as quarantined",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_submit_notice(db, portal_a, notice.id)
+                .await?,
+            Outcome::Refused(Refusal::DeliveryDocumentQuarantined)
+        ) && purchasing
+            .portal_supplier_notice(db, portal_a, notice.id)
+            .await?
+            .is_some_and(|saved| saved.status == DeliveryStatus::Draft),
+        "submission refuses a quarantined PDF and keeps the notice in draft",
+    )?;
     check(
         matches!(
             purchasing
@@ -161,6 +189,22 @@ pub(super) async fn run(
             &[&TENANT, &approval, &denied],
         )
         .await?;
+    let submitted_pdfs: i64 = client
+        .query_one(
+            "SELECT count(*) FROM (supply_chain_purchasing_delivery_notices notice
+         CROSS JOIN LATERAL jsonb_each_text(notice.documents) slot)
+         JOIN base_media_attachments attachment
+           ON attachment.tenant_id=notice.tenant_id AND attachment.public_id=slot.value
+         WHERE notice.tenant_id=$1 AND notice.id=$2
+           AND attachment.state='submitted' AND attachment.submitted_at IS NOT NULL",
+            &[&TENANT, &notice.id],
+        )
+        .await?
+        .get(0);
+    check(
+        submitted_pdfs == 4,
+        "submission keeps all four selected PDFs as submitted evidence",
+    )?;
     for kind in DeliveryDocumentKind::ALL {
         let name = if kind == DeliveryDocumentKind::PackingList {
             "replacement"

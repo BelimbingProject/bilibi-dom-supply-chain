@@ -144,6 +144,7 @@ pub enum Refusal {
     ReturnNotFound,
     /// The delivery notice is not in this company, or not in the caller's reach.
     DeliveryNotFound,
+    DeliveryDocumentQuarantined,
     /// The freight bill is not in this company, or not in the caller's reach.
     FreightBillNotFound,
     ForwarderNotFound,
@@ -187,6 +188,7 @@ impl Refusal {
             Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),
+            Self::DeliveryDocumentQuarantined => "Replace the PDF that failed the security check before submitting.".into(),
             Self::FreightBillNotFound => "That freight bill is no longer available.".into(),
             Self::ForwarderNotFound => "That forwarder is no longer available.".into(),
             Self::ForwarderInactive => "Choose an active forwarder.".into(),

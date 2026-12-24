@@ -556,6 +556,18 @@ pub(crate) async fn supplier_notice_write(
             )
             .await?;
             if let Outcome::Saved(notice) = &outcome {
+                if let Some(refusal) = crate::delivery_documents::submit_documents(
+                    facade,
+                    &mut tx,
+                    portal.scope(),
+                    notice,
+                )
+                .await?
+                {
+                    tx.rollback().await?;
+                    return Ok(Outcome::Refused(refusal));
+                }
+
                 notify_approvers(
                     facade,
                     &mut tx,
@@ -686,30 +698,28 @@ async fn notify_approvers(
     const LIMIT: usize = 50;
     const PAGE: i64 = 100;
     let scope = portal.scope();
-    let tenant = scope.tenant();
     let mut after = 0_i64;
     let mut recipients = Vec::new();
+    let desk_accounts =
+        bilibi_user::UserService::list_company_accounts_on(tx.sql(), scope, company).await?;
+    let mut desks = desk_accounts
+        .into_iter()
+        .map(|account| account.id)
+        .peekable();
     while recipients.len() < LIMIT {
-        let candidates = tx
-            .sql()
-            .query(
-                "SELECT user_id FROM (
-                SELECT user_id FROM principal_capabilities
-                WHERE tenant_id=$1 AND capability=$3 AND is_allowed
-                UNION
-                SELECT p.user_id FROM authz_roles_for($1,NULL,$2) p
-                JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
-                WHERE (r.grant_all AND p.company_id IS NULL) OR EXISTS (
-                    SELECT 1 FROM role_capabilities c
-                    WHERE c.tenant_id=p.tenant_id AND c.role_id=p.role_id AND c.capability=$3
-                )
-             ) candidates WHERE user_id>$4 ORDER BY user_id LIMIT $5",
-                &[&tenant, &company, &crate::APPROVE_ORDERS, &after, &PAGE],
-            )
-            .await?
-            .into_iter()
-            .map(|row| row.get(0))
-            .collect::<Vec<i64>>();
+        let mut candidates =
+            bilibi_authz::holder_page(tx.sql(), scope, after, crate::APPROVE_ORDERS, PAGE).await?;
+        let final_page = candidates.len() < PAGE as usize;
+        let end = if final_page {
+            i64::MAX
+        } else {
+            candidates.last().copied().unwrap_or_default()
+        };
+        while desks.peek().is_some_and(|account| *account <= end) {
+            candidates.extend(desks.next());
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
         let Some(&last) = candidates.last() else {
             break;
         };
@@ -735,26 +745,11 @@ async fn notify_approvers(
                 }
             }
         }
-        if candidates.len() < PAGE as usize {
+        if final_page {
             break;
         }
     }
-    if recipients.is_empty() {
-        return Ok(());
-    }
-    // Hold standing through the sink's active-account check so a concurrent
-    // account deletion cannot undo submission.
-    let recipients = tx
-        .sql()
-        .query(
-            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2)
-         AND kind='staff' AND deleted_at IS NULL AND status='active' ORDER BY id FOR SHARE",
-            &[&tenant, &recipients],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect::<Vec<i64>>();
+    let recipients = facade.notifications.eligible(tx, &recipients).await?;
     if !recipients.is_empty() {
         facade
             .notifications

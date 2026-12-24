@@ -10,7 +10,7 @@ WITH adopted AS (
   WHERE a.tenant_id = n.tenant_id AND a.id = n.delivery_note_asset_id
   RETURNING a.id, a.tenant_id, n.id AS notice_id, a.created_at,
             coalesce(a.created_by_id, n.created_by_user_id) AS uploader,
-            n.status, n.updated_at
+            n.status, n.submitted_at, n.updated_at
 ), attachments AS (
   INSERT INTO base_media_attachments
     (public_id, tenant_id, media_asset_id, subject_type, subject_id, state,
@@ -19,7 +19,7 @@ WITH adopted AS (
          'supply_chain.delivery_notice', notice_id::text,
          CASE WHEN status = 'draft' THEN 'draft' ELSE 'submitted' END,
          'user', uploader,
-         CASE WHEN status <> 'draft' THEN updated_at AT TIME ZONE 'UTC' END,
+         CASE WHEN status <> 'draft' THEN coalesce(submitted_at, updated_at) AT TIME ZONE 'UTC' END,
          CASE WHEN status = 'draft' THEN now() END,
          created_at
   FROM adopted

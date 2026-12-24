@@ -81,7 +81,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/principal_directory", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party"],
+        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/principal_directory", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party", "core/user"],
         migrations: &[
 
 

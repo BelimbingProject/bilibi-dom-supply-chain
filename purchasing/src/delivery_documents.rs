@@ -42,9 +42,6 @@ impl SubjectOwner for NoticeMedia {
                     .await?;
                 return Ok(());
             }
-            if !read && !matches!(action, SubjectAction::Upload | SubjectAction::Retain) {
-                return Err(Error::Forbidden);
-            }
             let portal = PortalScope::seal(scope.clone())?;
             let cap = if read {
                 crate::contributions::PORTAL_SUPPLIER_VIEW
@@ -53,10 +50,16 @@ impl SubjectOwner for NoticeMedia {
             };
             bilibi_authz::authorize_proof(client, portal.scope(), cap).await?;
             let (_, _, status) = supplier_binding(client, &portal, id).await?;
-            if !read && status != DeliveryStatus::Draft {
-                return Err(Error::Forbidden);
+            match action {
+                SubjectAction::Download | SubjectAction::Inspect => Ok(()),
+                SubjectAction::Upload | SubjectAction::Retain
+                    if status == DeliveryStatus::Draft =>
+                {
+                    Ok(())
+                }
+                SubjectAction::Submit if status == DeliveryStatus::Submitted => Ok(()),
+                _ => Err(Error::Forbidden),
             }
-            Ok(())
         })
     }
 }
@@ -95,6 +98,12 @@ fn media_error(error: bilibi_media::Error) -> Error {
             Error::NotFound
         }
         MediaError::Busy => Error::Busy,
+        MediaError::TooManyDrafts => {
+            Error::refused("Too many pending uploads. Try again after the pending uploads expire.")
+        }
+        MediaError::ScanningRequired => {
+            Error::refused("File scanning is unavailable. Try the upload again later.")
+        }
         MediaError::DisallowedType => Error::refused("Choose a PDF file."),
         MediaError::InvalidSize => Error::refused("The file is empty or larger than allowed."),
         MediaError::ScanPending => Error::refused("The file is still being checked."),
@@ -219,10 +228,31 @@ impl Purchasing {
     }
 }
 
+/// Submit the selected attachments in the same transaction as the notice.
+pub(crate) async fn submit_documents(
+    facade: &Purchasing,
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    notice: &DeliveryNotice,
+) -> Result<Option<crate::Refusal>> {
+    let id = notice.id.to_string();
+    let attachments: Vec<&str> = notice.documents.values().map(String::as_str).collect();
+    match facade
+        .media
+        .submit_attachments(tx, scope, subject(&id), &attachments)
+        .await
+    {
+        Ok(_) => Ok(None),
+        Err(bilibi_media::Error::Quarantined) => {
+            Ok(Some(crate::Refusal::DeliveryDocumentQuarantined))
+        }
+        Err(error) => Err(media_error(error)),
+    }
+}
+
 /// Replaces one retained attachment in the same audited write as the slot.
 ///
-/// The notice owns submission. Retention keeps selected files through draft
-/// cleanup, and Media controls download readiness independently of submission.
+/// Retention keeps selected files through draft cleanup until notice submission.
 pub(crate) async fn set_document(
     facade: &Purchasing,
     tx: &mut MutationTransaction<'_>,
