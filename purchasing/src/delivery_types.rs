@@ -163,8 +163,8 @@ pub struct DeliveryNotice {
     /// An ISO date (`YYYY-MM-DD`).
     pub expected_on: Option<String>,
     pub notes: Option<String>,
-    /// A private Media asset; a signed link is made only for a reader who may
-    /// see this notice.
+    /// Private Base Media attachment public IDs by document kind; access is
+    /// checked by Base Media on every download.
     pub(crate) documents: std::collections::BTreeMap<DeliveryDocumentKind, String>,
     pub version: i64,
     pub submitted_at: Option<SystemTime>,

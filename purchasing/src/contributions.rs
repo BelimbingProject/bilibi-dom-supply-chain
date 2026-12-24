@@ -38,7 +38,7 @@ pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
 pub const RECORD_OPENING_ORDERS: &str = "supply-chain.purchasing.opening-orders.record";
 /// A supplier's own portal: its open orders and its delivery notices.
 pub const PORTAL_SUPPLIER_VIEW: &str = "supply-chain.purchasing.portal.supplier.view";
-/// A supplier's own writes: notices and their delivery notes.
+/// A supplier's own writes: notices and their delivery documents.
 pub const PORTAL_SUPPLIER_MANAGE: &str = "supply-chain.purchasing.portal.supplier.manage";
 /// A forwarder's own portal: its assigned notices and freight bills.
 pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarder.view";

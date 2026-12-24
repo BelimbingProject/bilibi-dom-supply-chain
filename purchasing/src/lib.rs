@@ -1676,7 +1676,7 @@ impl Purchasing {
     }
 
     /// Staff accept or reject a submitted notice; a rejection needs a reason.
-    /// Capability [`APPROVE_ORDERS`]. The supplier who submitted it is told.
+    /// Capability [`APPROVE_ORDERS`]. The creator account is told when still active.
     pub async fn decide_delivery_notice(
         &self,
         db: &mut Db,
@@ -1765,7 +1765,7 @@ impl Purchasing {
     }
 
     /// Staff accept or reject a submitted freight bill; a rejection needs a
-    /// reason. Capability [`APPROVE_ORDERS`]. The forwarder is told.
+    /// reason. Capability [`APPROVE_ORDERS`]. The creator account is told when still active.
     pub async fn decide_freight_bill(
         &self,
         db: &mut Db,
@@ -1909,7 +1909,7 @@ impl Purchasing {
         .await
     }
 
-    /// The supplier submits its own draft notice; staff are told.
+    /// The supplier submits its own draft notice; eligible buying-company staff are told.
     pub async fn portal_submit_notice(
         &self,
         db: &mut Db,
@@ -2011,7 +2011,7 @@ impl Purchasing {
         .await
     }
 
-    /// The forwarder submits its own draft bill; staff are told.
+    /// The forwarder submits its own draft bill; eligible buying-company staff are told.
     pub async fn portal_submit_freight_bill(
         &self,
         db: &mut Db,
