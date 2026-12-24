@@ -144,6 +144,8 @@ pub enum Refusal {
     ReturnNotFound,
     /// The delivery notice is not in this company, or not in the caller's reach.
     DeliveryNotFound,
+    /// A selected delivery document failed its security check and must be
+    /// replaced before submitting.
     DeliveryDocumentQuarantined,
     /// The freight bill is not in this company, or not in the caller's reach.
     FreightBillNotFound,
@@ -1911,7 +1913,8 @@ impl Purchasing {
         .await
     }
 
-    /// The supplier submits its own draft notice; eligible buying-company staff are told.
+    /// The supplier submits its own draft notice and its selected delivery
+    /// documents; eligible buying-company staff are told.
     pub async fn portal_submit_notice(
         &self,
         db: &mut Db,

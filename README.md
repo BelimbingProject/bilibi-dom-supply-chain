@@ -111,9 +111,10 @@ Purchasing facade one sees and changes only its own order, partial delivery
 notice and four PDF delivery documents (delivery note, packing list, shipping
 document and certificate of analysis, including replacing one and downloading
 each after submission as supplier and staff) while the other is refused on
-every one of them; an over-ship, non-PDF upload, post-submit replacement and a
-deactivated supplier's stale scope are refused, and submission still commits
-when only a deleted approver holds the grant. A forwarder then drafts, edits
+every one of them; an over-ship, non-PDF upload, quarantined PDF on submission,
+post-submit replacement and a deactivated supplier's stale scope are refused,
+submission keeps the four PDFs as submitted evidence and still commits when
+only a deleted approver holds the grant. A forwarder then drafts, edits
 and submits a freight bill, staff reject it without a reason (refused) and with
 one, the decided bill is no longer editable, and a second bill and an extra
 notice are accepted even with inactive creator accounts. It uses only

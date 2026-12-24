@@ -375,9 +375,9 @@ with the supplier's or forwarder's company.
   list, shipping document and certificate of analysis while the notice is a
   draft. Base Media checks each upload for PDF content. Each slot points to
   one private attachment. Media checks supplier or staff access and file
-  safety on every download.
-  Submission saves each selected PDF as submitted evidence. Replace a
-  quarantined PDF before submitting.
+  safety on every download. Submission saves each selected PDF as submitted
+  evidence and refuses a quarantined PDF
+  (`Refusal::DeliveryDocumentQuarantined`) until it is replaced.
 - Migration `supply-chain-purchasing-014-delivery-notice-documents` moves
   existing delivery notes into the delivery-note slot and keeps the same
   Media asset and file bytes.
