@@ -207,9 +207,9 @@ pub(crate) async fn supplier_order(
     if !party.ids.contains(&order.supplier_id) || !open(order.status) || order.opening {
         return Ok(None);
     }
-    let available =
+    let balances =
         crate::delivery::open_quantities(client, tenant, company, order_id, None).await?;
-    Ok(Some(crate::SupplierOrder { order, available }))
+    Ok(Some(crate::SupplierOrder { order, balances }))
 }
 
 async fn notices(

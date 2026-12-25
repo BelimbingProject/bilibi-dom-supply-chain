@@ -8,7 +8,14 @@ use std::time::SystemTime;
 #[derive(Clone, Debug)]
 pub struct SupplierOrder {
     pub order: crate::Order,
-    pub available: std::collections::HashMap<i64, Decimal>,
+    pub balances: std::collections::HashMap<i64, NoticeBalance>,
+}
+
+/// The part of an order line already announced and the part still available.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoticeBalance {
+    pub announced: Decimal,
+    pub available: Decimal,
 }
 
 /// A party the company ships through. Like a supplier it is deactivated,

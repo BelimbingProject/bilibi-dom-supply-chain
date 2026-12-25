@@ -100,7 +100,7 @@ pub(crate) async fn open_quantities(
     company_id: i64,
     order_id: i64,
     notice_id: Option<i64>,
-) -> Result<std::collections::HashMap<i64, Decimal>> {
+) -> Result<std::collections::HashMap<i64, crate::NoticeBalance>> {
     let facts = quantities("$4::bigint");
     client
         .query(
@@ -114,9 +114,13 @@ pub(crate) async fn open_quantities(
         .await?
         .iter()
         .map(|row| {
+            let announced = row.try_get(3)?;
             Ok((
                 row.try_get(0)?,
-                available(row.try_get(1)?, row.try_get(2)?, row.try_get(3)?),
+                crate::NoticeBalance {
+                    announced,
+                    available: available(row.try_get(1)?, row.try_get(2)?, announced),
+                },
             ))
         })
         .collect()
@@ -380,7 +384,7 @@ pub(crate) async fn validate_notice_lines(
                 continue;
             }
         };
-        if quantity > remaining {
+        if quantity > remaining.available {
             errors.push(FieldError {
                 field: "quantity",
                 line: Some(number),

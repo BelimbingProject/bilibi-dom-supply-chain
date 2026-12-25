@@ -58,7 +58,7 @@ pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
     DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
     FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
-    SupplierOrder,
+    NoticeBalance, SupplierOrder,
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,

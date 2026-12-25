@@ -435,7 +435,8 @@ pub async fn run(
         .await?
         .ok_or(Error::Internal)?;
     check(
-        detail.available[&line.id] == 50.into()
+        detail.balances[&line.id].available == 50.into()
+            && detail.balances[&line.id].announced == 30.into()
             && draft.lines[0].open == 50.into()
             && submitted.lines[0].open == 80.into(),
         "100 ordered, 20 received, 30 submitted leaves 50 and excludes each notice's own claim",
@@ -476,7 +477,7 @@ pub async fn run(
         ) && purchasing
             .portal_supplier_order(db, &portal_a, order.id)
             .await?
-            .is_some_and(|detail| detail.available[&line.id] == 50.into()),
+            .is_some_and(|detail| detail.balances[&line.id].available == 50.into()),
         "cancelled notices do not claim any quantity",
     )?;
 
@@ -771,7 +772,7 @@ pub async fn run(
             && purchasing
                 .portal_supplier_order(db, &portal_a, order.id)
                 .await?
-                .is_some_and(|detail| detail.available[&line.id] == 48.into()),
+                .is_some_and(|detail| detail.balances[&line.id].available == 48.into()),
         "the accepted notice claims the two units submitted, not the one originally saved",
     )?;
     let Outcome::Saved(_) = purchasing

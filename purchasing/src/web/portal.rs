@@ -69,7 +69,9 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
             .map(|(id, label)| {
                 let column = BuiltinColumn::new(id, label);
                 match *id {
-                    "quantity" | "received" | "open" | "amount" | "total" => column.right(),
+                    "quantity" | "received" | "announced" | "open" | "amount" | "total" => {
+                        column.right()
+                    }
                     _ => column,
                 }
             })
@@ -77,6 +79,12 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
     )
     .map_err(|_| Error::Internal)?;
     let mut table = FlexTable::new(id, list.flex_columns(), rows);
+    table.phone_columns = match id {
+        "portal-order-lines" => vec!["description", "quantity", "received", "announced", "open"],
+        "portal-notice-lines" => vec!["description", "quantity", "open", "unit"],
+        "portal-orders-table" => vec!["number", "status", "currency", "total", "expected"],
+        _ => Vec::new(),
+    };
     table.caption = caption;
     table.framed = false;
     render(&table)
@@ -554,7 +562,7 @@ impl PortalPage {
     }
 
     fn order_view(&self) -> Result<Html> {
-        let Some(crate::SupplierOrder { order, available }) = &self.order else {
+        let Some(crate::SupplierOrder { order, balances }) = &self.order else {
             return render(&EmptyState::missing(
                 "This purchase order is not available.",
                 "It may belong to another supplier, or the link is out of date.",
@@ -598,14 +606,17 @@ impl PortalPage {
             .lines
             .iter()
             .map(|line| {
-                let open = available.get(&line.id).copied().unwrap_or_default();
+                let balance = balances.get(&line.id).copied().unwrap_or_default();
                 FlexRow::new(line.id.to_string())
                     .slot("number", t(line.line_number.to_string()))
-                    .slot("description", t(&line.description))
+                    .slot(
+                        "description",
+                        t(format!("{} ({})", line.description, line.unit)),
+                    )
                     .slot("quantity", t(super::format_qty(line.quantity)))
                     .slot("received", t(super::format_qty(line.received_quantity)))
-                    .slot("open", t(super::format_qty(open)))
-                    .slot("unit", t(&line.unit))
+                    .slot("announced", t(super::format_qty(balance.announced)))
+                    .slot("open", t(super::format_qty(balance.available)))
             })
             .collect::<Vec<_>>();
         body.push(&self.table_or_empty(
@@ -616,8 +627,8 @@ impl PortalPage {
                 ("description", "Description"),
                 ("quantity", "Ordered"),
                 ("received", "Received"),
+                ("announced", "On notices"),
                 ("open", "Open"),
-                ("unit", "Unit"),
             ],
             rows,
             "No lines.",
@@ -628,7 +639,11 @@ impl PortalPage {
         // A create form with one quantity box per open line.
         let mut form = Html::EMPTY;
         for line in &order.lines {
-            let open = available.get(&line.id).copied().unwrap_or_default();
+            let open = balances
+                .get(&line.id)
+                .copied()
+                .unwrap_or_default()
+                .available;
             if !open.is_zero()
                 || !self
                     .form
@@ -656,6 +671,7 @@ impl PortalPage {
                 body: form,
                 actions: render(&Button {
                     id: "notice-create",
+                    variant: ButtonVariant::Primary,
                     button_type: "submit",
                     body: t("Create draft notice"),
                     ..Button::default()
@@ -755,7 +771,14 @@ impl PortalPage {
             &[
                 ("number", "#"),
                 ("description", "Description"),
-                ("quantity", "Quantity"),
+                (
+                    "quantity",
+                    if self.can_upload() {
+                        "Saved quantity"
+                    } else {
+                        "Quantity"
+                    },
+                ),
                 ("open", "Open"),
                 ("unit", "Unit"),
             ],
