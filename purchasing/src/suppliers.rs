@@ -342,22 +342,26 @@ async fn insert(
             })
         })
         .await?;
-    register(events, tx, &created).await?;
+    register(events, tx, &created, registration_key(&created)).await?;
     Ok(created)
+}
+
+fn registration_key(supplier: &Supplier) -> String {
+    format!(
+        "{}:{}:{}",
+        crate::party_sync::SUPPLIER_REGISTERED,
+        supplier.company_id,
+        supplier.id
+    )
 }
 
 async fn register(
     events: &bilibi_events::Events,
     tx: &mut MutationTransaction<'_>,
     supplier: &Supplier,
+    key: String,
 ) -> Result<()> {
     let subject = format!("supplier:{}", supplier.id);
-    let key = format!(
-        "{}:{}:{}",
-        crate::party_sync::SUPPLIER_REGISTERED,
-        supplier.company_id,
-        supplier.id
-    );
     events
         .record(
             tx,
@@ -898,7 +902,18 @@ pub(crate) async fn update(
         })
         .await?;
     if link.is_some() {
-        register(events, tx, &updated).await?;
+        // A supplier that gave up a vendor keeps its earlier registration
+        // event, so each link needs a key of its own.
+        let seq: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
+                &[],
+            )
+            .await?
+            .get(0);
+        let key = format!("{}:{seq}", registration_key(&updated));
+        register(events, tx, &updated, key).await?;
         let links: Vec<Value> = open_order_ids(tx.sql(), scope.tenant(), company_id, supplier_id)
             .await?
             .into_iter()

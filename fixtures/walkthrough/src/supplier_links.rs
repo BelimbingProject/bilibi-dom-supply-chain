@@ -420,6 +420,33 @@ async fn link_unlinked(
         ),
         "a linked supplier is not linked again",
     )?;
+    // The released duplicate has a registration event already; a later link to
+    // another vendor records its own.
+    let other: i64 = client
+        .query_one(
+            "INSERT INTO companies (tenant_id,name,code,status) \
+             VALUES ($1,'Free vendor','free-vendor-proof','active') RETURNING id",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO company_relationships \
+               (tenant_id,source_organisation_id,target_organisation_id,role_id) \
+             SELECT $1,$2,$3,id FROM company_relationship_roles WHERE tenant_id=$1 AND code='vendor'",
+            &[&TENANT, &COMPANY, &other],
+        )
+        .await?;
+    let relinked = saved(
+        purchasing
+            .update_supplier(db, manager, COMPANY, duplicate.id, &link(other))
+            .await?,
+    )?;
+    check(
+        relinked.party_id == Some(other),
+        "the released duplicate is linked to another vendor",
+    )?;
     let sent: i64 = client
         .query_one(
             "SELECT count(*) FROM base_events WHERE name='supply_chain/purchasing.supplier_registered' \
