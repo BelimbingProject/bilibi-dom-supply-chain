@@ -153,8 +153,7 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 Sign in at <http://localhost:3000> as `manager@example.test` (password
 `bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Delivery notices, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
-deactivate one. On Purchase requests, save a draft with lines, submit it
-(confirmed), try to approve it yourself (refused), approve Forklift service
+deactivate one. On Purchase requests, save a draft with lines, submit it (confirmed; your own request offers no Approve or Reject), approve Forklift service
 or reject Pallet wrap with a reason, draft an order from an approved
 request with an active supplier and a currency, and cancel one; switch the
 status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and submit it. Use another account to approve or return it; then mark an approved order sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
