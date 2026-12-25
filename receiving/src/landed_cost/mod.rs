@@ -315,7 +315,7 @@ pub(crate) async fn create(
                         &format!(
                             "INSERT INTO supply_chain_receiving_landed_costs AS lc\
                              (tenant_id,company_id,kind,effective_on,currency_code,supplier_id,reference,notes,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) \
-                             VALUES($1,$2,'allocation',COALESCE($3::text::date,(now() AT TIME ZONE 'UTC')::date),$4,$5,$6,$7,$8,$9,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') \
+                             VALUES($1,$2,'allocation',COALESCE($3::text::date,base_company_today($1,$2)),$4,$5,$6,$7,$8,$9,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') \
                              RETURNING {HEADER}"
                         ),
                         &[
@@ -640,7 +640,7 @@ pub(crate) async fn reverse(
                         &format!(
                             "INSERT INTO supply_chain_receiving_landed_costs AS lc\
                              (tenant_id,company_id,kind,reverses_landed_cost_id,reason,effective_on,currency_code,supplier_id,reference,notes,created_by_user_id,created_by_impersonator_id,inserted_at,updated_at) \
-                             VALUES($1,$2,'reversal',$3,$4,COALESCE($5::text::date,(now() AT TIME ZONE 'UTC')::date),$6,$7,$8,$9,$10,$11,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') \
+                             VALUES($1,$2,'reversal',$3,$4,COALESCE($5::text::date,base_company_today($1,$2)),$6,$7,$8,$9,$10,$11,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') \
                              RETURNING {HEADER}"
                         ),
                         &[

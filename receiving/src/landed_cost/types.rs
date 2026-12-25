@@ -145,7 +145,7 @@ pub struct NewLandedCostCharge {
     pub allocation_method: String,
 }
 
-/// `effective_on: None` means UTC today.
+/// `effective_on: None` means today where the company is.
 #[derive(Clone, Debug, Default)]
 pub struct NewLandedCost {
     pub effective_on: Option<String>,

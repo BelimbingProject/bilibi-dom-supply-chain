@@ -172,7 +172,7 @@ impl Orders {
             taxes: vec![],
             agreements: vec![],
             display: bilibi_datetime::DisplayContext::anonymous(),
-            today: super::today(&bilibi_datetime::DisplayContext::anonymous()),
+            today: jiff::civil::Date::ZERO,
             flash: Flash::default(),
             redirect: None,
         })
@@ -196,7 +196,8 @@ impl Orders {
             .await?
             .is_empty();
         self.display = self.core.display_context(db, scope).await?;
-        self.today = super::today(&self.display);
+        let current = scope.current_company().map(|id| id.get());
+        self.today = super::today(db, scope.tenant(), current).await?;
         self.definitions = if self.can_manage {
             crate::custom::definitions(db, scope, crate::custom::ORDER).await?
         } else {
@@ -211,7 +212,6 @@ impl Orders {
         let p = &self.core.purchasing;
         self.companies = super::allowed_companies(p, db, scope, crate::VIEW).await?;
         let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
-        let current = scope.current_company().map(|id| id.get());
         let selected = super::pick_company(
             self.company_query.is_some(),
             self.company_query.as_deref().unwrap_or(""),
@@ -488,7 +488,7 @@ impl Orders {
             field("reference", "Supplier reference"),
             field("expected_on", "Expected delivery").kind(InputKind::Date),
         ];
-        let today = super::order_prices::utc_today();
+        let today = self.today.to_string();
         let currency = value("order[currency_code]");
         let has_supplier = self
             .form

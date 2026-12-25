@@ -182,7 +182,7 @@ impl OrderPage {
                 query,
             )?,
             display: DisplayContext::anonymous(),
-            today: super::today(&DisplayContext::anonymous()),
+            today: jiff::civil::Date::ZERO,
             custom_line: String::new(),
             panels: Vec::new(),
             actors: HashMap::new(),
@@ -206,7 +206,6 @@ impl OrderPage {
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
-        self.today = super::today(&self.display);
         if !rows_changed {
             return self.grant(db, scope).await;
         }
@@ -221,6 +220,8 @@ impl OrderPage {
             Err(e) => return Err(e),
         };
         self.grant(db, scope).await?;
+        let company = self.order.as_ref().map(|order| order.company_id);
+        self.today = super::today(db, scope.tenant(), company).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {

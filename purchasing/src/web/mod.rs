@@ -425,8 +425,21 @@ pub(super) fn format_price(value: rust_decimal::Decimal) -> String {
     bilibi_locale::money(value, value.normalize().scale().max(2))
 }
 
-pub(super) fn today(display: &bilibi_datetime::DisplayContext) -> jiff::civil::Date {
-    display.clock(None, jiff::Timestamp::now()).today
+/// Today where the company is, the day a delivery is overdue on.
+pub(super) async fn today(
+    db: &bilibi_database::Db,
+    tenant: i64,
+    company: Option<i64>,
+) -> Result<jiff::civil::Date> {
+    let client = db.get().await?;
+    let day: String = client
+        .query_one(
+            "SELECT base_company_today($1,$2)::text",
+            &[&tenant, &company],
+        )
+        .await?
+        .get(0);
+    day.parse().map_err(|_| Error::Internal)
 }
 
 pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {
