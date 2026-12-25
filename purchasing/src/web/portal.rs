@@ -352,6 +352,15 @@ impl PortalPage {
             "update_bill" if self.operation == "bills" => {
                 self.edit_bill(db, portal, payload).await?
             }
+            "bill_fields" if self.operation == "bills" => {
+                // Switching the selected row must not discard another bill's work.
+                let id = posted(payload, "bill_id")
+                    .parse()
+                    .map_err(|_| Error::Invalid)?;
+                if self.bills.iter().any(|bill| bill.id == id) {
+                    self.edits.insert(id, Draft::posted(payload));
+                }
+            }
             "open_bill" if self.operation == "bills" => {
                 self.selected_bill = posted(payload, "bill_id").parse().ok();
             }
@@ -413,7 +422,7 @@ impl LiveState<PortalScope, Error> for PortalPage {
                 self.event(request.db, request.scope, payload).await?;
                 if !matches!(
                     posted(payload, "type").as_str(),
-                    "clear-flash" | "open_bill"
+                    "clear-flash" | "open_bill" | "bill_fields"
                 ) {
                     notice = self.flash.0.clone();
                 }

@@ -222,13 +222,16 @@ impl PortalPage {
                     bill.bill_number, bill.notice_number
                 ),
             ),
-            body: render(&Form {
+            body: Form {
                 id: &format!("{prefix}-form"),
-                event: "update_bill",
+                event: "bill_fields",
+                change: true,
                 body: fields,
                 actions,
                 ..Form::default()
-            })?,
+            }
+            .submit_event("update_bill")
+            .map_err(|_| Error::Internal)?,
             ..Card::default()
         })
     }

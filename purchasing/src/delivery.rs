@@ -86,7 +86,7 @@ fn quantities(exclude: &'static str) -> String {
     format!("ol.quantity,ol.received_quantity,\
         COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
           JOIN supply_chain_purchasing_delivery_notices n ON n.id=other.notice_id AND n.company_id=other.company_id AND n.tenant_id=other.tenant_id \
-          WHERE other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id AND other.order_line_id=ol.id \
+          WHERE n.order_id=ol.order_id AND other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id AND other.order_line_id=ol.id \
             AND other.notice_id IS DISTINCT FROM {exclude} AND n.status IN ('submitted','accepted')),0)")
 }
 

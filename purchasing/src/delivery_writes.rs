@@ -157,10 +157,10 @@ pub(crate) async fn update_notice(
                 let event = sql
                     .query_one(
                         "INSERT INTO supply_chain_purchasing_delivery_notice_events(tenant_id,company_id,notice_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
-                     VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
-                    &[&tenant, &company_id, &notice_id, &actor, &impersonator],
-                )
-                .await?;
+                         VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
+                        &[&tenant, &company_id, &notice_id, &actor, &impersonator],
+                    )
+                    .await?;
                 changes.push(Change {
                     kind: "supply_chain.purchasing.delivery_notice_event".into(),
                     id: event.get(0),
