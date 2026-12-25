@@ -297,6 +297,9 @@ pub struct SupplierChanges {
     pub country_iso: Option<String>,
     pub admin1_code: Option<String>,
     pub active: Option<bool>,
+    /// Links a supplier that has no Core party to a current vendor of its
+    /// company, as `(party_kind, party_id)`. A linked party never changes.
+    pub party: Option<(String, i64)>,
 }
 
 /// A company's tax code: a code fixed for good, a name, and a rate in
@@ -711,7 +714,8 @@ impl Purchasing {
         suppliers::get(client, scope.tenant(), company_id, supplier_id).await
     }
 
-    /// Changes a supplier's details or `active` flag; its code never changes.
+    /// Changes a supplier's details or `active` flag, or links its missing Core
+    /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
     /// Capability [`CONFIGURE`].
     pub async fn update_supplier(
@@ -729,7 +733,15 @@ impl Purchasing {
             company_id,
             CONFIGURE,
             "supply_chain.purchasing.supplier.update",
-            |tx| suppliers::update(&mut tx, scope.tenant(), company_id, supplier_id, changes)
+            |tx| suppliers::update(
+                &mut tx,
+                scope,
+                &self.parties,
+                &self.events,
+                company_id,
+                supplier_id,
+                changes
+            )
         )
     }
 

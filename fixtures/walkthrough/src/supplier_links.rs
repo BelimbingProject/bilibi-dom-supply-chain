@@ -4,11 +4,12 @@
 //! buying company, an archived vendor with an existing relationship and
 //! non-positive party IDs are refused, and `create_supplier` still creates its
 //! own company.
-use crate::{COMPANY, OTHER_COMPANY, TENANT};
+use crate::{order_line, COMPANY, OTHER_COMPANY, TENANT};
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    FieldError, NewSupplier, Outcome, Purchasing, Refusal, Supplier, SERVICE,
+    FieldError, NewOrder, NewSupplier, Outcome, Purchasing, Refusal, Supplier, SupplierChanges,
+    SERVICE,
 };
 use bilibi_tenancy::Scope;
 
@@ -301,10 +302,121 @@ pub async fn run(
         minted.party_id.is_some_and(|id| id != party),
         "the minted supplier is a different Core company",
     )?;
+    link_unlinked(db, &purchasing, manager, viewer, client, party).await?;
     println!(
         "supplier link proof: existing Core company linked, second call idempotent, \
          two buying companies share it, capability and archived company refused, \
          create_supplier unchanged"
     );
     Ok(())
+}
+
+/// A supplier from before Core links: the edit links it once, to a free vendor
+/// of its company, and its open order learns the party.
+async fn link_unlinked(
+    db: &mut bilibi_database::Db,
+    purchasing: &Purchasing,
+    manager: &Scope,
+    viewer: &Scope,
+    client: &tokio_postgres::Client,
+    used_party: i64,
+) -> Result<()> {
+    let legacy = saved(
+        purchasing
+            .create_supplier(db, manager, COMPANY, &supplier("LEGACY-CO", "Legacy Co."))
+            .await?,
+    )?;
+    let vendor = legacy.party_id.ok_or(Error::Internal)?;
+    client
+        .execute(
+            "UPDATE supply_chain_purchasing_suppliers SET party_kind=NULL,party_id=NULL WHERE id=$1",
+            &[&legacy.id],
+        )
+        .await?;
+    let order = match purchasing
+        .create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                supplier_id: Some(legacy.id),
+                currency_code: "MYR".into(),
+                lines: vec![order_line("Legacy item", "3", "box", "2.5", None)],
+                ..NewOrder::default()
+            },
+        )
+        .await?
+    {
+        Outcome::Saved(order) => order,
+        _ => return Err(Error::Internal),
+    };
+    check(
+        matches!(
+            purchasing
+                .submit_order(db, manager, COMPANY, order.id)
+                .await?,
+            Outcome::Saved(_)
+        ),
+        "the unlinked supplier's order is submitted",
+    )?;
+    let link = |id| SupplierChanges {
+        party: Some(("company".into(), id)),
+        ..SupplierChanges::default()
+    };
+    check(
+        matches!(
+            purchasing
+                .update_supplier(db, viewer, COMPANY, legacy.id, &link(vendor))
+                .await,
+            Err(Error::Forbidden)
+        ),
+        "a viewer cannot link a supplier",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .update_supplier(db, manager, COMPANY, legacy.id, &link(used_party))
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "a vendor another supplier uses is refused",
+    )?;
+    let linked = saved(
+        purchasing
+            .update_supplier(db, manager, COMPANY, legacy.id, &link(vendor))
+            .await?,
+    )?;
+    check(
+        linked.id == legacy.id && linked.party_id == Some(vendor),
+        "linking keeps the supplier and sets its party",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .update_supplier(db, manager, COMPANY, legacy.id, &link(vendor))
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "a linked supplier is not linked again",
+    )?;
+    let sent: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_events WHERE name='supply_chain/purchasing.supplier_registered' \
+             AND subject=$1 AND (payload->>'party_id')::bigint=$2 AND (payload->>'supplier_id')::bigint=$3",
+            &[&format!("order:{}", order.id), &vendor, &legacy.id],
+        )
+        .await?
+        .get(0);
+    check(
+        sent == 1,
+        "the open order is sent its supplier's party once",
+    )?;
+    let kept = purchasing
+        .get_order(db, manager, COMPANY, order.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        kept.supplier_id == legacy.id && kept.lines[0].quantity == order.lines[0].quantity,
+        "linking leaves the order unchanged",
+    )
 }

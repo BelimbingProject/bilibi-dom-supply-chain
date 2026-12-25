@@ -137,9 +137,9 @@ static OPERATIONS: &[Operation] = &[
     ),
     op!(
         suppliers::UPDATE,
-        "Activate or deactivate a supplier",
-        "Set whether a supplier is active.",
-        &["supplier", "purchasing"],
+        "Change a supplier",
+        "Activate or deactivate a supplier, or link an unlinked supplier to its Core vendor.",
+        &["supplier", "purchasing", "link vendor"],
         crate::CONFIGURE,
         suppliers::supplier_update_schema,
         &suppliers::SUPPLIER_UPDATE

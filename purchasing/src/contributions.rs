@@ -262,6 +262,7 @@ inventory::submit! {
         contracts: &[
             ("save_supplier", crate::agent_operations::suppliers::CREATE),
             ("toggle_supplier", crate::agent_operations::suppliers::UPDATE),
+            ("save_link", crate::agent_operations::suppliers::UPDATE),
             ("save_tax_code", crate::agent_operations::suppliers::TAX_CREATE),
             ("toggle_tax_code", crate::agent_operations::suppliers::TAX_UPDATE),
             ("save_request", crate::agent_operations::requests::CREATE),

@@ -23,6 +23,7 @@ pub(super) fn supplier_record(supplier: &Supplier) -> Value {
         "id": supplier.id, "code": supplier.code, "name": supplier.name,
         "contact_name": supplier.contact_name, "email": supplier.email,
         "location": suppliers::location(supplier), "active": supplier.active,
+        "party_kind": supplier.party_kind, "party_id": supplier.party_id,
     })
 }
 
@@ -115,21 +116,32 @@ async fn preview_supplier_update(
     let mut review = review(client, scope, input, CONFIGURE, "Change supplier").await?;
     let company_id = id(input, "company_id")?;
     let supplier_id = id(input, "supplier_id")?;
-    let active = active(input)?;
-    let changes = SupplierChanges {
-        active: Some(active),
-        ..SupplierChanges::default()
-    };
-    let prepared = if let Some(tx) = client.transaction() {
-        suppliers::prepare_update(tx, scope.tenant(), company_id, supplier_id, &changes).await
+    let changes = supplier_changes(input)?;
+    let parties = super::parties()?;
+    let tenant = scope.tenant();
+    let (prepared, orders) = if let Some(tx) = client.transaction() {
+        (
+            suppliers::prepare_update(tx, scope, parties, company_id, supplier_id, &changes).await,
+            suppliers::open_order_ids(tx, tenant, company_id, supplier_id).await,
+        )
     } else {
         let sql = client.sql_client().await.map_err(db)?;
-        suppliers::prepare_update(sql, scope.tenant(), company_id, supplier_id, &changes).await
-    }
-    .map_err(db)?;
-    sql_refusal(scope, prepared)?;
+        (
+            suppliers::prepare_update(sql, scope, parties, company_id, supplier_id, &changes).await,
+            suppliers::open_order_ids(sql, tenant, company_id, supplier_id).await,
+        )
+    };
+    let update = sql_refusal(scope, prepared.map_err(db)?)?;
     review["supplier_id"] = json!(supplier_id);
-    review["active"] = json!(active);
+    if let Some(active) = changes.active {
+        review["active"] = json!(active);
+    }
+    if let Some(party) = update.link {
+        review["link"] = json!({
+            "party_kind": party.kind, "party_id": party.id, "name": party.name,
+            "open_order_ids": orders.map_err(db)?,
+        });
+    }
     Ok(review)
 }
 
@@ -140,18 +152,46 @@ async fn commit_supplier_update(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let supplier_id = id(input, "supplier_id")?;
-    let changes = SupplierChanges {
-        active: Some(active(input)?),
-        ..SupplierChanges::default()
-    };
+    let changes = supplier_changes(input)?;
     company_write!(
         tx,
         scope,
         company_id,
         CONFIGURE,
-        suppliers::update(tx, scope.tenant(), company_id, supplier_id, &changes),
+        suppliers::update(
+            tx,
+            scope,
+            super::parties()?,
+            super::events()?,
+            company_id,
+            supplier_id,
+            &changes,
+        ),
         |supplier| supplier_record(&supplier)
     )
+}
+
+fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
+    let linking = input.get("party_kind").is_some() || input.get("party_id").is_some();
+    let party = if linking {
+        let kind = input["party_kind"]
+            .as_str()
+            .filter(|kind| matches!(*kind, "company" | "person"))
+            .ok_or_else(|| bilibi_agent_api::invalid("party_kind", "is invalid"))?;
+        Some((kind.to_owned(), id(input, "party_id")?))
+    } else {
+        None
+    };
+    let active = if linking && input.get("active").is_none() {
+        None
+    } else {
+        Some(active(input)?)
+    };
+    Ok(SupplierChanges {
+        active,
+        party,
+        ..SupplierChanges::default()
+    })
 }
 
 async fn preview_tax_create(
@@ -273,7 +313,13 @@ pub(crate) fn supplier_create_schema() -> Value {
 }
 
 pub(crate) fn supplier_update_schema() -> Value {
-    toggle_schema("supplier_id")
+    json!({"type":"object","additionalProperties":false,"required":["company_id","supplier_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "supplier_id":{"type":"integer","minimum":1},
+        "active":{"type":"boolean","description":"Required unless linking."},
+        "party_kind":{"type":"string","enum":["company","person"],"description":"Link an unlinked supplier; send with party_id."},
+        "party_id":{"type":"integer","minimum":1,"description":"A current Core vendor of this company that no supplier uses. A link never changes."}
+    }})
 }
 
 pub(crate) fn tax_create_schema() -> Value {

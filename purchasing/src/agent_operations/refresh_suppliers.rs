@@ -3,7 +3,6 @@
 use super::support::{archived, db, id, review};
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
-use bilibi_events::NewEvent;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
@@ -41,7 +40,15 @@ async fn page(c: &dyn OperationClient, tenant: i64, company: i64, input: &Value)
         }
     }
     let next = (rows.len() > 100).then(|| rows[99].get::<_, Value>(0)["order_id"].clone());
-    Ok(json!({"links":links, "unlinked_order_ids":unlinked, "next_after":next}))
+    let mut result = json!({"links":links, "unlinked_order_ids":unlinked, "next_after":next});
+    if result["unlinked_order_ids"] != json!([]) {
+        result["unlinked_next_step"] = json!(
+            "Link each supplier to its Core party from Suppliers (Link vendor) or \
+             supply_chain.purchasing.supplier.update. That fills the links on its open orders; \
+             run this again for closed or cancelled ones."
+        );
+    }
+    Ok(result)
 }
 
 async fn preview(c: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
@@ -59,33 +66,12 @@ async fn commit(tx: &mut MutationTransaction<'_>, scope: &Scope, input: &Value) 
         return Err(archived());
     }
     let result = page(tx.sql(), scope.tenant(), company, input).await?;
-    let events = super::events()?;
-    let seq: i64 = tx
-        .sql()
-        .query_one(
-            "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
-            &[],
-        )
-        .await
-        .map_err(bilibi_database::Error::from)?
-        .get(0);
-    for link in result["links"]
+    let links = result["links"]
         .as_array()
-        .ok_or(bilibi_database::Error::Internal)?
-    {
-        let order = id(link, "order_id")?;
-        events
-            .record(
-                tx,
-                NewEvent {
-                    name: crate::party_sync::SUPPLIER_REGISTERED,
-                    subject: &format!("order:{order}"),
-                    key: &format!("order-supplier:{seq}:{order}"),
-                    payload: link.clone(),
-                },
-            )
-            .await?;
-    }
+        .ok_or(bilibi_database::Error::Internal)?;
+    crate::order_events::publish_supplier_links(super::events()?, tx, links)
+        .await
+        .map_err(db)?;
     Ok(json!({"record":result}).into())
 }
 

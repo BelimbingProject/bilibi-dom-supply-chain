@@ -57,7 +57,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 
 | Page | Path | Does |
 | --- | --- | --- |
-| Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate |
+| Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate, Link vendor for a supplier with no Core party |
 | Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, submit, approve or reject, cancel (each confirmed) and Create order |
 | Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; submit, approve or reject, cancel and Create order; search and the bell open this page |
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |

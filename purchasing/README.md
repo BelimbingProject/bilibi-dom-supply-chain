@@ -22,7 +22,7 @@ records; the schema is private.
 | `get_supplier` | `supply-chain.purchasing.view` | One supplier, or `None` |
 | `create_supplier` | `supply-chain.purchasing.configuration.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
 | `create_supplier_for_party` | `supply-chain.purchasing.configuration.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
-| `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag (`SupplierChanges`); the code never changes |
+| `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag, or links an unlinked supplier to a Core vendor (`SupplierChanges`); the code never changes |
 | `list_tax_codes` | `supply-chain.purchasing.view` | The company's tax codes by code: `code`, `name`, `rate` (a percentage), `active` |
 | `create_tax_code` | `supply-chain.purchasing.configuration.manage` | Adds a tax code |
 | `update_tax_code` | `supply-chain.purchasing.configuration.manage` | Changes the given `name`, `rate` or `active` flag (`TaxCodeChanges`) |
@@ -154,8 +154,16 @@ company, is refused as usual. It needs `admin.company.view` and
 
 `update_supplier` edits a linked supplier the same way as any other: only the
 fields in `SupplierChanges` change (`name`, contact facts, address, `active`),
-so a field a person changed stays until a later call names it. Its code and
-Core party never change.
+so a field a person changed stays until a later call names it. Its code never
+changes, and neither does a Core party once set.
+
+A supplier recorded before Core links has no party. Link it with **Link vendor**
+on the Suppliers page, or with `supply_chain.purchasing.supplier.update`
+(`company_id`, `supplier_id`, `party_kind`, `party_id`). The party must be a
+current vendor of the buying company that no supplier uses; add it as a vendor
+in Core first. The supplier keeps its ID and orders. The same write records
+`supply_chain/purchasing.supplier_registered` for the supplier and for each of
+its open orders (submitted, approved, sent or partially received).
 
 A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to
@@ -559,7 +567,7 @@ Each snapshot includes the supplier’s Core `supplier_party_kind` (company or p
 
 For an upgrade, run `supply_chain.purchasing.order.refresh_suppliers` with `company_id` and Purchasing view and configuration rights. Pass each non-null `record.next_after` as `after` on the next call. Each page covers up to 100 existing non-draft orders, excluding openings. The reviewed write reads the identities again under the company lock. It emits `supply_chain/purchasing.supplier_registered` v1 with the same supplier fields plus `order_id`, on subject `order:<id>`. Consumers can fill missing links even when the original events have expired. Rerunning the refresh publishes fresh identity facts without replaying approvals, receipts or quantities.
 
-`record.unlinked_order_ids` lists orders whose supplier has no Core identity. Have the administrator reconcile those supplier records against Core before retrying. The operation accepts no caller-supplied identity.
+`record.unlinked_order_ids` lists orders whose supplier has no Core identity. [Link each supplier](#suppliers-and-tax-codes) from Suppliers (**Link vendor**) or `supply_chain.purchasing.supplier.update`; that fills the links on its open orders, and running the refresh again covers closed and cancelled ones. The refresh itself accepts no caller-supplied identity.
 
 ## Reviewed amendment contract
 
@@ -616,7 +624,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   a FlexTable (column settings, row height and compact rows, sort on every
   column in memory over the facade's bounded list; the tax codes' sort
   query names carry a `tax_` prefix), the New supplier and New tax code
-  forms, and Deactivate/Activate per row, all under
+  forms, Deactivate/Activate per row, and Link vendor on a supplier with no
+  Core party, all under
   `configuration.manage`. A toggle names its row and sets the opposite of
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
