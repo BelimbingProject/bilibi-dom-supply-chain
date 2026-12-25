@@ -143,8 +143,11 @@ impl PortalPage {
                 )
             })
             .map(|n| {
-                Choice::new(format!("Notice #{}", n.notice_number), n.id.to_string())
-                    .detail(format!("PO #{}", n.order_number))
+                Choice::new(
+                    self.qualified(n.company_id, format!("Notice #{}", n.notice_number)),
+                    n.id.to_string(),
+                )
+                .detail(format!("PO #{}", n.order_number))
             })
             .collect();
         if options.is_empty() {
@@ -212,9 +215,12 @@ impl PortalPage {
         }
         render(&Card {
             id: &prefix,
-            title: &format!(
-                "Freight bill #{} · Notice #{}",
-                bill.bill_number, bill.notice_number
+            title: &self.qualified(
+                bill.company_id,
+                format!(
+                    "Freight bill #{} · Notice #{}",
+                    bill.bill_number, bill.notice_number
+                ),
             ),
             body: render(&Form {
                 id: &format!("{prefix}-form"),
@@ -238,7 +244,11 @@ impl PortalPage {
             .map(|notice| {
                 Ok(FlexRow::new(notice.id.to_string())
                     .slot("number", t(format!("Notice #{}", notice.notice_number)))
-                    .slot("order", t(format!("PO #{}", notice.order_number)))
+                    .slot(
+                        "order",
+                        t(self
+                            .qualified(notice.company_id, format!("PO #{}", notice.order_number))),
+                    )
                     .slot("status", delivery_badge(notice.status)?))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -276,7 +286,11 @@ impl PortalPage {
                 };
                 Ok(FlexRow::new(bill.id.to_string())
                     .slot("number", link)
-                    .slot("shipment", t(format!("Notice #{}", bill.notice_number)))
+                    .slot(
+                        "shipment",
+                        t(self
+                            .qualified(bill.company_id, format!("Notice #{}", bill.notice_number))),
+                    )
                     .slot(
                         "amount",
                         t(format!(

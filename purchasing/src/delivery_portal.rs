@@ -107,6 +107,42 @@ pub(crate) async fn forwarder(
     }
 }
 
+/// Only disclose buyers bound to the live party. A single buyer needs
+/// no qualifier on its local order, notice or bill numbers.
+pub(crate) async fn buyers(
+    facade: &Purchasing,
+    db: &Db,
+    portal: &PortalScope,
+    bills: bool,
+) -> Result<std::collections::HashMap<i64, String>> {
+    let client = db.get().await?;
+    let capability = if bills {
+        crate::contributions::PORTAL_FORWARDER_VIEW
+    } else {
+        crate::contributions::PORTAL_SUPPLIER_VIEW
+    };
+    let live = reprove(facade, &**client, portal, capability).await?;
+    let party = if bills {
+        forwarder(&**client, &live).await?
+    } else {
+        supplier(&**client, &live).await?
+    };
+    if party.companies.len() < 2 {
+        return Ok(Default::default());
+    }
+    client
+        .query(
+            "SELECT id,CASE WHEN count(*) OVER (PARTITION BY name)>1 \
+                THEN name || ' (' || code || ')' ELSE name END \
+             FROM companies WHERE tenant_id=$1 AND id=ANY($2)",
+            &[&live.scope().tenant(), &party.companies],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .collect()
+}
+
 fn actor(portal: &PortalScope) -> (i64, Option<i64>) {
     (portal.scope().user(), None)
 }
@@ -189,7 +225,7 @@ async fn notices(
     let mut notices = client
         .query(
             &format!(
-                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.notice_number DESC LIMIT $3",
+                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.inserted_at DESC,n.id DESC LIMIT $3",
                 crate::delivery::NOTICE_SELECT
             ),
             &[&portal.scope().tenant(), &ids, &limit],

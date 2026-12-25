@@ -107,6 +107,7 @@ struct PortalPage {
     operation: &'static str,
     id: i64,
     orders: Vec<crate::Order>,
+    buyers: HashMap<i64, String>,
     /// Today where each ordering company is.
     today: HashMap<i64, jiff::civil::Date>,
     order: Option<crate::SupplierOrder>,
@@ -131,6 +132,7 @@ impl PortalPage {
             operation,
             id,
             orders: Vec::new(),
+            buyers: HashMap::new(),
             today: HashMap::new(),
             order: None,
             notices: Vec::new(),
@@ -157,6 +159,31 @@ impl PortalPage {
             .get(&order.company_id)
             .copied()
             .unwrap_or_default()
+    }
+
+    fn qualified(&self, company: i64, reference: String) -> String {
+        match self.buyers.get(&company) {
+            Some(buyer) => format!("{reference} · {buyer}"),
+            None => reference,
+        }
+    }
+
+    fn forwarder(notice: &DeliveryNotice) -> Html {
+        match (&notice.forwarder_name, &notice.forwarder_code) {
+            (Some(name), Some(code)) => t(format!("{name} ({code})")),
+            (Some(name), None) => t(name),
+            (_, Some(code)) => t(code),
+            _ => t("Not assigned"),
+        }
+    }
+
+    fn back() -> Result<Html> {
+        render(&bilibi_ui::BackLink {
+            id: "portal-orders-back",
+            href: "/portal/supply-chain/orders",
+            title: "Purchase orders",
+            class: "",
+        })
     }
 
     async fn load(&mut self, db: &Db, portal: &PortalScope) -> Result<()> {
@@ -192,6 +219,9 @@ impl PortalPage {
             }
             _ => return Err(Error::NotFound),
         }
+        self.buyers =
+            crate::delivery_portal::buyers(&self.purchasing, db, portal, self.operation == "bills")
+                .await?;
         if self.operation != "orders" {
             let client = db.get().await?;
             let permission = if self.operation == "bills" {
@@ -236,6 +266,18 @@ impl PortalPage {
             .get("type")
             .and_then(serde_json::Value::as_str)
             .ok_or(Error::Invalid)?;
+        let manage = match kind {
+            "create_notice" | "save_notice" | "cancel_notice" | "upload_document" => {
+                Some(crate::contributions::PORTAL_SUPPLIER_MANAGE)
+            }
+            "create_bill" | "update_bill" => Some(crate::contributions::PORTAL_FORWARDER_MANAGE),
+            _ => None,
+        };
+        if let Some(permission) = manage {
+            let client = db.get().await?;
+            crate::delivery_portal::reprove(&self.purchasing, &**client, portal, permission)
+                .await?;
+        }
         match kind {
             "create_notice" if self.operation == "order" => {
                 self.form = Draft::posted(payload);
@@ -277,16 +319,6 @@ impl PortalPage {
                 self.report(outcome);
             }
             "upload_document" if self.operation == "notice" => {
-                let live = {
-                    let client = db.get().await?;
-                    crate::delivery_portal::reprove(
-                        &self.purchasing,
-                        &**client,
-                        portal,
-                        crate::contributions::PORTAL_SUPPLIER_MANAGE,
-                    )
-                    .await?
-                };
                 let document = DeliveryDocumentKind::parse(&posted(payload, "document_kind"))
                     .ok_or(Error::Invalid)?;
                 let Some(file) = self.uploads.consume(document.as_str()).into_iter().next() else {
@@ -297,7 +329,7 @@ impl PortalPage {
                     .purchasing
                     .portal_upload_notice_document(
                         db,
-                        &live,
+                        portal,
                         self.id,
                         document,
                         bilibi_media::Upload {
@@ -444,7 +476,10 @@ impl PortalPage {
                         "number",
                         Html::render(&Button {
                             href: &format!("/portal/supply-chain/orders/{}", order.id),
-                            body: t(format!("PO #{}", order.order_number)),
+                            body: t(self.qualified(
+                                order.company_id,
+                                format!("PO #{}", order.order_number),
+                            )),
                             ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?,
@@ -480,17 +515,18 @@ impl PortalPage {
                         "number",
                         Html::render(&Button {
                             href: &format!("/portal/supply-chain/notices/{}", notice.id),
-                            body: t(format!("ASN-{}", notice.notice_number)),
+                            body: t(format!("Notice #{}", notice.notice_number)),
                             ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?,
                     )
-                    .slot("order", t(format!("PO #{}", notice.order_number)))
-                    .slot("status", delivery_badge(notice.status)?)
                     .slot(
-                        "forwarder",
-                        t(notice.forwarder_code.as_deref().unwrap_or("")),
-                    ))
+                        "order",
+                        t(self
+                            .qualified(notice.company_id, format!("PO #{}", notice.order_number))),
+                    )
+                    .slot("status", delivery_badge(notice.status)?)
+                    .slot("forwarder", Self::forwarder(notice)))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -517,7 +553,11 @@ impl PortalPage {
         };
         let display = DisplayContext::anonymous();
         let mut body = render(&Header {
-            title: t(format!("Purchase order #{}", order.order_number)),
+            title: t(self.qualified(
+                order.company_id,
+                format!("Purchase order #{}", order.order_number),
+            )),
+            actions: Self::back()?,
             ..Header::default()
         })?;
         body.push(&render(&Facts {
@@ -634,10 +674,14 @@ impl PortalPage {
             ));
         };
         let mut body = render(&Header {
-            title: t(format!("Delivery notice #{}", notice.notice_number)),
+            title: t(self.qualified(
+                notice.company_id,
+                format!("Delivery notice #{}", notice.notice_number),
+            )),
+            actions: Self::back()?,
             ..Header::default()
         })?;
-        body.push(&render(&Facts {
+        let mut facts = Facts {
             id: "portal-notice-facts",
             items: vec![
                 Fact {
@@ -653,10 +697,37 @@ impl PortalPage {
                 Fact {
                     title: "Forwarder",
                     id: "portal-notice-forwarder",
-                    value: t(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
+                    value: Self::forwarder(notice),
                 },
             ],
-        })?);
+        };
+        if !self.can_upload() {
+            for (title, id, value) in [
+                (
+                    "Reference",
+                    "portal-notice-reference",
+                    notice.reference.clone(),
+                ),
+                (
+                    "Expected on",
+                    "portal-notice-expected",
+                    notice
+                        .expected_on
+                        .as_deref()
+                        .map(|date| super::format_date(&DisplayContext::anonymous(), date)),
+                ),
+                ("Notes", "portal-notice-notes", notice.notes.clone()),
+            ] {
+                if let Some(value) = value {
+                    facts.items.push(Fact {
+                        title,
+                        id,
+                        value: t(value),
+                    });
+                }
+            }
+        }
+        body.push(&render(&facts)?);
         let rows = notice
             .lines
             .iter()
