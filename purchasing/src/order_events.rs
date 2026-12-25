@@ -200,6 +200,9 @@ async fn snapshot(
     if let Some(id) = amendment {
         publications.push((AMENDED, format!("amendment:{id}")));
     }
+    // A supplier first registered by a different module need never have
+    // emitted supplier_registered. Send the immutable Core identity too.
+    let supplier = order.supplier.as_ref().ok_or(Error::Internal)?;
     let subject = format!("order:{}", order.id);
     for (name, snapshot_key) in publications {
         for (index, line) in lines.iter().enumerate() {
@@ -210,6 +213,7 @@ async fn snapshot(
                 payload: json!({
                     "company_id": company, "order_id": order.id,
                     "order_number": order.order_number, "supplier_id": order.supplier_id,
+                    "supplier_party_kind": supplier.party_kind, "supplier_party_id": supplier.party_id,
                     "currency_code": order.currency_code, "order_status": order.status.as_str(),
                     "from_status": from.as_str(), "amendment_count": order.amendment_count,
                     "order_event_id": history, "amendment_id": amendment,

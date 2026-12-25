@@ -1,6 +1,6 @@
 //! The Purchasing writes other than amendment. Amendment stays
 //! `supply_chain.purchasing.order.amend`.
-use super::{orders, reads, requests, suppliers, support};
+use super::{orders, reads, refresh_suppliers, requests, suppliers, support};
 use crate::MODULE;
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -116,6 +116,15 @@ static OPERATIONS: &[Operation] = &[
         &["return", "purchasing"],
         reads::return_get_schema,
         &reads::RETURN_GET
+    ),
+    op!(
+        "supply_chain.purchasing.order.refresh_suppliers",
+        "Refresh order suppliers",
+        "Send the supplier links for up to 100 existing purchase orders after an upgrade.",
+        &["supplier", "purchase order", "matching"],
+        crate::CONFIGURE,
+        refresh_suppliers::schema,
+        &refresh_suppliers::Refresh
     ),
     op!(
         suppliers::CREATE,

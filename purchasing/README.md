@@ -519,6 +519,8 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
   "order_id": 42,
   "order_number": 7,
   "supplier_id": 9,
+  "supplier_party_kind": "company",
+  "supplier_party_id": 17,
   "currency_code": "MYR",
   "order_status": "submitted",
   "from_status": "approved",
@@ -550,6 +552,14 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 - `snapshot_key` is `status:<order_event_id>`, `approved:<order_event_id>`, `amendment:<amendment_id>`, `return:<return_id>` (for a return that keeps status unchanged), or `received:<seq>` (for a receipt or reversal that keeps status unchanged), respectively. The Base idempotency key is `<snapshot_key>:line:<line_id>` (line `0` for the empty part). Together with tenant and publisher it identifies one immutable fact. Repeated API calls are still judged by the facade's transition/count rules, not treated as new approvals or amendments.
 - These are lifecycle snapshots, not a continuously updated draft mirror. A returned draft can delete/replace lines without an amendment. Consumers needing exact snapshot membership must reconcile all parts of a completed batch, identified by tenant, publisher, event name and `snapshot_key`. Commit/stage incomplete parts successfully: refusing an early part while waiting for later parts would block them behind it.
 - Delivery is at least once and ordered per subscriber, tenant, **publisher** and subject. Using `order:<id>` in both Purchasing and Receiving does not order the two publishers together; Payables must tolerate a receipt arriving before its order fact. New subscribers replay retained events through Base Events; an absent Finance subscriber does not block Purchasing. Consumers own their serde types and projection; the JSON contract is the only dependency. See the Platform's `apps/base/events/README.md` for delivery, grants and replay.
+
+### Refresh existing order suppliers
+
+Each snapshot includes the supplier’s Core `supplier_party_kind` (company or person) and `supplier_party_id`. Both can be null for suppliers recorded before Core links and absent on earlier v1 events. Match by these IDs within the buying company, never by name or code.
+
+For an upgrade, run `supply_chain.purchasing.order.refresh_suppliers` with `company_id` and Purchasing view and configuration rights. Pass each non-null `record.next_after` as `after` on the next call. Each page covers up to 100 existing non-draft orders, excluding openings. The reviewed write reads the identities again under the company lock. It emits `supply_chain/purchasing.supplier_registered` v1 with the same supplier fields plus `order_id`, on subject `order:<id>`. Consumers can fill missing links even when the original events have expired. Rerunning the refresh publishes fresh identity facts without replaying approvals, receipts or quantities.
+
+`record.unlinked_order_ids` lists orders whose supplier has no Core identity. Have the administrator reconcile those supplier records against Core before retrying. The operation accepts no caller-supplied identity.
 
 ## Reviewed amendment contract
 
