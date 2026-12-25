@@ -15,7 +15,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, BadgeKind, Choice, ColumnsOutcome, Combobox, EmptyState, Field, Filter,
     FilterToolbar, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState,
-    RecordLink, SortDir, StatusKind, Tab, Tabs, ToolbarControl,
+    RecordLink, SortDir, StatusKind, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -23,17 +23,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const TABS: [&str; 9] = [
-    "all",
-    TO_APPROVE,
-    "draft",
-    "submitted",
-    "approved",
-    "sent",
-    "partially_received",
-    "closed",
-    "cancelled",
-];
+mod tabs;
+use tabs::TABS;
+
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
@@ -564,42 +556,7 @@ impl Orders {
                 })
             })
             .collect();
-        // Only an approver has anything to approve.
-        let shown: Vec<&str> = TABS
-            .into_iter()
-            .filter(|tab| *tab != TO_APPROVE || self.approves || self.tab() == TO_APPROVE)
-            .collect();
-        let hrefs: Vec<_> = shown
-            .iter()
-            .map(|t| {
-                let mut query = self.list.to_params();
-                query.insert("status".into(), (*t).into());
-                query.remove("page");
-                if let Some(company) = &self.company_query {
-                    query.insert("company".into(), company.clone());
-                }
-                params::address(ORDERS_PATH, &query)
-            })
-            .collect();
-        let ids: Vec<_> = shown.iter().map(|t| format!("order-tab-{t}")).collect();
-        let tabs = render(&Tabs {
-            id: "order-tabs",
-            label: "Order statuses",
-            class: "",
-            tabs: shown
-                .iter()
-                .zip(&hrefs)
-                .zip(&ids)
-                .map(|((t, h), id)| Tab {
-                    id,
-                    ..Tab::patch(
-                        h,
-                        &if *t == "all" { "All".into() } else { label(t) },
-                        self.tab() == *t,
-                    )
-                })
-                .collect(),
-        })?;
+        let tabs = self.tabs()?;
         let company_name = |order: &Order| {
             self.companies
                 .iter()

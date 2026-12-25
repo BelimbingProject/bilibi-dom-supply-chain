@@ -1,9 +1,7 @@
 //! Purchase order detail (Bilimbi `Purchasing.Web.OrderLive`). Transitions
 //! retain their action and reason on the server until the dialog answers.
 use super::lists::{sort, TwoLineCell};
-use super::order_panels::{
-    resolve_panels, ActionForm, Actions, Grid, OrderPanel, HEADER_ACTION_SLOT,
-};
+use super::order_panels::{resolve_panels, Grid, OrderPanel, HEADER_ACTION_SLOT};
 use super::orders::{badge, label, supplier};
 use super::{capabilities_in, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
@@ -13,11 +11,13 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
-    Html, InputKind, ListState, LivePanelAnchor, LivePanelStack, RowMode,
+    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListState,
+    LivePanelAnchor, LivePanelStack, RowMode,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
+
+mod actions;
 
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
@@ -373,114 +373,6 @@ impl OrderPage {
             Err(message) => self.flash.error(message),
         };
         Ok(())
-    }
-    fn actions(&self, o: &Order) -> Result<Html> {
-        let button = |id: &str, label: &str, action: Action| {
-            render(&Button {
-                id,
-                button_type: "button",
-                event: "transition",
-                name: "action",
-                value: action.key(),
-                body: Html::text(label),
-                ..Button::default()
-            })
-        };
-        let mut buttons = vec![];
-        let mut forms = vec![];
-        if self.can_manage
-            && !o.opening
-            && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent)
-        {
-            buttons.push(render(&Button {
-                id: "order-amend",
-                event: "amend_open",
-                body: Html::text("Amend"),
-                ..Button::default()
-            })?);
-        }
-        let mut add =
-            |id: &'static str, label: &str, action: Action, reason_label: &str| -> Result<()> {
-                forms.push(ActionForm {
-                    id,
-                    action: Field::named("action")
-                        .id(format!("{id}-action"))
-                        .kind(InputKind::Hidden)
-                        .value(action.key()),
-                    reason: {
-                        let field = Field::named("reason")
-                            .id(format!("{id}-reason"))
-                            .aria_label(reason_label)
-                            .placeholder("Reason")
-                            .attr("maxlength", "500")
-                            .wrapper_class("w-48");
-                        if matches!(action, Action::Approve) {
-                            field
-                        } else {
-                            field.required()
-                        }
-                    },
-                    button: render(&Button {
-                        button_type: "submit",
-                        variant: match action {
-                            Action::Approve => ButtonVariant::Primary,
-                            Action::Cancel => ButtonVariant::Danger,
-                            _ => ButtonVariant::Secondary,
-                        },
-                        body: Html::text(label),
-                        ..Button::default()
-                    })?,
-                });
-                Ok(())
-            };
-        if self.can_manage && o.status == OrderStatus::Draft {
-            buttons.push(button(
-                "order-submit",
-                "Submit for approval",
-                Action::Submit,
-            )?);
-        }
-        let deciding = self.can_approve && o.status == OrderStatus::Submitted;
-        let own = deciding && o.submitted_by_user_id == Some(self.reader);
-        if deciding {
-            if !own {
-                add("order-decide", "Approve", Action::Approve, "Reason")?;
-            }
-            if o.amendment_count == 0 {
-                add("order-return", "Return to draft", Action::Return, "Reason")?;
-            }
-        }
-        if self.can_manage && o.status == OrderStatus::Approved {
-            buttons.push(button("order-send", "Mark as sent", Action::Send)?);
-        }
-        if self.can_manage && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
-        {
-            add("order-close", "Close", Action::Close, "Closing reason")?;
-        }
-        if self.can_manage
-            && !o.opening
-            && matches!(
-                o.status,
-                OrderStatus::PartiallyReceived | OrderStatus::Closed
-            )
-        {
-            buttons.push(super::returns::return_goods_button(o.id)?);
-        }
-        let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
-        if self.can_manage && !final_status {
-            add(
-                "order-cancel",
-                "Cancel order",
-                Action::Cancel,
-                "Cancellation reason",
-            )?;
-        }
-        render(&Actions {
-            buttons,
-            forms,
-            final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),
-            forbidden: !self.can_manage && !self.can_approve && !final_status,
-        })
     }
     fn instant(&self, id: String, at: SystemTime) -> Result<Html> {
         render(&Instant {

@@ -1209,7 +1209,7 @@ impl Purchasing {
         line_id: i64,
     ) -> Result<Option<OrderLineFacts>> {
         let client = db.get().await?;
-        order_line(&**client, scope, company_id, line_id).await
+        port::order_line(&**client, scope, company_id, line_id).await
     }
 
     /// Creates a draft purchase order: `supplier_id` (an active supplier of
@@ -2080,18 +2080,6 @@ pub(crate) async fn authorize(
     }
     bilibi_company::authorize_work_target(client, scope, company_id, capability).await?;
     Ok(())
-}
-
-/// [`Purchasing::get_order_line`] on any client, so the port answers on the
-/// caller's connection or transaction.
-async fn order_line(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-    line_id: i64,
-) -> Result<Option<OrderLineFacts>> {
-    authorize(client, scope, company_id, VIEW).await?;
-    orders::line_facts(client, scope, company_id, line_id).await
 }
 
 pub(crate) async fn finish<T>(tx: MutationTransaction<'_>, outcome: &Outcome<T>) -> Result<()> {
