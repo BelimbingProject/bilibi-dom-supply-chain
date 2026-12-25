@@ -606,19 +606,21 @@ impl PortalPage {
             .lines
             .iter()
             .map(|line| {
-                let balance = balances.get(&line.id).copied().unwrap_or_default();
-                FlexRow::new(line.id.to_string())
-                    .slot("number", t(line.line_number.to_string()))
-                    .slot(
-                        "description",
-                        t(format!("{} ({})", line.description, line.unit)),
-                    )
-                    .slot("quantity", t(super::format_qty(line.quantity)))
-                    .slot("received", t(super::format_qty(line.received_quantity)))
-                    .slot("announced", t(super::format_qty(balance.announced)))
-                    .slot("open", t(super::format_qty(balance.available)))
+                let balance = balances.get(&line.id).ok_or(Error::Internal)?;
+                Ok(
+                    FlexRow::new(line.id.to_string())
+                        .slot("number", t(line.line_number.to_string()))
+                        .slot(
+                            "description",
+                            t(format!("{} ({})", line.description, line.unit)),
+                        )
+                        .slot("quantity", t(super::format_qty(line.quantity)))
+                        .slot("received", t(super::format_qty(line.received_quantity)))
+                        .slot("announced", t(super::format_qty(balance.announced)))
+                        .slot("open", t(super::format_qty(balance.available))),
+                )
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
             "portal-order-lines",
             "Order lines",
@@ -639,11 +641,7 @@ impl PortalPage {
         // A create form with one quantity box per open line.
         let mut form = Html::EMPTY;
         for line in &order.lines {
-            let open = balances
-                .get(&line.id)
-                .copied()
-                .unwrap_or_default()
-                .available;
+            let open = balances.get(&line.id).ok_or(Error::Internal)?.available;
             if !open.is_zero()
                 || !self
                     .form
@@ -803,15 +801,17 @@ impl PortalPage {
                 body: t("Save draft"),
                 ..Button::default()
             })?;
-            actions.push(&render(&Button {
-                id: "notice-submit",
-                button_type: "submit",
-                name: "action",
-                value: "submit",
-                variant: ButtonVariant::Primary,
-                body: t("Submit"),
-                ..Button::default()
-            })?);
+            if notice.order_open {
+                actions.push(&render(&Button {
+                    id: "notice-submit",
+                    button_type: "submit",
+                    name: "action",
+                    value: "submit",
+                    variant: ButtonVariant::Primary,
+                    body: t("Submit"),
+                    ..Button::default()
+                })?);
+            }
             actions.push(&render(&Button {
                 id: "notice-cancel",
                 button_type: "button",

@@ -107,8 +107,6 @@ pub(crate) async fn forwarder(
     }
 }
 
-/// Only disclose buyers bound to the live party. A single buyer needs
-/// no qualifier on its local order, notice or bill numbers.
 pub(crate) async fn buyers(
     facade: &Purchasing,
     db: &Db,
@@ -127,15 +125,26 @@ pub(crate) async fn buyers(
     } else {
         supplier(&**client, &live).await?
     };
-    if party.companies.len() < 2 {
-        return Ok(Default::default());
-    }
+    let records = if bills {
+        "SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND forwarder_id=ANY($2)
+         UNION
+         SELECT company_id FROM supply_chain_purchasing_freight_bills WHERE tenant_id=$1 AND forwarder_id=ANY($2)"
+    } else {
+        "SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND supplier_id=ANY($2)
+           AND NOT opening AND status IN ('sent','partially_received')
+         UNION
+         SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND supplier_id=ANY($2)"
+    };
     client
         .query(
-            "SELECT id,CASE WHEN count(*) OVER (PARTITION BY name)>1 \
-                THEN name || ' (' || code || ')' ELSE name END \
-             FROM companies WHERE tenant_id=$1 AND id=ANY($2)",
-            &[&live.scope().tenant(), &party.companies],
+            &format!(
+                "SELECT id,label FROM (SELECT c.id,count(*) OVER () AS buyers, \
+                    CASE WHEN count(*) OVER (PARTITION BY c.name)>1 \
+                        THEN c.name || ' (' || c.code || ')' ELSE c.name END AS label \
+                    FROM companies c JOIN ({records}) records ON records.company_id=c.id \
+                    WHERE c.tenant_id=$1) buyers WHERE buyers.buyers>1"
+            ),
+            &[&live.scope().tenant(), &party.ids],
         )
         .await?
         .iter()
@@ -153,10 +162,6 @@ const OPEN: [crate::OrderStatus; 2] = [
     crate::OrderStatus::Sent,
     crate::OrderStatus::PartiallyReceived,
 ];
-
-fn open(status: crate::OrderStatus) -> bool {
-    OPEN.contains(&status)
-}
 
 /// The supplier's own open purchase orders (sent or partially received),
 /// across every buying company that keeps a supplier row for it.
@@ -186,32 +191,6 @@ pub(crate) async fn supplier_orders(
     Ok(orders)
 }
 
-/// One open order of the supplier's, or `None` for any order it is not bound
-/// to (another supplier's, another company's, another tenant's).
-pub(crate) async fn supplier_order(
-    client: &(impl GenericClient + Sync),
-    portal: &PortalScope,
-    party: &PartyRows,
-    order_id: i64,
-) -> Result<Option<crate::SupplierOrder>> {
-    let tenant = portal.scope().tenant();
-    let Some(company) = crate::orders::company_of(client, tenant, order_id).await? else {
-        return Ok(None);
-    };
-    if !party.companies.contains(&company) {
-        return Ok(None);
-    }
-    let Some(order) = crate::orders::get(client, portal.scope(), company, order_id).await? else {
-        return Ok(None);
-    };
-    if !party.ids.contains(&order.supplier_id) || !open(order.status) || order.opening {
-        return Ok(None);
-    }
-    let balances =
-        crate::delivery::open_quantities(client, tenant, company, order_id, None).await?;
-    Ok(Some(crate::SupplierOrder { order, balances }))
-}
-
 async fn notices(
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
@@ -225,7 +204,7 @@ async fn notices(
     let mut notices = client
         .query(
             &format!(
-                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.inserted_at DESC,n.id DESC LIMIT $3",
+                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) ORDER BY n.notice_number DESC LIMIT $3",
                 crate::delivery::NOTICE_SELECT
             ),
             &[&portal.scope().tenant(), &ids, &limit],
@@ -298,7 +277,7 @@ pub(crate) async fn forwarder_bills(
     let mut bills = client
         .query(
             &format!(
-                "{} WHERE b.tenant_id=$1 AND b.forwarder_id = ANY($2) ORDER BY b.inserted_at DESC, b.id DESC LIMIT $3",
+                "{} WHERE b.tenant_id=$1 AND b.forwarder_id = ANY($2) ORDER BY b.bill_number DESC LIMIT $3",
                 crate::freight::BILL_SELECT
             ),
             &[&tenant, &party.ids, &limit],

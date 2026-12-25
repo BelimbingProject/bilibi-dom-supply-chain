@@ -177,6 +177,7 @@ pub struct DeliveryNotice {
     /// An ISO date (`YYYY-MM-DD`).
     pub expected_on: Option<String>,
     pub notes: Option<String>,
+    pub(crate) order_open: bool,
     /// Private Base Media attachment public IDs by document kind; access is
     /// checked by Base Media on every download.
     pub(crate) documents: std::collections::BTreeMap<DeliveryDocumentKind, String>,

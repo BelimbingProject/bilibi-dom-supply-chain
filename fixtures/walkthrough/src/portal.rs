@@ -13,9 +13,9 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    DeliveryChanges, FreightChanges, FreightStatus, NewDeliveryLine, NewDeliveryNotice,
-    NewForwarder, NewFreightBill, NewOpeningOrder, NewOrder, NewOrderLine, Outcome, Purchasing,
-    SERVICE,
+    DeliveryChanges, DeliveryStatus, FreightChanges, FreightStatus, NewDeliveryLine,
+    NewDeliveryNotice, NewForwarder, NewFreightBill, NewOpeningOrder, NewOrder, NewOrderLine,
+    OrderAmendment, Outcome, Purchasing, Refusal, SERVICE,
 };
 use bilibi_tenancy::{Authentication, PortalScope, Scope};
 
@@ -387,22 +387,6 @@ pub async fn run(
         ),
         "a notice above the open quantity is refused",
     )?;
-    let Outcome::Saved(_) = purchasing
-        .record_receipt(
-            db,
-            admin,
-            COMPANY,
-            order.id,
-            &[bilibi_supply_chain_purchasing::ReceiptLine {
-                line_id: line.id,
-                quantity: 20.into(),
-            }],
-            rust_decimal::Decimal::ZERO,
-        )
-        .await?
-    else {
-        return Err(Error::Internal);
-    };
     let mut competing = input.clone();
     competing.lines[0].quantity = "51".into();
     let Outcome::Saved(other) = purchasing
@@ -422,6 +406,49 @@ pub async fn run(
     )
     .await?;
 
+    let original_line = line.id;
+    let amendment = OrderAmendment {
+        reason: "Confirm delivery date".into(),
+        expected_on: Some("2027-01-15".into()),
+        lines: new.lines.clone(),
+        ..OrderAmendment::default()
+    };
+    let Outcome::Saved(amended) = purchasing
+        .amend_order(db, admin, COMPANY, order.id, &amendment)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let line = amended.lines.first().ok_or(Error::Internal)?;
+    let mut replacement = amendment;
+    replacement.lines[0].unit = "box".into();
+    check(
+        line.id != original_line
+            && matches!(
+                purchasing
+                    .amend_order(db, admin, COMPANY, order.id, &replacement)
+                    .await?,
+                Outcome::Refused(Refusal::Invalid(_))
+            ),
+        "delivery claims follow a new line version and keep its item and unit in place",
+    )?;
+    competing.lines[0].order_line_id = line.id;
+    let Outcome::Saved(_) = purchasing
+        .record_receipt(
+            db,
+            admin,
+            COMPANY,
+            order.id,
+            &[bilibi_supply_chain_purchasing::ReceiptLine {
+                line_id: line.id,
+                quantity: 20.into(),
+            }],
+            rust_decimal::Decimal::ZERO,
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
     let detail = purchasing
         .portal_supplier_order(db, &portal_a, order.id)
         .await?
@@ -437,7 +464,9 @@ pub async fn run(
     check(
         detail.balances[&line.id].available == 50.into()
             && detail.balances[&line.id].announced == 30.into()
+            && draft.lines[0].order_line_id == line.id
             && draft.lines[0].open == 50.into()
+            && submitted.lines[0].order_line_id == original_line
             && submitted.lines[0].open == 80.into(),
         "100 ordered, 20 received, 30 submitted leaves 50 and excludes each notice's own claim",
     )?;
@@ -786,7 +815,7 @@ pub async fn run(
         .await?;
     check(
         assigned.len() == 2 && assigned[1].id == notice.id,
-        "the earlier shipment is the second choice",
+        "the lower-numbered shipment is the second choice",
     )?;
     let input = NewFreightBill {
         notice_id: assigned[1].id,
@@ -815,6 +844,64 @@ pub async fn run(
                     && saved.notes.as_deref() == Some("Second shipment")
             }),
         "a draft for the second shipment retains all five entries",
+    )?;
+
+    let Outcome::Saved(draft) = purchasing
+        .portal_create_notice(
+            db,
+            &portal_a,
+            &NewDeliveryNotice {
+                order_id: order.id,
+                lines: vec![NewDeliveryLine {
+                    order_line_id: line.id,
+                    quantity: "1".into(),
+                }],
+                ..NewDeliveryNotice::default()
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let Outcome::Saved(_) = purchasing
+        .close_order(db, admin, COMPANY, order.id, "Close remaining balance")
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    for lines in [
+        None,
+        Some(vec![NewDeliveryLine {
+            order_line_id: line.id,
+            quantity: "2".into(),
+        }]),
+    ] {
+        check(
+            matches!(
+                purchasing
+                    .portal_submit_notice(
+                        db,
+                        &portal_a,
+                        draft.id,
+                        &DeliveryChanges {
+                            lines,
+                            ..DeliveryChanges::default()
+                        },
+                    )
+                    .await?,
+                Outcome::Refused(Refusal::InvalidTransition { status: "closed", .. })
+            ),
+            "a closed order refuses notice submission",
+        )?;
+    }
+    let saved = purchasing
+        .portal_supplier_notice(db, &portal_a, draft.id)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        saved.status == DeliveryStatus::Draft
+            && saved.lines[0].quantity == 1.into(),
+        "a refused submission preserves the saved draft",
     )?;
 
     println!("portal proof: isolated mode is the same run with only this Domain mounted");

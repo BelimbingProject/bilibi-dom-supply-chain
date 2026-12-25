@@ -1854,7 +1854,8 @@ impl Purchasing {
             delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
         let party = delivery_portal::supplier(&**client, &live).await?;
-        delivery_portal::supplier_order(&**client, &live, &party, order_id).await
+        orders::supplier_order(&**client, live.scope(), &party.companies, &party.ids, order_id)
+            .await
     }
 
     /// The supplier's own delivery notices.

@@ -2,7 +2,7 @@
 //! own draft; staff accept or reject a submitted one and assign a forwarder.
 //! The caller locks the notice first (`delivery`).
 use crate::delivery::{
-    get_notice, lock_notice, notice_from_row, notice_json, transition_refusal,
+    get_notice, lock_notice, notice_from_row, notice_json, require_open_order, transition_refusal,
     validate_notice_lines, LockedNotice, NOTICE_SELECT,
 };
 use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus};
@@ -34,6 +34,19 @@ pub(crate) async fn update_notice(
             },
         )));
     }
+    if submitter.is_some() {
+        if let Err(refusal) = require_open_order(
+            tx.sql(),
+            tenant,
+            locked.company_id,
+            locked.order_id,
+            locked.supplier_id,
+        )
+        .await?
+        {
+            return Ok(Outcome::Refused(refusal));
+        }
+    }
     // A partial edit may omit lines, but submit always rechecks the whole
     // claim against other submissions made since the draft was opened.
     let stored: Vec<_>;
@@ -42,9 +55,12 @@ pub(crate) async fn update_notice(
             stored = tx
                 .sql()
                 .query(
-                    "SELECT order_line_id, quantity::text FROM supply_chain_purchasing_delivery_notice_lines \
-                     WHERE tenant_id=$1 AND notice_id=$2 ORDER BY id",
-                    &[&tenant, &notice_id],
+                    "SELECT COALESCE(versions.current_line_id,l.order_line_id), l.quantity::text \
+                     FROM supply_chain_purchasing_delivery_notice_lines l \
+                     LEFT JOIN supply_chain_purchasing_notice_line_versions($1,$2,$3) versions \
+                       ON versions.line_id=l.order_line_id \
+                     WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.notice_id=$4 ORDER BY l.id",
+                    &[&tenant, &locked.company_id, &locked.order_id, &notice_id],
                 )
                 .await?
                 .iter()

@@ -105,6 +105,7 @@ inventory::submit! {
         ("supply-chain-purchasing-012-opening-orders", include_str!("../migrations/012-opening-orders.sql")),
         ("supply-chain-purchasing-013-already-billed-quantity", include_str!("../migrations/013-already-billed-quantity.sql")),
         ("supply-chain-purchasing-014-delivery-notice-documents", include_str!("../migrations/014-delivery-notice-documents.sql")),
+        ("supply-chain-purchasing-015-delivery-notice-line-versions", include_str!("../migrations/015-delivery-notice-line-versions.sql")),
 ],
         services: &[
             Service {

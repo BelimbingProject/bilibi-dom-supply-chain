@@ -249,7 +249,18 @@ async fn complete(
     orders: &mut [Order],
 ) -> Result<()> {
     let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
-    let mut lines = current_lines(client, scope.tenant(), &ids).await?;
+    let lines = current_lines(client, scope.tenant(), &ids).await?;
+    complete_with_lines(client, scope, company_id, orders, lines).await
+}
+
+async fn complete_with_lines(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    orders: &mut [Order],
+    mut lines: HashMap<i64, Vec<OrderLine>>,
+) -> Result<()> {
+    let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
     let mut charges = order_charges(client, &ids).await?;
     let supplier_ids: Vec<i64> = orders.iter().map(|order| order.supplier_id).collect();
     let suppliers: HashMap<i64, Supplier> =
@@ -510,6 +521,64 @@ pub(crate) async fn get(
     order_id: i64,
 ) -> Result<Option<Order>> {
     full(client, scope, company_id, "id", order_id).await
+}
+
+pub(crate) async fn supplier_order(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    suppliers: &[i64],
+    order_id: i64,
+) -> Result<Option<crate::SupplierOrder>> {
+    let announced = crate::delivery::announced("NULL::bigint");
+    let rows = client
+        .query(
+            &format!(
+                "SELECT o.*,ol.* FROM (SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
+                   WHERE tenant_id=$1 AND id=$2 AND company_id=ANY($3) AND supplier_id=ANY($4) \
+                     AND company_id>0 AND NOT opening AND status IN ('sent','partially_received')) o \
+                 LEFT JOIN LATERAL (SELECT {LINE_COLUMNS},{announced} AS announced \
+                   FROM supply_chain_purchasing_order_lines ol \
+                   WHERE ol.tenant_id=$1 AND ol.company_id=o.company_id AND ol.order_id=o.id \
+                     AND ol.superseded_by_amendment_id IS NULL) ol ON true ORDER BY ol.line_number"
+            ),
+            &[&scope.tenant(), &order_id, &companies, &suppliers],
+        )
+        .await?;
+    let Some(header) = rows.first() else {
+        return Ok(None);
+    };
+    let order = from_row(header)?;
+    let company = order.company_id;
+    let mut lines = Vec::new();
+    let mut balances = HashMap::new();
+    const ORDER_COLUMNS: usize = 25;
+    for row in &rows {
+        if row.try_get::<_, Option<i64>>(ORDER_COLUMNS)?.is_some() {
+            let line = line_at(row, ORDER_COLUMNS)?;
+            balances.insert(
+                line.id,
+                crate::delivery::balance(
+                    line.quantity,
+                    line.received_quantity,
+                    row.try_get("announced")?,
+                ),
+            );
+            lines.push(line);
+        }
+    }
+    let mut orders = [order];
+    complete_with_lines(
+        client,
+        scope,
+        company,
+        &mut orders,
+        HashMap::from([(order_id, lines)]),
+    )
+    .await?;
+    let [mut order] = orders;
+    history(client, &mut order).await?;
+    Ok(Some(crate::SupplierOrder { order, balances }))
 }
 
 /// The opening order the company recorded under `reference`, if any.

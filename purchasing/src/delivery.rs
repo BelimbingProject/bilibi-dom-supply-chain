@@ -10,7 +10,7 @@ use crate::delivery_types::{
     NewDeliveryNotice,
 };
 use crate::validate::{date, optional_text, Checks, INVALID};
-use crate::{FieldError, Outcome, Refusal};
+use crate::{FieldError, OrderStatus, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -25,7 +25,7 @@ pub(crate) const NOTICE_SELECT: &str = "SELECT n.id,n.company_id,n.notice_number
  n.supplier_id,s.code,n.forwarder_id,f.code,f.name,n.status,n.reference,\
  to_char(n.expected_on,'YYYY-MM-DD'),n.notes,n.documents,n.version,n.submitted_at,\
  n.decided_at,n.decision_reason,n.decided_by_user_id,n.created_by_user_id,\
- n.created_by_impersonator_id,n.inserted_at,n.updated_at \
+ n.created_by_impersonator_id,n.inserted_at,n.updated_at,o.status,o.opening \
  FROM supply_chain_purchasing_delivery_notices n \
  JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id AND o.tenant_id=n.tenant_id \
  JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id AND s.tenant_id=n.tenant_id \
@@ -61,6 +61,8 @@ pub(crate) fn notice_from_row(row: &Row) -> Result<DeliveryNotice> {
         created_by_impersonator_id: row.try_get(21)?,
         inserted_at: row.try_get(22)?,
         updated_at: row.try_get(23)?,
+        order_open: !row.try_get::<_, bool>(25)?
+            && order_status(row.try_get(24)?)?.is_open_delivery(),
         lines: Vec::new(),
         events: Vec::new(),
         bills: Vec::new(),
@@ -80,18 +82,28 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
     })
 }
 
-/// Both reads and writes project the same three facts. The exclusion is
-/// either the joined notice's id or the order query's bound parameter.
-fn quantities(exclude: &'static str) -> String {
-    format!("ol.quantity,ol.received_quantity,\
-        COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
+pub(crate) fn announced(exclude: &'static str) -> String {
+    format!("COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
           JOIN supply_chain_purchasing_delivery_notices n ON n.id=other.notice_id AND n.company_id=other.company_id AND n.tenant_id=other.tenant_id \
-          WHERE n.order_id=ol.order_id AND other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id AND other.order_line_id=ol.id \
+          JOIN supply_chain_purchasing_notice_line_versions(ol.tenant_id,ol.company_id,ol.order_id) versions \
+            ON versions.line_id=other.order_line_id AND versions.current_line_id=ol.id \
+          WHERE n.order_id=ol.order_id AND other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id \
             AND other.notice_id IS DISTINCT FROM {exclude} AND n.status IN ('submitted','accepted')),0)")
 }
 
 fn available(ordered: Decimal, received: Decimal, elsewhere: Decimal) -> Decimal {
     (ordered - received - elsewhere).max(Decimal::ZERO)
+}
+
+pub(crate) fn balance(
+    ordered: Decimal,
+    received: Decimal,
+    announced: Decimal,
+) -> crate::NoticeBalance {
+    crate::NoticeBalance {
+        announced,
+        available: available(ordered, received, announced),
+    }
 }
 
 pub(crate) async fn open_quantities(
@@ -101,11 +113,11 @@ pub(crate) async fn open_quantities(
     order_id: i64,
     notice_id: Option<i64>,
 ) -> Result<std::collections::HashMap<i64, crate::NoticeBalance>> {
-    let facts = quantities("$4::bigint");
+    let announced = announced("$4::bigint");
     client
         .query(
             &format!(
-                "SELECT ol.id,{facts} FROM supply_chain_purchasing_order_lines ol \
+                "SELECT ol.id,ol.quantity,ol.received_quantity,{announced} FROM supply_chain_purchasing_order_lines ol \
                   WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.order_id=$3 \
                     AND ol.superseded_by_amendment_id IS NULL"
             ),
@@ -114,13 +126,9 @@ pub(crate) async fn open_quantities(
         .await?
         .iter()
         .map(|row| {
-            let announced = row.try_get(3)?;
             Ok((
                 row.try_get(0)?,
-                crate::NoticeBalance {
-                    announced,
-                    available: available(row.try_get(1)?, row.try_get(2)?, announced),
-                },
+                balance(row.try_get(1)?, row.try_get(2)?, row.try_get(3)?),
             ))
         })
         .collect()
@@ -140,11 +148,17 @@ pub(crate) async fn load_notice_details(
     let ids: Vec<i64> = notices.iter().map(|notice| notice.id).collect();
     let lines = client
         .query(
-            &format!("SELECT l.notice_id,l.id,l.order_line_id,ol.line_number,ol.description,ol.unit,{},\
-             l.quantity \
+            &format!("SELECT l.notice_id,l.id, \
+             CASE WHEN n.status='draft' THEN COALESCE(ol.id,saved.id) ELSE saved.id END, \
+             saved.line_number,saved.description,saved.unit, \
+             COALESCE(ol.quantity,saved.quantity),COALESCE(ol.received_quantity,saved.received_quantity),{}, \
+             l.quantity,ol.id IS NOT NULL \
              FROM supply_chain_purchasing_delivery_notice_lines l \
-             JOIN supply_chain_purchasing_order_lines ol ON ol.id=l.order_line_id AND ol.company_id=l.company_id AND ol.tenant_id=l.tenant_id \
-             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id, ol.line_number", quantities("l.notice_id")),
+             JOIN supply_chain_purchasing_delivery_notices n ON (n.tenant_id,n.company_id,n.id)=(l.tenant_id,l.company_id,l.notice_id) \
+             JOIN supply_chain_purchasing_order_lines saved ON (saved.tenant_id,saved.company_id,saved.id)=(l.tenant_id,l.company_id,l.order_line_id) \
+             LEFT JOIN supply_chain_purchasing_notice_line_versions(n.tenant_id,n.company_id,n.order_id) versions ON versions.line_id=saved.id \
+             LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id \
+             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id,saved.line_number", announced("l.notice_id")),
             &[&tenant, &ids],
         )
         .await?;
@@ -185,7 +199,11 @@ pub(crate) async fn load_notice_details(
                     ordered,
                     received,
                     noticed_elsewhere: elsewhere,
-                    open: available(ordered, received, elsewhere),
+                    open: if row.try_get(10)? {
+                        available(ordered, received, elsewhere)
+                    } else {
+                        Decimal::ZERO
+                    },
                     quantity: row.try_get(9)?,
                 })
             })
@@ -403,6 +421,38 @@ pub(crate) async fn validate_notice_lines(
     Ok(Ok(valid))
 }
 
+fn order_status(value: &str) -> Result<OrderStatus> {
+    OrderStatus::parse(value).ok_or(Error::Internal)
+}
+
+pub(crate) async fn require_open_order(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    order_id: i64,
+    supplier_id: i64,
+) -> Result<std::result::Result<(), Refusal>> {
+    let order = client
+        .query_opt(
+            "SELECT status FROM supply_chain_purchasing_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND supplier_id=$4 AND NOT opening",
+            &[&tenant, &company_id, &order_id, &supplier_id],
+        )
+        .await?;
+    let Some(order) = order else {
+        return Ok(Err(Refusal::OrderNotFound));
+    };
+    let status = order_status(order.try_get(0)?)?;
+    Ok(if status.is_open_delivery() {
+        Ok(())
+    } else {
+        Err(Refusal::InvalidTransition {
+            status: status.as_str(),
+            target: "noticed",
+        })
+    })
+}
+
 /// Creates a draft notice for an order, from either the staff page (a
 /// checked scope) or the supplier portal (its bound party). The caller has
 /// already proved who may do it and locked the buying company.
@@ -415,30 +465,10 @@ pub(crate) async fn create_notice(
     input: &NewDeliveryNotice,
 ) -> Result<Outcome<DeliveryNotice>> {
     let tenant = scope.tenant();
-    let order = tx
-        .sql()
-        .query_opt(
-            "SELECT status FROM supply_chain_purchasing_orders \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND supplier_id=$4 AND NOT opening",
-            &[&tenant, &company_id, &input.order_id, &supplier_id],
-        )
-        .await?;
-    let Some(order) = order else {
-        return Ok(Outcome::Refused(Refusal::OrderNotFound));
-    };
-    let status: String = order.get(0);
-    if !matches!(status.as_str(), "sent" | "partially_received") {
-        return Ok(Outcome::Refused(Refusal::InvalidTransition {
-            status: match status.as_str() {
-                "draft" => "draft",
-                "submitted" => "submitted",
-                "approved" => "approved",
-                "closed" => "closed",
-                "cancelled" => "cancelled",
-                _ => "partially received",
-            },
-            target: "noticed",
-        }));
+    if let Err(refusal) =
+        require_open_order(tx.sql(), tenant, company_id, input.order_id, supplier_id).await?
+    {
+        return Ok(Outcome::Refused(refusal));
     }
     let lines = match validate_notice_lines(
         tx.sql(),
@@ -532,6 +562,7 @@ pub(crate) struct LockedNotice {
     pub company_id: i64,
     pub forwarder_id: Option<i64>,
     pub order_id: i64,
+    pub supplier_id: i64,
     pub status: DeliveryStatus,
 }
 
@@ -550,7 +581,7 @@ pub(crate) async fn lock_notice(
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
     tx.sql()
         .query_opt(
-            "SELECT company_id,forwarder_id,order_id,status \
+            "SELECT company_id,forwarder_id,order_id,status,supplier_id \
              FROM supply_chain_purchasing_delivery_notices \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR supplier_id = ANY($4)) \
@@ -564,6 +595,7 @@ pub(crate) async fn lock_notice(
                 company_id: row.try_get(0)?,
                 forwarder_id: row.try_get(1)?,
                 order_id: row.try_get(2)?,
+                supplier_id: row.try_get(4)?,
                 status: delivery_status(row.try_get::<_, String>(3)?.as_str())?,
             })
         })
