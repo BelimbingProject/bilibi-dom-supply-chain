@@ -68,7 +68,12 @@ static OPERATIONS: &[Operation] = &[
         reads::ORDERS,
         "List purchase orders",
         "List this company's purchase orders and their current lines.",
-        &["order", "purchasing"],
+        &[
+            "order",
+            "purchasing",
+            "what have we ordered",
+            "late deliveries from suppliers"
+        ],
         reads::order_schema,
         &reads::ORDER_LIST
     ),
@@ -152,7 +157,12 @@ static OPERATIONS: &[Operation] = &[
         requests::CREATE,
         "Save a purchase request",
         "Save a draft purchase request.",
-        &["request", "purchasing"],
+        &[
+            "request",
+            "purchasing",
+            "ask to buy something",
+            "running low on stock"
+        ],
         crate::MANAGE_REQUESTS,
         requests::create_schema,
         &requests::REQUEST_CREATE
@@ -197,7 +207,13 @@ static OPERATIONS: &[Operation] = &[
         orders::CREATE,
         "Save a purchase order",
         "Save a draft purchase order.",
-        &["order", "purchasing"],
+        &[
+            "order",
+            "purchasing",
+            "buy materials from a supplier",
+            "order more stock",
+            "reorder goods"
+        ],
         crate::MANAGE_ORDERS,
         orders::create_schema,
         &orders::ORDER_CREATE
