@@ -5,8 +5,8 @@ use super::order_panels::{
     resolve_panels, ActionForm, Actions, Grid, OrderPanel, HEADER_ACTION_SLOT,
 };
 use super::orders::{badge, label, supplier};
-use super::{capabilities, render, text, Core, Flash};
-use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
+use super::{capabilities_in, render, text, Core, Flash};
+use crate::{Order, OrderStatus, Refusal, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
@@ -109,6 +109,7 @@ pub(super) struct OrderPage {
     order: Option<Order>,
     can_manage: bool,
     can_approve: bool,
+    reader: i64,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -133,6 +134,7 @@ impl OrderPage {
             order: None,
             can_manage: false,
             can_approve: false,
+            reader: 0,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -191,14 +193,22 @@ impl OrderPage {
             format!("Purchase order #{}", o.order_number)
         })
     }
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
-        let grants = capabilities(db, &self.core, scope).await?;
+    /// What the reader may do now in the company that owns the order.
+    async fn grant(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let grants = match &self.order {
+            Some(order) => capabilities_in(db, scope, order.company_id).await?,
+            None => Default::default(),
+        };
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.reader = scope.user();
+        Ok(())
+    }
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         self.today = super::today(&self.display);
         if !rows_changed {
-            return Ok(());
+            return self.grant(db, scope).await;
         }
         self.order = match self
             .core
@@ -210,6 +220,7 @@ impl OrderPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        self.grant(db, scope).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
@@ -263,9 +274,7 @@ impl OrderPage {
             }
             "dismiss" => self.pending = None,
             "transition" | "confirm" => {
-                let grants = capabilities(db, &self.core, scope).await?;
-                self.can_manage = grants.contains(MANAGE_ORDERS);
-                self.can_approve = grants.contains(APPROVE_ORDERS);
+                self.grant(db, scope).await?;
                 let action = if text(payload, "type") == "transition" {
                     Action::parse(text(payload, "action"))
                 } else {
@@ -431,8 +440,12 @@ impl OrderPage {
                 Action::Submit,
             )?);
         }
-        if self.can_approve && o.status == OrderStatus::Submitted {
-            add("order-decide", "Approve", Action::Approve, "Reason")?;
+        let deciding = self.can_approve && o.status == OrderStatus::Submitted;
+        let own = deciding && o.submitted_by_user_id == Some(self.reader);
+        if deciding {
+            if !own {
+                add("order-decide", "Approve", Action::Approve, "Reason")?;
+            }
             if o.amendment_count == 0 {
                 add("order-return", "Return to draft", Action::Return, "Reason")?;
             }
@@ -463,6 +476,7 @@ impl OrderPage {
             )?;
         }
         render(&Actions {
+            own: own.then(|| Refusal::OwnOrder.text()),
             buttons,
             forms,
             final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),
@@ -763,8 +777,8 @@ impl LiveState<Scope, Error> for OrderPage {
                     true
                 }
                 LiveInput::Event(p) if text(p, "type").starts_with("amend_") => {
-                    let grants = capabilities(request.db, &self.core, request.scope).await?;
-                    if !grants.contains(MANAGE_ORDERS) {
+                    self.grant(request.db, request.scope).await?;
+                    if !self.can_manage {
                         self.amendment = None;
                         self.flash.forbidden("change purchase orders");
                     } else if text(p, "type") == "amend_cancel" {

@@ -4,6 +4,7 @@
 //! same mutation; the database refuses a commit without one, numbers the
 //! requests without gaps, and freezes a request and its lines once it leaves
 //! draft (migration 002). Private to the facade.
+use crate::approvals::{self, Document};
 use crate::validate::{
     date, optional_currency, optional_non_negative, optional_text, quantity, reason, required_text,
     Checks, LINE_TOTAL_LIMIT,
@@ -990,8 +991,10 @@ pub(crate) async fn submit(
             })
         })
         .await?;
+        // Workflow notifies its approvers and lists the approval itself.
         return saved(tx, scope, company_id, req.id).await;
     }
+    approvals::submitted(tx, scope, &Document::request(&req)).await?;
     Ok(Outcome::Saved(req))
 }
 
@@ -1005,6 +1008,15 @@ pub(crate) async fn apply_workflow_outcome(
     outcome: ApprovalOutcome,
     reason_text: &str,
 ) -> Result<()> {
+    let happened = match outcome {
+        ApprovalOutcome::Approved => None,
+        ApprovalOutcome::Rejected => Some("was rejected"),
+        ApprovalOutcome::Recalled => Some("was returned to draft"),
+    };
+    if let Some(happened) = happened {
+        let document = Document::request(&request);
+        approvals::refused(tx, scope, &document, happened, reason_text).await?;
+    }
     let (to, note) = match outcome {
         ApprovalOutcome::Approved => (
             RequestStatus::Approved,
@@ -1062,6 +1074,12 @@ pub(crate) async fn decide(
         Ok(reason) => reason,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
+    let document = Document::request(&request);
+    approvals::decided(tx, scope, &document).await?;
+    if to == RequestStatus::Rejected {
+        let why = reason.as_deref().unwrap_or_default();
+        approvals::refused(tx, scope, &document, "was rejected", why).await?;
+    }
     transition(tx, scope, company_id, request, to, reason).await
 }
 
@@ -1107,6 +1125,12 @@ pub(crate) async fn cancel(
             Ok(pair) => pair,
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
         };
+    if request.status == RequestStatus::Submitted {
+        let document = Document::request(&request);
+        approvals::decided(tx, scope, &document).await?;
+        let why = reason.as_deref().unwrap_or_default();
+        approvals::refused(tx, scope, &document, "was cancelled", why).await?;
+    }
     transition(
         tx,
         scope,

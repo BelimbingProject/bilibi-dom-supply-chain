@@ -17,6 +17,7 @@
 //! purchasing writes run one at a time. See `README.md`.
 mod agent_contracts;
 mod agent_operations;
+mod approvals;
 mod browse;
 mod contributions;
 mod custom;

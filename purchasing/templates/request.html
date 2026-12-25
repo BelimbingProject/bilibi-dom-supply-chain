@@ -9,9 +9,11 @@
 {% call ui::header(actions=back) %}Purchase request #{{ request.request_number }}{% endcall %}
 {% call ui::card(id="request-details", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="request-details-heading", title="Details") %}{% endcall %}<h2 class="mb-3 text-base font-medium">{{ request.title }}</h2>{{ facts }}{% endcall %}
 {% call ui::card(id="request-lines", inner_class="p-0") %}{{ lines }}{% endcall %}
+{% if !actions.is_empty() %}{% call ui::card(id="request-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="request-actions-heading", title="Actions") %}{% endcall %}{{ actions }}{% endcall %}{% endif %}
 </div>
 {% else %}
 <div class="mt-5">{{ missing }}</div>
 {% endif %}
+{{ dialog }}
 {% endcall %}
 </div>

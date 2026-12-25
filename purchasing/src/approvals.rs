@@ -1,0 +1,381 @@
+//! Who is told about a purchase request or order that waits for approval.
+//!
+//! Submitting one notifies the people who may approve it, never its
+//! submitter, and puts it on their bell's To do list until someone decides.
+//! Sending it back, rejecting it or cancelling it tells the submitter why.
+//! A request under approval rules is Workflow's: Workflow notifies its
+//! approvers and lists it as an approval, so only its outcome is told here.
+use crate::contributions::{ORDERS_PATH, REQUESTS_PATH};
+use crate::{Order, Request, APPROVE_ORDERS, APPROVE_REQUESTS, VIEW};
+use bilibi_database::{Db, Error, MutationTransaction, Result};
+use bilibi_notifications::{
+    Notice, NotificationBoundary, TodoFuture, TodoItem, TodoList, TodoSource, MAX_RECIPIENTS,
+};
+use bilibi_tenancy::{Authentication, NamedOrganisation, Scope};
+use std::sync::{Arc, OnceLock};
+
+/// The list filter value the To do "All" link opens: what waits for the reader.
+pub(crate) const TO_APPROVE: &str = "to_approve";
+/// Rows the bell shows, and the most it counts before saying `N+`.
+const TODO_ROWS: i64 = 5;
+const TODO_COUNT: i64 = 99;
+/// Capability holders read at a time.
+const PAGE: i64 = 100;
+
+struct Bound {
+    authentication: Arc<Authentication>,
+    notifications: Arc<NotificationBoundary>,
+}
+static BOUND: OnceLock<Bound> = OnceLock::new();
+
+/// Called once, by the facade's service factory: the lifecycle writes run
+/// from static AI Connect handlers too, which have no service argument.
+pub(crate) fn bind(
+    authentication: Arc<Authentication>,
+    notifications: Arc<NotificationBoundary>,
+) -> bilibi_module_registry::Result<()> {
+    for kind in [Kind::Request, Kind::Order] {
+        notifications.register_todos(Arc::new(Waiting(kind)))?;
+    }
+    BOUND
+        .set(Bound {
+            authentication,
+            notifications,
+        })
+        .map_err(|_| {
+            bilibi_module_registry::RegistryError::Service(
+                "duplicate purchasing approvals binding".into(),
+            )
+        })
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Request,
+    Order,
+}
+impl Kind {
+    fn capability(self) -> &'static str {
+        match self {
+            Self::Request => APPROVE_REQUESTS,
+            Self::Order => APPROVE_ORDERS,
+        }
+    }
+    fn name(self, number: i64) -> String {
+        match self {
+            Self::Request => format!("Purchase request {number}"),
+            Self::Order => format!("Purchase order {number}"),
+        }
+    }
+    fn path(self) -> &'static str {
+        match self {
+            Self::Request => REQUESTS_PATH,
+            Self::Order => ORDERS_PATH,
+        }
+    }
+    /// The oldest first, at most one more than the bell counts. `$1` tenant,
+    /// `$2` companies, `$3` reader, `$4` counted, `$5` shown.
+    fn waiting(self) -> &'static str {
+        match self {
+            Self::Request => {
+                "WITH waiting AS ( \
+                   SELECT id,company_id,request_number,title,submitted_at \
+                   FROM supply_chain_purchasing_requests \
+                   WHERE tenant_id=$1 AND company_id=ANY($2) AND status='submitted' \
+                     AND approval_request_id IS NULL AND submitted_by_user_id<>$3 \
+                   ORDER BY submitted_at,id LIMIT $4) \
+                 SELECT id,company_id,request_number,title,count(*) OVER () \
+                 FROM waiting ORDER BY submitted_at,id LIMIT $5"
+            }
+            Self::Order => {
+                "WITH waiting AS ( \
+                   SELECT id,company_id,order_number,supplier_id,submitted_at \
+                   FROM supply_chain_purchasing_orders \
+                   WHERE tenant_id=$1 AND company_id=ANY($2) AND status='submitted' \
+                     AND submitted_by_user_id<>$3 \
+                   ORDER BY submitted_at,id LIMIT $4) \
+                 SELECT w.id,w.company_id,w.order_number,s.name,count(*) OVER () \
+                 FROM waiting w JOIN supply_chain_purchasing_suppliers s \
+                   ON s.id=w.supplier_id AND s.company_id=w.company_id \
+                 ORDER BY w.submitted_at,w.id LIMIT $5"
+            }
+        }
+    }
+}
+
+/// One request or order as a notice names it.
+pub(crate) struct Document {
+    kind: Kind,
+    id: i64,
+    number: i64,
+    company: i64,
+    submitter: Option<i64>,
+    /// What it is about: the title or supplier, and the money when it has any.
+    about: String,
+}
+impl Document {
+    pub(crate) fn request(request: &Request) -> Self {
+        let total = request.estimated_total();
+        Self {
+            kind: Kind::Request,
+            id: request.id,
+            number: request.request_number,
+            company: request.company_id,
+            submitter: request.submitted_by_user_id,
+            about: match &request.currency_code {
+                Some(code) if !total.is_zero() => format!(
+                    "{}, {} {code}",
+                    request.title,
+                    bilibi_locale::money(total, request.minor_units)
+                ),
+                _ => request.title.clone(),
+            },
+        }
+    }
+    pub(crate) fn order(order: &Order) -> Self {
+        Self {
+            kind: Kind::Order,
+            id: order.id,
+            number: order.order_number,
+            company: order.company_id,
+            submitter: order.submitted_by_user_id,
+            about: format!(
+                "{}, {} {}",
+                order.supplier.as_ref().map_or("", |s| s.name.as_str()),
+                bilibi_locale::money(order.total, order.minor_units),
+                order.currency_code
+            ),
+        }
+    }
+    fn notice(&self, happened: &str, who: &str, detail: &str) -> Notice {
+        let body = if detail.is_empty() {
+            format!("By {who}")
+        } else {
+            format!("{who}: {detail}")
+        };
+        Notice::new(format!("{} {happened}", self.kind.name(self.number)))
+            .kind("supply_chain.purchasing.approval")
+            .body(body.chars().take(2000).collect::<String>())
+            .url(format!("{}/{}", self.kind.path(), self.id))
+            .icon("check")
+    }
+}
+
+fn bound() -> Result<&'static Bound> {
+    BOUND.get().ok_or(Error::Internal)
+}
+
+/// Tells the approvers, in the submission's own transaction.
+pub(crate) async fn submitted(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    document: &Document,
+) -> Result<()> {
+    let bound = bound()?;
+    let mut people = approvers(
+        &bound.authentication,
+        tx,
+        scope,
+        document.company,
+        document.kind.capability(),
+    )
+    .await?;
+    people.retain(|person| Some(*person) != document.submitter);
+    let people = bound.notifications.eligible(tx, &people).await?;
+    if people.is_empty() {
+        return Ok(());
+    }
+    let notice = document.notice("needs your approval", &scope.user_name, &document.about);
+    bound
+        .notifications
+        .notify(tx, scope, &people, &notice)
+        .await
+}
+
+/// Takes a decided document off the approvers' bells. `document` is as it
+/// was before the decision, which may clear its submitter.
+pub(crate) async fn decided(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    document: &Document,
+) -> Result<()> {
+    let bound = bound()?;
+    let people = approvers(
+        &bound.authentication,
+        tx,
+        scope,
+        document.company,
+        document.kind.capability(),
+    )
+    .await?;
+    bound.notifications.todos_changed_for(tx, &people)
+}
+
+/// Tells the submitter that someone else sent it back, rejected or cancelled
+/// it, with the reason. `document` is as it was before that.
+pub(crate) async fn refused(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    document: &Document,
+    happened: &str,
+    reason: &str,
+) -> Result<()> {
+    let Some(submitter) = document.submitter.filter(|id| *id != scope.user()) else {
+        return Ok(());
+    };
+    let bound = bound()?;
+    let people = bound.notifications.eligible(tx, &[submitter]).await?;
+    if people.is_empty() {
+        return Ok(());
+    }
+    let notice = document.notice(happened, &scope.user_name, reason.trim());
+    bound
+        .notifications
+        .notify(tx, scope, &people, &notice)
+        .await
+}
+
+/// The live staff who hold `capability` and [`VIEW`] in `company`, at most
+/// [`MAX_RECIPIENTS`]. The company's desks are read beside the holders,
+/// because the holder read sees company roles of the actor's desk only.
+pub(crate) async fn approvers(
+    authentication: &Authentication,
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+) -> Result<Vec<i64>> {
+    let mut after = 0_i64;
+    let mut people = Vec::new();
+    let desk_accounts =
+        bilibi_user::UserService::list_company_accounts_on(tx.sql(), scope, company).await?;
+    let mut desks = desk_accounts
+        .into_iter()
+        .map(|account| account.id)
+        .peekable();
+    loop {
+        let mut candidates =
+            bilibi_authz::holder_page(tx.sql(), scope, after, capability, PAGE).await?;
+        let final_page = candidates.len() < PAGE as usize;
+        let end = if final_page {
+            i64::MAX
+        } else {
+            candidates.last().copied().unwrap_or_default()
+        };
+        while desks.peek().is_some_and(|account| *account <= end) {
+            candidates.extend(desks.next());
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let Some(&last) = candidates.last() else {
+            break;
+        };
+        after = last;
+        let staff = authentication
+            .live_staff(tx.sql(), scope, &candidates)
+            .await?;
+        for account in staff {
+            let effective = bilibi_authz::effective_capabilities_in_company(
+                tx.sql(),
+                scope,
+                account,
+                Some(company),
+            )
+            .await?;
+            if effective.allowed.contains(capability) && effective.allowed.contains(VIEW) {
+                people.push(account);
+                if people.len() == MAX_RECIPIENTS {
+                    return Ok(people);
+                }
+            }
+        }
+        if final_page {
+            break;
+        }
+    }
+    Ok(people)
+}
+
+/// The companies whose documents `scope` may read and approve now. An
+/// archived company takes no decision.
+pub(crate) async fn companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    capability: &str,
+) -> Result<Vec<NamedOrganisation>> {
+    let mut approve = bilibi_company::work_companies(client, scope, &[capability]).await?;
+    approve.retain(|company| !company.archived);
+    if approve.is_empty() {
+        return Ok(approve);
+    }
+    let view = bilibi_company::work_companies(client, scope, &[VIEW]).await?;
+    approve.retain(|company| view.iter().any(|seen| seen.id == company.id));
+    Ok(approve)
+}
+
+/// The bell's To do: requests or orders the reader may decide, oldest first.
+struct Waiting(Kind);
+impl TodoSource for Waiting {
+    fn label(&self) -> &'static str {
+        match self.0 {
+            Kind::Request => "Purchase requests to approve",
+            Kind::Order => "Purchase orders to approve",
+        }
+    }
+    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
+        Box::pin(async move {
+            if scope.principal().is_some() {
+                return Ok(TodoList::default());
+            }
+            let kind = self.0;
+            let client = db.get().await?;
+            let companies = companies(&**client, scope, kind.capability()).await?;
+            if companies.is_empty() {
+                return Ok(TodoList::default());
+            }
+            let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
+            let rows = client
+                .query(
+                    kind.waiting(),
+                    &[
+                        &scope.tenant(),
+                        &ids,
+                        &scope.user(),
+                        &(TODO_COUNT + 1),
+                        &TODO_ROWS,
+                    ],
+                )
+                .await?;
+            // Each row carries the whole count.
+            let count: i64 = rows.first().map_or(0, |row| row.get(4));
+            let items = rows
+                .iter()
+                .map(|row| {
+                    let company: i64 = row.get(1);
+                    // Each company numbers its own documents.
+                    let of = companies
+                        .iter()
+                        .filter(|_| companies.len() > 1)
+                        .find(|named| named.id.get() == company)
+                        .map_or(String::new(), |named| format!(" ({})", named.name));
+                    TodoItem {
+                        title: format!(
+                            "{}{of}: {}",
+                            kind.name(row.get(2)),
+                            row.get::<_, String>(3)
+                        ),
+                        url: format!("{}/{}", kind.path(), row.get::<_, i64>(0)),
+                        overdue: false,
+                    }
+                })
+                .collect();
+            Ok(TodoList {
+                label: self.label().into(),
+                items,
+                count: count.min(TODO_COUNT) as usize,
+                more: count > TODO_COUNT,
+                see_all: Some(format!("{}?status={TO_APPROVE}&company=", kind.path())),
+            })
+        })
+    }
+}

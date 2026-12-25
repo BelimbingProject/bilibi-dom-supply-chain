@@ -1,9 +1,11 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, or_empty, render, text, Core, Flash};
+use crate::approvals::TO_APPROVE;
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode, MANAGE_ORDERS,
+    ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
+    APPROVE_ORDERS, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -21,8 +23,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const TABS: [&str; 8] = [
+const TABS: [&str; 9] = [
     "all",
+    TO_APPROVE,
     "draft",
     "submitted",
     "approved",
@@ -112,6 +115,7 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    can_approve: bool,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -160,6 +164,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
+            can_approve: false,
             creating: false,
             framed,
             form: HashMap::new(),
@@ -193,6 +198,7 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        self.can_approve = can(db, &self.core, scope, APPROVE_ORDERS).await?;
         self.display = self.core.display_context(db, scope).await?;
         self.today = super::today(&self.display);
         self.definitions = if self.can_manage {
@@ -221,36 +227,33 @@ impl Orders {
             Some(id) => vec![id],
             None => allowed,
         };
-        let overdue_before = self.overdue_only().then_some(self.today);
-        let mut page = super::or_page(
-            p.browse_orders(
-                db,
-                scope,
-                &listed,
-                OrderStatus::parse(self.tab()),
-                overdue_before,
-                &browse_of(&self.list),
-            )
-            .await,
-        )?;
+        let mut page = self.page(db, scope, &listed).await?;
         if realign(&mut self.list, page.total) {
-            page = super::or_page(
-                p.browse_orders(
-                    db,
-                    scope,
-                    &listed,
-                    OrderStatus::parse(self.tab()),
-                    overdue_before,
-                    &browse_of(&self.list),
-                )
-                .await,
-            )?;
+            page = self.page(db, scope, &listed).await?;
         }
         self.total = page.total;
         self.orders = page.rows;
         self.load_form_company(db, scope).await?;
         self.columns.load(&self.orders, |o| o.id.to_string());
         Ok(())
+    }
+    async fn page(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<ListPage<Order>> {
+        let p = &self.core.purchasing;
+        let overdue = self.overdue_only().then_some(self.today);
+        let browse = browse_of(&self.list);
+        super::or_page(if self.tab() == TO_APPROVE {
+            p.browse_orders_to_approve(db, scope, companies, overdue, &browse)
+                .await
+        } else {
+            let status = OrderStatus::parse(self.tab());
+            p.browse_orders(db, scope, companies, status, overdue, &browse)
+                .await
+        })
     }
     /// Suppliers and tax codes follow the company chosen on the draft, not the
     /// list filter. Archived companies are not writable.
@@ -557,7 +560,12 @@ impl Orders {
                 })
             })
             .collect();
-        let hrefs: Vec<_> = TABS
+        // Only an approver has anything to approve.
+        let shown: Vec<&str> = TABS
+            .into_iter()
+            .filter(|tab| *tab != TO_APPROVE || self.can_approve || self.tab() == TO_APPROVE)
+            .collect();
+        let hrefs: Vec<_> = shown
             .iter()
             .map(|t| {
                 let mut query = self.list.to_params();
@@ -569,12 +577,12 @@ impl Orders {
                 params::address(ORDERS_PATH, &query)
             })
             .collect();
-        let ids: Vec<_> = TABS.iter().map(|t| format!("order-tab-{t}")).collect();
+        let ids: Vec<_> = shown.iter().map(|t| format!("order-tab-{t}")).collect();
         let tabs = render(&Tabs {
             id: "order-tabs",
             label: "Order statuses",
             class: "",
-            tabs: TABS
+            tabs: shown
                 .iter()
                 .zip(&hrefs)
                 .zip(&ids)
@@ -667,6 +675,8 @@ impl Orders {
                     "No purchase orders match this search."
                 } else if self.overdue_only() {
                     "No overdue purchase orders."
+                } else if self.tab() == TO_APPROVE {
+                    "No purchase orders need your approval."
                 } else {
                     "No purchase orders here"
                 },
@@ -675,6 +685,8 @@ impl Orders {
                 } else if self.overdue_only() {
                     "Sent and partially received orders past their expected delivery date appear here."
                         .to_owned()
+                } else if self.tab() == TO_APPROVE {
+                    String::new()
                 } else if self.tab() == "all" {
                     "Orders you draft appear here.".to_owned()
                 } else {

@@ -286,6 +286,31 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+## Who is told about an approval
+
+`src/approvals.rs` tells people inside the write's own transaction, so a page,
+AI Connect and another module's facade call all tell the same people.
+
+| What happens | Who gets a notification |
+| --- | --- |
+| A request or order is submitted, or an amendment sends an order back for approval | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, never the submitter (at most 500) |
+| It is returned to draft, rejected, or cancelled while submitted, by someone else | The person who submitted it, with the reason |
+
+Each notification opens the request or order. An opening order tells nobody.
+
+The bell's To do has two lists, **Purchase requests to approve** and
+**Purchase orders to approve**. `core.user.todo.list` gives an AI connection
+the same lists. An item leaves as soon as the record is no longer submitted;
+reading the notification does not remove it. Each list is one query: the
+five oldest, and a count up to 99, then `99+`. Its last link opens
+`?status=to_approve&company=`, the list's **To approve** tab, which holds the
+same records.
+
+A request under [approval rules](#multi-stage-purchase-request-approval-rules)
+is not in these lists. Workflow notifies its approvers and lists it under
+**Approvals**; Purchasing tells only the submitter, when it is rejected or
+someone else recalls it.
+
 ## Orders already partly billed
 
 For an order still open when the company starts here, a loader calls
@@ -368,8 +393,8 @@ with the supplier's or forwarder's company.
   `.configuration.manage`. Each decision writes a history row and an audited
   change in the same transaction, and tells the supplier or forwarder account
   that created the record when that account is still active (otherwise the
-  decision commits without a notification). A submission tells eligible staff
-  who can view and approve records in the buying company. The submission still
+  decision commits without a notification). A submission tells the
+  [people who may approve](#who-is-told-about-an-approval) an order in the buying company. The submission still
   commits when nobody can receive a notification.
 - **Delivery documents** appear on the supplier notice page and the staff
   notice record. A supplier can upload or replace a delivery note, packing
@@ -585,7 +610,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
   form (title, needed-by date, currency, category, justification, five line rows with optional estimated unit price; rows without
-  a description are ignored), an **Approval rules** button (`/workflow/approval-rules`) for `configuration.manage`, status tabs (`?status=`, `all` by default),
+  a description are ignored), an **Approval rules** button (`/workflow/approval-rules`) for `configuration.manage`, status tabs (`?status=`, `all` by default; approvers also get **To approve**),
   the requests FlexTable, searched and paged in SQL (25, 50 or 100 rows; search matches number, title, category or a line description; newest number first), and per row Submit (draft),
   Approve and Reject with a reason (submitted, when not in Workflow approval; otherwise **Open approval** linking to `/workflow/approvals/{id}`), Create order with a
   supplier and currency (approved) and Cancel with a reason (draft,
@@ -595,11 +620,11 @@ record before trying again. See the [shared write requirements](../README.md#mou
   live transport posts a form without the button that submitted it.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
-- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default), the orders FlexTable with a reference column, searched and paged in SQL (number, reference, opening reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
+- **Purchase orders** (Bilimbi `OrdersLive`): status tabs (`?status=`, `all` by default; approvers also get **To approve**), the orders FlexTable with a reference column, searched and paged in SQL (number, reference, opening reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
 - **Price agreements**: one list of effective-dated unit prices (showing minimum and optional "Below quantity"), searched and paged in SQL (supplier or item reference; 25, 50 or 100 rows). The form asks for supplier, item reference, currency, minimum quantity, optional "Below quantity" (the price applies below it), unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new overlapping agreement. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
 - **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list and one return page. The list is searched and paged in SQL (return number, order number or reason; 25, 50 or 100 rows; newest number first). The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
-- **Purchase request**: the record search and the request number open. It shows the title, status, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
-- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
+- **Purchase request**: the record search, the request number, a notification and the bell's To do open. It offers the same actions as the list's row (`web/request_actions.rs`) and shows the title, status, who asked, who decided and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
+- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer Submit; submitted orders offer Approve (except to their submitter) and, before any amendment, Return to draft; approved orders offer Mark as sent; sent and partially received orders offer Close. Nonfinal orders offer Cancel; the facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 

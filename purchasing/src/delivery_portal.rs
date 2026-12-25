@@ -686,8 +686,7 @@ pub(crate) async fn forwarder_bill_write(
     Ok(outcome)
 }
 
-/// Enumerate potential approvers in the buying company, then apply live staff
-/// standing and the effective grant checks before passing recipients to Base.
+/// Tells the buying company's order approvers.
 async fn notify_approvers(
     facade: &Purchasing,
     tx: &mut MutationTransaction<'_>,
@@ -695,61 +694,16 @@ async fn notify_approvers(
     company: i64,
     title: String,
 ) -> Result<()> {
-    const LIMIT: usize = 50;
-    const PAGE: i64 = 100;
     let scope = portal.scope();
-    let mut after = 0_i64;
-    let mut recipients = Vec::new();
-    let desk_accounts =
-        bilibi_user::UserService::list_company_accounts_on(tx.sql(), scope, company).await?;
-    let mut desks = desk_accounts
-        .into_iter()
-        .map(|account| account.id)
-        .peekable();
-    while recipients.len() < LIMIT {
-        let mut candidates =
-            bilibi_authz::holder_page(tx.sql(), scope, after, crate::APPROVE_ORDERS, PAGE).await?;
-        let final_page = candidates.len() < PAGE as usize;
-        let end = if final_page {
-            i64::MAX
-        } else {
-            candidates.last().copied().unwrap_or_default()
-        };
-        while desks.peek().is_some_and(|account| *account <= end) {
-            candidates.extend(desks.next());
-        }
-        candidates.sort_unstable();
-        candidates.dedup();
-        let Some(&last) = candidates.last() else {
-            break;
-        };
-        after = last;
-        let staff = facade
-            .authentication
-            .live_staff(tx.sql(), scope, &candidates)
-            .await?;
-        for account in staff {
-            let effective = bilibi_authz::effective_capabilities_in_company(
-                tx.sql(),
-                scope,
-                account,
-                Some(company),
-            )
-            .await?;
-            if effective.allowed.contains(crate::APPROVE_ORDERS)
-                && effective.allowed.contains(crate::VIEW)
-            {
-                recipients.push(account);
-                if recipients.len() == LIMIT {
-                    break;
-                }
-            }
-        }
-        if final_page {
-            break;
-        }
-    }
-    let recipients = facade.notifications.eligible(tx, &recipients).await?;
+    let people = crate::approvals::approvers(
+        &facade.authentication,
+        tx,
+        scope,
+        company,
+        crate::APPROVE_ORDERS,
+    )
+    .await?;
+    let recipients = facade.notifications.eligible(tx, &people).await?;
     if !recipients.is_empty() {
         facade
             .notifications

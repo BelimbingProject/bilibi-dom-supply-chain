@@ -3,6 +3,7 @@
 //! the current lines and sends a changed order back for approval, and goods
 //! recorded as received against a sent order or taken back when a receipt is
 //! reversed. Private to the facade.
+use crate::approvals::{self, Document};
 use crate::order_lifecycle::refuse;
 use crate::orders::{
     actor, insert_lines, locked, pricing_revision, require_status, saved, set_received,
@@ -194,7 +195,11 @@ pub(crate) async fn amend(
         })
     })
     .await?;
-    saved(tx, scope, company_id, order_id).await
+    let outcome = saved(tx, scope, company_id, order_id).await?;
+    if let (true, Outcome::Saved(order)) = (resubmitted, &outcome) {
+        approvals::submitted(tx, scope, &Document::order(order)).await?;
+    }
+    Ok(outcome)
 }
 
 /// One line's new received quantity, judged by `judge` (the receipt's
