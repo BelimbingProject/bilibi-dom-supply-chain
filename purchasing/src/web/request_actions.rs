@@ -2,7 +2,7 @@
 //! request's own page: submit, approve or reject, cancel, and order from an
 //! approved one. Every write but the order waits for the confirmation
 //! dialog, which acts on the action held here on the server.
-use super::{id, render, text, Core, Flash};
+use super::{capabilities_in, id, render, text, Core, Flash};
 use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
 use crate::{
     OrderFromRequest, Request, RequestStatus, Supplier, APPROVE_REQUESTS, MANAGE_ORDERS,
@@ -13,7 +13,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Button, Choice, ConfirmDialog, Field, Html, InputKind};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 const GONE: &str = "That purchase request is no longer available.";
 
@@ -42,7 +42,6 @@ struct Pending {
 struct Controls {
     id: i64,
     page: bool,
-    own: Option<String>,
     submit: Html,
     approve: Vec<Field>,
     reject: Vec<Field>,
@@ -52,41 +51,55 @@ struct Controls {
 
 #[derive(Default)]
 pub(super) struct RequestActions {
-    pub(super) can_manage: bool,
-    pub(super) can_approve: bool,
-    pub(super) can_order: bool,
+    /// What the reader holds in each company that owns a shown request.
+    grants: HashMap<i64, BTreeSet<&'static str>>,
     reader: i64,
     pending: Option<Pending>,
 }
 impl RequestActions {
-    /// Takes the reader's capabilities as they are now. A page calls it
-    /// before every write event; the shared operation checks once more.
-    pub(super) fn grant(&mut self, scope: &Scope, granted: &BTreeSet<&'static str>) {
+    /// Takes the reader's capabilities as they are now in `companies`.
+    pub(super) async fn grant(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        companies: BTreeSet<i64>,
+    ) -> Result<()> {
         self.reader = scope.user();
-        self.can_manage = granted.contains(MANAGE_REQUESTS);
-        self.can_approve = granted.contains(APPROVE_REQUESTS);
-        self.can_order = granted.contains(MANAGE_ORDERS);
+        self.grants.clear();
+        for company in companies {
+            let granted = capabilities_in(db, scope, company).await?;
+            self.grants.insert(company, granted);
+        }
+        Ok(())
+    }
+
+    pub(super) fn holds(&self, company: i64, capability: &str) -> bool {
+        self.grants
+            .get(&company)
+            .is_some_and(|granted| granted.contains(capability))
     }
 
     pub(super) fn dismiss(&mut self) {
         self.pending = None;
     }
 
-    fn permitted(&self, kind: &str) -> bool {
-        match kind {
-            "submit" | "cancel" => self.can_manage,
-            "decide" => self.can_approve,
-            "create_order" => self.can_order,
+    fn permitted(&self, kind: &str, company: i64) -> bool {
+        let capability = match kind {
+            "submit" | "cancel" => MANAGE_REQUESTS,
+            "decide" => APPROVE_REQUESTS,
+            "create_order" => MANAGE_ORDERS,
             _ => match self.pending.as_ref().map(|pending| pending.action) {
-                None => true,
-                Some(Action::Submit | Action::Cancel) => self.can_manage,
-                Some(Action::Approve | Action::Reject) => self.can_approve,
+                None => return true,
+                Some(Action::Submit | Action::Cancel) => MANAGE_REQUESTS,
+                Some(Action::Approve | Action::Reject) => APPROVE_REQUESTS,
             },
-        }
+        };
+        self.holds(company, capability)
     }
 
     /// One posted control or the dialog's answer, for a request among
-    /// `requests`. A drafted order answers its address and message.
+    /// `requests`, checked against the reader's capabilities in its company
+    /// now. A drafted order answers its address and message.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn event(
         &mut self,
@@ -99,7 +112,24 @@ impl RequestActions {
         flash: &mut Flash,
     ) -> Result<Option<(String, String)>> {
         let kind = text(payload, "type");
-        if !self.permitted(kind) {
+        let request_id = if kind == "confirm" {
+            let Some(pending) = &self.pending else {
+                return Ok(None);
+            };
+            Some(pending.request_id)
+        } else {
+            id(payload, "request_id")
+        };
+        let Some(request) = find(requests, request_id) else {
+            if kind == "confirm" {
+                self.pending = None;
+            }
+            flash.error(GONE);
+            return Ok(None);
+        };
+        self.grant(db, scope, BTreeSet::from([request.company_id]))
+            .await?;
+        if !self.permitted(kind, request.company_id) {
             flash.forbidden("work on purchase requests");
             return Ok(None);
         }
@@ -112,19 +142,15 @@ impl RequestActions {
                 _ => return Err(Error::Invalid),
             },
             "create_order" => {
-                return create_order(db, core, scope, credential, payload, requests, flash).await
+                return create_order(db, core, scope, credential, payload, request, flash).await
             }
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
-                    run(db, core, scope, credential, pending, requests, flash).await?;
+                    run(db, core, scope, credential, pending, request, flash).await?;
                 }
                 return Ok(None);
             }
             _ => return Err(Error::Invalid),
-        };
-        let Some(request) = find(requests, id(payload, "request_id")) else {
-            flash.error(GONE);
-            return Ok(None);
         };
         self.pending = Some(Pending {
             action,
@@ -165,7 +191,10 @@ impl RequestActions {
             field
         };
         let in_workflow = status == Submitted && request.approval_request_id.is_some();
-        let submit = if self.can_manage && status == Draft {
+        let can_manage = self.holds(request.company_id, MANAGE_REQUESTS);
+        let can_approve = self.holds(request.company_id, APPROVE_REQUESTS);
+        let can_order = self.holds(request.company_id, MANAGE_ORDERS);
+        let submit = if can_manage && status == Draft {
             let value = id.to_string();
             render(&Button {
                 id: &format!("request-submit-{id}"),
@@ -195,7 +224,7 @@ impl RequestActions {
         };
         let own = request.submitted_by_user_id == Some(self.reader);
         let decision = |form: &str, decision: &str| {
-            if self.can_approve && status == Submitted && !in_workflow && !own {
+            if can_approve && status == Submitted && !in_workflow && !own {
                 vec![
                     hidden(form, "request_id", id.to_string()),
                     hidden(form, "decision", decision.to_owned()),
@@ -207,7 +236,7 @@ impl RequestActions {
         };
         let approve = decision("decide", "approve");
         let reject = decision("reject", "reject");
-        let order = if self.can_order && status == Approved {
+        let order = if can_order && status == Approved {
             vec![
                 hidden("order-from", "request_id", id.to_string()),
                 Field::named("supplier_id")
@@ -235,29 +264,21 @@ impl RequestActions {
         } else {
             Vec::new()
         };
-        let cancel =
-            if self.can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow {
-                vec![
-                    hidden("cancel", "request_id", id.to_string()),
-                    reason("cancel", "Cancellation reason", true),
-                ]
-            } else {
-                Vec::new()
-            };
-        let own = page && own && self.can_approve && status == Submitted && !in_workflow;
-        let own = own.then(|| crate::Refusal::OwnRequest.text());
-        if submit.is_empty()
-            && approve.is_empty()
-            && order.is_empty()
-            && cancel.is_empty()
-            && own.is_none()
+        let cancel = if can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow
         {
+            vec![
+                hidden("cancel", "request_id", id.to_string()),
+                reason("cancel", "Cancellation reason", true),
+            ]
+        } else {
+            Vec::new()
+        };
+        if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
             return Ok(Html::EMPTY);
         }
         render(&Controls {
             id,
             page,
-            own,
             submit,
             approve,
             reject,
@@ -286,13 +307,9 @@ async fn create_order(
     scope: &Scope,
     credential: &str,
     payload: &Value,
-    requests: &[Request],
+    request: &Request,
     flash: &mut Flash,
 ) -> Result<Option<(String, String)>> {
-    let Some(request) = find(requests, id(payload, "request_id")) else {
-        flash.error(GONE);
-        return Ok(None);
-    };
     let order = OrderFromRequest {
         supplier_id: id(payload, "supplier_id"),
         currency_code: text(payload, "currency_code").to_owned(),
@@ -331,13 +348,9 @@ async fn run(
     scope: &Scope,
     credential: &str,
     pending: Pending,
-    requests: &[Request],
+    request: &Request,
     flash: &mut Flash,
 ) -> Result<()> {
-    let Some(request) = find(requests, Some(pending.request_id)) else {
-        flash.error(GONE);
-        return Ok(());
-    };
     let (contract, reason, message) = match pending.action {
         Action::Submit => (SUBMIT, None, "Request submitted for approval."),
         Action::Approve => (APPROVE, Some(pending.reason.as_str()), "Request approved."),

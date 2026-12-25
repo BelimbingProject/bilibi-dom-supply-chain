@@ -200,14 +200,8 @@ pub(crate) async fn decided(
     document: &Document,
 ) -> Result<()> {
     let bound = bound()?;
-    let people = approvers(
-        &bound.authentication,
-        tx,
-        scope,
-        document.company,
-        document.kind.capability(),
-    )
-    .await?;
+    let mut people = candidates(tx, scope, document.company, document.kind.capability()).await?;
+    people.push(scope.user());
     bound.notifications.todos_changed_for(tx, &people)
 }
 
@@ -235,9 +229,41 @@ pub(crate) async fn refused(
         .await
 }
 
+/// Everyone who may hold `capability` in `company`, unproven. The company's
+/// desks are read beside the holders, because the holder read sees company
+/// roles of the actor's desk only.
+async fn candidates(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+) -> Result<Vec<i64>> {
+    let mut people: Vec<i64> =
+        bilibi_user::UserService::list_company_accounts_on(tx.sql(), scope, company)
+            .await?
+            .into_iter()
+            .map(|account| account.id)
+            .collect();
+    let mut after = 0_i64;
+    loop {
+        let holders = bilibi_authz::holder_page(tx.sql(), scope, after, capability, PAGE).await?;
+        let next = holders
+            .last()
+            .copied()
+            .filter(|_| holders.len() == PAGE as usize);
+        people.extend(holders);
+        let Some(next) = next else {
+            break;
+        };
+        after = next;
+    }
+    people.sort_unstable();
+    people.dedup();
+    Ok(people)
+}
+
 /// The live staff who hold `capability` and [`VIEW`] in `company`, at most
-/// [`MAX_RECIPIENTS`]. The company's desks are read beside the holders,
-/// because the holder read sees company roles of the actor's desk only.
+/// [`MAX_RECIPIENTS`].
 pub(crate) async fn approvers(
     authentication: &Authentication,
     tx: &MutationTransaction<'_>,
@@ -245,36 +271,12 @@ pub(crate) async fn approvers(
     company: i64,
     capability: &str,
 ) -> Result<Vec<i64>> {
-    let mut after = 0_i64;
     let mut people = Vec::new();
-    let desk_accounts =
-        bilibi_user::UserService::list_company_accounts_on(tx.sql(), scope, company).await?;
-    let mut desks = desk_accounts
-        .into_iter()
-        .map(|account| account.id)
-        .peekable();
-    loop {
-        let mut candidates =
-            bilibi_authz::holder_page(tx.sql(), scope, after, capability, PAGE).await?;
-        let final_page = candidates.len() < PAGE as usize;
-        let end = if final_page {
-            i64::MAX
-        } else {
-            candidates.last().copied().unwrap_or_default()
-        };
-        while desks.peek().is_some_and(|account| *account <= end) {
-            candidates.extend(desks.next());
-        }
-        candidates.sort_unstable();
-        candidates.dedup();
-        let Some(&last) = candidates.last() else {
-            break;
-        };
-        after = last;
-        let staff = authentication
-            .live_staff(tx.sql(), scope, &candidates)
-            .await?;
-        for account in staff {
+    for page in candidates(tx, scope, company, capability)
+        .await?
+        .chunks(PAGE as usize)
+    {
+        for account in authentication.live_staff(tx.sql(), scope, page).await? {
             let effective = bilibi_authz::effective_capabilities_in_company(
                 tx.sql(),
                 scope,
@@ -288,9 +290,6 @@ pub(crate) async fn approvers(
                     return Ok(people);
                 }
             }
-        }
-        if final_page {
-            break;
         }
     }
     Ok(people)

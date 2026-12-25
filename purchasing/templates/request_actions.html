@@ -6,7 +6,6 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
 <div id="request-actions-{{ id }}" class="flex flex-wrap gap-2">
-{%- if let Some(own) = own %}<p class="w-full text-sm text-ink-muted">{{ own }}</p>{% endif -%}
 {{- submit -}}
 {%- if !approve.is_empty() -%}
 <form id="decide-{{ id }}" data-event="decide" class="flex {% if page %}flex-wrap{% else %}items-center{% endif %} gap-1">{% for field in approve %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% if page %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", class="whitespace-nowrap") %}Approve{% endcall %}{% else %}{% call ui::button(button_type="submit", class="whitespace-nowrap") %}Approve{% endcall %}{% endif %}</form>

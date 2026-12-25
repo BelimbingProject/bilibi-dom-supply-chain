@@ -10,10 +10,13 @@
 //! the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
-use super::{capabilities, or_empty, render, Core, Flash};
+use super::{can, capabilities, or_empty, render, Core, Flash};
 use crate::approvals::TO_APPROVE;
 use crate::contributions::REQUESTS_PATH;
-use crate::{ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, CONFIGURE};
+use crate::{
+    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, APPROVE_REQUESTS,
+    CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
+};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -25,7 +28,7 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -103,6 +106,9 @@ pub(super) struct Requests {
     columns: ListColumns,
     rows_changed: bool,
     can_configure: bool,
+    can_manage: bool,
+    /// Whether the reader may approve in any company.
+    approves: bool,
     creating: bool,
     actions: RequestActions,
     /// The draft form's header values and its line rows, as last posted.
@@ -154,6 +160,8 @@ impl Requests {
             columns,
             rows_changed: true,
             can_configure: false,
+            can_manage: false,
+            approves: false,
             creating: false,
             actions: RequestActions::default(),
             form: HashMap::new(),
@@ -181,9 +189,13 @@ impl Requests {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, &self.core, scope).await?;
         self.can_configure = granted.contains(CONFIGURE);
-        self.actions.grant(scope, &granted);
+        self.can_manage = granted.contains(MANAGE_REQUESTS);
+        let client = db.get().await?;
+        self.approves = !crate::approvals::companies(&**client, scope, APPROVE_REQUESTS)
+            .await?
+            .is_empty();
         (self.definitions, self.custom_controls) =
-            crate::custom::request_form(db, scope, self.actions.can_manage, &self.form).await?;
+            crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
             purchasing,
@@ -227,7 +239,13 @@ impl Requests {
                 .await?;
         self.total = page.total;
         self.requests = page.rows;
-        self.suppliers = if self.actions.can_order {
+        let owners: BTreeSet<i64> = self.requests.iter().map(|r| r.company_id).collect();
+        self.actions.grant(db, scope, owners).await?;
+        let orders = self
+            .requests
+            .iter()
+            .any(|r| self.actions.holds(r.company_id, MANAGE_ORDERS));
+        self.suppliers = if orders {
             or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
         } else {
             Vec::new()
@@ -301,10 +319,9 @@ impl Requests {
                 self.list.apply_filters(&posted);
             }
             "open_request" | "close_request" => {
-                let granted = capabilities(db, &self.core, scope).await?;
-                self.actions.grant(scope, &granted);
+                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
                 self.rows_changed = false;
-                if !self.actions.can_manage {
+                if !self.can_manage {
                     self.creating = false;
                     self.flash.forbidden("work on purchase requests");
                 } else {
@@ -315,29 +332,29 @@ impl Requests {
                 self.rows_changed = false;
                 self.actions.dismiss();
             }
-            "save_request" | "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
-                // The capability is read again for every write event; the
-                // shared operation checks it again when the write runs.
-                let granted = capabilities(db, &self.core, scope).await?;
-                self.actions.grant(scope, &granted);
-                if kind != "save_request" {
-                    self.redirect = self
-                        .actions
-                        .event(
-                            db,
-                            &self.core,
-                            scope,
-                            credential,
-                            payload,
-                            &self.requests,
-                            &mut self.flash,
-                        )
-                        .await?;
-                } else if self.actions.can_manage {
+            // The capability is read again for every write event; the
+            // shared operation checks it again when the write runs.
+            "save_request" => {
+                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                if self.can_manage {
                     self.save(db, scope, credential, payload).await?;
                 } else {
                     self.flash.forbidden("work on purchase requests");
                 }
+            }
+            "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
+                self.redirect = self
+                    .actions
+                    .event(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        payload,
+                        &self.requests,
+                        &mut self.flash,
+                    )
+                    .await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -477,7 +494,7 @@ impl Requests {
             })?;
             actions.push(&btn);
         }
-        if self.actions.can_manage {
+        if self.can_manage {
             let create =
                 super::lists::create_action("open-request", "Purchase request", "open_request")?;
             actions.push(&create);
@@ -504,9 +521,7 @@ impl Requests {
         // Only an approver has anything to approve.
         let shown: Vec<&str> = TABS
             .into_iter()
-            .filter(|tab| {
-                *tab != TO_APPROVE || self.actions.can_approve || self.tab() == TO_APPROVE
-            })
+            .filter(|tab| *tab != TO_APPROVE || self.approves || self.tab() == TO_APPROVE)
             .collect();
         let hrefs: Vec<String> = shown
             .iter()
@@ -614,10 +629,7 @@ impl Requests {
             &self.columns,
             &self.list,
             rows,
-            any_actions
-                || self.actions.can_manage
-                || self.actions.can_approve
-                || self.actions.can_order,
+            any_actions || self.can_manage,
             &["number", "status", "title"],
             self.total,
             EmptyState::missing(

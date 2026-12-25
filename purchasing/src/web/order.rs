@@ -6,7 +6,7 @@ use super::order_panels::{
 };
 use super::orders::{badge, label, supplier};
 use super::{capabilities_in, render, text, Core, Flash};
-use crate::{Order, OrderStatus, Refusal, APPROVE_ORDERS, MANAGE_ORDERS};
+use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
@@ -476,7 +476,6 @@ impl OrderPage {
             )?;
         }
         render(&Actions {
-            own: own.then(|| Refusal::OwnOrder.text()),
             buttons,
             forms,
             final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),

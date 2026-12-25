@@ -115,7 +115,8 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
-    can_approve: bool,
+    /// Whether the reader may approve in any company.
+    approves: bool,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -164,7 +165,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
-            can_approve: false,
+            approves: false,
             creating: false,
             framed,
             form: HashMap::new(),
@@ -198,7 +199,10 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
-        self.can_approve = can(db, &self.core, scope, APPROVE_ORDERS).await?;
+        let client = db.get().await?;
+        self.approves = !crate::approvals::companies(&**client, scope, APPROVE_ORDERS)
+            .await?
+            .is_empty();
         self.display = self.core.display_context(db, scope).await?;
         self.today = super::today(&self.display);
         self.definitions = if self.can_manage {
@@ -563,7 +567,7 @@ impl Orders {
         // Only an approver has anything to approve.
         let shown: Vec<&str> = TABS
             .into_iter()
-            .filter(|tab| *tab != TO_APPROVE || self.can_approve || self.tab() == TO_APPROVE)
+            .filter(|tab| *tab != TO_APPROVE || self.approves || self.tab() == TO_APPROVE)
             .collect();
         let hrefs: Vec<_> = shown
             .iter()

@@ -18,8 +18,6 @@ pub(super) const HEADER_ACTION_SLOT: &str = "record.purchasing_order.actions";
 #[derive(Template)]
 #[template(path = "order_actions.html")]
 pub(super) struct Actions {
-    /// Why the reader sees no Approve on an order they submitted.
-    pub(super) own: Option<String>,
     pub(super) buttons: Vec<Html>,
     pub(super) forms: Vec<ActionForm>,
     pub(super) final_status: Option<String>,

@@ -5,7 +5,7 @@
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;
 use super::{render, Core, Flash};
-use crate::{Request, RequestEvent, RequestLine, RequestStatus, Supplier};
+use crate::{Request, RequestEvent, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -14,7 +14,10 @@ use bilibi_ui::{
     params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
     ListSpec, ListState, RecordLink,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
 
@@ -73,9 +76,12 @@ impl RequestPage {
         self.suppliers.clear();
         if let Some(request) = &self.request {
             let company = request.company_id;
-            let granted = super::capabilities_in(db, scope, company).await?;
-            self.actions.grant(scope, &granted);
-            if self.actions.can_order && request.status == RequestStatus::Approved {
+            self.actions
+                .grant(db, scope, BTreeSet::from([company]))
+                .await?;
+            if self.actions.holds(company, MANAGE_ORDERS)
+                && request.status == RequestStatus::Approved
+            {
                 let purchasing = &self.core.purchasing;
                 self.suppliers =
                     super::or_empty(purchasing.list_suppliers(db, scope, company, true).await)?;
@@ -348,8 +354,6 @@ impl RequestPage {
                 let Some(request) = &self.request else {
                     return Err(Error::NotFound);
                 };
-                let granted = super::capabilities_in(db, scope, request.company_id).await?;
-                self.actions.grant(scope, &granted);
                 return self
                     .actions
                     .event(
