@@ -79,7 +79,12 @@ static OPERATIONS: &[Operation] = &[
         writes::CREATE,
         "Save a goods receipt",
         "Save a draft goods receipt against a sent order.",
-        &["receipt", "receiving"],
+        &[
+            "receipt",
+            "receiving",
+            "receive goods from a supplier",
+            "a delivery came in"
+        ],
         crate::MANAGE_RECEIPTS,
         writes::create_schema,
         &writes::CREATE_OP

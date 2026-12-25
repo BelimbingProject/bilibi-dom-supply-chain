@@ -106,7 +106,7 @@ static OPERATIONS: &[Operation] = &[
         picking_writes::PICKING_CREATE,
         "Create picking list",
         "Create a draft outbound picking list from a confirmed sales order or explicit lines.",
-        &["warehouse", "picking", "create"],
+        &["warehouse", "picking", "create", "pick goods for an order"],
         crate::PICKING_MANAGE,
         picking_writes::create_schema,
         &picking_writes::CREATE_PICKING_HANDLER

@@ -88,7 +88,7 @@ static OPERATIONS: &[Operation] = &[
         writes::CREATE,
         "Create a transfer order",
         "Create a draft two-step transfer order between two distinct locations.",
-        &["warehouse", "transfer", "draft"],
+        &["warehouse", "transfer", "draft", "move stock to another warehouse"],
         crate::MANAGE,
         writes::create_schema,
         &writes::CREATE_OP
