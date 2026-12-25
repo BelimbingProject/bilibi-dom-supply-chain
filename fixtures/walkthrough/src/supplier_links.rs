@@ -311,8 +311,9 @@ pub async fn run(
     Ok(())
 }
 
-/// A supplier from before Core links: the edit links it once, to a free vendor
-/// of its company, and its open order learns the party.
+/// A supplier from before Core links: the edit links it once, to a vendor of
+/// its company, taking it from a duplicate nothing names, and its open order
+/// learns the party.
 async fn link_unlinked(
     db: &mut bilibi_database::Db,
     purchasing: &Purchasing,
@@ -333,6 +334,17 @@ async fn link_unlinked(
             &[&legacy.id],
         )
         .await?;
+    let duplicate = saved(
+        purchasing
+            .create_supplier_for_party(
+                db,
+                manager,
+                COMPANY,
+                vendor,
+                &supplier("LEGACY-DUP", "Legacy Co. again"),
+            )
+            .await?,
+    )?;
     let order = match purchasing
         .create_order(
             db,
@@ -379,8 +391,9 @@ async fn link_unlinked(
                 .await?,
             Outcome::Refused(_)
         ),
-        "a vendor another supplier uses is refused",
+        "a vendor on a supplier with orders is refused",
     )?;
+    refuse_landed_cost_holder(db, purchasing, manager, client, legacy.id).await?;
     let linked = saved(
         purchasing
             .update_supplier(db, manager, COMPANY, legacy.id, &link(vendor))
@@ -389,6 +402,14 @@ async fn link_unlinked(
     check(
         linked.id == legacy.id && linked.party_id == Some(vendor),
         "linking keeps the supplier and sets its party",
+    )?;
+    let released = purchasing
+        .get_supplier(db, manager, COMPANY, duplicate.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        !released.active && released.party_id.is_none(),
+        "the unused duplicate gives up the vendor and is deactivated",
     )?;
     check(
         matches!(
@@ -418,5 +439,52 @@ async fn link_unlinked(
     check(
         kept.supplier_id == legacy.id && kept.lines[0].quantity == order.lines[0].quantity,
         "linking leaves the order unchanged",
+    )
+}
+
+/// A duplicate named only by a Receiving landed cost keeps its vendor.
+async fn refuse_landed_cost_holder(
+    db: &mut bilibi_database::Db,
+    purchasing: &Purchasing,
+    manager: &Scope,
+    client: &tokio_postgres::Client,
+    legacy: i64,
+) -> Result<()> {
+    let holder = saved(
+        purchasing
+            .create_supplier(db, manager, COMPANY, &supplier("CARRIER-CO", "Carrier Co."))
+            .await?,
+    )?;
+    let vendor = holder.party_id.ok_or(Error::Internal)?;
+    client
+        .execute(
+            "WITH cost AS (\
+               INSERT INTO supply_chain_receiving_landed_costs\
+               (tenant_id,company_id,landed_cost_number,effective_on,currency_code,supplier_id,\
+                created_by_user_id,inserted_at,updated_at) \
+               VALUES($1,$2,999999,current_date,'MYR',$3,1,now(),now()) RETURNING id) \
+             INSERT INTO supply_chain_receiving_landed_cost_events\
+             (tenant_id,company_id,landed_cost_id,to_status,actor_user_id,occurred_at) \
+             SELECT $1,$2,id,'draft',1,now() FROM cost",
+            &[&TENANT, &COMPANY, &holder.id],
+        )
+        .await?;
+    check(
+        matches!(
+            purchasing
+                .update_supplier(
+                    db,
+                    manager,
+                    COMPANY,
+                    legacy,
+                    &SupplierChanges {
+                        party: Some(("company".into(), vendor)),
+                        ..SupplierChanges::default()
+                    },
+                )
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "a vendor on a supplier with a landed cost is refused",
     )
 }

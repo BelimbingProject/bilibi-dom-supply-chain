@@ -28,10 +28,10 @@
 {% call dialog::modal(id="supplier-link-editor", title="Link vendor", cancel_event="close_link", owns_flash=true, messages=flash) %}
 <form id="supplier-link-form" data-event="save_link" class="p-4">
 {%- if let Some(field) = link.party %}
-<p class="pb-3">Choose the Core vendor that {{ link.supplier }} is. Its open orders get the link. This cannot be changed later.</p>
+<p class="pb-3">Choose the Core vendor that {{ link.supplier }} is. Its open orders get the link. A supplier already on that vendor is made inactive and gives it up, unless it has orders or other records. This cannot be changed later.</p>
 {% call forms::input(field=field) %}{% endcall %}
 {%- else %}
-<p class="pb-3">No Core vendor is free to link to {{ link.supplier }}. Add it in Core as a vendor of this company, then return here.</p>
+<p class="pb-3">No Core vendor is available for {{ link.supplier }}. Add it in Core as a vendor of this company, then return here.</p>
 {%- endif %}
 <div class="flex items-center gap-4 pt-2">
 {%- if link.party.is_some() %}

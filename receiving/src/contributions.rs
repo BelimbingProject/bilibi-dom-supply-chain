@@ -164,3 +164,31 @@ bilibi_menu::contribute!(
     .requires(Requirement::Capability(VIEW))
     .order(27)
 );
+
+fn names_supplier<'a>(
+    client: &'a dyn bilibi_tenancy::ProofClient,
+    tenant: i64,
+    company: i64,
+    supplier: i64,
+) -> bilibi_supply_chain_purchasing::SupplierRecordFuture<'a> {
+    Box::pin(async move {
+        Ok(client
+            .query_opt(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM supply_chain_receiving_landed_costs \
+                     WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3) \
+                 OR EXISTS (SELECT 1 FROM supply_chain_receiving_landed_cost_charges \
+                     WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3)",
+                &[&tenant, &company, &supplier],
+            )
+            .await?
+            .is_some())
+    })
+}
+inventory::submit! {
+    Contribution::new(
+        bilibi_supply_chain_purchasing::SUPPLIER_RECORD_CHECKS,
+        "supply_chain/receiving.landed_cost_suppliers",
+        provenance!(),
+        &bilibi_supply_chain_purchasing::SupplierRecordCheck { check: names_supplier },
+    )
+}

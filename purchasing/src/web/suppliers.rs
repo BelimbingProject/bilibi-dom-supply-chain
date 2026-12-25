@@ -244,7 +244,10 @@ impl Suppliers {
             self.supplier_form.get("company_id").map(String::as_str),
         ) {
             Some(company) if self.supplier_open => {
-                or_empty(purchasing.list_shared_parties(db, scope, company).await)?
+                let mut parties =
+                    or_empty(purchasing.list_vendor_parties(db, scope, company).await)?;
+                parties.retain(|party| party.holder.is_none());
+                parties
             }
             _ => Vec::new(),
         };
@@ -255,7 +258,7 @@ impl Suppliers {
         self.linking = linking.map(|(id, _)| id);
         self.candidates = match linking {
             Some((_, company)) => {
-                or_empty(purchasing.list_shared_parties(db, scope, company).await)?
+                or_empty(purchasing.list_vendor_parties(db, scope, company).await)?
             }
             None => Vec::new(),
         };
@@ -592,11 +595,14 @@ impl Suppliers {
                         self.candidates
                             .iter()
                             .map(|party| {
-                                let label = if party.kind == "person" {
+                                let mut label = if party.kind == "person" {
                                     format!("{} (person)", party.name)
                                 } else {
                                     format!("{} {}", party.code, party.name)
                                 };
+                                if let Some((_, code)) = &party.holder {
+                                    label.push_str(&format!(" (on supplier {code})"));
+                                }
                                 Choice::new(&label, format!("{}:{}", party.kind, party.id))
                             })
                             .collect(),

@@ -141,6 +141,9 @@ async fn preview_supplier_update(
             "party_kind": party.kind, "party_id": party.id, "name": party.name,
             "open_order_ids": orders.map_err(db)?,
         });
+        if let Some((supplier_id, code)) = party.holder {
+            review["link"]["deactivates"] = json!({"supplier_id": supplier_id, "code": code});
+        }
     }
     Ok(review)
 }
@@ -318,7 +321,7 @@ pub(crate) fn supplier_update_schema() -> Value {
         "supplier_id":{"type":"integer","minimum":1},
         "active":{"type":"boolean","description":"Required unless linking."},
         "party_kind":{"type":"string","enum":["company","person"],"description":"Link an unlinked supplier; send with party_id."},
-        "party_id":{"type":"integer","minimum":1,"description":"A current Core vendor of this company that no supplier uses. A link never changes."}
+        "party_id":{"type":"integer","minimum":1,"description":"A current Core vendor of this company. A supplier with no records that holds it is deactivated and gives it up."}
     }})
 }
 

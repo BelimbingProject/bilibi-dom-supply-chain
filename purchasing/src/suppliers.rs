@@ -573,51 +573,51 @@ fn company_errors(
         .collect()
 }
 
-/// A vendor relationship whose organisation is not yet a purchasing supplier.
+/// A vendor relationship and the purchasing supplier that holds it, if any.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedParty {
     pub kind: String,
     pub id: i64,
     pub code: String,
     pub name: String,
+    /// The holding supplier's ID and code.
+    pub holder: Option<(i64, String)>,
 }
 
-pub(crate) async fn shared_parties(
+pub(crate) async fn vendor_parties(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
 ) -> Result<Vec<SharedParty>> {
     let rows = client
         .query(
-            "SELECT 'company', c.id, c.code, c.name \
+            "SELECT 'company', c.id, c.code, c.name, s.id, s.code \
              FROM company_relationships r \
              JOIN company_relationship_roles role \
                ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
              JOIN companies c \
                ON c.tenant_id = r.tenant_id AND c.id = r.target_organisation_id AND c.deleted_at IS NULL \
+             LEFT JOIN supply_chain_purchasing_suppliers s \
+               ON s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+              AND s.party_kind = 'company' AND s.party_id = c.id \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_organisation_id IS NOT NULL \
                AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
                AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
-               AND NOT EXISTS ( \
-                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
-                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
-                   AND s.party_kind = 'company' AND s.party_id = c.id) \
              UNION ALL \
-             SELECT 'person', p.id, '', p.name \
+             SELECT 'person', p.id, '', p.name, s.id, s.code \
              FROM company_relationships r \
              JOIN company_relationship_roles role \
                ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
              JOIN persons p \
                ON p.tenant_id = r.tenant_id AND p.id = r.target_person_id AND p.retired_at IS NULL \
+             LEFT JOIN supply_chain_purchasing_suppliers s \
+               ON s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+              AND s.party_kind = 'person' AND s.party_id = p.id \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_person_id IS NOT NULL \
                AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
                AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
-               AND NOT EXISTS ( \
-                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
-                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
-                   AND s.party_kind = 'person' AND s.party_id = p.id) \
              ORDER BY 3, 4",
             &[&tenant, &company_id],
         )
@@ -629,6 +629,9 @@ pub(crate) async fn shared_parties(
                 id: row.try_get(1)?,
                 code: row.try_get(2)?,
                 name: row.try_get(3)?,
+                holder: row
+                    .try_get::<_, Option<i64>>(4)?
+                    .zip(row.try_get::<_, Option<String>>(5)?),
             })
         })
         .collect()
@@ -757,7 +760,8 @@ pub(crate) async fn prepare_update(
 }
 
 /// The vendor an unlinked supplier may be linked to: one of its company's
-/// vendors that no supplier uses yet, and for a company, one Core still proves.
+/// vendors that no supplier with records holds, and for a company, one Core
+/// still proves.
 async fn linkable(
     client: &(impl GenericClient + Sync),
     scope: &bilibi_tenancy::Scope,
@@ -765,26 +769,34 @@ async fn linkable(
     supplier: &Supplier,
     kind: &str,
     id: i64,
-) -> Result<std::result::Result<SharedParty, &'static str>> {
+) -> Result<std::result::Result<SharedParty, String>> {
     if supplier.party_id.is_some() {
-        return Ok(Err("cannot change once the supplier is linked"));
+        return Ok(Err("cannot change once the supplier is linked".into()));
     }
-    let Some(party) = shared_parties(client, scope.tenant(), supplier.company_id)
+    let Some(party) = vendor_parties(client, scope.tenant(), supplier.company_id)
         .await?
         .into_iter()
         .find(|party| party.kind == kind && party.id == id)
     else {
         return Ok(Err(
-            "must be a vendor of this company that no supplier uses; add it as a vendor in Core first",
+            "must be a current vendor of this company; add it as a vendor in Core first".into(),
         ));
     };
+    if let Some((holder, code)) = &party.holder {
+        let tenant = scope.tenant();
+        if crate::supplier_records::any(client, tenant, supplier.company_id, *holder).await? {
+            return Ok(Err(format!(
+                "belongs to supplier {code}, which has orders or other records, so it cannot be moved"
+            )));
+        }
+    }
     if party.kind == "company" {
         let organisation = bilibi_party_ids::OrganisationId::new(party.id)
             .map_err(|_| bilibi_database::Error::Invalid)?;
         match parties.organisation(client, scope, organisation).await {
             Ok(_) => {}
             Err(bilibi_database::Error::NotFound | bilibi_database::Error::Forbidden) => {
-                return Ok(Err("is archived or not available"))
+                return Ok(Err("is archived or not available".into()))
             }
             Err(error) => return Err(error),
         }
@@ -831,9 +843,35 @@ pub(crate) async fn update(
         Ok(update) => update,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
+    let duplicate = match link.as_ref().and_then(|party| party.holder.as_ref()) {
+        Some((holder, _)) => Some(
+            get(tx.sql(), scope.tenant(), company_id, *holder)
+                .await?
+                .ok_or(bilibi_database::Error::Internal)?,
+        ),
+        None => None,
+    };
     let updated = tx
         .mutate(move |sql| {
             Box::pin(async move {
+                let mut changes = Vec::with_capacity(2);
+                if let Some(duplicate) = duplicate {
+                    let row = sql
+                        .query_one(
+                            &format!(
+                                "UPDATE supply_chain_purchasing_suppliers SET party_kind=NULL,party_id=NULL,active=false,updated_at=now() AT TIME ZONE 'UTC' \
+                                 WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                            ),
+                            &[&company_id, &duplicate.id],
+                        )
+                        .await?;
+                    changes.push(Change {
+                        kind: "supply_chain.purchasing.supplier".into(),
+                        id: duplicate.id,
+                        old: to_json(&duplicate),
+                        new: to_json(&from_row(&row)?),
+                    });
+                }
                 let row = sql
                     .query_one(
                         &format!(
@@ -849,13 +887,13 @@ pub(crate) async fn update(
                     )
                     .await?;
                 let updated = from_row(&row)?;
-                let change = Change {
+                changes.push(Change {
                     kind: "supply_chain.purchasing.supplier".into(),
                     id: updated.id,
                     old: to_json(&current),
                     new: to_json(&updated),
-                };
-                Ok((updated, vec![change]))
+                });
+                Ok((updated, changes))
             })
         })
         .await?;

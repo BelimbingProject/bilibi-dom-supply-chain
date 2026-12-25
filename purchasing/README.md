@@ -160,8 +160,14 @@ changes, and neither does a Core party once set.
 A supplier recorded before Core links has no party. Link it with **Link vendor**
 on the Suppliers page, or with `supply_chain.purchasing.supplier.update`
 (`company_id`, `supplier_id`, `party_kind`, `party_id`). The party must be a
-current vendor of the buying company that no supplier uses; add it as a vendor
-in Core first. The supplier keeps its ID and orders. The same write records
+current vendor of the buying company; add it as a vendor in Core first. If
+another supplier already holds it, the same write takes the party from that
+duplicate and deactivates it, provided nothing names the duplicate: no order,
+order charge, price agreement or Receiving landed cost. Otherwise the link is
+refused. A module contributes its own check under
+`supply_chain/purchasing.supplier_record_checks`. Finance bills are not read
+here; they belong to the Core vendor, and ones that name an order need a
+supplier with that order. The supplier keeps its ID and orders. The same write records
 `supply_chain/purchasing.supplier_registered` for the supplier and for each of
 its open orders (submitted, approved, sent or partially received).
 
