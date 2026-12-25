@@ -3,14 +3,27 @@
 //! payables matching a bill line) reads one order line now, on its own
 //! client and scope. The request and answer are documented in `README.md`;
 //! that shape is the whole contract. Purchasing calls no port itself.
-use crate::{order_line, OrderLine};
-use bilibi_database::Error;
+use crate::{authorize, orders, OrderLine, OrderLineFacts, VIEW};
+use bilibi_database::{Error, Result};
 use bilibi_ports::{answer, on_client, request, PortClient, PortFuture, PortProvider, Value};
 use bilibi_tenancy::Scope;
 use serde_json::json;
+use tokio_postgres::GenericClient;
 
 /// The port ID, in this module's namespace.
 pub(crate) const ORDER_LINE: &str = "supply_chain/purchasing.order_line";
+
+/// [`Purchasing::get_order_line`] on any client, so the port answers on the
+/// caller's connection or transaction.
+pub(crate) async fn order_line(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    line_id: i64,
+) -> Result<Option<OrderLineFacts>> {
+    authorize(client, scope, company_id, VIEW).await?;
+    orders::line_facts(client, scope, company_id, line_id).await
+}
 
 fn decimal(value: rust_decimal::Decimal) -> String {
     value.to_string()

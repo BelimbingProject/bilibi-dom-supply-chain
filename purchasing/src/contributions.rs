@@ -119,6 +119,10 @@ inventory::submit! {
                         services.get(bilibi_currency::SERVICE)?,
                         services.get("base/tenancy.authentication")?,
                     )?;
+                    crate::approvals::bind(
+                        services.get("base/tenancy.authentication")?,
+                        services.get("base/notifications.sink")?,
+                    )?;
                     Ok(Arc::new(Purchasing::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
                         events,

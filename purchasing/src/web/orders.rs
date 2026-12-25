@@ -1,9 +1,11 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, or_empty, render, text, Core, Flash};
+use crate::approvals::TO_APPROVE;
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode, MANAGE_ORDERS,
+    ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
+    APPROVE_ORDERS, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -13,7 +15,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, BadgeKind, Choice, ColumnsOutcome, Combobox, EmptyState, Field, Filter,
     FilterToolbar, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState,
-    RecordLink, SortDir, StatusKind, Tab, Tabs, ToolbarControl,
+    RecordLink, SortDir, StatusKind, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -21,16 +23,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const TABS: [&str; 8] = [
-    "all",
-    "draft",
-    "submitted",
-    "approved",
-    "sent",
-    "partially_received",
-    "closed",
-    "cancelled",
-];
+mod tabs;
+use tabs::TABS;
+
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     with_pages(ListSpec {
@@ -112,6 +107,8 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
+    /// Whether the reader may approve in any company.
+    approves: bool,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -160,6 +157,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
+            approves: false,
             creating: false,
             framed,
             form: HashMap::new(),
@@ -193,6 +191,10 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        let client = db.get().await?;
+        self.approves = !crate::approvals::companies(&**client, scope, APPROVE_ORDERS)
+            .await?
+            .is_empty();
         self.display = self.core.display_context(db, scope).await?;
         self.today = super::today(&self.display);
         self.definitions = if self.can_manage {
@@ -221,36 +223,33 @@ impl Orders {
             Some(id) => vec![id],
             None => allowed,
         };
-        let overdue_before = self.overdue_only().then_some(self.today);
-        let mut page = super::or_page(
-            p.browse_orders(
-                db,
-                scope,
-                &listed,
-                OrderStatus::parse(self.tab()),
-                overdue_before,
-                &browse_of(&self.list),
-            )
-            .await,
-        )?;
+        let mut page = self.page(db, scope, &listed).await?;
         if realign(&mut self.list, page.total) {
-            page = super::or_page(
-                p.browse_orders(
-                    db,
-                    scope,
-                    &listed,
-                    OrderStatus::parse(self.tab()),
-                    overdue_before,
-                    &browse_of(&self.list),
-                )
-                .await,
-            )?;
+            page = self.page(db, scope, &listed).await?;
         }
         self.total = page.total;
         self.orders = page.rows;
         self.load_form_company(db, scope).await?;
         self.columns.load(&self.orders, |o| o.id.to_string());
         Ok(())
+    }
+    async fn page(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<ListPage<Order>> {
+        let p = &self.core.purchasing;
+        let overdue = self.overdue_only().then_some(self.today);
+        let browse = browse_of(&self.list);
+        super::or_page(if self.tab() == TO_APPROVE {
+            p.browse_orders_to_approve(db, scope, companies, overdue, &browse)
+                .await
+        } else {
+            let status = OrderStatus::parse(self.tab());
+            p.browse_orders(db, scope, companies, status, overdue, &browse)
+                .await
+        })
     }
     /// Suppliers and tax codes follow the company chosen on the draft, not the
     /// list filter. Archived companies are not writable.
@@ -557,37 +556,7 @@ impl Orders {
                 })
             })
             .collect();
-        let hrefs: Vec<_> = TABS
-            .iter()
-            .map(|t| {
-                let mut query = self.list.to_params();
-                query.insert("status".into(), (*t).into());
-                query.remove("page");
-                if let Some(company) = &self.company_query {
-                    query.insert("company".into(), company.clone());
-                }
-                params::address(ORDERS_PATH, &query)
-            })
-            .collect();
-        let ids: Vec<_> = TABS.iter().map(|t| format!("order-tab-{t}")).collect();
-        let tabs = render(&Tabs {
-            id: "order-tabs",
-            label: "Order statuses",
-            class: "",
-            tabs: TABS
-                .iter()
-                .zip(&hrefs)
-                .zip(&ids)
-                .map(|((t, h), id)| Tab {
-                    id,
-                    ..Tab::patch(
-                        h,
-                        &if *t == "all" { "All".into() } else { label(t) },
-                        self.tab() == *t,
-                    )
-                })
-                .collect(),
-        })?;
+        let tabs = self.tabs()?;
         let company_name = |order: &Order| {
             self.companies
                 .iter()
@@ -667,6 +636,8 @@ impl Orders {
                     "No purchase orders match this search."
                 } else if self.overdue_only() {
                     "No overdue purchase orders."
+                } else if self.tab() == TO_APPROVE {
+                    "No purchase orders need your approval."
                 } else {
                     "No purchase orders here"
                 },
@@ -675,6 +646,8 @@ impl Orders {
                 } else if self.overdue_only() {
                     "Sent and partially received orders past their expected delivery date appear here."
                         .to_owned()
+                } else if self.tab() == TO_APPROVE {
+                    String::new()
                 } else if self.tab() == "all" {
                     "Orders you draft appear here.".to_owned()
                 } else {

@@ -1,11 +1,9 @@
 //! Purchase order detail (Bilimbi `Purchasing.Web.OrderLive`). Transitions
 //! retain their action and reason on the server until the dialog answers.
 use super::lists::{sort, TwoLineCell};
-use super::order_panels::{
-    resolve_panels, ActionForm, Actions, Grid, OrderPanel, HEADER_ACTION_SLOT,
-};
+use super::order_panels::{resolve_panels, Grid, OrderPanel, HEADER_ACTION_SLOT};
 use super::orders::{badge, label, supplier};
-use super::{capabilities, render, text, Core, Flash};
+use super::{capabilities_in, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -13,11 +11,13 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, Field, FlashMap, FlexRow,
-    Html, InputKind, ListState, LivePanelAnchor, LivePanelStack, RowMode,
+    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListState,
+    LivePanelAnchor, LivePanelStack, RowMode,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
+
+mod actions;
 
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
@@ -109,6 +109,7 @@ pub(super) struct OrderPage {
     order: Option<Order>,
     can_manage: bool,
     can_approve: bool,
+    reader: i64,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -133,6 +134,7 @@ impl OrderPage {
             order: None,
             can_manage: false,
             can_approve: false,
+            reader: 0,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -191,14 +193,22 @@ impl OrderPage {
             format!("Purchase order #{}", o.order_number)
         })
     }
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
-        let grants = capabilities(db, &self.core, scope).await?;
+    /// What the reader may do now in the company that owns the order.
+    async fn grant(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let grants = match &self.order {
+            Some(order) => capabilities_in(db, scope, order.company_id).await?,
+            None => Default::default(),
+        };
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.reader = scope.user();
+        Ok(())
+    }
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         self.today = super::today(&self.display);
         if !rows_changed {
-            return Ok(());
+            return self.grant(db, scope).await;
         }
         self.order = match self
             .core
@@ -210,6 +220,7 @@ impl OrderPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        self.grant(db, scope).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         if let Some(o) = &self.order {
@@ -263,9 +274,7 @@ impl OrderPage {
             }
             "dismiss" => self.pending = None,
             "transition" | "confirm" => {
-                let grants = capabilities(db, &self.core, scope).await?;
-                self.can_manage = grants.contains(MANAGE_ORDERS);
-                self.can_approve = grants.contains(APPROVE_ORDERS);
+                self.grant(db, scope).await?;
                 let action = if text(payload, "type") == "transition" {
                     Action::parse(text(payload, "action"))
                 } else {
@@ -364,110 +373,6 @@ impl OrderPage {
             Err(message) => self.flash.error(message),
         };
         Ok(())
-    }
-    fn actions(&self, o: &Order) -> Result<Html> {
-        let button = |id: &str, label: &str, action: Action| {
-            render(&Button {
-                id,
-                button_type: "button",
-                event: "transition",
-                name: "action",
-                value: action.key(),
-                body: Html::text(label),
-                ..Button::default()
-            })
-        };
-        let mut buttons = vec![];
-        let mut forms = vec![];
-        if self.can_manage
-            && !o.opening
-            && matches!(o.status, OrderStatus::Approved | OrderStatus::Sent)
-        {
-            buttons.push(render(&Button {
-                id: "order-amend",
-                event: "amend_open",
-                body: Html::text("Amend"),
-                ..Button::default()
-            })?);
-        }
-        let mut add =
-            |id: &'static str, label: &str, action: Action, reason_label: &str| -> Result<()> {
-                forms.push(ActionForm {
-                    id,
-                    action: Field::named("action")
-                        .id(format!("{id}-action"))
-                        .kind(InputKind::Hidden)
-                        .value(action.key()),
-                    reason: {
-                        let field = Field::named("reason")
-                            .id(format!("{id}-reason"))
-                            .aria_label(reason_label)
-                            .placeholder("Reason")
-                            .attr("maxlength", "500")
-                            .wrapper_class("w-48");
-                        if matches!(action, Action::Approve) {
-                            field
-                        } else {
-                            field.required()
-                        }
-                    },
-                    button: render(&Button {
-                        button_type: "submit",
-                        variant: match action {
-                            Action::Approve => ButtonVariant::Primary,
-                            Action::Cancel => ButtonVariant::Danger,
-                            _ => ButtonVariant::Secondary,
-                        },
-                        body: Html::text(label),
-                        ..Button::default()
-                    })?,
-                });
-                Ok(())
-            };
-        if self.can_manage && o.status == OrderStatus::Draft {
-            buttons.push(button(
-                "order-submit",
-                "Submit for approval",
-                Action::Submit,
-            )?);
-        }
-        if self.can_approve && o.status == OrderStatus::Submitted {
-            add("order-decide", "Approve", Action::Approve, "Reason")?;
-            if o.amendment_count == 0 {
-                add("order-return", "Return to draft", Action::Return, "Reason")?;
-            }
-        }
-        if self.can_manage && o.status == OrderStatus::Approved {
-            buttons.push(button("order-send", "Mark as sent", Action::Send)?);
-        }
-        if self.can_manage && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
-        {
-            add("order-close", "Close", Action::Close, "Closing reason")?;
-        }
-        if self.can_manage
-            && !o.opening
-            && matches!(
-                o.status,
-                OrderStatus::PartiallyReceived | OrderStatus::Closed
-            )
-        {
-            buttons.push(super::returns::return_goods_button(o.id)?);
-        }
-        let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
-        if self.can_manage && !final_status {
-            add(
-                "order-cancel",
-                "Cancel order",
-                Action::Cancel,
-                "Cancellation reason",
-            )?;
-        }
-        render(&Actions {
-            buttons,
-            forms,
-            final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),
-            forbidden: !self.can_manage && !self.can_approve && !final_status,
-        })
     }
     fn instant(&self, id: String, at: SystemTime) -> Result<Html> {
         render(&Instant {
@@ -763,8 +668,8 @@ impl LiveState<Scope, Error> for OrderPage {
                     true
                 }
                 LiveInput::Event(p) if text(p, "type").starts_with("amend_") => {
-                    let grants = capabilities(request.db, &self.core, request.scope).await?;
-                    if !grants.contains(MANAGE_ORDERS) {
+                    self.grant(request.db, request.scope).await?;
+                    if !self.can_manage {
                         self.amendment = None;
                         self.flash.forbidden("change purchase orders");
                     } else if text(p, "type") == "amend_cancel" {

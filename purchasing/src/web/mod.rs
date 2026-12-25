@@ -20,6 +20,7 @@ mod orders;
 pub(crate) mod portal;
 mod prices;
 mod request;
+mod request_actions;
 mod requests;
 mod return_detail;
 mod returns;
@@ -323,6 +324,18 @@ async fn capabilities(
 ) -> Result<BTreeSet<&'static str>> {
     let client = db.get().await?;
     bilibi_authz::effective_capabilities(&**client, scope).await
+}
+
+/// The same in the company that owns a record, for the record's own page: a
+/// bell link opens records of companies other than the reader's desk.
+async fn capabilities_in(
+    db: &bilibi_database::Db,
+    scope: &Scope,
+    company: i64,
+) -> Result<BTreeSet<&'static str>> {
+    let client = db.get().await?;
+    let grants = bilibi_authz::effective_grants_in_company(&**client, scope, Some(company)).await?;
+    Ok(grants.allowed)
 }
 
 /// A read the page shows as empty when the grant or the company went away

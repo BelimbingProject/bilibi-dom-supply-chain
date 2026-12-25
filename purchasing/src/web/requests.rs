@@ -9,13 +9,13 @@
 //! wait for the shared confirmation dialog, which acts on the action held on
 //! the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
-use super::request::{confirm_dialog, row_actions, Action};
-use super::{capabilities, id, or_empty, render, text, Core, Flash};
-use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
+use super::request_actions::RequestActions;
+use super::{can, capabilities, or_empty, render, Core, Flash};
+use crate::approvals::TO_APPROVE;
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    NewRequest, NewRequestLine, OrderFromRequest, Request, RequestStatus, Supplier,
-    APPROVE_REQUESTS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
+    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, APPROVE_REQUESTS,
+    CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -26,9 +26,9 @@ use bilibi_ui::{
     params, Badge, Button, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
     InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -45,8 +45,9 @@ const LINE_FIELDS: [(&str, &str, &str); 5] = [
     ),
     ("external_item_ref", "Item reference", "item reference"),
 ];
-const TABS: [&str; 6] = [
+const TABS: [&str; 7] = [
     "all",
+    TO_APPROVE,
     "draft",
     "submitted",
     "approved",
@@ -81,14 +82,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("purchase request list spec")
 });
 
-/// A write that waits for confirmation, with the reason typed beside it.
-struct Pending {
-    action: Action,
-    request_id: i64,
-    reason: String,
-    revision: Option<String>,
-}
-
 #[derive(Template)]
 #[template(path = "requests.html")]
 struct View<'a> {
@@ -112,24 +105,25 @@ pub(super) struct Requests {
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
-    can_manage: bool,
     can_configure: bool,
+    can_manage: bool,
+    /// Whether the reader may approve in any company.
+    approves: bool,
     creating: bool,
-    can_approve: bool,
-    can_order: bool,
+    actions: RequestActions,
     /// The draft form's header values and its line rows, as last posted.
     form: HashMap<String, String>,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     requests: Vec<Request>,
     total: i64,
+    in_workflow: bool,
     suppliers: Vec<Supplier>,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
     /// allowed company. Never stores company 0.
     company_query: Option<String>,
     company_search: String,
-    pending: Option<Pending>,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -165,21 +159,21 @@ impl Requests {
             list: parse(query)?,
             columns,
             rows_changed: true,
-            can_manage: false,
             can_configure: false,
+            can_manage: false,
+            approves: false,
             creating: false,
-            can_approve: false,
-            can_order: false,
+            actions: RequestActions::default(),
             form: HashMap::new(),
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             requests: Vec::new(),
             total: 0,
+            in_workflow: false,
             suppliers: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
             company_search: String::new(),
-            pending: None,
             flash: Flash::default(),
             redirect: None,
         })
@@ -194,10 +188,12 @@ impl Requests {
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, &self.core, scope).await?;
-        self.can_manage = granted.contains(MANAGE_REQUESTS);
         self.can_configure = granted.contains(CONFIGURE);
-        self.can_approve = granted.contains(APPROVE_REQUESTS);
-        self.can_order = granted.contains(MANAGE_ORDERS);
+        self.can_manage = granted.contains(MANAGE_REQUESTS);
+        let client = db.get().await?;
+        self.approves = !crate::approvals::companies(&**client, scope, APPROVE_REQUESTS)
+            .await?
+            .is_empty();
         (self.definitions, self.custom_controls) =
             crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
         let purchasing = &self.core.purchasing;
@@ -229,22 +225,27 @@ impl Requests {
         if !self.rows_changed {
             return Ok(());
         }
-        let status = RequestStatus::parse(self.tab());
-        let mut page = super::or_page(
-            purchasing
-                .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
-                .await,
-        )?;
+        let mut page = self.page(db, scope, &listed).await?;
         if realign(&mut self.list, page.total) {
-            page = super::or_page(
-                purchasing
-                    .browse_requests(db, scope, &listed, status, &browse_of(&self.list))
-                    .await,
-            )?;
+            page = self.page(db, scope, &listed).await?;
         }
+        self.in_workflow = self.tab() == TO_APPROVE
+            && page.total == 0
+            && self.list.search.trim().is_empty()
+            && self
+                .core
+                .purchasing
+                .requests_in_workflow(db, scope, &listed)
+                .await?;
         self.total = page.total;
         self.requests = page.rows;
-        self.suppliers = if self.can_order {
+        let owners: BTreeSet<i64> = self.requests.iter().map(|r| r.company_id).collect();
+        self.actions.grant(db, scope, owners).await?;
+        let orders = self
+            .requests
+            .iter()
+            .any(|r| self.actions.holds(r.company_id, MANAGE_ORDERS));
+        self.suppliers = if orders {
             or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
         } else {
             Vec::new()
@@ -252,6 +253,26 @@ impl Requests {
         self.columns
             .load(&self.requests, |request| request.id.to_string());
         Ok(())
+    }
+
+    async fn page(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<ListPage<Request>> {
+        let purchasing = &self.core.purchasing;
+        let browse = browse_of(&self.list);
+        super::or_page(if self.tab() == TO_APPROVE {
+            purchasing
+                .browse_requests_to_approve(db, scope, companies, &browse)
+                .await
+        } else {
+            let status = RequestStatus::parse(self.tab());
+            purchasing
+                .browse_requests(db, scope, companies, status, &browse)
+                .await
+        })
     }
 
     async fn event(
@@ -298,8 +319,7 @@ impl Requests {
                 self.list.apply_filters(&posted);
             }
             "open_request" | "close_request" => {
-                let granted = capabilities(db, &self.core, scope).await?;
-                self.can_manage = granted.contains(MANAGE_REQUESTS);
+                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
@@ -310,90 +330,31 @@ impl Requests {
             }
             "dismiss" => {
                 self.rows_changed = false;
-                self.pending = None;
+                self.actions.dismiss();
             }
-            "save_request" | "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
-                // The capability is read again for every write event; the
-                // shared operation checks it again when the write runs.
-                let granted = capabilities(db, &self.core, scope).await?;
-                self.can_manage = granted.contains(MANAGE_REQUESTS);
-                self.can_approve = granted.contains(APPROVE_REQUESTS);
-                self.can_order = granted.contains(MANAGE_ORDERS);
-                if self.permitted(kind) {
-                    self.write(db, scope, credential, kind, payload).await?;
+            // The capability is read again for every write event; the
+            // shared operation checks it again when the write runs.
+            "save_request" => {
+                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                if self.can_manage {
+                    self.save(db, scope, credential, payload).await?;
                 } else {
                     self.flash.forbidden("work on purchase requests");
                 }
             }
-            _ => return Err(Error::Invalid),
-        }
-        Ok(())
-    }
-
-    fn permitted(&self, kind: &str) -> bool {
-        match kind {
-            "save_request" | "submit" | "cancel" => self.can_manage,
-            "decide" => self.can_approve,
-            "create_order" => self.can_order,
-            _ => match self.pending.as_ref().map(|pending| pending.action) {
-                None => true,
-                Some(Action::Submit | Action::Cancel) => self.can_manage,
-                Some(Action::Approve | Action::Reject) => self.can_approve,
-            },
-        }
-    }
-
-    /// Holds a confirmed action until the dialog answers; a request the
-    /// form no longer names is refused at once.
-    fn hold(&mut self, action: Action, payload: &Value) {
-        match id(payload, "request_id") {
-            Some(request_id) => {
-                let revision = if matches!(action, Action::Approve | Action::Reject) {
-                    let Some(request) = self.requests.iter().find(|row| row.id == request_id)
-                    else {
-                        self.flash
-                            .error("That purchase request is no longer available.");
-                        return;
-                    };
-                    Some(crate::agent_operations::requests::revision(request))
-                } else {
-                    None
-                };
-                self.pending = Some(Pending {
-                    action,
-                    revision,
-                    request_id,
-                    reason: text(payload, "reason").to_owned(),
-                })
-            }
-            None => self
-                .flash
-                .error("That purchase request is no longer available."),
-        }
-    }
-
-    async fn write(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-        kind: &str,
-        payload: &Value,
-    ) -> Result<()> {
-        match kind {
-            "save_request" => self.save(db, scope, credential, payload).await?,
-            "submit" => self.hold(Action::Submit, payload),
-            "decide" => match text(payload, "decision") {
-                "approve" => self.hold(Action::Approve, payload),
-                "reject" => self.hold(Action::Reject, payload),
-                _ => return Err(Error::Invalid),
-            },
-            "cancel" => self.hold(Action::Cancel, payload),
-            "create_order" => self.create_order(db, scope, credential, payload).await?,
-            "confirm" => {
-                if let Some(pending) = self.pending.take() {
-                    self.run(db, scope, credential, pending).await?;
-                }
+            "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
+                self.redirect = self
+                    .actions
+                    .event(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        payload,
+                        &self.requests,
+                        &mut self.flash,
+                    )
+                    .await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -463,89 +424,6 @@ impl Requests {
                 self.creating = true;
                 self.flash.error(message);
             }
-        }
-        Ok(())
-    }
-
-    async fn create_order(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-        payload: &Value,
-    ) -> Result<()> {
-        let Some(request_id) = id(payload, "request_id") else {
-            self.flash
-                .error("That purchase request is no longer available.");
-            return Ok(());
-        };
-        let order = OrderFromRequest {
-            supplier_id: id(payload, "supplier_id"),
-            currency_code: text(payload, "currency_code").to_owned(),
-            ..OrderFromRequest::default()
-        };
-        let Some(company) = self.company_of(request_id) else {
-            self.flash
-                .error("That purchase request is no longer available.");
-            return Ok(());
-        };
-        match super::calls::submit(
-            db,
-            &self.core,
-            scope,
-            credential,
-            "create_order",
-            crate::agent_operations::orders::CREATE_FROM_REQUEST,
-            super::calls::from_request(company, request_id, &order),
-        )
-        .await?
-        {
-            Ok(saved) => {
-                self.redirect = Some((
-                    super::orders::address(saved.number("id")?),
-                    format!(
-                        "Purchase order {} drafted from the request.",
-                        saved.number("order_number")?
-                    ),
-                ))
-            }
-            Err(message) => self.flash.error(message),
-        }
-        Ok(())
-    }
-
-    /// Runs a confirmed action; the operation authorizes it for the scope's
-    /// actor and records who performed it.
-    async fn run(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-        pending: Pending,
-    ) -> Result<()> {
-        let id = pending.request_id;
-        let Some(company) = self.company_of(id) else {
-            self.flash
-                .error("That purchase request is no longer available.");
-            return Ok(());
-        };
-        let (contract, reason, message) = match pending.action {
-            Action::Submit => (SUBMIT, None, "Request submitted for approval."),
-            Action::Approve => (APPROVE, Some(pending.reason.as_str()), "Request approved."),
-            Action::Reject => (REJECT, Some(pending.reason.as_str()), "Request rejected."),
-            Action::Cancel => (CANCEL, Some(pending.reason.as_str()), "Request cancelled."),
-        };
-        let mut input = super::calls::action(company, "request_id", id, reason);
-        if let Some(revision) = pending.revision {
-            input["expected_revision"] = json!(revision);
-        }
-        match super::calls::submit(
-            db, &self.core, scope, credential, "confirm", contract, input,
-        )
-        .await?
-        {
-            Ok(_) => self.flash.success(message),
-            Err(refusal) => self.flash.error(refusal),
         }
         Ok(())
     }
@@ -633,14 +511,19 @@ impl Requests {
             company_filter,
             tabs: self.tabs()?,
             requests: self.table()?,
-            dialog: self.dialog()?,
+            dialog: self.actions.dialog(&self.requests)?,
         }
         .render()
         .map_err(|_| Error::Internal)
     }
 
     fn tabs(&self) -> Result<Html> {
-        let hrefs: Vec<String> = TABS
+        // Only an approver has anything to approve.
+        let shown: Vec<&str> = TABS
+            .into_iter()
+            .filter(|tab| *tab != TO_APPROVE || self.approves || self.tab() == TO_APPROVE)
+            .collect();
+        let hrefs: Vec<String> = shown
             .iter()
             .map(|tab| {
                 let mut query = self.list.to_params();
@@ -652,11 +535,11 @@ impl Requests {
                 params::address(REQUESTS_PATH, &query)
             })
             .collect();
-        let ids: Vec<String> = TABS
+        let ids: Vec<String> = shown
             .iter()
             .map(|tab| format!("request-tab-{tab}"))
             .collect();
-        let tabs = TABS
+        let tabs = shown
             .iter()
             .zip(&hrefs)
             .zip(&ids)
@@ -711,19 +594,17 @@ impl Requests {
                         &super::request::status_label(request.status.as_str()),
                     ))?,
                 );
-            row.actions = row_actions(
-                request,
-                &self.suppliers,
-                self.can_manage,
-                self.can_approve,
-                self.can_order,
-            )?;
+            row.actions = self.actions.controls(request, &self.suppliers, false)?;
             any_actions |= !row.actions.is_empty();
             rows.push(row);
         }
         let searching = !self.list.search.trim().is_empty();
         let reason = if searching {
             "Try a number, a title or a line description.".to_owned()
+        } else if self.in_workflow {
+            "Requests under approval rules are in Approvals.".to_owned()
+        } else if self.tab() == TO_APPROVE {
+            String::new()
         } else if self.tab() == "all" {
             "Requests you create appear here.".to_owned()
         } else {
@@ -732,6 +613,15 @@ impl Requests {
                 super::request::status_label(self.tab()).to_lowercase()
             )
         };
+        let approvals = if self.in_workflow {
+            render(&Button {
+                href: "/workflow/approvals",
+                body: Html::text("Open Approvals"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
         paged_table(
             "requests-table",
             "Purchase requests",
@@ -739,25 +629,23 @@ impl Requests {
             &self.columns,
             &self.list,
             rows,
-            any_actions || self.can_manage || self.can_approve || self.can_order,
+            any_actions || self.can_manage,
             &["number", "status", "title"],
             self.total,
             EmptyState::missing(
                 if searching {
                     "No purchase requests match this search."
+                } else if self.in_workflow {
+                    "Nothing to approve here."
+                } else if self.tab() == TO_APPROVE {
+                    "No purchase requests need your approval."
                 } else {
                     "No purchase requests here"
                 },
                 reason,
-            ),
+            )
+            .action(approvals),
         )
-    }
-
-    fn dialog(&self) -> Result<Html> {
-        match &self.pending {
-            Some(pending) => confirm_dialog(&self.requests, pending.request_id, pending.action),
-            None => Ok(Html::EMPTY),
-        }
     }
 }
 
@@ -771,7 +659,7 @@ impl LiveState<Scope, Error> for Requests {
                     // Bilimbi's `handle_params`: another tab drops a held action.
                     self.company_query = values.get("company").cloned();
                     self.list = parse(values)?;
-                    self.pending = None;
+                    self.actions.dismiss();
                 }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
@@ -798,16 +686,6 @@ impl LiveState<Scope, Error> for Requests {
                 ..LiveBody::default()
             })
         })
-    }
-}
-
-impl Requests {
-    fn company_of(&self, id: i64) -> Option<i64> {
-        self.requests
-            .iter()
-            .find(|request| request.id == id)
-            .map(|request| request.company_id)
-            .filter(|company| *company > 0)
     }
 }
 

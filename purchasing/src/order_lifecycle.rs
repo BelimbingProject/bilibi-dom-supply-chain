@@ -3,6 +3,7 @@
 //! draft, submitted, approved, sent, closed or cancelled, with a submitted
 //! order returned to draft for correction. Every creation and transition
 //! writes its history row in the same mutation. Private to the facade.
+use crate::approvals::{self, Document};
 use crate::orders::{
     active_supplier, actor, currency_code, delete_draft_charges, delete_draft_lines,
     insert_charges, insert_event, insert_header, insert_lines, locked, mark_charge_currencies,
@@ -476,7 +477,11 @@ pub(crate) async fn submit(
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     refuse!(check_submit(tx.sql(), scope.tenant(), company_id, &order).await?);
     let to = OrderStatus::Submitted;
-    transition(tx, scope, company_id, order, to, Stamps::Submitted, None).await
+    let outcome = transition(tx, scope, company_id, order, to, Stamps::Submitted, None).await?;
+    if let Outcome::Saved(order) = &outcome {
+        approvals::submitted(tx, scope, &Document::order(order)).await?;
+    }
+    Ok(outcome)
 }
 
 pub(crate) fn check_approve(
@@ -502,6 +507,7 @@ pub(crate) async fn approve(
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     let reason = refuse!(check_approve(scope, &order, reason_text));
     let to = OrderStatus::Approved;
+    approvals::decided(tx, scope, &Document::order(&order)).await?;
     transition(tx, scope, company_id, order, to, Stamps::Approved, reason).await
 }
 
@@ -531,6 +537,10 @@ pub(crate) async fn return_to_draft(
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     let reason = refuse!(check_return(&order, reason_text));
     let to = OrderStatus::Draft;
+    let document = Document::order(&order);
+    approvals::decided(tx, scope, &document).await?;
+    let why = reason.as_deref().unwrap_or_default();
+    approvals::refused(tx, scope, &document, "was returned to draft", why).await?;
     transition(tx, scope, company_id, order, to, Stamps::Returned, reason).await
 }
 
@@ -599,6 +609,14 @@ pub(crate) async fn cancel(
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     let reason = refuse!(check_cancel(tx.sql(), scope, company_id, &order, reason_text).await?);
     let to = OrderStatus::Cancelled;
+    // An amended order cannot go back to draft, so cancelling is how an
+    // approver refuses it.
+    if order.status == OrderStatus::Submitted {
+        let document = Document::order(&order);
+        approvals::decided(tx, scope, &document).await?;
+        let why = reason.as_deref().unwrap_or_default();
+        approvals::refused(tx, scope, &document, "was cancelled", why).await?;
+    }
     transition(tx, scope, company_id, order, to, Stamps::Cancelled, reason).await
 }
 
