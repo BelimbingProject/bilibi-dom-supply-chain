@@ -74,7 +74,7 @@ pub struct PriceQuote {
     pub unit_price: Decimal,
 }
 
-/// Facts a blank order-line price is looked up with. `on` absent means today (UTC).
+/// Facts a blank order-line price is looked up with. `on` absent means the company's today.
 #[derive(Clone, Copy)]
 pub(crate) struct PriceAsk<'a> {
     pub supplier_id: i64,
@@ -432,8 +432,8 @@ pub(crate) async fn quote(
             "SELECT id, unit_price FROM supply_chain_purchasing_price_agreements \
              WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 AND currency_code=$4 \
                AND lower(external_item_ref)=lower($5) AND active \
-               AND effective_on <= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date) \
-               AND (effective_until IS NULL OR effective_until >= COALESCE($6::text::date, (now() AT TIME ZONE 'UTC')::date)) \
+               AND effective_on <= COALESCE($6::text::date, (SELECT base_company_today($1,$2))) \
+               AND (effective_until IS NULL OR effective_until >= COALESCE($6::text::date, (SELECT base_company_today($1,$2)))) \
                AND min_quantity <= $7 AND (max_quantity IS NULL OR $7 < max_quantity) \
              ORDER BY min_quantity DESC, effective_on DESC, id DESC LIMIT 1",
             &[

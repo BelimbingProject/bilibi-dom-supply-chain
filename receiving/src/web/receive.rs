@@ -61,6 +61,8 @@ pub(super) struct Receive {
     order_search: String,
     can_manage: bool,
     form: HashMap<String, String>,
+    /// Today where the order's company is, the receipt date the form starts on.
+    today: String,
     rows: HashMap<i64, HashMap<String, String>>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -76,6 +78,7 @@ impl Receive {
             order_search: String::new(),
             can_manage: false,
             form: HashMap::new(),
+            today: String::new(),
             rows: HashMap::new(),
             flash: Flash::default(),
             redirect: None,
@@ -94,6 +97,16 @@ impl Receive {
                 Err(e) => return Err(e),
             },
             None => None,
+        };
+        let company = match &self.order {
+            Some(order) => bilibi_party_ids::OrganisationId::new(order.company_id).ok(),
+            None => scope.current_company(),
+        };
+        self.today = {
+            let client = db.get().await?;
+            bilibi_datetime::company_today(&**client, scope, company)
+                .await?
+                .to_string()
         };
         // At most 50 matches. The order already open stays a choice even
         // when the search would leave it out.
@@ -338,7 +351,7 @@ impl Receive {
             received_on: field("received_on", "Received on")
                 .required()
                 .kind(InputKind::Date)
-                .value(value("received_on").unwrap_or_else(today)),
+                .value(value("received_on").unwrap_or_else(|| self.today.clone())),
             supplier_reference: field("supplier_reference", "Delivery note"),
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             lines,
@@ -420,11 +433,4 @@ fn order_label(order: &ReceivableOrder) -> String {
         ),
         None => format!("PO #{} · {supplier} · {status}", order.order_number),
     }
-}
-/// UTC today, the form's default receipt date (Bilimbi `Date.utc_today/0`).
-fn today() -> String {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .to_string()
 }

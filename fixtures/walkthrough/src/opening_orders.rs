@@ -357,9 +357,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         offset: 0,
         limit: 100,
     };
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     let overdue = p
         .browse_orders(db, manager, &[COMPANY], None, Some(today), &browse(""))
         .await?;

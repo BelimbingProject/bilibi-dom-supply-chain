@@ -16,7 +16,7 @@ Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a se
 
 Tenant Owner holds all five. The Staff role holds all except `opening-receipts.record`. Creation and line replacement also require Purchasing `view`. Posting always reads Purchasing and requires its `view`; accepted quantities additionally require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
 
-`NewReceipt` takes order ID, optional ISO `received_on` (omitted = UTC today), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
+`NewReceipt` takes order ID, optional ISO `received_on` (omitted = today where the company is), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
 
 Statuses are `draft`, `posted`, `cancelled`; kinds are `receipt`, `reversal`. A draft posts or cancels. Posting refreshes snapshots against the current order and requires `sent`/`partially_received`. A reversal is a separate numbered posted receipt with positive-direction quantities copied from the original, not a negative edit; the original stays posted. An original is reversed once; a reversal cannot be reversed. Correct it with a new receipt. Cancelling and reversing require a reason of at most 500 codepoints.
 
@@ -33,7 +33,7 @@ A company that moves from another system may have goods receipts that already ha
 - **No stock and no posting.** Receiving records no `goods_received` event, and no `receipt_reversed` event when the receipt is reversed. `list_postings` leaves both out. Any other reader of `Receipt` or `LineReceipt` must check `opening` before it treats a receipt as a goods movement.
 - **Own capability.** Receiving without stock can let a bill be matched and paid, so the write needs `supply-chain.receiving.opening-receipts.record`. Recording a new receipt also reads Purchasing (`supply-chain.purchasing.view`), and accepted quantities also need `supply-chain.purchasing.orders.receive`. Reversal needs the same capabilities as any other receipt.
 - **Safe to rerun.** `reference` is required and names the receipt in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first receipt with `already_recorded: true`, even after a reversal. The same reference with other facts is refused. To correct a receipt, reverse it and record it again under a new reference.
-- **Date.** `received_on` is required and may be any past date, up to today in UTC.
+- **Date.** `received_on` is required and may be any past date, up to today where the company is.
 - **Landed costs.** An opening receipt takes none, because Inventory holds no receipt to revalue.
 - **Labels.** The list, the record page and History show "Opening receipt", or "Opening receipt reversal". The record page also shows the reference.
 
@@ -85,7 +85,7 @@ Reading the tolerance and who set it through
 `supply-chain.receiving.configuration.manage`.
 
 When saving a draft in AI Connect, omit `received_on` to use today's date
-in UTC. To post, open the draft receipt with Purchasing view access and copy
+where the company is. To post, open the draft receipt with Purchasing view access and copy
 `posting_revision` into `expected_revision`. If the draft, order or
 tolerance version for accepted quantities changes before you commit,
 open the draft again and review the current revision. See the

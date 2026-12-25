@@ -8,7 +8,7 @@ use bilibi_supply_chain_purchasing::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{PageRequest, PageService};
-use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use jiff::{Timestamp, ToSpan};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
@@ -113,7 +113,7 @@ pub(super) async fn run(
         .first()
         .map(|s| s.id)
         .ok_or(Error::Internal)?;
-    let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+    let today = Timestamp::now().to_zoned(crate::zone()).date();
     let past = today.checked_sub(7.days()).unwrap_or(today).to_string();
     let future = today.checked_add(7.days()).unwrap_or(today).to_string();
 

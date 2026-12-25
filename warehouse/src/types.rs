@@ -273,7 +273,7 @@ pub struct NewShipmentLine {
     pub quantity: String,
 }
 
-/// `shipped_on: None` defaults to UTC today; `Some(blank)` is refused.
+/// `shipped_on: None` defaults to today where the company is; `Some(blank)` is refused.
 #[derive(Clone, Debug, Default)]
 pub struct NewShipment {
     pub shipped_on: Option<String>,
@@ -288,7 +288,7 @@ pub struct NewReceiptLine {
     pub quantity: String,
 }
 
-/// `received_on: None` defaults to UTC today; `Some(blank)` is refused.
+/// `received_on: None` defaults to today where the company is; `Some(blank)` is refused.
 #[derive(Clone, Debug, Default)]
 pub struct NewReceipt {
     pub received_on: Option<String>,

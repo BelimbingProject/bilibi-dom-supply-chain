@@ -109,7 +109,7 @@ pub(crate) async fn ship(
                          (tenant_id,company_id,transfer_order_id,shipped_on,\
                           source_location_code,in_transit_location_code,carrier_reference,\
                           notes,shipped_by_user_id,shipped_by_impersonator_id) \
-                         VALUES($1,$2,$3,COALESCE($4::text::date,(now() AT TIME ZONE 'UTC')::date),\
+                         VALUES($1,$2,$3,COALESCE($4::text::date,base_company_today($1,$2)),\
                           $5,$6,$7,$8,$9,$10) \
                          RETURNING id,shipment_number",
                         &[
@@ -315,7 +315,7 @@ pub(crate) async fn receive(
                          (tenant_id,company_id,transfer_order_id,received_on,\
                           in_transit_location_code,destination_location_code,notes,\
                           received_by_user_id,received_by_impersonator_id) \
-                         VALUES($1,$2,$3,COALESCE($4::text::date,(now() AT TIME ZONE 'UTC')::date),\
+                         VALUES($1,$2,$3,COALESCE($4::text::date,base_company_today($1,$2)),\
                           $5,$6,$7,$8,$9) \
                          RETURNING id,receipt_number",
                         &[

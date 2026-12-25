@@ -1733,3 +1733,12 @@ pub async fn run(url: &str) -> Result<()> {
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     Ok(())
 }
+
+/// The zone the proof's tenants are in: `WALKTHROUGH_ZONE`, else UTC. A proof
+/// dates its records there, as the product does.
+pub fn zone() -> jiff::tz::TimeZone {
+    std::env::var("WALKTHROUGH_ZONE")
+        .ok()
+        .and_then(|zone| jiff::tz::TimeZone::get(&zone).ok())
+        .unwrap_or(jiff::tz::TimeZone::UTC)
+}

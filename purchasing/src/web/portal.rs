@@ -21,7 +21,7 @@ use bilibi_ui::{
     Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field,
     FlashGroup, FlexRow, FlexTable, Form, Header, Html, InputKind,
 };
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 
 const LIMIT: i64 = 200;
 
@@ -98,6 +98,8 @@ struct PortalPage {
     operation: &'static str,
     id: i64,
     orders: Vec<crate::Order>,
+    /// Today where each ordering company is.
+    today: HashMap<i64, jiff::civil::Date>,
     order: Option<crate::Order>,
     notices: Vec<DeliveryNotice>,
     notice: Option<DeliveryNotice>,
@@ -118,6 +120,7 @@ impl PortalPage {
             operation,
             id,
             orders: Vec::new(),
+            today: HashMap::new(),
             order: None,
             notices: Vec::new(),
             notice: None,
@@ -133,6 +136,14 @@ impl PortalPage {
             form: HashMap::new(),
             line_errors: Vec::new(),
         }
+    }
+
+    /// Today where the order's company is.
+    fn today_of(&self, order: &crate::Order) -> jiff::civil::Date {
+        self.today
+            .get(&order.company_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     async fn load(&mut self, db: &Db, portal: &PortalScope) -> Result<()> {
@@ -204,6 +215,11 @@ impl PortalPage {
                     .await?;
             }
             _ => return Err(Error::NotFound),
+        }
+        for company in self.orders.iter().chain(&self.order).map(|o| o.company_id) {
+            if let Entry::Vacant(entry) = self.today.entry(company) {
+                entry.insert(super::today(db, portal.scope().tenant(), Some(company)).await?);
+            }
         }
         Ok(())
     }
@@ -481,7 +497,6 @@ impl PortalPage {
             ..Header::default()
         })?;
         let display = DisplayContext::anonymous();
-        let today = super::today(&display);
         let rows = self
             .orders
             .iter()
@@ -502,7 +517,7 @@ impl PortalPage {
                         "total",
                         t(bilibi_locale::money(order.total, order.minor_units)),
                     );
-                super::lists::with_expected(row, &display, order, today)
+                super::lists::with_expected(row, &display, order, self.today_of(order))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -589,11 +604,7 @@ impl PortalPage {
                 Fact {
                     title: "Expected",
                     id: "portal-order-expected",
-                    value: super::lists::expected_delivery(
-                        &display,
-                        order,
-                        super::today(&display),
-                    )?,
+                    value: super::lists::expected_delivery(&display, order, self.today_of(order))?,
                 },
             ],
         })?);

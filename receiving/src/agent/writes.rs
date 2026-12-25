@@ -66,7 +66,7 @@ fn new_receipt(input: &Value, order_id: i64) -> NewReceipt {
 
 fn reversal(input: &Value) -> Reversal {
     // The receipt page sends only the reason. The received date stays the
-    // operation's own UTC today, and the reversal does not take a note.
+    // company's today, and the reversal does not take a note.
     Reversal {
         reason: bilibi_agent_api::text_field(input, "reason"),
         received_on: None,

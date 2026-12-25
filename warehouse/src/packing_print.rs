@@ -258,10 +258,14 @@ impl Download<Scope, Error> for PackingPrint {
                 packing.customer_id,
                 packing.customer_code.as_deref(),
             );
+            let zone = {
+                let client = r.db.get().await?;
+                bilibi_datetime::company_zone(&**client, r.scope, Some(company)).await?
+            };
             let packed_date = packing.packed_at.and_then(|when| {
                 jiff::Timestamp::try_from(when)
                     .ok()
-                    .map(|ts| ts.to_zoned(jiff::tz::TimeZone::UTC).date())
+                    .map(|ts| ts.to_zoned(zone).date())
             });
 
             let (selected, accent) = {

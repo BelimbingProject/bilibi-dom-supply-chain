@@ -5,13 +5,6 @@ use crate::PriceAgreement;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
-pub(super) fn utc_today() -> String {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .to_string()
-}
-
 fn valid_currency(raw: &str) -> Option<String> {
     let code = raw.trim().to_ascii_uppercase();
     if code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase()) {

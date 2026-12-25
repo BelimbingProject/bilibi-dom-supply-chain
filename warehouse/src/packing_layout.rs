@@ -101,10 +101,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             optional: true,
             ..field(
                 "packed_date",
-                &[
-                    ("en", "Packed date (UTC)"),
-                    ("ms", "Tarikh dibungkus (UTC)"),
-                ],
+                &[("en", "Packed date"), ("ms", "Tarikh dibungkus")],
                 PrintKind::Date,
                 PrintValue::Date(date(2026, 11, 15)),
             )

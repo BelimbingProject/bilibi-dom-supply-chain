@@ -56,8 +56,8 @@ pub(crate) async fn prepare(
     }
     let future: bool = client
         .query_one(
-            "SELECT $1::text::date > (now() AT TIME ZONE 'UTC')::date",
-            &[&header.received_on],
+            "SELECT $3::text::date > base_company_today($1,$2)",
+            &[&scope.tenant(), &company, &header.received_on],
         )
         .await?
         .try_get(0)?;

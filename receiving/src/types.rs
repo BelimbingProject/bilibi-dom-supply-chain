@@ -142,7 +142,7 @@ pub struct NewReceiptLine {
     pub unit_weight: String,
 }
 
-/// `received_on: None` means UTC today; Some(blank) is invalid.
+/// `received_on: None` means today where the company is; Some(blank) is invalid.
 #[derive(Clone, Debug, Default)]
 pub struct NewReceipt {
     pub order_id: i64,
