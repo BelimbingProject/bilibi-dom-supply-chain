@@ -6,10 +6,11 @@
 //! A page checks its portal capability again on every write-shaped event;
 //! the facade checks it once more and repeats the party binding inside the
 //! write's transaction.
+mod bills;
 mod draft;
 use crate::{
     DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, FreightBill, FreightStatus,
-    NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
+    NewDeliveryNotice, Outcome, PortalScope, Purchasing, Refusal,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -19,8 +20,8 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     upload::{UploadSpec, Uploads},
-    Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field,
-    FlashGroup, FlexRow, FlexTable, Form, Header, Html, InputKind,
+    Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Combobox, EmptyState, Fact,
+    Facts, FlashGroup, FlexRow, FlexTable, Form, Header, Html,
 };
 use draft::Draft;
 use std::collections::{hash_map::Entry, HashMap};
@@ -114,7 +115,10 @@ struct PortalPage {
     bills: Vec<FreightBill>,
     shipments: Vec<DeliveryNotice>,
     uploads: Uploads,
-    can_upload: bool,
+    can_manage: bool,
+    selected_bill: Option<i64>,
+    edits: HashMap<i64, Draft>,
+    currency: Combobox,
     redirect: Option<String>,
     flash: super::Flash,
     form: Draft,
@@ -137,7 +141,10 @@ impl PortalPage {
                 UploadSpec::new(kind.as_str(), bilibi_ui::upload::MAX_FILE_SIZE)
                     .accept(["application/pdf", ".pdf"])
             })),
-            can_upload: false,
+            can_manage: false,
+            selected_bill: None,
+            edits: HashMap::new(),
+            currency: Combobox::default(),
             redirect: None,
             flash: super::Flash::default(),
             form: Draft::default(),
@@ -172,18 +179,6 @@ impl PortalPage {
                     .purchasing
                     .portal_supplier_notice(db, portal, self.id)
                     .await?;
-                self.can_upload = match &self.notice {
-                    Some(notice) if notice.status == DeliveryStatus::Draft => {
-                        let client = db.get().await?;
-                        bilibi_authz::holds_proof(
-                            &**client,
-                            portal.scope(),
-                            crate::contributions::PORTAL_SUPPLIER_MANAGE,
-                        )
-                        .await?
-                    }
-                    _ => false,
-                };
             }
             "bills" => {
                 self.shipments = self
@@ -196,6 +191,27 @@ impl PortalPage {
                     .await?;
             }
             _ => return Err(Error::NotFound),
+        }
+        if self.operation != "orders" {
+            let client = db.get().await?;
+            let permission = if self.operation == "bills" {
+                crate::contributions::PORTAL_FORWARDER_MANAGE
+            } else {
+                crate::contributions::PORTAL_SUPPLIER_MANAGE
+            };
+            self.can_manage =
+                bilibi_authz::holds_proof(&**client, portal.scope(), permission).await?;
+            if self.operation == "bills" && self.can_manage {
+                self.currency = crate::request_approval::currencies()?
+                    .combobox(
+                        &**client,
+                        portal.scope(),
+                        "bill-currency",
+                        "currency_code",
+                        "Currency",
+                    )
+                    .await?;
+            }
         }
         for company in self
             .orders
@@ -237,7 +253,7 @@ impl PortalPage {
                 if let Outcome::Saved(notice) = &outcome {
                     self.redirect = Some(format!("/portal/supply-chain/notices/{}", notice.id));
                 }
-                self.report(outcome)?;
+                self.report(outcome);
             }
             "save_notice" if self.operation == "notice" => {
                 self.form = Draft::posted(payload);
@@ -251,14 +267,14 @@ impl PortalPage {
                         .portal_update_notice(db, portal, self.id, &changes)
                         .await?
                 };
-                self.report(outcome)?;
+                self.report(outcome);
             }
             "cancel_notice" if self.operation == "notice" => {
                 let outcome = self
                     .purchasing
                     .portal_cancel_notice(db, portal, self.id)
                     .await?;
-                self.report(outcome)?;
+                self.report(outcome);
             }
             "upload_document" if self.operation == "notice" => {
                 let live = {
@@ -292,69 +308,20 @@ impl PortalPage {
                     .await
                 {
                     Ok(outcome) => {
-                        let edits = std::mem::take(&mut self.form);
-                        self.report(outcome)?;
-                        self.form = edits;
+                        Self::feedback(&mut self.flash, &mut Draft::default(), outcome);
                     }
                     Err(Error::Refused(message)) => self.flash.error(message),
                     Err(error) => return Err(error),
                 }
             }
-            "create_bill" => {
-                let input = NewFreightBill {
-                    notice_id: payload
-                        .get("notice_id")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|id| id.parse().ok())
-                        .unwrap_or(0),
-                    currency_code: self.field("currency_code"),
-                    amount: self.field("amount"),
-                    reference: self.field("reference"),
-                    notes: self.field("notes"),
-                };
-                let outcome = self
-                    .purchasing
-                    .portal_create_freight_bill(db, portal, &input)
-                    .await?;
-                self.report(outcome)?;
+            "create_bill" if self.operation == "bills" => {
+                self.create_bill(db, portal, payload).await?
             }
-            "submit_bill" => {
-                let Some(id) = payload
-                    .get("bill_id")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|id| id.parse().ok())
-                else {
-                    self.flash
-                        .error("That freight bill is no longer available.");
-                    return Ok(());
-                };
-                let outcome = self
-                    .purchasing
-                    .portal_submit_freight_bill(db, portal, id)
-                    .await?;
-                self.report(outcome)?;
+            "update_bill" if self.operation == "bills" => {
+                self.edit_bill(db, portal, payload).await?
             }
-            "update_bill" => {
-                let Some(id) = payload
-                    .get("bill_id")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|id| id.parse().ok())
-                else {
-                    self.flash
-                        .error("That freight bill is no longer available.");
-                    return Ok(());
-                };
-                let changes = crate::FreightChanges {
-                    currency_code: Some(posted(payload, "currency_code")),
-                    amount: Some(posted(payload, "amount")),
-                    reference: Some(posted(payload, "reference")),
-                    notes: Some(posted(payload, "notes")),
-                };
-                let outcome = self
-                    .purchasing
-                    .portal_update_freight_bill(db, portal, id, &changes)
-                    .await?;
-                self.report(outcome)?;
+            "open_bill" if self.operation == "bills" => {
+                self.selected_bill = posted(payload, "bill_id").parse().ok();
             }
             "clear-flash" => self
                 .flash
@@ -364,28 +331,23 @@ impl PortalPage {
         Ok(())
     }
 
-    fn field(&self, key: &str) -> String {
-        self.form.value(key, "")
+    fn report<T: Named>(&mut self, outcome: Outcome<T>) {
+        Self::feedback(&mut self.flash, &mut self.form, outcome);
     }
 
-    fn report<T>(&mut self, outcome: Outcome<T>) -> Result<()>
-    where
-        T: Named,
-    {
+    fn feedback<T: Named>(flash: &mut super::Flash, form: &mut Draft, outcome: Outcome<T>) {
         match outcome {
             Outcome::Saved(value) => {
-                self.flash
-                    .success(format!("{} #{} saved.", value.noun(), value.number()));
-                self.form = Draft::default();
+                flash.success(format!("{} #{} saved.", value.noun(), value.number()));
+                *form = Draft::default();
             }
             Outcome::Refused(Refusal::Invalid(errors)) => {
-                self.form.refused(errors);
-                self.flash.error("Check the values entered.");
+                form.refused(errors);
+                flash.error("Check the values entered.");
             }
-            Outcome::Refused(refusal) => self.flash.error(refusal.text()),
-            Outcome::CompanyArchived => self.flash.error("This company is archived and read-only."),
+            Outcome::Refused(refusal) => flash.error(refusal.text()),
+            Outcome::CompanyArchived => flash.error("This company is archived and read-only."),
         }
-        Ok(())
     }
 }
 
@@ -417,7 +379,10 @@ impl LiveState<PortalScope, Error> for PortalPage {
             let mut notice = None;
             if let LiveInput::Event(payload) = request.input {
                 self.event(request.db, request.scope, payload).await?;
-                if posted(payload, "type") != "clear-flash" {
+                if !matches!(
+                    posted(payload, "type").as_str(),
+                    "clear-flash" | "open_bill"
+                ) {
                     notice = self.flash.0.clone();
                 }
             }
@@ -438,7 +403,7 @@ impl LiveState<PortalScope, Error> for PortalPage {
     }
 
     fn uploads(&mut self) -> Option<&mut Uploads> {
-        self.can_upload.then_some(&mut self.uploads)
+        self.can_upload().then_some(&mut self.uploads)
     }
 }
 
@@ -608,6 +573,9 @@ impl PortalPage {
             rows,
             "No lines.",
         )?);
+        if !self.can_manage {
+            return Ok(body);
+        }
         // A create form with one quantity box per open line.
         let mut form = Html::EMPTY;
         for line in &order.lines {
@@ -648,6 +616,14 @@ impl PortalPage {
             ..Card::default()
         })?);
         Ok(body)
+    }
+
+    fn can_upload(&self) -> bool {
+        self.can_manage
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.status == DeliveryStatus::Draft)
     }
 
     fn notice_view(&self) -> Result<Html> {
@@ -706,7 +682,7 @@ impl PortalPage {
             rows,
             "No lines.",
         )?);
-        if notice.status == DeliveryStatus::Draft {
+        if self.can_upload() {
             let mut form = Html::EMPTY;
             for line in &notice.lines {
                 form.push(&self.form.quantity(
@@ -755,195 +731,8 @@ impl PortalPage {
         }
         body.push(&super::delivery_documents::portal_card(
             notice,
-            self.can_upload.then_some(&self.uploads),
+            self.can_upload().then_some(&self.uploads),
         )?);
-        Ok(body)
-    }
-
-    fn bills_view(&self) -> Result<Html> {
-        let mut body = render(&Header {
-            title: t("Freight bills"),
-            subtitle: "The shipments assigned to you, and the bills you raised.",
-            ..Header::default()
-        })?;
-        let rows = self
-            .shipments
-            .iter()
-            .map(|notice| {
-                Ok(FlexRow::new(notice.id.to_string())
-                    .slot("number", t(format!("ASN-{}", notice.notice_number)))
-                    .slot("order", t(format!("PO #{}", notice.order_number)))
-                    .slot("status", delivery_badge(notice.status)?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        body.push(&self.table_or_empty(
-            "portal-shipments",
-            "Assigned shipments",
-            &[
-                ("number", "Shipment"),
-                ("order", "Order"),
-                ("status", "Status"),
-            ],
-            rows,
-            "No shipments assigned to you yet.",
-        )?);
-        let mut bills_form = Html::EMPTY;
-        if !self.shipments.is_empty() {
-            bills_form.push(&render(
-                &Field::named("notice_id")
-                    .id("bill-notice")
-                    .label("Shipment")
-                    .kind(InputKind::Select)
-                    .options(
-                        self.shipments
-                            .iter()
-                            .map(|notice| {
-                                bilibi_ui::Choice::new(
-                                    format!("ASN-{}", notice.notice_number),
-                                    notice.id.to_string(),
-                                )
-                            })
-                            .collect(),
-                    ),
-            )?);
-            bills_form.push(&render(
-                &Field::named("currency_code")
-                    .id("bill-currency")
-                    .label("Currency")
-                    .value(self.field("currency_code")),
-            )?);
-            bills_form.push(&render(
-                &Field::named("amount")
-                    .id("bill-amount")
-                    .label("Amount")
-                    .value(self.field("amount")),
-            )?);
-            bills_form.push(&render(
-                &Field::named("reference")
-                    .id("bill-reference")
-                    .label("Reference")
-                    .value(self.field("reference")),
-            )?);
-            bills_form.push(&render(
-                &Field::named("notes")
-                    .id("bill-notes")
-                    .label("Notes")
-                    .value(self.field("notes")),
-            )?);
-            bills_form.push(&render(&Button {
-                id: "bill-create",
-                button_type: "button",
-                event: "create_bill",
-                body: t("Create draft bill"),
-                ..Button::default()
-            })?);
-            body.push(&render(&Card {
-                id: "portal-bill-editor",
-                body: bills_form,
-                ..Card::default()
-            })?);
-        }
-        let rows = self
-            .bills
-            .iter()
-            .map(|bill| {
-                let mut row = FlexRow::new(bill.id.to_string())
-                    .slot("number", t(format!("FB-{}", bill.bill_number)))
-                    .slot("shipment", t(format!("ASN-{}", bill.notice_number)))
-                    .slot(
-                        "amount",
-                        t(format!(
-                            "{} {}",
-                            bilibi_locale::money(bill.amount, bill.minor_units),
-                            bill.currency_code
-                        )),
-                    )
-                    .slot("status", freight_badge(bill.status)?);
-                if bill.status == FreightStatus::Draft {
-                    row = row.slot(
-                        "actions",
-                        Html::render(&Button {
-                            id: &format!("bill-submit-{}", bill.id),
-                            button_type: "button",
-                            event: "submit_bill",
-                            name: "bill_id",
-                            value: &bill.id.to_string(),
-                            body: t("Submit"),
-                            ..Button::default()
-                        })
-                        .unwrap_or(Html::EMPTY),
-                    );
-                }
-                Ok(row)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        body.push(&self.table_or_empty(
-            "portal-bills",
-            "Your freight bills",
-            &[
-                ("number", "Bill"),
-                ("shipment", "Shipment"),
-                ("amount", "Amount"),
-                ("status", "Status"),
-                ("actions", ""),
-            ],
-            rows,
-            "No freight bills yet.",
-        )?);
-        let mut editors = Html::EMPTY;
-        for bill in &self.bills {
-            if !matches!(bill.status, FreightStatus::Draft | FreightStatus::Submitted) {
-                continue;
-            }
-            let prefix = format!("bill-edit-{}", bill.id);
-            let mut amount = bill.amount.normalize();
-            amount.rescale(amount.scale().max(bill.minor_units));
-            let mut fields = Html::EMPTY;
-            fields.push(&render(
-                &Field::named("bill_id")
-                    .id(format!("{prefix}-id"))
-                    .kind(InputKind::Hidden)
-                    .value(bill.id.to_string()),
-            )?);
-            for (key, label, value) in [
-                ("currency_code", "Currency", bill.currency_code.clone()),
-                ("amount", "Amount", amount.to_string()),
-                (
-                    "reference",
-                    "Reference",
-                    bill.reference.clone().unwrap_or_default(),
-                ),
-                ("notes", "Notes", bill.notes.clone().unwrap_or_default()),
-            ] {
-                fields.push(&render(
-                    &Field::named(key)
-                        .id(format!("{prefix}-{key}"))
-                        .label(label)
-                        .value(value),
-                )?);
-            }
-            let form = format!("{prefix}-form");
-            let editor = render(&Form {
-                id: form.as_str(),
-                event: "update_bill",
-                body: fields,
-                actions: render(&Button {
-                    id: &format!("{prefix}-save"),
-                    button_type: "submit",
-                    body: t("Save bill"),
-                    ..Button::default()
-                })?,
-                ..Form::default()
-            })?;
-            editors.push(&editor);
-        }
-        if !editors.is_empty() {
-            body.push(&render(&Card {
-                id: "portal-bill-edit",
-                body: editors,
-                ..Card::default()
-            })?);
-        }
         Ok(body)
     }
 

@@ -4,7 +4,7 @@
 use crate::delivery_types::{
     FreightBill, FreightChanges, FreightEvent, FreightStatus, NewFreightBill,
 };
-use crate::validate::in_currency;
+use crate::validate::{in_currency, optional_text, Checks};
 use crate::{FieldError, Outcome, Refusal};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -201,14 +201,14 @@ pub(crate) async fn create(
     input: &NewFreightBill,
 ) -> Result<Outcome<FreightBill>> {
     let tenant = scope.tenant();
-    let amount = match parse_amount(&input.amount) {
-        Ok(amount) => amount,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
-    };
-    let mut currency_code = match currency(&input.currency_code) {
-        Ok(code) => code,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
-    };
+    let mut checks = Checks::default();
+    let amount = checks.take(parse_amount(&input.amount));
+    let mut currency_code = checks.take(currency(&input.currency_code));
+    let reference = checks.take(optional_text("reference", &input.reference, 100));
+    let notes = checks.take(optional_text("notes", &input.notes, 1000));
+    if let Err(errors) = checks.finish() {
+        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+    }
     match crate::request_approval::currencies()?
         .check(tx, scope, &currency_code)
         .await?
@@ -250,14 +250,6 @@ pub(crate) async fn create(
             target: "billed",
         }));
     }
-    let reference = match optional(&input.reference, 100) {
-        Ok(value) => value,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
-    };
-    let notes = match optional(&input.notes, 1000) {
-        Ok(value) => value,
-        Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),
-    };
     let (actor, impersonator) = actor;
     let id = tx
         .mutate(move |sql| {
@@ -315,8 +307,15 @@ pub(crate) async fn update(
     bill_id: i64,
     locked: &LockedBill,
     changes: &FreightChanges,
+    submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<FreightBill>> {
     let tenant = scope.tenant();
+    if submitter.is_some() && locked.status != FreightStatus::Draft {
+        return Ok(Outcome::Refused(transition_refusal(
+            locked.status,
+            "submitted",
+        )));
+    }
     if !matches!(
         locked.status,
         FreightStatus::Draft | FreightStatus::Submitted
@@ -326,28 +325,26 @@ pub(crate) async fn update(
             "edited",
         )));
     }
-    let amount = changes.amount.as_deref().map(parse_amount).transpose();
-    let currency_code = changes.currency_code.as_deref().map(currency).transpose();
-    let (amount, currency_code) = match (amount, currency_code) {
-        (Ok(amount), Ok(currency)) => (amount, currency),
-        (amount, currency) => {
-            let errors = [amount.err(), currency.err()]
-                .into_iter()
-                .flatten()
-                .collect();
-            return Ok(Outcome::Refused(Refusal::Invalid(errors)));
-        }
-    };
+    let mut checks = Checks::default();
+    let amount = changes
+        .amount
+        .as_deref()
+        .map(|value| checks.take(parse_amount(value)));
+    let currency_code = changes
+        .currency_code
+        .as_deref()
+        .map(|value| checks.take(currency(value)));
     let reference = changes
         .reference
         .as_deref()
-        .map(|value| optional(value, 100))
-        .transpose();
+        .map(|value| checks.take(optional_text("reference", value, 100)));
     let notes = changes
         .notes
         .as_deref()
-        .map(|value| optional(value, 1000))
-        .transpose();
+        .map(|value| checks.take(optional_text("notes", value, 1000)));
+    if let Err(errors) = checks.finish() {
+        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+    }
     if let Some(code) = &currency_code {
         if crate::request_approval::currencies()?
             .check(tx, scope, code)
@@ -372,12 +369,6 @@ pub(crate) async fn update(
             return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
         }
     }
-    let (Ok(reference), Ok(notes)) = (reference, notes) else {
-        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
-            "text",
-            "is too long",
-        )])));
-    };
     let company_id = locked.company_id;
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -393,6 +384,8 @@ pub(crate) async fn update(
                    currency_code=COALESCE($3,currency_code), amount=COALESCE($4,amount), \
                    reference=CASE WHEN $5 THEN $6 ELSE reference END, \
                    notes=CASE WHEN $7 THEN $8 ELSE notes END, version=version+1, \
+                   status=CASE WHEN $10 THEN 'submitted' ELSE status END, \
+                   submitted_at=CASE WHEN $10 THEN now() AT TIME ZONE 'UTC' ELSE submitted_at END, \
                    updated_at=now() AT TIME ZONE 'UTC' \
                  WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status IN ('draft','submitted')",
                 &[
@@ -405,6 +398,7 @@ pub(crate) async fn update(
                     &notes.is_some(),
                     &notes,
                     &bill_id,
+                    &submitter.is_some(),
                 ],
             )
             .await?;
@@ -421,71 +415,22 @@ pub(crate) async fn update(
                 old: to_json(&before),
                 new: to_json(&after),
             };
-            Ok(((), vec![change]))
-        })
-    })
-    .await?;
-    Ok(Outcome::Saved(
-        get(tx.sql(), scope, locked.company_id, bill_id)
-            .await?
-            .ok_or(Error::Internal)?,
-    ))
-}
-
-pub(crate) async fn submit(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    bill_id: i64,
-    locked: &LockedBill,
-    actor: (i64, Option<i64>),
-) -> Result<Outcome<FreightBill>> {
-    let tenant = scope.tenant();
-    if locked.status != FreightStatus::Draft {
-        return Ok(Outcome::Refused(transition_refusal(
-            locked.status,
-            "submitted",
-        )));
-    }
-    let company_id = locked.company_id;
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let before = sql
-                .query_one(
-                    &format!("{BILL_SELECT} WHERE b.tenant_id=$1 AND b.company_id=$2 AND b.id=$3"),
-                    &[&tenant, &company_id, &bill_id],
-                )
-                .await?;
-            let before = from_row(&before)?;
-            sql.execute(
-                "UPDATE supply_chain_purchasing_freight_bills SET status='submitted', \
-                   submitted_at=now() AT TIME ZONE 'UTC', version=version+1, \
-                   updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND status='draft'",
-                &[&tenant, &company_id, &bill_id],
-            )
-            .await?;
-            let (actor, impersonator) = actor;
-            let event = sql
-                .query_one(
-                    "INSERT INTO supply_chain_purchasing_freight_bill_events(tenant_id,company_id,bill_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
-                     VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
-                    &[&tenant, &company_id, &bill_id, &actor, &impersonator],
-                )
-                .await?;
-            let changes = vec![
-                Change {
-                    kind: "supply_chain.purchasing.freight_bill".into(),
-                    id: bill_id,
-                    old: to_json(&before),
-                    new: json!({"status": "submitted"}),
-                },
-                Change {
+            let mut changes = vec![change];
+            if let Some((actor, impersonator)) = submitter {
+                let event = sql
+                    .query_one(
+                        "INSERT INTO supply_chain_purchasing_freight_bill_events(tenant_id,company_id,bill_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
+                         VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
+                        &[&tenant, &company_id, &bill_id, &actor, &impersonator],
+                    )
+                    .await?;
+                changes.push(Change {
                     kind: "supply_chain.purchasing.freight_bill_event".into(),
                     id: event.get(0),
                     old: json!({}),
                     new: json!({"bill_id": bill_id, "from_status": "draft", "to_status": "submitted"}),
-                },
-            ];
+                });
+            }
             Ok(((), changes))
         })
     })
@@ -569,12 +514,4 @@ pub(crate) async fn decide(
             .await?
             .ok_or(Error::Internal)?,
     ))
-}
-
-fn optional(text: &str, max: usize) -> std::result::Result<Option<String>, FieldError> {
-    let text = text.trim();
-    if text.chars().count() > max {
-        return Err(FieldError::new("text", "is too long"));
-    }
-    Ok((!text.is_empty()).then(|| text.to_owned()))
 }

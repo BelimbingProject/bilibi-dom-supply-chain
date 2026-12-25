@@ -2025,13 +2025,14 @@ impl Purchasing {
         db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         bill_id: i64,
+        changes: &FreightChanges,
     ) -> Result<Outcome<FreightBill>> {
         delivery_portal::forwarder_bill_write(
             self,
             db,
             portal,
             bill_id,
-            delivery_portal::BillAction::Submit,
+            delivery_portal::BillAction::Submit(changes),
         )
         .await
     }

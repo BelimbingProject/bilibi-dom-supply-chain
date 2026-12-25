@@ -585,9 +585,9 @@ pub async fn run(
     check(
         matches!(
             purchasing
-                .portal_submit_freight_bill(db, &portal_f, bill.id)
+                .portal_submit_freight_bill(db, &portal_f, bill.id, &FreightChanges { notes: Some("Sent with bill".into()), ..FreightChanges::default() })
                 .await?,
-            Outcome::Saved(_)
+            Outcome::Saved(bill) if bill.notes.as_deref() == Some("Sent with bill")
         ),
         "the forwarder submits its bill",
     )?;
@@ -656,7 +656,7 @@ pub async fn run(
     check(
         matches!(
             purchasing
-                .portal_submit_freight_bill(db, &portal_f, second.id)
+                .portal_submit_freight_bill(db, &portal_f, second.id, &FreightChanges::default())
                 .await?,
             Outcome::Saved(_)
         ),

@@ -262,7 +262,7 @@ pub(crate) async fn forwarder_bills(
     let mut bills = client
         .query(
             &format!(
-                "{} WHERE b.tenant_id=$1 AND b.forwarder_id = ANY($2) ORDER BY b.bill_number DESC LIMIT $3",
+                "{} WHERE b.tenant_id=$1 AND b.forwarder_id = ANY($2) ORDER BY b.inserted_at DESC, b.id DESC LIMIT $3",
                 crate::freight::BILL_SELECT
             ),
             &[&tenant, &party.ids, &limit],
@@ -612,14 +612,14 @@ pub(crate) async fn supplier_notice_write(
 
 pub(crate) enum BillAction<'a> {
     Update(&'a crate::FreightChanges),
-    Submit,
+    Submit(&'a crate::FreightChanges),
 }
 
 impl BillAction<'_> {
     fn name(&self) -> &'static str {
         match self {
             Self::Update(_) => "supply_chain.purchasing.freight_bill.update",
-            Self::Submit => "supply_chain.purchasing.freight_bill.submit",
+            Self::Submit(_) => "supply_chain.purchasing.freight_bill.submit",
         }
     }
 }
@@ -667,12 +667,18 @@ pub(crate) async fn forwarder_bill_write(
     let portal = &live;
     let outcome = match action {
         BillAction::Update(changes) => {
-            crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes).await?
+            crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes, None).await?
         }
-        BillAction::Submit => {
-            let outcome =
-                crate::freight::submit(&mut tx, portal.scope(), bill_id, &locked, actor(portal))
-                    .await?;
+        BillAction::Submit(changes) => {
+            let outcome = crate::freight::update(
+                &mut tx,
+                portal.scope(),
+                bill_id,
+                &locked,
+                changes,
+                Some(actor(portal)),
+            )
+            .await?;
             if let Outcome::Saved(bill) = &outcome {
                 notify_approvers(
                     facade,
