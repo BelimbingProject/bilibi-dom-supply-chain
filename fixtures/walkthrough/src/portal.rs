@@ -720,7 +720,18 @@ pub async fn run(
         return Err(Error::Internal);
     };
     let Outcome::Saved(extra) = purchasing
-        .portal_submit_notice(db, &portal_a, extra.id, &DeliveryChanges::default())
+        .portal_submit_notice(
+            db,
+            &portal_a,
+            extra.id,
+            &DeliveryChanges {
+                lines: Some(vec![NewDeliveryLine {
+                    order_line_id: line.id,
+                    quantity: "2".into(),
+                }]),
+                ..DeliveryChanges::default()
+            },
+        )
         .await?
     else {
         return Err(Error::Internal);
@@ -753,6 +764,56 @@ pub async fn run(
                 .await?
                 .is_none(),
         "staff accept a delivery notice when the creator account is inactive",
+    )?;
+
+    check(
+        extra.lines[0].quantity == 2.into()
+            && purchasing
+                .portal_supplier_order(db, &portal_a, order.id)
+                .await?
+                .is_some_and(|detail| detail.available[&line.id] == 48.into()),
+        "the accepted notice claims the two units submitted, not the one originally saved",
+    )?;
+    let Outcome::Saved(_) = purchasing
+        .assign_forwarder(db, admin, COMPANY, extra.id, forwarder.id)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let assigned = purchasing
+        .portal_forwarder_notices(db, &portal_f, 10)
+        .await?;
+    check(
+        assigned.len() == 2 && assigned[1].id == notice.id,
+        "the earlier shipment is the second choice",
+    )?;
+    let input = NewFreightBill {
+        notice_id: assigned[1].id,
+        amount: "75.25".into(),
+        currency_code: "EUR".into(),
+        reference: "Freight 3".into(),
+        notes: "Second shipment".into(),
+    };
+    let Outcome::Saved(bill) = purchasing
+        .portal_create_freight_bill(db, &portal_f, &input)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    check(
+        purchasing
+            .portal_forwarder_bills(db, &portal_f, 10)
+            .await?
+            .iter()
+            .any(|saved| {
+                saved.id == bill.id
+                    && saved.notice_id == notice.id
+                    && saved.currency_code == "EUR"
+                    && saved.amount == rust_decimal::Decimal::new(7525, 2)
+                    && saved.reference.as_deref() == Some("Freight 3")
+                    && saved.notes.as_deref() == Some("Second shipment")
+            }),
+        "a draft for the second shipment retains all five entries",
     )?;
 
     println!("portal proof: isolated mode is the same run with only this Domain mounted");
