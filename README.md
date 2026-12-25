@@ -18,7 +18,7 @@ the module's facade; none reads its tables. Receiving and Purchasing share one m
 
 Purchasing publishes v1 `supply_chain/purchasing.order_approved`, `order_amended` and `order_status_changed` facts on subject `order:<id>` in those same mutation transactions. The [order event contract](purchasing/README.md#order-events-v1) covers exact decimal line snapshots, superseded generations, bounded parts and delivery ordering for Finance Payables' own three-way-match projection. The legacy order-line port stays compatible for same-domain callers; cross-domain consumers use events.
 
-Warehouse (`supply_chain/warehouse`) keeps its own schema independent of Purchasing and Receiving, subscribes to Commerce `order_confirmed` and `order_status_changed` v1 events for picking intake, and publishes the versioned `shipment_shipped`, `receipt_received`, `order_closed` and `packing_completed` events documented in [`warehouse/README.md`](warehouse/README.md#durable-event-contract-version-1).
+Warehouse (`supply_chain/warehouse`) keeps its own schema independent of Purchasing and Receiving, subscribes to Commerce `order_confirmed` and `order_status_changed` v1 and v2 events for picking intake, and publishes the versioned `shipment_shipped`, `receipt_received`, `order_closed` and `packing_completed` events documented in [`warehouse/README.md`](warehouse/README.md#durable-event-contract-version-1).
 
 ## Mount
 

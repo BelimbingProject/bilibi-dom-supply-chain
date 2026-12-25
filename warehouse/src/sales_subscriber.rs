@@ -1,7 +1,7 @@
 //! Durable Base Events subscriber for Commerce confirmed sales orders.
 //!
-//! Subscribes to `commerce/sales.order_confirmed` (v1) and
-//! `commerce/sales.order_status_changed` (v1) without naming Commerce crates or
+//! Subscribes to `commerce/sales.order_confirmed` (v1 and v2) and
+//! `commerce/sales.order_status_changed` (v1 and v2) without naming Commerce crates or
 //! reading Commerce tables. Stages confirmed sales orders and their lines
 //! idempotently by `event_id` and `event_key` so warehouse staff and agents can
 //! create picking lists from open order lines.
@@ -29,8 +29,8 @@ inventory::submit! {
         },
         &Subscriber {
             events: &[
-                On { event: ORDER_CONFIRMED_EVENT, versions: &[1] },
-                On { event: ORDER_STATUS_CHANGED_EVENT, versions: &[1] },
+                On { event: ORDER_CONFIRMED_EVENT, versions: &[1, 2] },
+                On { event: ORDER_STATUS_CHANGED_EVENT, versions: &[1, 2] },
             ],
             handler: &SalesOrdersSubscriber,
         },

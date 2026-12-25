@@ -75,7 +75,7 @@ Outbound picking lists (`PKL-<n>`) and packing lists (`PKG-<n>`) fulfill confirm
 
 ### Commerce sales order intake (`supply_chain/warehouse.sales_orders`)
 
-Warehouse subscribes to `commerce/sales.order_confirmed` (v1) and `commerce/sales.order_status_changed` (v1) without naming Commerce crates or reading Commerce tables. Incoming confirmed sales orders and their lines are staged idempotently by `event_id` and `event_key` in `supply_chain_warehouse_sales_orders` and `supply_chain_warehouse_sales_order_lines`. Staff and agents can create picking lists directly from open order lines (either on the `Confirmed sales orders` tab of `/supply-chain/picking-lists` or by passing `sales_order_id` with empty `lines` to `supply_chain.warehouse.picking_list.create`), or enter manual picking lists when Commerce is unmounted.
+Warehouse subscribes to `commerce/sales.order_confirmed` (v1 and v2) and `commerce/sales.order_status_changed` (v1 and v2) without naming Commerce crates or reading Commerce tables. Incoming confirmed sales orders and their lines are staged idempotently by `event_id` and `event_key` in `supply_chain_warehouse_sales_orders` and `supply_chain_warehouse_sales_order_lines`. Staff and agents can create picking lists directly from open order lines (either on the `Confirmed sales orders` tab of `/supply-chain/picking-lists` or by passing `sales_order_id` with empty `lines` to `supply_chain.warehouse.picking_list.create`), or enter manual picking lists when Commerce is unmounted.
 
 ### Picking, shared lot allocation & short picks
 
