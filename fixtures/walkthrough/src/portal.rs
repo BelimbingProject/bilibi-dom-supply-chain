@@ -183,7 +183,7 @@ pub async fn run(
         currency_code: "MYR".into(),
         lines: vec![NewOrderLine {
             description: "Portal proof goods".into(),
-            quantity: "10".into(),
+            quantity: "100".into(),
             unit: "piece".into(),
             unit_price: "5".into(),
             ..NewOrderLine::default()
@@ -326,7 +326,7 @@ pub async fn run(
         reference: "PROOF-A".into(),
         lines: vec![NewDeliveryLine {
             order_line_id: line.id,
-            quantity: "1".into(),
+            quantity: "30".into(),
         }],
         ..NewDeliveryNotice::default()
     };
@@ -387,6 +387,30 @@ pub async fn run(
         ),
         "a notice above the open quantity is refused",
     )?;
+    let Outcome::Saved(_) = purchasing
+        .record_receipt(
+            db,
+            admin,
+            COMPANY,
+            order.id,
+            &[bilibi_supply_chain_purchasing::ReceiptLine {
+                line_id: line.id,
+                quantity: 20.into(),
+            }],
+            rust_decimal::Decimal::ZERO,
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let mut competing = input.clone();
+    competing.lines[0].quantity = "51".into();
+    let Outcome::Saved(other) = purchasing
+        .portal_create_notice(db, &portal_a, &competing)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
     documents::run(
         &purchasing,
         db,
@@ -397,6 +421,64 @@ pub async fn run(
         &notice,
     )
     .await?;
+
+    let detail = purchasing
+        .portal_supplier_order(db, &portal_a, order.id)
+        .await?
+        .ok_or(Error::Internal)?;
+    let draft = purchasing
+        .portal_supplier_notice(db, &portal_a, other.id)
+        .await?
+        .ok_or(Error::Internal)?;
+    let submitted = purchasing
+        .portal_supplier_notice(db, &portal_a, notice.id)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        detail.available[&line.id] == 50.into()
+            && draft.lines[0].open == 50.into()
+            && submitted.lines[0].open == 80.into(),
+        "100 ordered, 20 received, 30 submitted leaves 50 and excludes each notice's own claim",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_create_notice(db, &portal_a, &competing)
+                .await?,
+            Outcome::Refused(_)
+        ) && matches!(
+            purchasing
+                .portal_update_notice(
+                    db,
+                    &portal_a,
+                    other.id,
+                    &DeliveryChanges {
+                        lines: Some(competing.lines.clone()),
+                        ..DeliveryChanges::default()
+                    }
+                )
+                .await?,
+            Outcome::Refused(_)
+        ) && matches!(
+            purchasing
+                .portal_submit_notice(db, &portal_a, other.id)
+                .await?,
+            Outcome::Refused(_)
+        ),
+        "creation, editing and a competing draft's submission all refuse 51",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_cancel_notice(db, &portal_a, other.id)
+                .await?,
+            Outcome::Saved(_)
+        ) && purchasing
+            .portal_supplier_order(db, &portal_a, order.id)
+            .await?
+            .is_some_and(|detail| detail.available[&line.id] == 50.into()),
+        "cancelled notices do not claim any quantity",
+    )?;
 
     println!("portal proof: forwarder and freight bill lifecycle");
     let forwarder = match purchasing

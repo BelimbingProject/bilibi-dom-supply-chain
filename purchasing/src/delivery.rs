@@ -80,6 +80,48 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
     })
 }
 
+/// Both reads and writes project the same three facts. The exclusion is
+/// either the joined notice's id or the order query's bound parameter.
+fn quantities(exclude: &'static str) -> String {
+    format!("ol.quantity,ol.received_quantity,\
+        COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
+          JOIN supply_chain_purchasing_delivery_notices n ON n.id=other.notice_id AND n.company_id=other.company_id AND n.tenant_id=other.tenant_id \
+          WHERE other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id AND other.order_line_id=ol.id \
+            AND other.notice_id IS DISTINCT FROM {exclude} AND n.status IN ('submitted','accepted')),0)")
+}
+
+fn available(ordered: Decimal, received: Decimal, elsewhere: Decimal) -> Decimal {
+    (ordered - received - elsewhere).max(Decimal::ZERO)
+}
+
+pub(crate) async fn open_quantities(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    order_id: i64,
+    notice_id: Option<i64>,
+) -> Result<std::collections::HashMap<i64, Decimal>> {
+    let facts = quantities("$4::bigint");
+    client
+        .query(
+            &format!(
+                "SELECT ol.id,{facts} FROM supply_chain_purchasing_order_lines ol \
+                  WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.order_id=$3 \
+                    AND ol.superseded_by_amendment_id IS NULL"
+            ),
+            &[&tenant, &company_id, &order_id, &notice_id],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0)?,
+                available(row.try_get(1)?, row.try_get(2)?, row.try_get(3)?),
+            ))
+        })
+        .collect()
+}
+
 /// Attaches lines, history and bills to notice headers, in a few reads for
 /// the whole page rather than a round trip per row.
 pub(crate) async fn load_notice_details(
@@ -94,16 +136,11 @@ pub(crate) async fn load_notice_details(
     let ids: Vec<i64> = notices.iter().map(|notice| notice.id).collect();
     let lines = client
         .query(
-            "SELECT l.notice_id,l.id,l.order_line_id,ol.line_number,ol.description,ol.unit,\
-             ol.quantity,ol.received_quantity,\
-             COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
-               JOIN supply_chain_purchasing_delivery_notices onotice ON onotice.id=other.notice_id AND onotice.company_id=other.company_id AND onotice.tenant_id=other.tenant_id \
-               WHERE other.order_line_id=l.order_line_id AND other.company_id=l.company_id \
-                 AND other.notice_id<>l.notice_id AND onotice.status IN ('submitted','accepted')),0),\
+            &format!("SELECT l.notice_id,l.id,l.order_line_id,ol.line_number,ol.description,ol.unit,{},\
              l.quantity \
              FROM supply_chain_purchasing_delivery_notice_lines l \
              JOIN supply_chain_purchasing_order_lines ol ON ol.id=l.order_line_id AND ol.company_id=l.company_id AND ol.tenant_id=l.tenant_id \
-             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id, ol.line_number",
+             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id, ol.line_number", quantities("l.notice_id")),
             &[&tenant, &ids],
         )
         .await?;
@@ -135,7 +172,6 @@ pub(crate) async fn load_notice_details(
                 let ordered: Decimal = row.try_get(6)?;
                 let received: Decimal = row.try_get(7)?;
                 let elsewhere: Decimal = row.try_get(8)?;
-                let open = ordered - received - elsewhere;
                 Ok(DeliveryLine {
                     id: row.try_get(1)?,
                     order_line_id: row.try_get(2)?,
@@ -145,11 +181,7 @@ pub(crate) async fn load_notice_details(
                     ordered,
                     received,
                     noticed_elsewhere: elsewhere,
-                    open: if open < Decimal::ZERO {
-                        Decimal::ZERO
-                    } else {
-                        open
-                    },
+                    open: available(ordered, received, elsewhere),
                     quantity: row.try_get(9)?,
                 })
             })
@@ -329,18 +361,18 @@ pub(crate) async fn validate_notice_lines(
     }
     let mut valid = Vec::with_capacity(lines.len());
     let mut errors = Vec::new();
-    let mut seen: Vec<i64> = Vec::new();
+    let mut open = open_quantities(client, tenant, company_id, order_id, notice_id).await?;
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
-        if line.order_line_id < 1 || seen.contains(&line.order_line_id) {
+        // Taking a line also refuses a second claim on the same line.
+        let Some(remaining) = open.remove(&line.order_line_id) else {
             errors.push(FieldError {
                 field: "line",
                 line: Some(number),
                 message: INVALID.into(),
             });
             continue;
-        }
-        seen.push(line.order_line_id);
+        };
         let quantity = match parse_quantity(number, &line.quantity) {
             Ok(quantity) => quantity,
             Err(error) => {
@@ -348,32 +380,7 @@ pub(crate) async fn validate_notice_lines(
                 continue;
             }
         };
-        let Some(row) = client
-            .query_opt(
-                "SELECT ol.quantity, ol.received_quantity \
-                   - COALESCE((SELECT sum(l.quantity) FROM supply_chain_purchasing_delivery_notice_lines l \
-                      JOIN supply_chain_purchasing_delivery_notices n ON n.id=l.notice_id AND n.company_id=l.company_id AND n.tenant_id=l.tenant_id \
-                      WHERE l.order_line_id=ol.id AND l.company_id=ol.company_id \
-                        AND n.status IN ('submitted','accepted') AND ($3::bigint IS NULL OR n.id<>$3)),0) \
-                 FROM supply_chain_purchasing_order_lines ol \
-                 JOIN supply_chain_purchasing_orders o ON o.id=ol.order_id AND o.company_id=ol.company_id AND o.tenant_id=ol.tenant_id \
-                 WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.id=$4 AND ol.order_id=$5 \
-                   AND ol.superseded_by_amendment_id IS NULL",
-                &[&tenant, &company_id, &notice_id, &line.order_line_id, &order_id],
-            )
-            .await?
-        else {
-            errors.push(FieldError {
-                field: "line",
-                line: Some(number),
-                message: INVALID.into(),
-            });
-            continue;
-        };
-        let ordered: Decimal = row.try_get(0)?;
-        let received: Decimal = row.try_get(1)?;
-        let open = ordered - received;
-        if quantity > open {
+        if quantity > remaining {
             errors.push(FieldError {
                 field: "quantity",
                 line: Some(number),

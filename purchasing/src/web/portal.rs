@@ -100,7 +100,7 @@ struct PortalPage {
     orders: Vec<crate::Order>,
     /// Today where each ordering company is.
     today: HashMap<i64, jiff::civil::Date>,
-    order: Option<crate::Order>,
+    order: Option<crate::SupplierOrder>,
     notices: Vec<DeliveryNotice>,
     notice: Option<DeliveryNotice>,
     bills: Vec<FreightBill>,
@@ -160,13 +160,6 @@ impl PortalPage {
                     .purchasing
                     .portal_supplier_order(db, portal, self.id)
                     .await?;
-                self.notices = self
-                    .purchasing
-                    .portal_supplier_notices(db, portal, LIMIT)
-                    .await?
-                    .into_iter()
-                    .filter(|notice| Some(notice.order_id) == self.order.as_ref().map(|o| o.id))
-                    .collect();
             }
             "notice" => {
                 self.notice = self
@@ -216,7 +209,12 @@ impl PortalPage {
             }
             _ => return Err(Error::NotFound),
         }
-        for company in self.orders.iter().chain(&self.order).map(|o| o.company_id) {
+        for company in self
+            .orders
+            .iter()
+            .chain(self.order.iter().map(|detail| &detail.order))
+            .map(|o| o.company_id)
+        {
             if let Entry::Vacant(entry) = self.today.entry(company) {
                 entry.insert(super::today(db, portal.scope().tenant(), Some(company)).await?);
             }
@@ -571,7 +569,7 @@ impl PortalPage {
     }
 
     fn order_view(&self) -> Result<Html> {
-        let Some(order) = &self.order else {
+        let Some(crate::SupplierOrder { order, available }) = &self.order else {
             return render(&EmptyState::missing(
                 "This purchase order is not available.",
                 "It may belong to another supplier, or the link is out of date.",
@@ -580,7 +578,6 @@ impl PortalPage {
         let display = DisplayContext::anonymous();
         let mut body = render(&Header {
             title: t(format!("Purchase order #{}", order.order_number)),
-            subtitle: "What we ordered and what you have sent.",
             ..Header::default()
         })?;
         body.push(&render(&Facts {
@@ -612,8 +609,7 @@ impl PortalPage {
             .lines
             .iter()
             .map(|line| {
-                let open =
-                    (line.quantity - line.received_quantity).max(rust_decimal::Decimal::ZERO);
+                let open = available.get(&line.id).copied().unwrap_or_default();
                 FlexRow::new(line.id.to_string())
                     .slot("number", t(line.line_number.to_string()))
                     .slot("description", t(&line.description))
@@ -641,7 +637,7 @@ impl PortalPage {
         let fields: Vec<Html> = order
             .lines
             .iter()
-            .filter(|line| line.quantity > line.received_quantity)
+            .filter(|line| available.get(&line.id).is_some_and(|open| !open.is_zero()))
             .map(|line| {
                 render(
                     &Field::named(format!("line[{}]", line.id))
@@ -649,13 +645,16 @@ impl PortalPage {
                         .label(format!("Line {} · {}", line.line_number, line.description))
                         .hint(format!(
                             "Open quantity {}",
-                            super::format_qty(line.quantity - line.received_quantity)
+                            super::format_qty(available[&line.id])
                         ))
                         .kind(InputKind::Text)
                         .value(self.field(&format!("line[{}]", line.id))),
                 )
             })
             .collect::<Result<Vec<_>>>()?;
+        if fields.is_empty() {
+            return Ok(body);
+        }
         let mut form = Html::EMPTY;
         for field in fields {
             form.push(&field);

@@ -378,7 +378,9 @@ with the supplier's or forwarder's company.
   `.../notices/{id}/documents/{kind}`). A notice's line quantity
   is capped at the open quantity: ordered, minus received, minus what the
   supplier's other submitted or accepted notices already claim. An over-ship
-  is refused by field.
+  is refused by field. The order, notice and final check use the same balance,
+  excluding the notice itself. Drafts reserve nothing. Submission checks again
+  under the buying company lock.
 - **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
   assigned to the forwarder and its own freight bills. It drafts a bill against
   one assigned notice, edits it while it is undecided, and submits it.
@@ -665,3 +667,25 @@ Purchase requests integrate with Platform `base/workflow` shared approvals under
 - **Company rules:** Configure stages and conditional rules (for example by amount threshold or category) on `/workflow/approval-rules` or through `supply_chain.purchasing.request.approval.rules` (`supply-chain.purchasing.configuration.manage`). Decisions, temporary cover, recall and exception reviews use the static Workflow contracts `supply_chain.purchasing.request.approval.decide`, `.delegate`, `.revoke`, `.recall` and `.review`.
 - **Execution:** When a company has published approval rules, `submit_request` resolves the request currency (or the company's base currency, refusing if neither is set), submits the request into `base/workflow` inside the same `MutationTransaction`, stores `approval_request_id`, and refuses direct `approve_request`/`reject_request`/`cancel_request` bypass (`Refusal::ManagedByWorkflow`). Distinct approvers across stages and preparer independence are enforced by Workflow; final approval moves the request to `approved`, rejection moves it to `rejected` with the reason, and recall returns it to `draft` with an incremented `version` for editing and resubmission. Companies without published rules keep single-stage direct approval.
 - **Order landed-cost inputs:** Order lines accept optional `unit_weight` (`numeric(20, 4)`, non-negative) and draft orders accept optional expected freight/handling `charges` (`description`, `charge_type`, `supplier_id`, `currency_code`, `amount`, `allocation_method` in `value` | `quantity` | `weight`). `supply_chain/receiving` snapshots the order's `currency_code` and each line's `unit_price` and `unit_weight` onto goods receipts.
+
+
+### Reviewing earlier delivery quantities
+
+To find issued notices that together exceed today's remaining quantity, run
+this read-only check for the tenant and buying company. Review the listed
+notice numbers on **Delivery notices** alongside goods already received.
+Receipts can reduce the balance after submission, so a match alone does
+not establish an over-shipment. The correction leaves issued notices intact.
+
+```sql
+SELECT n.order_id, ol.line_number, array_agg(n.notice_number ORDER BY n.notice_number) AS notices,
+       sum(l.quantity) - greatest(ol.quantity - ol.received_quantity, 0) AS excess
+FROM supply_chain_purchasing_delivery_notice_lines l
+JOIN supply_chain_purchasing_delivery_notices n
+  ON (n.tenant_id,n.company_id,n.id) = (l.tenant_id,l.company_id,l.notice_id)
+JOIN supply_chain_purchasing_order_lines ol
+  ON (ol.tenant_id,ol.company_id,ol.id) = (l.tenant_id,l.company_id,l.order_line_id)
+WHERE n.tenant_id = $1 AND n.company_id = $2 AND n.status IN ('submitted','accepted')
+GROUP BY n.order_id, ol.id
+HAVING sum(l.quantity) > greatest(ol.quantity - ol.received_quantity, 0);
+```

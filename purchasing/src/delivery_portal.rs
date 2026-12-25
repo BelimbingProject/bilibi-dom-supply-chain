@@ -157,7 +157,7 @@ pub(crate) async fn supplier_order(
     portal: &PortalScope,
     party: &PartyRows,
     order_id: i64,
-) -> Result<Option<crate::Order>> {
+) -> Result<Option<crate::SupplierOrder>> {
     let tenant = portal.scope().tenant();
     let Some(company) = crate::orders::company_of(client, tenant, order_id).await? else {
         return Ok(None);
@@ -171,7 +171,9 @@ pub(crate) async fn supplier_order(
     if !party.ids.contains(&order.supplier_id) || !open(order.status) || order.opening {
         return Ok(None);
     }
-    Ok(Some(order))
+    let available =
+        crate::delivery::open_quantities(client, tenant, company, order_id, None).await?;
+    Ok(Some(crate::SupplierOrder { order, available }))
 }
 
 async fn notices(

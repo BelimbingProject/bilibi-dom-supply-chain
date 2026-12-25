@@ -58,6 +58,7 @@ pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
     DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
     FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
+    SupplierOrder,
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
@@ -1847,7 +1848,7 @@ impl Purchasing {
         db: &Db,
         portal: &bilibi_tenancy::PortalScope,
         order_id: i64,
-    ) -> Result<Option<Order>> {
+    ) -> Result<Option<SupplierOrder>> {
         let client = db.get().await?;
         let live =
             delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)

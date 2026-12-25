@@ -4,6 +4,13 @@
 use rust_decimal::Decimal;
 use std::time::SystemTime;
 
+/// An open order and the quantity still available for a new notice on each current line.
+#[derive(Clone, Debug)]
+pub struct SupplierOrder {
+    pub order: crate::Order,
+    pub available: std::collections::HashMap<i64, Decimal>,
+}
+
 /// A party the company ships through. Like a supplier it is deactivated,
 /// never deleted, and its code is fixed for good.
 #[derive(Clone, Debug)]
