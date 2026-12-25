@@ -305,7 +305,7 @@ inventory::submit! {
         contracts: &[],
         pending: Pending::Temporary {
             events: &[
-                "create_notice", "save_notice", "submit_notice", "cancel_notice",
+                "create_notice", "save_notice", "cancel_notice",
                 "upload_document", "create_bill", "update_bill", "submit_bill",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",

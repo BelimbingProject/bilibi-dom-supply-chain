@@ -6,9 +6,10 @@
 //! A page checks its portal capability again on every write-shaped event;
 //! the facade checks it once more and repeats the party binding inside the
 //! write's transaction.
+mod draft;
 use crate::{
-    DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, FieldError, FreightBill, FreightStatus,
-    NewDeliveryLine, NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
+    DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, FreightBill, FreightStatus,
+    NewDeliveryNotice, NewFreightBill, Outcome, PortalScope, Purchasing, Refusal,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -21,6 +22,7 @@ use bilibi_ui::{
     Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Field,
     FlashGroup, FlexRow, FlexTable, Form, Header, Html, InputKind,
 };
+use draft::Draft;
 use std::collections::{hash_map::Entry, HashMap};
 
 const LIMIT: i64 = 200;
@@ -63,7 +65,13 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
         id,
         columns
             .iter()
-            .map(|(id, label)| BuiltinColumn::new(id, label))
+            .map(|(id, label)| {
+                let column = BuiltinColumn::new(id, label);
+                match *id {
+                    "quantity" | "received" | "open" | "amount" | "total" => column.right(),
+                    _ => column,
+                }
+            })
             .collect(),
     )
     .map_err(|_| Error::Internal)?;
@@ -109,8 +117,7 @@ struct PortalPage {
     can_upload: bool,
     redirect: Option<String>,
     flash: super::Flash,
-    form: HashMap<String, String>,
-    line_errors: Vec<FieldError>,
+    form: Draft,
 }
 
 impl PortalPage {
@@ -133,8 +140,7 @@ impl PortalPage {
             can_upload: false,
             redirect: None,
             flash: super::Flash::default(),
-            form: HashMap::new(),
-            line_errors: Vec::new(),
+            form: Draft::default(),
         }
     }
 
@@ -178,24 +184,6 @@ impl PortalPage {
                     }
                     _ => false,
                 };
-                if let Some(notice) = &self.notice {
-                    self.form.insert(
-                        "reference".into(),
-                        notice.reference.clone().unwrap_or_default(),
-                    );
-                    self.form.insert(
-                        "expected_on".into(),
-                        notice.expected_on.clone().unwrap_or_default(),
-                    );
-                    self.form
-                        .insert("notes".into(), notice.notes.clone().unwrap_or_default());
-                    for line in &notice.lines {
-                        self.form.insert(
-                            format!("line[{}]", line.order_line_id),
-                            line.quantity.to_string(),
-                        );
-                    }
-                }
             }
             "bills" => {
                 self.shipments = self
@@ -222,22 +210,6 @@ impl PortalPage {
         Ok(())
     }
 
-    fn collected_lines(payload: &serde_json::Value) -> Vec<NewDeliveryLine> {
-        payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| {
-                let id = key.strip_prefix("line[")?.strip_suffix(']')?.parse().ok()?;
-                let quantity = value.as_str()?.trim();
-                (!quantity.is_empty()).then(|| NewDeliveryLine {
-                    order_line_id: id,
-                    quantity: quantity.to_owned(),
-                })
-            })
-            .collect()
-    }
-
     async fn event(
         &mut self,
         db: &mut Db,
@@ -250,12 +222,13 @@ impl PortalPage {
             .ok_or(Error::Invalid)?;
         match kind {
             "create_notice" if self.operation == "order" => {
+                self.form = Draft::posted(payload);
                 let input = NewDeliveryNotice {
                     order_id: self.id,
                     reference: posted(payload, "reference"),
                     expected_on: posted(payload, "expected_on"),
                     notes: posted(payload, "notes"),
-                    lines: Self::collected_lines(payload),
+                    lines: self.form.lines(),
                 };
                 let outcome = self
                     .purchasing
@@ -267,26 +240,20 @@ impl PortalPage {
                 self.report(outcome)?;
             }
             "save_notice" if self.operation == "notice" => {
-                let changes = crate::DeliveryChanges {
-                    reference: Some(posted(payload, "reference")),
-                    expected_on: Some(posted(payload, "expected_on")),
-                    notes: Some(posted(payload, "notes")),
-                    lines: Some(Self::collected_lines(payload)),
+                self.form = Draft::posted(payload);
+                let changes = self.form.changes();
+                let outcome = if posted(payload, "action") == "submit" {
+                    self.purchasing
+                        .portal_submit_notice(db, portal, self.id, &changes)
+                        .await?
+                } else {
+                    self.purchasing
+                        .portal_update_notice(db, portal, self.id, &changes)
+                        .await?
                 };
-                let outcome = self
-                    .purchasing
-                    .portal_update_notice(db, portal, self.id, &changes)
-                    .await?;
                 self.report(outcome)?;
             }
-            "submit_notice" => {
-                let outcome = self
-                    .purchasing
-                    .portal_submit_notice(db, portal, self.id)
-                    .await?;
-                self.report(outcome)?;
-            }
-            "cancel_notice" => {
+            "cancel_notice" if self.operation == "notice" => {
                 let outcome = self
                     .purchasing
                     .portal_cancel_notice(db, portal, self.id)
@@ -324,7 +291,11 @@ impl PortalPage {
                     )
                     .await
                 {
-                    Ok(outcome) => self.report(outcome)?,
+                    Ok(outcome) => {
+                        let edits = std::mem::take(&mut self.form);
+                        self.report(outcome)?;
+                        self.form = edits;
+                    }
                     Err(Error::Refused(message)) => self.flash.error(message),
                     Err(error) => return Err(error),
                 }
@@ -394,7 +365,7 @@ impl PortalPage {
     }
 
     fn field(&self, key: &str) -> String {
-        self.form.get(key).cloned().unwrap_or_default()
+        self.form.value(key, "")
     }
 
     fn report<T>(&mut self, outcome: Outcome<T>) -> Result<()>
@@ -405,10 +376,10 @@ impl PortalPage {
             Outcome::Saved(value) => {
                 self.flash
                     .success(format!("{} #{} saved.", value.noun(), value.number()));
-                self.line_errors.clear();
+                self.form = Draft::default();
             }
             Outcome::Refused(Refusal::Invalid(errors)) => {
-                self.line_errors = errors;
+                self.form.refused(errors);
                 self.flash.error("Check the values entered.");
             }
             Outcome::Refused(refusal) => self.flash.error(refusal.text()),
@@ -443,20 +414,24 @@ impl Named for FreightBill {
 impl LiveState<PortalScope, Error> for PortalPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, PortalScope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            match request.input {
-                LiveInput::Refresh => {}
-                LiveInput::Params(_) => {}
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+            let mut notice = None;
+            if let LiveInput::Event(payload) = request.input {
+                self.event(request.db, request.scope, payload).await?;
+                if posted(payload, "type") != "clear-flash" {
+                    notice = self.flash.0.clone();
+                }
             }
             if let Some(redirect) = self.redirect.take() {
                 return Ok(LiveBody {
                     redirect: Some(redirect),
+                    flash: notice,
                     ..LiveBody::default()
                 });
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
+                notice,
                 ..LiveBody::default()
             })
         })
@@ -634,50 +609,28 @@ impl PortalPage {
             "No lines.",
         )?);
         // A create form with one quantity box per open line.
-        let fields: Vec<Html> = order
-            .lines
-            .iter()
-            .filter(|line| available.get(&line.id).is_some_and(|open| !open.is_zero()))
-            .map(|line| {
-                render(
-                    &Field::named(format!("line[{}]", line.id))
-                        .id(format!("notice-line-{}", line.id))
-                        .label(format!("Line {} · {}", line.line_number, line.description))
-                        .hint(format!(
-                            "Open quantity {}",
-                            super::format_qty(available[&line.id])
-                        ))
-                        .kind(InputKind::Text)
-                        .value(self.field(&format!("line[{}]", line.id))),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if fields.is_empty() {
+        let mut form = Html::EMPTY;
+        for line in &order.lines {
+            let open = available.get(&line.id).copied().unwrap_or_default();
+            if !open.is_zero()
+                || !self
+                    .form
+                    .value(&format!("line[{}]", line.id), "")
+                    .is_empty()
+            {
+                form.push(&self.form.quantity(
+                    line.id,
+                    line.line_number,
+                    &line.description,
+                    open,
+                    "",
+                )?);
+            }
+        }
+        if form.is_empty() {
             return Ok(body);
         }
-        let mut form = Html::EMPTY;
-        for field in fields {
-            form.push(&field);
-        }
-        form.push(&render(
-            &Field::named("reference")
-                .id("notice-reference")
-                .label("Reference")
-                .value(self.field("reference")),
-        )?);
-        form.push(&render(
-            &Field::named("expected_on")
-                .id("notice-expected")
-                .label("Expected on")
-                .kind(InputKind::Date)
-                .value(self.field("expected_on")),
-        )?);
-        form.push(&render(
-            &Field::named("notes")
-                .id("notice-notes")
-                .label("Notes")
-                .value(self.field("notes")),
-        )?);
+        form.push(&self.form.header(None)?);
         body.push(&render(&Card {
             id: "portal-order-notice",
             body: render(&Form {
@@ -756,43 +709,27 @@ impl PortalPage {
         if notice.status == DeliveryStatus::Draft {
             let mut form = Html::EMPTY;
             for line in &notice.lines {
-                form.push(&render(
-                    &Field::named(format!("line[{}]", line.order_line_id))
-                        .id(format!("notice-line-{}", line.order_line_id))
-                        .label(format!("Line {} · {}", line.line_number, line.description))
-                        .hint(format!("Open quantity {}", super::format_qty(line.open)))
-                        .value(self.field(&format!("line[{}]", line.order_line_id))),
+                form.push(&self.form.quantity(
+                    line.order_line_id,
+                    line.line_number,
+                    &line.description,
+                    line.open,
+                    &line.quantity.normalize().to_string(),
                 )?);
             }
-            form.push(&render(
-                &Field::named("reference")
-                    .id("notice-reference")
-                    .label("Reference")
-                    .value(self.field("reference")),
-            )?);
-            form.push(&render(
-                &Field::named("expected_on")
-                    .id("notice-expected")
-                    .label("Expected on")
-                    .kind(InputKind::Date)
-                    .value(self.field("expected_on")),
-            )?);
-            form.push(&render(
-                &Field::named("notes")
-                    .id("notice-notes")
-                    .label("Notes")
-                    .value(self.field("notes")),
-            )?);
+            form.push(&self.form.header(Some(notice))?);
             let mut actions = render(&Button {
                 id: "notice-save",
                 button_type: "submit",
-                body: t("Save lines"),
+                body: t("Save draft"),
                 ..Button::default()
             })?;
             actions.push(&render(&Button {
                 id: "notice-submit",
-                button_type: "button",
-                event: "submit_notice",
+                button_type: "submit",
+                name: "action",
+                value: "submit",
+                variant: ButtonVariant::Primary,
                 body: t("Submit"),
                 ..Button::default()
             })?);

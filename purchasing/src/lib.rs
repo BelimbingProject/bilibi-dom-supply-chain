@@ -1915,20 +1915,21 @@ impl Purchasing {
         .await
     }
 
-    /// The supplier submits its own draft notice and its selected delivery
+    /// The supplier saves and submits its own draft notice and its selected delivery
     /// documents; eligible buying-company staff are told.
     pub async fn portal_submit_notice(
         &self,
         db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         notice_id: i64,
+        changes: &DeliveryChanges,
     ) -> Result<Outcome<DeliveryNotice>> {
         delivery_portal::supplier_notice_write(
             self,
             db,
             portal,
             notice_id,
-            delivery_portal::NoticeAction::Submit,
+            delivery_portal::NoticeAction::Submit(changes),
         )
         .await
     }

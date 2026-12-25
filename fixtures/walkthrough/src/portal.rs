@@ -363,7 +363,7 @@ pub async fn run(
     check(
         matches!(
             purchasing
-                .portal_submit_notice(db, &portal_b, notice.id)
+                .portal_submit_notice(db, &portal_b, notice.id, &DeliveryChanges::default())
                 .await,
             Err(Error::NotFound)
         ),
@@ -461,7 +461,7 @@ pub async fn run(
             Outcome::Refused(_)
         ) && matches!(
             purchasing
-                .portal_submit_notice(db, &portal_a, other.id)
+                .portal_submit_notice(db, &portal_a, other.id, &DeliveryChanges::default())
                 .await?,
             Outcome::Refused(_)
         ),
@@ -720,7 +720,7 @@ pub async fn run(
         return Err(Error::Internal);
     };
     let Outcome::Saved(extra) = purchasing
-        .portal_submit_notice(db, &portal_a, extra.id)
+        .portal_submit_notice(db, &portal_a, extra.id, &DeliveryChanges::default())
         .await?
     else {
         return Err(Error::Internal);

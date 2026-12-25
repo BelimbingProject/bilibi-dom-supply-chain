@@ -469,7 +469,7 @@ pub(crate) async fn create_forwarder_bill(
 
 pub(crate) enum NoticeAction<'a> {
     Update(&'a DeliveryChanges),
-    Submit,
+    Submit(&'a DeliveryChanges),
     Cancel,
     Document(crate::DeliveryDocumentKind, &'a str),
 }
@@ -478,7 +478,7 @@ impl NoticeAction<'_> {
     fn name(&self) -> &'static str {
         match self {
             Self::Update(_) => "supply_chain.purchasing.notice.update",
-            Self::Submit => "supply_chain.purchasing.notice.submit",
+            Self::Submit(_) => "supply_chain.purchasing.notice.submit",
             Self::Cancel => "supply_chain.purchasing.notice.cancel",
             Self::Document(..) => "supply_chain.purchasing.notice.document",
         }
@@ -545,16 +545,18 @@ pub(crate) async fn supplier_notice_write(
                 notice_id,
                 &locked,
                 changes,
+                None,
             )
             .await?
         }
-        NoticeAction::Submit => {
-            let outcome = crate::delivery_writes::submit_notice(
+        NoticeAction::Submit(changes) => {
+            let outcome = crate::delivery_writes::update_notice(
                 &mut tx,
                 portal.scope(),
                 notice_id,
                 &locked,
-                actor(portal),
+                changes,
+                Some(actor(portal)),
             )
             .await?;
             if let Outcome::Saved(notice) = &outcome {
