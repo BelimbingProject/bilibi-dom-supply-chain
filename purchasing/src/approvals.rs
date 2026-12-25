@@ -229,9 +229,9 @@ pub(crate) async fn refused(
         .await
 }
 
-/// Everyone who may hold `capability` in `company`, unproven. The company's
-/// desks are read beside the holders, because the holder read sees company
-/// roles of the actor's desk only.
+/// Everyone who may hold `capability` in `company`, unproven. The holder read
+/// sees company roles of the actor's desk only, so the company's desks and
+/// the holders of every staff role that grants it are read beside it.
 async fn candidates(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -256,6 +256,25 @@ async fn candidates(
             break;
         };
         after = next;
+    }
+    let roles: Vec<i64> = bilibi_authz::staff_roles(tx.sql(), scope)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let owners: Vec<i64> = bilibi_company::list_tenant_company_ids(tx.sql(), scope)
+        .await?
+        .into_iter()
+        .map(|id| id.get())
+        .collect();
+    for (role, (grant_all, granted)) in
+        bilibi_authz::roles::grants_of(tx.sql(), scope, &roles).await?
+    {
+        if grant_all || granted.iter().any(|(key, _)| key == capability) {
+            if let Some(details) = bilibi_authz::roles::get(tx.sql(), scope, &owners, role).await? {
+                people.extend(details.principals);
+            }
+        }
     }
     people.sort_unstable();
     people.dedup();

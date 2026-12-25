@@ -293,7 +293,7 @@ AI Connect and another module's facade call all tell the same people.
 
 | What happens | Who gets a notification |
 | --- | --- |
-| A request or order is submitted, or an amendment sends an order back for approval | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, never the submitter (at most 500) |
+| A request or order is submitted, or an amendment sends an order back for approval | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, wherever their desk is, never the submitter (at most 500) |
 | It is returned to draft, rejected, or cancelled while submitted, by someone else | The person who submitted it, with the reason |
 
 Each notification opens the request or order. An opening order tells nobody.
