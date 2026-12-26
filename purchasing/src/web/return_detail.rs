@@ -11,8 +11,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, FlashMap,
-    FlexRow, Html, ListColumns, ListSpec, ListState, RecordLink,
+    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, FlashMap, FlexRow, Html,
+    ListColumns, ListSpec, ListState, RecordLink,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};

@@ -6,6 +6,7 @@
 //! recovery and currency-scaled maintenance.
 use crate::agent::Browser;
 use crate::overdue_orders::render_page;
+mod stale_form;
 mod workflow;
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_database::{Db, Error, Result};
@@ -276,6 +277,16 @@ pub(crate) async fn run_proofs(
         sessions: &sessions,
         token: &manager_login.token,
     };
+
+    stale_form::check_refresh(
+        db,
+        services,
+        &logged_manager,
+        &manager_login.token,
+        co,
+        sup.id,
+    )
+    .await?;
 
     let fenced = saved(
         purchasing

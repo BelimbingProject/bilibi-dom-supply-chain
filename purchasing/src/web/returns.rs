@@ -187,14 +187,23 @@ impl Returns {
             );
             let number =
                 params::positive_id(self.form.get("return[order_number]").map(String::as_str));
-            self.order = match (company, number) {
-                (Some(company), Some(number)) => {
-                    purchasing
-                        .find_order_by_number(db, scope, company, number)
-                        .await?
-                }
-                _ => None,
-            };
+            // Keep the fields the buyer saw until they change orders. A receipt
+            // reversal during a refresh must not remove a quantity from the
+            // next submit. The shared write checks every line under lock.
+            if !self.order.as_ref().is_some_and(|order| {
+                Some(order.company_id) == company && Some(order.order_number) == number
+            }) {
+                self.order = match (company, number) {
+                    (Some(company), Some(number)) => {
+                        purchasing
+                            .find_order_by_number(db, scope, company, number)
+                            .await?
+                    }
+                    _ => None,
+                };
+            }
+        } else {
+            self.order = None;
         }
         if !self.rows_changed {
             return Ok(());
@@ -264,6 +273,15 @@ impl Returns {
                 if previous.as_deref() != self.form.get("return[company_id]").map(String::as_str) {
                     self.form.remove("return[order_number]");
                 }
+                if self.order.as_ref().is_some_and(|order| {
+                    Some(order.order_number)
+                        != params::positive_id(
+                            self.form.get("return[order_number]").map(String::as_str),
+                        )
+                }) {
+                    self.form
+                        .retain(|name, _| !name.starts_with("return[quantity]["));
+                }
             }
             "open_return" | "close_return" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
@@ -295,6 +313,15 @@ impl Returns {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
+        if self.form.iter().any(|(name, value)| {
+            name.starts_with("return[quantity][")
+                && !value.trim().is_empty()
+                && payload.get(name).and_then(Value::as_str).is_none()
+        }) {
+            self.flash
+                .error("Check the missing quantity before saving.");
+            return Ok(());
+        }
         self.capture(payload);
         let company = super::chosen_company(
             &self.companies,
@@ -484,11 +511,6 @@ impl Returns {
             })
             .collect::<Result<Vec<_>>>()?;
         let searching = !self.list.search.trim().is_empty();
-        let empty_action = if !searching && self.can_manage {
-            super::lists::create_action("empty-open-return", "Purchase return", "open_return")?
-        } else {
-            Html::EMPTY
-        };
         let returns = paged_table(
             "purchase-returns-table",
             "Purchase returns",
@@ -510,8 +532,7 @@ impl Returns {
                 } else {
                     ""
                 },
-            )
-            .action(empty_action),
+            ),
         )?;
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;

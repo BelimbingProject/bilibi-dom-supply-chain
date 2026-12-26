@@ -10,13 +10,51 @@ use bilibi_supply_chain_purchasing::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_user::UserService;
-use bilibi_workflow::{ActionRequest, ApprovalPolicyChange, Engine};
+use bilibi_workflow::{
+    ActionRequest, ApprovalComparison, ApprovalCondition, ApprovalFact, ApprovalPolicy,
+    ApprovalPolicyChange, ApprovalRule, Engine,
+};
 use serde_json::{json, Value};
+
 pub(super) async fn publish_rule(
     db: &mut Db,
     services: &Services,
     actor: &Scope,
     company: i64,
+) -> Result<i64> {
+    let policy = default_return_approval_rules();
+    let mut cover = policy.clone();
+    cover.stages[0].seats[0].delegation = true;
+    let mut threshold = policy.clone();
+    threshold.rules.push(ApprovalRule {
+        when: vec![ApprovalCondition {
+            fact: "amount".into(),
+            comparison: ApprovalComparison::AtLeast,
+            value: ApprovalFact::Money {
+                currency: "MYR".into(),
+                value: "10".into(),
+            },
+        }],
+        stages: policy.stages.clone(),
+    });
+    for unsupported in [cover, threshold] {
+        super::check(
+            matches!(
+                publish(db, services, actor, company, unsupported).await,
+                Err(Error::Invalid)
+            ),
+            "purchase return rules refuse delegation and amount routing",
+        )?;
+    }
+    publish(db, services, actor, company, policy).await
+}
+
+async fn publish(
+    db: &mut Db,
+    services: &Services,
+    actor: &Scope,
+    company: i64,
+    policy: ApprovalPolicy,
 ) -> Result<i64> {
     let engine = services.get::<Engine>(bilibi_workflow::SERVICE)?;
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
@@ -40,7 +78,7 @@ pub(super) async fn publish_rule(
                 case: RETURN_APPROVAL_CASE,
                 company,
                 expected: current,
-                policy: default_return_approval_rules(),
+                policy,
                 reason: "Require independent purchase return approval",
             },
         )

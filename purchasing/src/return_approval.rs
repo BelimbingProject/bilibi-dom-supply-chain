@@ -68,6 +68,7 @@ pub(crate) const PURCHASE_RETURN_CASE: ApprovalCase = ApprovalCase {
     delegation_contract: DELEGATION_CONTRACT,
     revoke_contract: REVOKE_CONTRACT,
     review_contract: REVIEW_CONTRACT,
+    // Totals are display values only. No return fact can route an approval.
     facts: &[],
     relationships: &[],
     required_capabilities: &[APPROVE_ORDERS],
@@ -81,6 +82,8 @@ pub(crate) const PURCHASE_RETURN_CASE: ApprovalCase = ApprovalCase {
     step_up: None,
 };
 
+// Base requires both cover contract names for every case. This case
+// disallows cover in the policy and refuses Delegate access as well.
 bilibi_workflow::declare_approval_case!(
     contracts,
     "supply_chain/purchasing",
@@ -118,7 +121,7 @@ fn default_policy(case: &ApprovalCase) -> ApprovalPolicy {
                 label: "Approver".into(),
                 capability: case.decisions[0].capability.into(),
                 selector: ApprovalSelector::Capability,
-                delegation: case.delegation,
+                delegation: false,
                 reminder_hours: Some(24),
                 escalation_hours: None,
                 escalation: None,
