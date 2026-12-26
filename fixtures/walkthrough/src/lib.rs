@@ -1564,8 +1564,8 @@ pub async fn run(url: &str) -> Result<()> {
         print_order(order);
     }
 
-    // Orders left for the S4 browser walkthrough: the manager can decide
-    // what the admin submitted, and can submit the admin's remaining draft.
+    // Orders left for the browser walkthrough: one draft the manager can
+    // confirm, and one the admin submitted while a rule was published.
     for submit in [false, true] {
         let order = saved(show(
             "admin drafts an order for the browser walkthrough",

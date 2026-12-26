@@ -338,7 +338,8 @@ pub(crate) async fn companies(
     Ok(approve)
 }
 
-/// The bell's To do: requests or orders the reader may decide, oldest first.
+/// The bell's To do for purchase requests the reader may decide, oldest first.
+/// Purchase orders are not registered on this bell.
 struct Waiting(Kind);
 impl TodoSource for Waiting {
     fn key(&self) -> &'static str {

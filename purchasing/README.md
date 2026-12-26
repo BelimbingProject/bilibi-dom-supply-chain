@@ -253,7 +253,7 @@ request an order was made from; a request may be ordered more than once.
 
 - **History and optional approval.** Every creation and transition appends an `OrderEvent` (actor,
   any impersonator, reason, database time) in the same mutation as the
-  change. With no published purchase-order approval rule (`supply_chain.purchase_order`), `submit_order` confirms the order directly to `approved`, recording the buyer in `submitted_by_user_id` and leaving `approved_by_user_id` absent. With a published rule, `submit_order` opens a Workflow round (`approval_request_id`, `approval_pending = true`), and Workflow enforces preparer independence before setting `approved_by_user_id`. Migration `016-order-workflow-approval` installs an equivalent one-stage independent rule for every company that already submitted, approved or amended a non-opening order.
+  change. With no published purchase-order approval rule (`supply_chain.purchase_order`), `submit_order` confirms the order directly to `approved`, recording the buyer in `submitted_by_user_id` and leaving `approved_by_user_id` absent. With a published rule, `submit_order` opens a Workflow round (`approval_request_id`, `approval_pending = true`), and Workflow enforces preparer independence before setting `approved_by_user_id`. Migration `016-order-workflow-approval` installs an equivalent one-stage independent rule for every company that already submitted, approved or amended a non-opening order, including one later returned to draft or cancelled before approval.
 - **Amendments.** An amendment of an approved, sent or returned amended order is numbered per
   order and kept for good. Its lines replace the current ones, which stay
   on the order marked with the amendment that superseded them. A change to
