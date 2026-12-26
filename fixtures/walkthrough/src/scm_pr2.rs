@@ -263,13 +263,13 @@ pub async fn run(
         pr_large.request_number
     );
 
-    // Direct bypass must be refused!
+    // Direct cancellation bypass must be refused while in Workflow!
     match purchasing
-        .approve_request(db, admin, COMPANY, pr_large.id, "Trying bypass")
+        .cancel_request(db, admin, COMPANY, pr_large.id, "Trying bypass")
         .await?
     {
         PurchaseOutcome::Refused(PurchaseRefusal::ManagedByWorkflow) => {
-            println!("SCM-PR-2: direct approve_request correctly refused (ManagedByWorkflow)");
+            println!("SCM-PR-2: direct cancel_request correctly refused (ManagedByWorkflow)");
         }
         other => panic!("expected ManagedByWorkflow refusal, got {other:?}"),
     }

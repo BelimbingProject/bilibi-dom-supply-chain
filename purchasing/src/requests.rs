@@ -5,9 +5,8 @@
 //! requests without gaps, and freezes a request and its lines once it leaves
 //! draft (migration 002). Private to the facade.
 mod decisions;
-pub(crate) use decisions::{apply_workflow_outcome, cancel, check_decide, decide, prepare_cancel};
+pub(crate) use decisions::{apply_workflow_outcome, cancel, prepare_cancel};
 
-use crate::approvals::{self, Document};
 use crate::validate::{
     date, optional_currency, optional_non_negative, optional_text, quantity, required_text, Checks,
     LINE_TOTAL_LIMIT,
@@ -775,46 +774,60 @@ pub(crate) async fn update(
     saved(tx, scope, company_id, request_id).await
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Stamps {
+    Submitted,
+    DirectConfirmed,
+    Decided,
+    ReturnedToDraft,
+    Cancelled,
+}
+
 /// One status transition and its history row, in one mutation. `stamps`
-/// names the lifecycle columns the target status sets: the submitter, or
-/// the decider with the decision reason.
+/// names the lifecycle columns the target status sets: the submitter, direct
+/// confirmation without a second approver, or a Workflow decision with its
+/// reason.
 async fn transition(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     current: Request,
     to: RequestStatus,
+    stamps: Stamps,
     reason: Option<String>,
 ) -> Result<Outcome<Request>> {
     let tenant = scope.tenant();
     let actor = actor(scope);
-    let stamps = match to {
-        RequestStatus::Submitted => {
+    let set_clause = match stamps {
+        Stamps::Submitted => {
             ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC'"
         }
-        RequestStatus::Approved | RequestStatus::Rejected => {
+        Stamps::DirectConfirmed => {
+            ",submitted_by_user_id=COALESCE(submitted_by_user_id,$4),submitted_at=COALESCE(submitted_at,clock_timestamp() AT TIME ZONE 'UTC'),decided_by_user_id=NULL,decided_at=NULL,decision_reason=NULL,approval_request_id=NULL,version=version+1"
+        }
+        Stamps::Decided => {
             ",decided_by_user_id=$4,decided_at=clock_timestamp() AT TIME ZONE 'UTC',decision_reason=$5,version=version+1"
         }
-        RequestStatus::Draft => {
+        Stamps::ReturnedToDraft => {
             ",submitted_by_user_id=NULL,submitted_at=NULL,approval_request_id=NULL,version=version+1"
         }
-        RequestStatus::Cancelled => ",version=version+1",
+        Stamps::Cancelled => ",version=version+1",
     };
     let request_id = current.id;
     tx.mutate(move |sql| {
         Box::pin(async move {
             let status = to.as_str();
             let mut params: Vec<&(dyn ToSql + Sync)> = vec![&company_id, &current.id, &status];
-            if stamps.contains("$4") {
+            if set_clause.contains("$4") {
                 params.push(&actor.0);
             }
-            if stamps.contains("$5") {
+            if set_clause.contains("$5") {
                 params.push(&reason);
             }
             let row = sql
                 .query_one(
                     &format!(
-                        "UPDATE supply_chain_purchasing_requests SET status=$3{stamps},updated_at=now() AT TIME ZONE 'UTC' \
+                        "UPDATE supply_chain_purchasing_requests SET status=$3{set_clause},updated_at=now() AT TIME ZONE 'UTC' \
                          WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                     ),
                     &params,
@@ -861,7 +874,14 @@ pub(crate) async fn prepare_submit(
         Ok(request) => request,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    if let Err(refusal) = require_status(&request, &[RequestStatus::Draft], "submitted") {
+    if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
+    if let Err(refusal) = require_status(
+        &request,
+        &[RequestStatus::Draft, RequestStatus::Submitted],
+        "submitted",
+    ) {
         return Ok(Err(refusal));
     }
     if request.lines.is_empty() {
@@ -878,6 +898,7 @@ pub(crate) async fn submit(
     scope: &Scope,
     company_id: i64,
     request_id: i64,
+    expected: Option<&str>,
 ) -> Result<Outcome<Request>> {
     let mut request = match prepare_submit(
         bilibi_ports::PortClient::from(tx.sql()),
@@ -891,111 +912,126 @@ pub(crate) async fn submit(
         Ok(request) => request,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let engine = crate::request_approval::engine()?;
-    let has_policy = match engine
-        .approval_submission_policy_on(tx.sql(), scope, crate::request_approval::CASE, company_id)
-        .await
-    {
-        Ok(_) => true,
-        Err(Error::NotFound) => false,
-        Err(err) => return Err(err),
-    };
-    if has_policy {
-        let resolved = crate::request_approval::resolve_currency(
+    let policy_id = crate::request_approval::policy_on(tx.sql(), scope, company_id).await?;
+    let resolved = if policy_id != 0 {
+        crate::request_approval::resolve_currency(
             tx.sql(),
             scope,
             company_id,
             request.currency_code.as_deref(),
             crate::request_approval::currencies()?,
         )
-        .await?;
-        let Some(currency) = resolved else {
-            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
-                "currency_code",
-                "is required when approval rules are active",
-            )])));
-        };
-        if request.currency_code.is_none() {
-            let before = request.clone();
-            let req_id = request.id;
-            let code = currency.clone();
-            let updated = tx
-                .mutate(move |sql| {
-                    Box::pin(async move {
-                        let row = sql
-                            .query_one(
-                                &format!(
-                                    "UPDATE supply_chain_purchasing_requests SET currency_code=$3,updated_at=now() AT TIME ZONE 'UTC' \
-                                     WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
-                                ),
-                                &[&company_id, &req_id, &code],
-                            )
-                            .await?;
-                        let after = from_row(&row)?;
-                        let change = Change {
-                            kind: "supply_chain.purchasing.request".into(),
-                            id: after.id,
-                            old: to_json(&before),
-                            new: to_json(&after),
-                        };
-                        Ok((after, vec![change]))
-                    })
-                })
-                .await?;
-            request.currency_code = updated.currency_code;
+        .await?
+    } else {
+        request.currency_code.clone()
+    };
+    if let Some(expected) = expected {
+        if expected
+            != crate::request_approval::submit_expected(&request, policy_id, resolved.as_deref())
+        {
+            return Ok(Outcome::Refused(Refusal::RuleChanged));
         }
     }
-    let version = request.version;
-    let submitted = transition(
-        tx,
-        scope,
-        company_id,
-        request,
-        RequestStatus::Submitted,
-        None,
-    )
-    .await?;
-    let Outcome::Saved(req) = submitted else {
-        return Ok(submitted);
-    };
-    if has_policy {
-        let approval_id = engine
-            .submit_approval_in(
-                tx,
-                scope,
-                crate::request_approval::CASE,
-                req.id,
-                &format!("supply_chain.purchase_request:{}:v{version}", req.id),
-                None,
-            )
-            .await?;
-        let before = req.clone();
-        let req_id = req.id;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let row = sql
-                    .query_one(
-                        &format!(
-                            "UPDATE supply_chain_purchasing_requests SET approval_request_id=$3 \
-                             WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
-                        ),
-                        &[&company_id, &req_id, &approval_id],
-                    )
-                    .await?;
-                let after = from_row(&row)?;
-                let change = Change {
-                    kind: "supply_chain.purchasing.request".into(),
-                    id: after.id,
-                    old: to_json(&before),
-                    new: to_json(&after),
-                };
-                Ok(((), vec![change]))
-            })
-        })
-        .await?;
-        // Workflow notifies its approvers and lists the approval itself.
-        return saved(tx, scope, company_id, req.id).await;
+    if policy_id == 0 {
+        return transition(
+            tx,
+            scope,
+            company_id,
+            request,
+            RequestStatus::Approved,
+            Stamps::DirectConfirmed,
+            None,
+        )
+        .await;
     }
-    approvals::submitted(tx, scope, &Document::request(&req)).await?;
-    Ok(Outcome::Saved(req))
+    let engine = crate::request_approval::engine()?;
+    let Some(currency) = resolved else {
+        return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+            "currency_code",
+            "is required when approval rules are active",
+        )])));
+    };
+    if request.currency_code.is_none() {
+        let before = request.clone();
+        let req_id = request.id;
+        let code = currency.clone();
+        let updated = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_one(
+                            &format!(
+                                "UPDATE supply_chain_purchasing_requests SET currency_code=$3,updated_at=now() AT TIME ZONE 'UTC' \
+                                 WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                            ),
+                            &[&company_id, &req_id, &code],
+                        )
+                        .await?;
+                    let after = from_row(&row)?;
+                    let change = Change {
+                        kind: "supply_chain.purchasing.request".into(),
+                        id: after.id,
+                        old: to_json(&before),
+                        new: to_json(&after),
+                    };
+                    Ok((after, vec![change]))
+                })
+            })
+            .await?;
+        request.currency_code = updated.currency_code;
+    }
+    let version = request.version;
+    let req = if request.status == RequestStatus::Draft {
+        let submitted = transition(
+            tx,
+            scope,
+            company_id,
+            request,
+            RequestStatus::Submitted,
+            Stamps::Submitted,
+            None,
+        )
+        .await?;
+        let Outcome::Saved(req) = submitted else {
+            return Ok(submitted);
+        };
+        req
+    } else {
+        request
+    };
+    let approval_id = engine
+        .submit_approval_in(
+            tx,
+            scope,
+            crate::request_approval::CASE,
+            req.id,
+            &format!("supply_chain.purchase_request:{}:v{version}", req.id),
+            None,
+        )
+        .await?;
+    let before = req.clone();
+    let req_id = req.id;
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql
+                .query_one(
+                    &format!(
+                        "UPDATE supply_chain_purchasing_requests SET approval_request_id=$3 \
+                         WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                    ),
+                    &[&company_id, &req_id, &approval_id],
+                )
+                .await?;
+            let after = from_row(&row)?;
+            let change = Change {
+                kind: "supply_chain.purchasing.request".into(),
+                id: after.id,
+                old: to_json(&before),
+                new: to_json(&after),
+            };
+            Ok(((), vec![change]))
+        })
+    })
+    .await?;
+    saved(tx, scope, company_id, req.id).await
 }

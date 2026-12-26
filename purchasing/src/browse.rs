@@ -3,7 +3,7 @@
 //! capability and return one page plus the count of every match.
 use crate::{
     delivery, money, orders, prices, requests, returns, suppliers, DeliveryNotice, GoodsReturn,
-    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, APPROVE_REQUESTS, VIEW,
+    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -142,21 +142,6 @@ pub(crate) async fn prove_companies(
     Ok(())
 }
 
-/// The ones among `companies` whose documents `scope` may read and approve.
-async fn approvable(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    companies: &[i64],
-    capability: &str,
-) -> Result<Vec<i64>> {
-    Ok(crate::approvals::companies(client, scope, capability)
-        .await?
-        .into_iter()
-        .map(|company| company.id.get())
-        .filter(|id| companies.contains(id))
-        .collect())
-}
-
 const PRICE_COLUMNS: &str = "p.id,p.supplier_id,p.external_item_ref,p.currency_code,p.min_quantity,p.unit_price,p.effective_on::text,p.effective_until::text,p.active,p.inserted_at,p.updated_at,p.company_id,p.max_quantity";
 
 fn price_sort(browse: &ListBrowse) -> String {
@@ -234,7 +219,6 @@ async fn browse_requests(
     scope: &Scope,
     companies: &[i64],
     status: Option<RequestStatus>,
-    approver: Option<i64>,
     browse: &ListBrowse,
 ) -> Result<ListPage<Request>> {
     if companies.iter().any(|company| *company < 1) {
@@ -252,14 +236,11 @@ async fn browse_requests(
                OR EXISTS (
                     SELECT 1 FROM supply_chain_purchasing_request_lines l
                     WHERE l.request_id=r.id AND l.tenant_id=r.tenant_id AND l.description ILIKE $4 ESCAPE '\'
-               ))
-          AND ($5::bigint IS NULL
-               OR (r.status='submitted' AND r.approval_request_id IS NULL
-                   AND r.submitted_by_user_id<>$5))"#;
+               ))"#;
     let total: i64 = client
         .query_one(
             &format!("SELECT COUNT(*)::bigint {from}"),
-            &[&scope.tenant(), &companies, &status, &pattern, &approver],
+            &[&scope.tenant(), &companies, &status, &pattern],
         )
         .await?
         .get(0);
@@ -267,7 +248,7 @@ async fn browse_requests(
     let mut list = client
         .query(
             &format!(
-                "SELECT {columns} {from} ORDER BY {} LIMIT $6 OFFSET $7",
+                "SELECT {columns} {from} ORDER BY {} LIMIT $5 OFFSET $6",
                 request_sort(browse)
             ),
             &[
@@ -275,7 +256,6 @@ async fn browse_requests(
                 &companies,
                 &status,
                 &pattern,
-                &approver,
                 &limit,
                 &offset,
             ],
@@ -392,45 +372,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         prove_companies(&**client, scope, companies, VIEW).await?;
-        browse_requests(&**client, scope, companies, status, None, browse).await
-    }
-
-    /// Submitted requests `scope` may approve in `companies`: the ones its
-    /// bell's To do counts. A request under approval rules is not here; it
-    /// waits in Workflow. Capabilities [`VIEW`] and [`APPROVE_REQUESTS`].
-    pub async fn browse_requests_to_approve(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        companies: &[i64],
-        browse: &ListBrowse,
-    ) -> Result<ListPage<Request>> {
-        prepare(browse)?;
-        let client = db.get().await?;
-        let companies = approvable(&**client, scope, companies, APPROVE_REQUESTS).await?;
-        let me = Some(scope.user());
-        browse_requests(&**client, scope, &companies, None, me, browse).await
-    }
-
-    /// Whether a submitted request in `companies` waits in Workflow instead,
-    /// so an empty [`Self::browse_requests_to_approve`] can say so.
-    pub(crate) async fn requests_in_workflow(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        companies: &[i64],
-    ) -> Result<bool> {
-        let client = db.get().await?;
-        let companies = approvable(&**client, scope, companies, APPROVE_REQUESTS).await?;
-        Ok(client
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM supply_chain_purchasing_requests \
-                 WHERE tenant_id=$1 AND company_id=ANY($2) AND status='submitted' \
-                   AND approval_request_id IS NOT NULL)",
-                &[&scope.tenant(), &companies],
-            )
-            .await?
-            .get(0))
+        browse_requests(&**client, scope, companies, status, browse).await
     }
 
     /// Purchase returns matching return number, order number or reason.

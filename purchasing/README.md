@@ -30,9 +30,7 @@ records; the schema is private.
 | `get_request` | `supply-chain.purchasing.view` | One request with its lines and history (oldest first), or `None` |
 | `create_request` | `supply-chain.purchasing.requests.manage` | A draft: `title`, optional `justification`, `needed_on`, `currency_code`, `category`, lines (with optional `estimated_unit_price`), and an optional `custom_fields` patch for `purchase_request` |
 | `update_request` | `supply-chain.purchasing.requests.manage` | Changes a draft's given fields (`RequestChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
-| `submit_request` | `supply-chain.purchasing.requests.manage` | Draft to submitted; needs a line, and starts a `base/workflow` approval round when rules are published |
-| `approve_request` | `supply-chain.purchasing.requests.approve` | Submitted to approved, optional reason; not by its submitter; refused with `ManagedByWorkflow` when in Workflow approval |
-| `reject_request` | `supply-chain.purchasing.requests.approve` | Submitted to rejected, reason required; not by its submitter; refused with `ManagedByWorkflow` when in Workflow approval |
+| `submit_request` | `supply-chain.purchasing.requests.manage` | Confirms a draft, or a submitted request not yet in Workflow, directly when the company has no published purchase-request approval rule, or submits it to `base/workflow` when a rule is published; needs a line |
 | `cancel_request` | `supply-chain.purchasing.requests.manage` | Draft, submitted or approved to cancelled, reason required; refused with `ManagedByWorkflow` while submitted in Workflow approval |
 | `list_orders` | `supply-chain.purchasing.view` | Orders with their current lines and totals, newest number first; `OrderQuery` takes a status, a `supplier_id` and a `limit` (1 to 500, default 100) |
 | `get_order` | `supply-chain.purchasing.view` | One order with supplier, current lines, totals, history and amendments, or `None` |
@@ -80,7 +78,7 @@ Bilimbi's words: "can't be blank", "has already been taken", "has invalid
 format", "has more than 4 decimal places", "is invalid"; a line's field
 carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
-`InvalidTransition { status, target }`, `NoLines`, `OwnRequest`,
+`InvalidTransition { status, target }`, `NoLines`,
 `RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `OwnReturn`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
@@ -197,16 +195,17 @@ stay in `base/custom_fields`.
 | --- | --- | --- | --- |
 | (new) | draft | `create_request` | requests.manage |
 | draft | draft | `update_request` | requests.manage |
-| draft | submitted | `submit_request` (at least one line) | requests.manage |
-| submitted | approved | `approve_request` (optional reason) | requests.approve, not the submitter (or Workflow final approval when rules are published) |
-| submitted | rejected | `reject_request` (reason) | requests.approve, not the submitter (or Workflow rejection when rules are published) |
-| submitted | draft | Workflow recall | requests.manage (when in Workflow approval; increments `version`) |
+| draft | approved or submitted | `submit_request` (at least one line) | requests.manage (approved directly when no rule is published; submitted to Workflow when a rule is published) |
+| submitted | approved or rejected | Workflow decision (`supply_chain.purchasing.request.approval.decide`) | requests.approve, excluding preparers per Workflow policy |
+| submitted | draft | Workflow recall (`supply_chain.purchasing.request.approval.recall`) | requests.manage or requests.approve (increments `version`) |
 | draft, submitted, approved | cancelled | `cancel_request` (reason) | requests.manage (refused while submitted in Workflow approval) |
 
 Every creation and transition appends a history row (`RequestEvent`) with
 the actor, any impersonator, the reason and the time the database recorded
-it, in the same mutation as the change. Only a draft changes; a request in
-another status is refused as `InvalidTransition`.
+it, in the same mutation as the change. With no published rule, `submit_request`
+confirms the draft directly to `approved`, recording who confirmed it in
+`submitted_by_user_id` and leaving `decided_by_user_id` absent. Only a draft
+changes; a request in another status is refused as `InvalidTransition`.
 
 ## Purchase orders
 
@@ -302,24 +301,13 @@ AI Connect and another module's facade call all tell the same people.
 
 | What happens | Who gets a notification |
 | --- | --- |
-| A request is submitted, and no approval rule is published | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, wherever their desk is, never the submitter (at most 500) |
-| A purchase order is confirmed with no published rule, or sent for approval under one | Nobody from Purchasing. With no rule the order is approved in that step. With a rule, Workflow lists it under **Approvals** and notifies the approvers. |
+| A purchase request or purchase order is confirmed with no published rule, or sent for approval under one | Nobody from Purchasing. With no rule the record is approved in that step. With a rule, Workflow lists it under **Approvals** and notifies the approvers. |
 | It is returned to draft, rejected, or cancelled while submitted, by someone else | The person who submitted it, with the reason |
 
 Each notification opens the request or order. An opening order tells nobody.
-
-The bell's To do lists **Purchase requests to approve**. `core.user.todo.list`
-gives an AI connection the same list. An item leaves as soon as the request
-is no longer submitted; reading the notification does not remove it. The list
-is one query: the five oldest, and a count up to 99, then `99+`. The last
-link opens `?status=to_approve&company=` on purchase requests, the **To approve**
-tab, which holds the same requests. A purchase order is not on this bell.
-
-A request under [approval rules](#multi-stage-purchase-request-approval-rules)
-is not in this list. Workflow notifies its approvers and lists it under
-**Approvals**; Purchasing tells only the submitter, when it is rejected or
-someone else recalls it. A purchase order is confirmed with no notice when
-no rule is published, or listed under Workflow **Approvals** when a rule is.
+Neither purchase requests nor purchase orders register a separate Purchasing
+bell list; Workflow **Approvals** is the single inbox whenever a company
+publishes an approval rule.
 
 ## Orders already partly billed
 
@@ -638,13 +626,12 @@ never a cleared page.
 In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
 They require `supply-chain.purchasing.view`. Purchase requests show the
 summary fields from the browser list; `request.submit` and `request.cancel`
-return those same summary fields, and `request.approve` and `request.reject`
-require `expected_revision` from `request.list` and preview only eligible
-submitted requests. `order.get` returns a purchase order's lines, totals,
-`revision`, status history (`events`) and `amendments`. Preview `order.submit`
-and commit with `expected` from the preview to confirm an order directly or
-submit it to Workflow; use `order.approval.decide`, `.recall` and `.rules` for
-Workflow review and company rules. To send, close or cancel an order, use
+return those same summary fields. Preview `request.submit` or `order.submit`
+and commit with `expected` from the preview to confirm the record directly or
+submit it to Workflow; use `request.approval.*` and `order.approval.*`
+(`.decide`, `.recall` and `.rules`) for Workflow review and company rules.
+`order.get` returns a purchase order's lines, totals, `revision`, status
+history (`events`) and `amendments`. To send, close or cancel an order, use
 `revision` from `order.list` or `order.get` as `expected_revision`. For
 `order.create` and `order.amend`, pass `pricing_revision` from preview as
 `expected_pricing` to fence tax rates, agreement prices and the approval rule. If the revision or pricing is stale, review the current
@@ -660,20 +647,18 @@ record before trying again. See the [shared write requirements](../README.md#mou
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
   form (title, needed-by date, currency, category, justification, five line rows with optional estimated unit price; rows without
-  a description are ignored), an **Approval rules** button (`/workflow/approval-rules`) for `configuration.manage`, status tabs (`?status=`, `all` by default; whoever may approve in any company also gets **To approve**),
-  the requests FlexTable, searched and paged in SQL (25, 50 or 100 rows; search matches number, title, category or a line description; newest number first), and per row Submit (draft),
-  Approve and Reject with a reason, except to the request's own submitter (submitted, when not in Workflow approval; otherwise **Open approval** linking to `/workflow/approvals/{id}`), Create order with a
-  supplier and currency (approved) and Cancel with a reason (draft,
-  submitted outside Workflow approval, approved). Submit, Approve, Reject and Cancel wait for the
-  shared confirmation dialog, which acts on the action it holds. Approve
-  and Reject are two small forms, each with its reason field, because the
-  live transport posts a form without the button that submitted it.
+  a description are ignored), an **Approval rules** button (`/workflow/approval-rules`) for `configuration.manage`, status tabs (`?status=`, `all` by default),
+  the requests FlexTable, searched and paged in SQL (25, 50 or 100 rows; search matches number, title, category or a line description; newest number first), and per row **Confirm** or **Send for approval** (draft, depending on whether the company has a published request-approval rule),
+  **Open approval** linking to `/workflow/approvals/{id}` (submitted in Workflow), **Create order** with a
+  supplier and prefilled currency (approved) and **Cancel** with a reason (draft,
+  submitted outside Workflow approval, approved). Confirm/Send and Cancel wait for the
+  shared confirmation dialog, which acts on the action it holds.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.
 
 - **Purchase orders** (Bilimbi `OrdersLive`): an **Approval rules** button (`/workflow/approval-rules?case=supply_chain.purchase_order`) for `configuration.manage`, status tabs (`?status=`, `all` by default), the orders FlexTable with a reference column, searched and paged in SQL (number, reference, opening reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
 - **Price agreements**: one list of effective-dated unit prices (showing minimum and optional "Below quantity"), searched and paged in SQL (supplier or item reference; 25, 50 or 100 rows). The form asks for supplier, item reference, currency, minimum quantity, optional "Below quantity" (the price applies below it), unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new overlapping agreement. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
 - **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list and one return page. The list is searched and paged in SQL (return number, order number or reason; 25, 50 or 100 rows; newest number first). The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. The form names a partially received or closed order and up to five received lines. Submit and cancel need `supply-chain.purchasing.orders.manage`. Post needs `supply-chain.purchasing.orders.approve` and refuses the person who submitted the return. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted.
-- **Purchase request**: the record search, the request number, a notification and the bell's To do open. It offers the same actions as the list's row (`web/request_actions.rs`), so Approve and Reject are not offered to the request's own submitter, and shows the title, status, who asked, who decided and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
+- **Purchase request**: opened from record search, the request number or a notification. It offers the same actions as the list's row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
 - **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** when the reader holds `orders.manage`, and `orders.approve` as well when an approver approved the order. A direct confirmation needs only `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
@@ -712,5 +697,5 @@ Purchase requests integrate with Platform `base/workflow` shared approvals under
 
 - **Routing facts:** Requests accept optional `currency_code` (checked via `core/currency`), optional `category` (company data, at most 100 characters, defaulting to `"general"` in Workflow facts when omitted) and per-line `estimated_unit_price` (`numeric(20, 4)`, non-negative). Workflow routes on `amount` (`ApprovalFactKind::Money`, the estimated total the page shows: each line's `quantity * estimated_unit_price` rounded to the decimals of the request currency, or of the company base currency, then added) and `category` (`ApprovalFactKind::Code`).
 - **Company rules:** Configure stages and conditional rules (for example by amount threshold or category) on `/workflow/approval-rules` or through `supply_chain.purchasing.request.approval.rules` (`supply-chain.purchasing.configuration.manage`). Decisions, temporary cover, recall and exception reviews use the static Workflow contracts `supply_chain.purchasing.request.approval.decide`, `.delegate`, `.revoke`, `.recall` and `.review`.
-- **Execution:** When a company has published approval rules, `submit_request` resolves the request currency (or the company's base currency, refusing if neither is set), submits the request into `base/workflow` inside the same `MutationTransaction`, stores `approval_request_id`, and refuses direct `approve_request`/`reject_request`/`cancel_request` bypass (`Refusal::ManagedByWorkflow`). Distinct approvers across stages and preparer independence are enforced by Workflow; final approval moves the request to `approved`, rejection moves it to `rejected` with the reason, and recall returns it to `draft` with an incremented `version` for editing and resubmission. Companies without published rules keep single-stage direct approval.
+- **Execution:** With no published purchase-request approval rule (`ApprovalAdapter::optional_approval`), `submit_request` confirms the draft directly to `approved` in one step without creating a fictional second approver or sending a Purchasing notification. When a company has published approval rules, `submit_request` resolves the request currency (or the company's base currency, refusing if neither is set), submits the request into `base/workflow` inside the same `MutationTransaction`, stores `approval_request_id`, and refuses `cancel_request` bypass (`Refusal::ManagedByWorkflow`). Distinct approvers across stages and preparer independence are enforced by Workflow; final approval moves the request to `approved`, rejection moves it to `rejected` with the reason, and recall returns it to `draft` with an incremented `version` for editing and resubmission.
 - **Order landed-cost inputs:** Order lines accept optional `unit_weight` (`numeric(20, 4)`, non-negative) and draft orders accept optional expected freight/handling `charges` (`description`, `charge_type`, `supplier_id`, `currency_code`, `amount`, `allocation_method` in `value` | `quantity` | `weight`). `supply_chain/receiving` snapshots the order's `currency_code` and each line's `unit_price` and `unit_weight` onto goods receipts.

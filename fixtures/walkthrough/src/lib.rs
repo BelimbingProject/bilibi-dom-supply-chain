@@ -5,14 +5,14 @@
 //! manager the Tenant Owner role that carries every Purchasing, Receiving
 //! and Warehouse capability, and through the Purchasing facade creates
 //! Company 001's first suppliers and tax codes, changes and deactivates them, walks purchase requests
-//! through their lifecycle (draft, update, submit, approve, reject, cancel),
+//! through their lifecycle (draft, update, confirm, cancel),
 //! orders the approved request, prices, submits, returns, approves and sends
 //! the order, records and reverses receipts until it closes, amends a second
 //! order, and reads an order line through the
 //! `supply_chain/purchasing.order_line` port. It shows the refusals beside
-//! the writes and the database refusing a change to a submitted request, a
+//! the writes and the database refusing a change to an approved request, a
 //! closed order, their lines or their history, and leaves two requests the
-//! grant-all admin submitted for the manager to decide. A `bilibi-web run`
+//! grant-all admin confirmed. A `bilibi-web run`
 //! against the same database then shows the Supply chain menu and its
 //! Suppliers and Purchase requests pages to `manager@example.test` and
 //! withholds them from `viewer@example.test`. It also saves one supplier
@@ -34,6 +34,7 @@ mod parity;
 mod portal;
 mod price_limits;
 mod receiving;
+mod request_review;
 mod rounding;
 mod rules_source;
 mod scm_pr2;
@@ -735,8 +736,8 @@ pub async fn run(url: &str) -> Result<()> {
         );
     }
 
-    // The request lifecycle. The manager drafts, corrects and submits; the
-    // admin, someone else, decides.
+    // The request lifecycle. The manager drafts, corrects and confirms.
+    // With no published request rule, confirm approves the request.
     show(
         "manager drafts a request with no title and a bad line",
         purchasing
@@ -797,7 +798,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager changes the submitted request's title",
+        "manager changes the confirmed request's title",
         purchasing
             .update_request(
                 db,
@@ -812,21 +813,9 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager approves the request they submitted",
+        "viewer confirms a draft request",
         purchasing
-            .approve_request(db, &manager, COMPANY, brackets.id, "")
-            .await,
-    );
-    show(
-        "viewer approves it",
-        purchasing
-            .approve_request(db, &viewer, COMPANY, brackets.id, "")
-            .await,
-    );
-    show(
-        "admin approves it",
-        purchasing
-            .approve_request(db, &admin, COMPANY, brackets.id, "Budgeted for Q4")
+            .submit_request(db, &viewer, COMPANY, brackets.id)
             .await,
     );
 
@@ -845,7 +834,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     ))?;
     show(
-        "manager submits it",
+        "manager confirms it with no lines",
         purchasing
             .submit_request(db, &manager, COMPANY, empty.id)
             .await,
@@ -866,25 +855,19 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager submits it",
+        "manager confirms it",
         purchasing
             .submit_request(db, &manager, COMPANY, empty.id)
             .await,
     );
     show(
-        "admin rejects it without a reason",
+        "manager cancels it without a reason",
         purchasing
-            .reject_request(db, &admin, COMPANY, empty.id, " ")
+            .cancel_request(db, &manager, COMPANY, empty.id, " ")
             .await,
     );
     show(
-        "admin rejects it",
-        purchasing
-            .reject_request(db, &admin, COMPANY, empty.id, "Use the stock in bay 4")
-            .await,
-    );
-    show(
-        "manager cancels the rejected request",
+        "manager cancels the confirmed request",
         purchasing
             .cancel_request(db, &manager, COMPANY, empty.id, "No longer needed")
             .await,
@@ -1597,8 +1580,8 @@ pub async fn run(url: &str) -> Result<()> {
         }
     }
 
-    // Requests someone other than the manager submitted, left for the
-    // manager to decide on the Purchase requests page.
+    // Requests the admin confirms. With no published request rule they are
+    // approved, and the Purchase requests page can order or cancel them.
     for (title, lines) in [
         (
             "Forklift service",
@@ -1636,7 +1619,7 @@ pub async fn run(url: &str) -> Result<()> {
     }
 
     // PostgreSQL itself refuses what the facade never attempts: a change to
-    // a submitted request's header, and any change to its history.
+    // an approved request's header, and any change to its history.
     for (step, sql) in [
         (
             "SQL renames the approved request",
@@ -1740,13 +1723,14 @@ pub async fn run(url: &str) -> Result<()> {
     price_limits::run(db, &services, &manager, &viewer, &client).await?;
     warehouse::run(&services, db, &manager, &admin, &viewer).await?;
     println!(
-        "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns, Suppliers and Delivery notices, and the Purchase requests page leaves Forklift service and Pallet wrap for the manager to decide. viewer@example.test sees no Supply chain menu.",
+        "Run bilibi-web against this database and sign in as manager@example.test (password {}): the Supply chain menu offers Purchase requests, Purchase orders, Price agreements, Purchase returns, Suppliers and Delivery notices, and the Purchase requests page leaves Forklift service and Pallet wrap approved. viewer@example.test sees no Supply chain menu.",
         bilibi_walkthrough_fixture::PASSWORD
     );
     portal::run(db, &client, &services, &admin, &manager).await?;
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
+    request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     Ok(())
 }
 

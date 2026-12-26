@@ -1,14 +1,18 @@
-//! Multi-stage purchase-request approval on Platform `base/workflow` (ADR 15).
+//! Optional purchase-request approval on Platform `base/workflow` (ADR 15).
 //!
-//! Workflow owns the company approval rules (`/workflow/approval-rules`),
+//! With no published purchase-request approval rule, confirming a draft
+//! completes in one step (`approved`) and notifies nobody. When a company
+//! publishes a rule, Workflow owns the rules (`/workflow/approval-rules`),
 //! waiting list (`/workflow/approvals`), temporary cover, exceptions register
-//! and independence checks. Purchasing proves the request's company, revision,
+//! and independence checks; Purchasing proves the request's company, revision,
 //! preparers and typed routing facts (`amount` and `category`), and applies
 //! the terminal outcome (`approved`, `rejected`, or `recalled` back to `draft`)
 //! inside Workflow's own mutation transaction.
 use crate::{
-    requests, Request, RequestStatus, APPROVE_REQUESTS, CONFIGURE, MANAGE_REQUESTS, MODULE, VIEW,
+    requests, FieldError, Refusal, Request, RequestStatus, APPROVE_REQUESTS, CONFIGURE,
+    MANAGE_REQUESTS, MODULE, VIEW,
 };
+use bilibi_authz::SystemAuthentication;
 use bilibi_currency::Currencies;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -22,6 +26,7 @@ use bilibi_workflow::{
     Subject, SubjectAdapter, CONTRIBUTIONS,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
@@ -184,7 +189,32 @@ inventory::submit! {
     )
 }
 
+async fn load_subject(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result<Subject> {
+    let (company_id, request) = requests::load_by_id(sql, tenant, id, matches!(mode, Load::Lock))
+        .await?
+        .ok_or(Error::NotFound)?;
+    Ok(Subject {
+        id: request.id,
+        tenant,
+        status: request.status.as_str().to_owned(),
+        version: request.version,
+        facts: json!({
+            "company_id": company_id,
+            "request_number": request.request_number,
+        }),
+    })
+}
+
 impl SubjectAdapter for RequestSubject {
+    fn maintenance_load<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        scope: &'a bilibi_authz::SystemScope,
+        id: i64,
+    ) -> OwnerFuture<'a, Subject> {
+        Box::pin(load_subject(tx, scope.tenant(), id, Load::Lock))
+    }
+
     fn load<'a>(
         &'a self,
         tx: &'a Transaction<'_>,
@@ -192,22 +222,7 @@ impl SubjectAdapter for RequestSubject {
         id: i64,
         mode: Load,
     ) -> OwnerFuture<'a, Subject> {
-        Box::pin(async move {
-            let (company_id, request) =
-                requests::load_by_id(tx, scope.tenant(), id, matches!(mode, Load::Lock))
-                    .await?
-                    .ok_or(Error::NotFound)?;
-            Ok(Subject {
-                id: request.id,
-                tenant: scope.tenant(),
-                status: request.status.as_str().to_owned(),
-                version: request.version,
-                facts: json!({
-                    "company_id": company_id,
-                    "request_number": request.request_number,
-                }),
-            })
-        })
+        Box::pin(load_subject(tx, scope.tenant(), id, mode))
     }
 
     fn authorize<'a>(
@@ -314,6 +329,101 @@ pub(crate) async fn base_currency(
     currencies()?.base(client, scope, Some(org)).await
 }
 
+pub(crate) struct SubmitReview {
+    pub(crate) expected: String,
+    pub(crate) requires_approval: bool,
+    pub(crate) currency_code: Option<String>,
+    pub(crate) estimated_total: String,
+}
+
+/// Active approval policy ID for `company_id`, or `0` when none is published.
+/// Broken settings pointers fail closed instead of returning `0`.
+pub(crate) async fn policy_on(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<i64> {
+    engine()?
+        .optional_approval_submission_policy_on(sql, scope, CASE, company_id)
+        .await
+        .map(|policy| policy.map_or(0, |(id, _)| id))
+}
+
+pub(crate) fn submit_expected(
+    request: &Request,
+    policy_id: i64,
+    resolved_currency: Option<&str>,
+) -> String {
+    let lines: Vec<Value> = request
+        .lines
+        .iter()
+        .map(|line| {
+            json!([
+                line.line_number,
+                line.description,
+                line.external_item_ref,
+                line.quantity.normalize().to_string(),
+                line.unit,
+                line.estimated_unit_price
+                    .map(|price| price.normalize().to_string()),
+            ])
+        })
+        .collect();
+    let digest = Sha256::digest(
+        json!([
+            request.id,
+            policy_id,
+            request.version,
+            request.status.as_str(),
+            request.title,
+            request.justification,
+            request.needed_on,
+            request.currency_code,
+            resolved_currency,
+            request.estimated_total().normalize().to_string(),
+            request.category,
+            lines,
+        ])
+        .to_string(),
+    );
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) async fn review_submit(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    request: &Request,
+) -> Result<std::result::Result<SubmitReview, Refusal>> {
+    let policy_id = policy_on(sql, scope, company_id).await?;
+    let requires_approval = policy_id != 0;
+    let currency_code = if requires_approval {
+        let Some(code) = resolve_currency(
+            sql,
+            scope,
+            company_id,
+            request.currency_code.as_deref(),
+            currencies()?,
+        )
+        .await?
+        else {
+            return Ok(Err(Refusal::Invalid(vec![FieldError::new(
+                "currency_code",
+                "is required when approval rules are active",
+            )])));
+        };
+        Some(code)
+    } else {
+        request.currency_code.clone()
+    };
+    Ok(Ok(SubmitReview {
+        expected: submit_expected(request, policy_id, currency_code.as_deref()),
+        requires_approval,
+        currency_code,
+        estimated_total: request.estimated_total().to_string(),
+    }))
+}
+
 /// `kept` is the amount text the open round was saved with, when that was
 /// before amounts were rounded.
 fn build_subject(
@@ -345,7 +455,7 @@ fn build_subject(
         ApprovalSummary {
             label: "Amount".into(),
             value: format!(
-                "{currency} {}",
+                "{} {currency}",
                 bilibi_locale::money(total, request.minor_units)
             ),
         },
@@ -378,7 +488,7 @@ fn build_subject(
         preparers,
         beneficiaries: ApprovalIdentities::default(),
         label: format!(
-            "Purchase request #{} — {}",
+            "Purchase request #{}: {}",
             request.request_number, request.title
         ),
         url: format!("/supply-chain/purchase-requests/{}", request.id),
@@ -412,6 +522,10 @@ impl RequestApprovalOwner {
 }
 
 impl ApprovalAdapter for RequestApprovalOwner {
+    fn optional_approval(&self, case: &str) -> bool {
+        case == CASE
+    }
+
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -499,15 +613,23 @@ impl ApprovalAdapter for RequestApprovalOwner {
         subject: &'a Subject,
     ) -> OwnerFuture<'a, ApprovalSubject> {
         Box::pin(async move {
-            // Maintenance uses only the revision, the company and the people, never
-            // the amount, which Workflow compares only when someone decides (and
-            // there `inspect` prices it).
-            let (company_id, request) =
+            let (company_id, mut request) =
                 requests::load_by_id(sql, scope.tenant(), subject.id, false)
                     .await?
                     .ok_or(Error::NotFound)?;
-            let currency = request.currency_code.clone().ok_or(Error::Invalid)?;
-            Ok(build_subject(company_id, &request, currency, None))
+            let scope = self.authentication.for_system(sql, scope).await?;
+            let currency = resolve_currency(
+                sql,
+                &scope,
+                company_id,
+                request.currency_code.as_deref(),
+                &self.currencies,
+            )
+            .await?
+            .ok_or(Error::Invalid)?;
+            crate::money::price_requests(sql, &scope, std::slice::from_mut(&mut request)).await?;
+            let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
+            Ok(build_subject(company_id, &request, currency, kept))
         })
     }
 

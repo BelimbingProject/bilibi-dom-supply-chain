@@ -55,8 +55,8 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Page | Path | Does |
 | --- | --- | --- |
 | Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate, Link vendor for a supplier with no Core party |
-| Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, submit, approve or reject, cancel (each confirmed) and Create order |
-| Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; submit, approve or reject, cancel and Create order; search and the bell open this page |
+| Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, confirm or send for approval, cancel (each confirmed) and Create order |
+| Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; confirm or send for approval, cancel and Create order; search, the request number and a notification open this page |
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, mark sent, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
@@ -81,20 +81,20 @@ app, installs the Platform walkthrough fixture (its tenants, accounts and
 companies), gives `manager@example.test` the Tenant Owner role, and through
 the Purchasing facade creates Company 001's first suppliers and tax codes,
 changes and deactivates them, walks three purchase requests through
-draft, update, submit, approve, reject and cancel, orders the approved one,
+draft, update, confirm and cancel, orders the approved one,
 prices, submits, returns, approves and sends the order, records and reverses
 goods received until it closes, amends a second order, and reads an order
 line through the `supply_chain/purchasing.order_line` port (the grant-all
-`admin@example.test` decides what the manager submitted). The same run then
+`admin@example.test` approves the order the manager submitted). The same run then
 saves supplier price agreements, fills a blank order-line price from the
 matching agreement, keeps a typed price, posts a purchase return of received
 goods, and stores opt-in custom fields on a request and an order. It prints the
-refusals beside the writes (a taken code, a broken rule, a missing grant, a
-request or order decided by its own submitter, an inactive supplier, an
+refusals beside the writes (a taken code, a broken rule, a missing grant, an
+order decided by its own submitter, an inactive supplier, an
 over-receipt, a transition that no longer applies) and shows PostgreSQL
 refusing a change to an approved request, a closed order, their lines or
 their history, and a transition without a history row. It also has the
-admin submit two more requests for the manager to decide in the browser.
+admin confirm two more requests, Forklift service and Pallet wrap, which stay approved for the browser.
 
 The same fixture also runs the H7 amendment operation through the registry and plan services. It checks that preview leaves records unchanged and that amendment requires view access. It covers header and line changes, sent orders, retries, revoked grants and field errors. Changed tax rates appear in a fresh preview, and a second amendment of the same order in one plan rolls back both writes. The parity walkthrough saves one supplier from a browser session and another from an AI Connect connection, compares their saved values and audit history, and checks a plan that also writes Receiving tolerance. Session credentials are never printed.
 
@@ -153,9 +153,8 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 Sign in at <http://localhost:3000> as `manager@example.test` (password
 `bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Delivery notices, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
-deactivate one. On Purchase requests, save a draft with lines, submit it (confirmed; your own request offers no Approve or Reject), approve Forklift service
-or reject Pallet wrap with a reason, draft an order from an approved
-request with an active supplier and a currency, and cancel one; switch the
+deactivate one. On Purchase requests, save a draft with lines and confirm it. With no purchase-request approval rule published, that approves the request. Draft an order from an approved
+request, including Forklift service or Pallet wrap, with an active supplier and a currency, and cancel one; switch the
 status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and confirm it. With no purchase-order approval rule published, that confirms the order. Then mark it sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
 `viewer@example.test` holds no Supply Chain capability: no Supply chain menu,
 and every Purchasing and Warehouse page answers 403.

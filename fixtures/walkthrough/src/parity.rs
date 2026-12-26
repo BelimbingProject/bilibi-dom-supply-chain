@@ -339,6 +339,27 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     let req_id = req_created["result"]["record"]["id"]
         .as_i64()
         .ok_or("missing created request id")?;
+    let submit_preview = plans
+        .preview(
+            db,
+            &agent,
+            &[PlannedOperation {
+                key: "supply_chain.purchasing.request.submit".into(),
+                input: json!({"company_id": 1, "request_id": req_id}),
+            }],
+        )
+        .await?;
+    let quoted = &submit_preview["results"][0]["preview"]["result"];
+    let expected = quoted["expected"]
+        .as_str()
+        .ok_or("request.submit preview missing expected")?
+        .to_owned();
+    if quoted["requires_approval"] != false {
+        return Err(format!(
+            "request.submit preview expected requires_approval=false: {submit_preview}"
+        )
+        .into());
+    }
     let req_submitted = plans
         .submit(
             db,
@@ -346,50 +367,34 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
             &agent,
             &PlannedOperation {
                 key: "supply_chain.purchasing.request.submit".into(),
-                input: json!({"company_id": 1, "request_id": req_id}),
+                input: json!({"company_id": 1, "request_id": req_id, "expected": expected}),
             },
         )
         .await?;
     let sub_rec = &req_submitted["result"]["record"];
-    if sub_rec.get("justification").is_some()
+    if sub_rec["status"] != "approved"
+        || sub_rec.get("justification").is_some()
         || sub_rec.get("lines").is_some()
         || sub_rec.get("submitted_by_user_id").is_some()
         || sub_rec["revision"].as_str().is_none()
     {
-        return Err(format!("request.submit disclosed hidden fields: {sub_rec}").into());
+        return Err(
+            format!("request.submit disclosed hidden fields or wrong status: {sub_rec}").into(),
+        );
     }
     let req_list = registry
         .read(
             db,
             &agent_scope,
             "supply_chain.purchasing.request.list",
-            &json!({"company_id": 1, "status": "submitted"}),
+            &json!({"company_id": 1, "status": "approved"}),
         )
         .await?;
-    let req_rev = req_list["result"]["records"]
+    let _req_rev = req_list["result"]["records"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == req_id))
         .and_then(|r| r["revision"].as_str())
-        .ok_or("request.list missing revision")?
-        .to_owned();
-    let own_approve_preview = plans
-        .preview(
-            db,
-            &agent,
-            &[PlannedOperation {
-                key: "supply_chain.purchasing.request.approve".into(),
-                input: json!({"company_id": 1, "request_id": req_id, "expected_revision": req_rev}),
-            }],
-        )
-        .await?;
-    if own_approve_preview["valid"] != false
-        || own_approve_preview["results"][0].get("preview").is_some()
-    {
-        return Err(format!(
-            "ineligible request decision preview disclosed record: {own_approve_preview}"
-        )
-        .into());
-    }
+        .ok_or("request.list missing revision")?;
     let req_cancelled = plans
         .submit(
             db,

@@ -142,9 +142,7 @@ pub enum Refusal {
     },
     /// Submission needs at least one line.
     NoLines,
-    /// The approver or rejecter is the person who submitted the request.
-    OwnRequest,
-    /// The order total or company approval rule changed since it was reviewed.
+    /// The previewed details or company approval rule changed since review.
     RuleChanged,
     /// A pre-upgrade submitted order needs a published approval rule or cancellation.
     ApprovalRuleRequired,
@@ -195,8 +193,7 @@ impl Refusal {
                 status.replace('_', " ")
             ),
             Self::NoLines => "Add at least one line first.".into(),
-            Self::OwnRequest => "You submitted this request, so someone else decides it.".into(),
-            Self::RuleChanged => "Review the order total and approval rule again.".into(),
+            Self::RuleChanged => "Review the details and approval rule again.".into(),
             Self::ApprovalRuleRequired => {
                 "Publish a purchase order approval rule or cancel the order.".into()
             }
@@ -955,8 +952,10 @@ impl Purchasing {
         )
     }
 
-    /// Submits a draft request for approval; it needs at least one line.
-    /// Capability [`MANAGE_REQUESTS`].
+    /// Confirms a draft, or a submitted request that is not yet in Workflow,
+    /// directly when the company has no published purchase-request approval
+    /// rule, or submits it to Base Workflow when a rule is published. It needs
+    /// at least one line. Capability [`MANAGE_REQUESTS`].
     pub async fn submit_request(
         &self,
         db: &mut Db,
@@ -971,70 +970,13 @@ impl Purchasing {
             company_id,
             MANAGE_REQUESTS,
             "supply_chain.purchasing.request.submit",
-            |tx| requests::submit(&mut tx, scope, company_id, request_id)
-        )
-    }
-
-    /// Approves a submitted request, with an optional `reason` (blank for
-    /// none). The approver is not the person who submitted it. Capability
-    /// [`APPROVE_REQUESTS`].
-    pub async fn approve_request(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        request_id: i64,
-        reason: &str,
-    ) -> Result<Outcome<Request>> {
-        write!(
-            self,
-            db,
-            scope,
-            company_id,
-            APPROVE_REQUESTS,
-            "supply_chain.purchasing.request.approve",
-            |tx| requests::decide(
-                &mut tx,
-                scope,
-                company_id,
-                request_id,
-                RequestStatus::Approved,
-                reason
-            )
-        )
-    }
-
-    /// Rejects a submitted request; a `reason` is required and the requester
-    /// sees it. The rejecter is not the person who submitted it. Capability
-    /// [`APPROVE_REQUESTS`].
-    pub async fn reject_request(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        request_id: i64,
-        reason: &str,
-    ) -> Result<Outcome<Request>> {
-        write!(
-            self,
-            db,
-            scope,
-            company_id,
-            APPROVE_REQUESTS,
-            "supply_chain.purchasing.request.reject",
-            |tx| requests::decide(
-                &mut tx,
-                scope,
-                company_id,
-                request_id,
-                RequestStatus::Rejected,
-                reason
-            )
+            |tx| requests::submit(&mut tx, scope, company_id, request_id, None)
         )
     }
 
     /// Cancels a draft, submitted or approved request; a `reason` is
-    /// required. Capability [`MANAGE_REQUESTS`].
+    /// required. Refused with [`Refusal::ManagedByWorkflow`] while waiting in
+    /// Workflow approval. Capability [`MANAGE_REQUESTS`].
     pub async fn cancel_request(
         &self,
         db: &mut Db,
