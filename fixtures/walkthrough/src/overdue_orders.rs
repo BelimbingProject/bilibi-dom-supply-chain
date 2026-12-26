@@ -70,7 +70,7 @@ async fn send_order(
     ))
 }
 
-async fn render_page(
+pub(super) async fn render_page(
     db: &mut Db,
     services: &Services,
     scope: &Scope,

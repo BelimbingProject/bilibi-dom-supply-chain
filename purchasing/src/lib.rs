@@ -43,6 +43,7 @@ mod prices;
 mod request_approval;
 mod request_guard;
 mod requests;
+mod return_approval;
 mod returns;
 mod supplier_records;
 mod suppliers;
@@ -82,6 +83,12 @@ pub use request_approval::{
     RECALL_CONTRACT as REQUEST_APPROVAL_RECALL_CONTRACT,
 };
 pub use request_guard::{RequestSubmitGuard, SubmitGuardFuture, REQUEST_SUBMIT_GUARDS};
+pub use return_approval::{
+    default_return_approval_rules, CASE as RETURN_APPROVAL_CASE, DECIDE as RETURN_APPROVAL_DECIDE,
+    DECIDE_CONTRACT as RETURN_APPROVAL_DECIDE_CONTRACT,
+    POLICY_CONTRACT as RETURN_APPROVAL_POLICY_CONTRACT,
+    RECALL_CONTRACT as RETURN_APPROVAL_RECALL_CONTRACT,
+};
 pub use returns::{
     GoodsReturn, GoodsReturnLine, NewGoodsReturn, ReturnLineInput, ReturnQuery, ReturnStatus,
 };
@@ -150,8 +157,6 @@ pub enum Refusal {
     OpeningReferenceUsed(i64),
     /// An opening order finished before the company started here.
     OpeningOrder,
-    /// The poster is the person who submitted the return.
-    OwnReturn,
     ReturnNotFound,
     /// The delivery notice is not in this company, or not in the caller's reach.
     DeliveryNotFound,
@@ -201,7 +206,6 @@ impl Refusal {
                 "Purchase order #{number} already uses this reference with different details."
             ),
             Self::OpeningOrder => "This is an opening order. It cannot be amended or returned.".into(),
-            Self::OwnReturn => "You submitted this return, so someone else posts it.".into(),
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::StaleDraft => "This record changed since you opened it. Review the latest values before saving or submitting.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),

@@ -60,7 +60,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, mark sent, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
-| Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to submit, post or cancel |
+| Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to post directly, send for approval or cancel |
 | Delivery notices | `/supply-chain/delivery-notices` | forwarders, suppliers' advance shipping notices and freight bills; assign a forwarder, accept or reject |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |

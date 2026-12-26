@@ -1,14 +1,14 @@
-//! Outcome notifications for purchase requests and orders, and the company
+//! Outcome notifications for purchase requests, orders and returns, and the company
 //! approver lookup shared with the delivery portal.
 //!
-//! Neither purchase requests nor purchase orders use a Purchasing bell queue:
-//! with no published rule they confirm in one step and notify nobody; with a
+//! Requests, orders and returns share the Workflow inbox:
+//! with no published rule they complete in one step and notify nobody; with a
 //! published rule Base Workflow owns approver notifications and `/workflow/approvals`.
 //! Purchasing notifies the submitter when someone else rejects, returns or
 //! cancels a submitted document, and notifies order approvers when a supplier
 //! or forwarder submits a delivery notice or freight bill.
-use crate::contributions::{ORDERS_PATH, REQUESTS_PATH};
-use crate::{Order, Request, VIEW};
+use crate::contributions::{ORDERS_PATH, REQUESTS_PATH, RETURNS_PATH};
+use crate::{GoodsReturn, Order, Request, VIEW};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_notifications::{Notice, NotificationBoundary, MAX_RECIPIENTS};
 use bilibi_tenancy::{Authentication, Scope};
@@ -39,23 +39,26 @@ pub(crate) fn bind(
 enum Kind {
     Request,
     Order,
+    Return,
 }
 impl Kind {
     fn name(self, number: i64) -> String {
         match self {
             Self::Request => format!("Purchase request {number}"),
             Self::Order => format!("Purchase order {number}"),
+            Self::Return => format!("Purchase return {number}"),
         }
     }
     fn path(self) -> &'static str {
         match self {
             Self::Request => REQUESTS_PATH,
             Self::Order => ORDERS_PATH,
+            Self::Return => RETURNS_PATH,
         }
     }
 }
 
-/// One request or order as a notice names it.
+/// One request, order or return as a notice names it.
 pub(crate) struct Document {
     kind: Kind,
     id: i64,
@@ -77,6 +80,14 @@ impl Document {
             id: order.id,
             number: order.order_number,
             submitter: order.submitted_by_user_id,
+        }
+    }
+    pub(crate) fn goods_return(goods: &GoodsReturn) -> Self {
+        Self {
+            kind: Kind::Return,
+            id: goods.id,
+            number: goods.return_number,
+            submitter: goods.submitted_by_user_id,
         }
     }
     fn notice(&self, happened: &str, who: &str, detail: &str) -> Notice {

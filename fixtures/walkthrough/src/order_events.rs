@@ -396,7 +396,6 @@ pub(super) async fn run(
         .await?,
     )?;
     kept(p.submit_return(db, manager, COMPANY, ret.id).await?)?;
-    kept(p.post_return(db, admin, COMPANY, ret.id).await?)?;
     let after_return = facts(db, sent.id, "order_status_changed").await?;
     let return_key = format!("return:{}", ret.id);
     check(
@@ -416,7 +415,7 @@ pub(super) async fn run(
     )?;
     check(
         matches!(
-            p.post_return(db, admin, COMPANY, ret.id).await?,
+            p.submit_return(db, admin, COMPANY, ret.id).await?,
             Outcome::Refused(_)
         ) && facts(db, sent.id, "order_status_changed").await?.len() == after_return.len(),
         "re-posting return is refused and emits no duplicate snapshot",

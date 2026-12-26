@@ -1,6 +1,8 @@
 //! Purchase returns: goods sent back against received order lines. Posting
 //! reduces received quantity and, when the order is closed, reopens it to
-//! partially received first. The person who submitted a return does not post it.
+//! partially received first. With no published purchase-return approval rule,
+//! an authorized buyer posts in one step; with a rule, submission opens a
+//! `base/workflow` round (`supply_chain.purchase_return`).
 use crate::orders::locked;
 use crate::validate::{quantity, Checks};
 use crate::{FieldError, OrderStatus, Refusal, DEFAULT_LIMIT, MAX_LIMIT};
@@ -11,7 +13,7 @@ use serde_json::{json, Value};
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id AND o.tenant_id=supply_chain_purchasing_returns.tenant_id),company_id";
+pub(crate) const COLUMNS: &str = "id,return_number,order_id,status,reason,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,posted_by_user_id,posted_at,cancelled_at,inserted_at,updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=supply_chain_purchasing_returns.order_id AND o.company_id=supply_chain_purchasing_returns.company_id AND o.tenant_id=supply_chain_purchasing_returns.tenant_id),company_id,version,approval_request_id,approval_pending";
 const LINE_COLUMNS: &str = "id,order_line_id,description,quantity,unit_price";
 
 /// Where a purchase return is in its life.
@@ -47,6 +49,9 @@ pub struct GoodsReturn {
     pub order_number: i64,
     pub status: ReturnStatus,
     pub reason: Option<String>,
+    pub version: i64,
+    pub approval_request_id: Option<i64>,
+    pub approval_pending: bool,
     pub created_by_user_id: i64,
     pub created_by_impersonator_id: Option<i64>,
     pub submitted_by_user_id: Option<i64>,
@@ -101,16 +106,11 @@ impl Default for ReturnQuery {
     }
 }
 
-pub(crate) struct Posted {
-    pub(crate) goods: GoodsReturn,
-    pub(crate) order: crate::Order,
-}
-
 fn status(value: &str) -> Result<ReturnStatus> {
     ReturnStatus::parse(value).ok_or(Error::Internal)
 }
 
-fn from_row(row: &Row) -> Result<GoodsReturn> {
+pub(crate) fn from_row(row: &Row) -> Result<GoodsReturn> {
     Ok(GoodsReturn {
         id: row.try_get(0)?,
         return_number: row.try_get(1)?,
@@ -118,6 +118,9 @@ fn from_row(row: &Row) -> Result<GoodsReturn> {
         order_number: row.try_get(14)?,
         status: status(row.try_get(3)?)?,
         reason: row.try_get(4)?,
+        version: row.try_get(16)?,
+        approval_request_id: row.try_get(17)?,
+        approval_pending: row.try_get(18)?,
         created_by_user_id: row.try_get(5)?,
         created_by_impersonator_id: row.try_get(6)?,
         submitted_by_user_id: row.try_get(7)?,
@@ -146,6 +149,9 @@ pub(crate) fn to_json(goods: &GoodsReturn) -> Value {
     json!({
         "id": goods.id, "return_number": goods.return_number, "order_id": goods.order_id,
         "status": goods.status.as_str(), "reason": goods.reason,
+        "version": goods.version,
+        "approval_request_id": goods.approval_request_id,
+        "approval_pending": goods.approval_pending,
         "created_by_user_id": goods.created_by_user_id,
         "created_by_impersonator_id": goods.created_by_impersonator_id,
         "submitted_by_user_id": goods.submitted_by_user_id,
@@ -179,7 +185,7 @@ async fn lines_of(
         .collect()
 }
 
-async fn load(
+pub(crate) async fn load(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -262,7 +268,7 @@ pub(crate) async fn list_in(
     Ok(goods)
 }
 
-const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id),r.company_id";
+const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id),r.company_id,r.version,r.approval_request_id,r.approval_pending";
 
 fn return_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
@@ -534,4 +540,4 @@ async fn insert_event(
 
 mod writes;
 
-pub(crate) use writes::{cancel, create, post, submit, update};
+pub(crate) use writes::{apply_workflow_outcome, cancel, check_submit, create, submit, update};

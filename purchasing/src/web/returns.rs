@@ -3,15 +3,15 @@
 //! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, render, text, Core, Flash};
-use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, MANAGE_ORDERS};
+use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, Choice, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
-    ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind,
+    params, Badge, BadgeKind, Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html,
+    InputKind, ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ struct ListView<'a> {
     actions: Html,
     creating: bool,
     fields: Vec<Field>,
-    lines: Vec<[Field; 2]>,
+    lines: Vec<Field>,
     company: Html,
     company_filter: Html,
     returns: Html,
@@ -66,6 +66,7 @@ pub(super) struct Returns {
     core: Arc<Core>,
     framed: bool,
     can_manage: bool,
+    can_configure: bool,
     creating: bool,
     form: HashMap<String, String>,
     order: Option<Order>,
@@ -95,7 +96,8 @@ impl Returns {
             core,
             framed,
             can_manage: false,
-            creating: false,
+            can_configure: false,
+            creating: form.contains_key("return[order_id]"),
             form,
             order: None,
             returns: Vec::new(),
@@ -115,7 +117,7 @@ impl Returns {
                         ("reason", "Reason"),
                         ("lines", "Lines"),
                     ],
-                    &[],
+                    &["lines"],
                 ),
             )
             .map_err(|_| Error::Internal)?,
@@ -126,7 +128,10 @@ impl Returns {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+        let capabilities = super::capabilities(db, &self.core, scope).await?;
+        self.can_manage = capabilities.contains(MANAGE_ORDERS);
+        self.can_configure = capabilities.contains(CONFIGURE);
+        self.creating &= self.can_manage;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
             purchasing,
@@ -145,40 +150,51 @@ impl Returns {
         );
         let listed = super::listed_ids(&reached);
         self.companies = reached.companies;
-        let order_id = self
-            .form
-            .get("return[order_id]")
-            .and_then(|value| value.parse().ok())
-            .filter(|id: &i64| *id > 0);
-        self.order = match order_id {
-            Some(order_id) => match purchasing.get_order_in_tenant(db, scope, order_id).await {
-                Ok(order) => order,
-                Err(Error::NotFound | Error::Forbidden) => None,
-                Err(error) => return Err(error),
-            },
-            None => None,
-        };
-        if let Some(order) = &self.order {
-            self.form
-                .entry("return[company_id]".to_owned())
-                .or_insert_with(|| order.company_id.to_string());
-        }
         if self.creating {
+            // The order link carries a record id. The form always shows the
+            // company's own order number, which may be different.
+            if let Some(id) = self
+                .form
+                .remove("return[order_id]")
+                .and_then(|v| params::positive_id(Some(&v)))
+            {
+                match purchasing.get_order_in_tenant(db, scope, id).await {
+                    Ok(Some(order)) => {
+                        self.form
+                            .insert("return[company_id]".into(), order.company_id.to_string());
+                        self.form.insert(
+                            "return[order_number]".into(),
+                            order.order_number.to_string(),
+                        );
+                    }
+                    Ok(None) | Err(Error::NotFound | Error::Forbidden) => {
+                        self.flash.error("Choose another purchase order.")
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             super::ensure_form_company(
                 &mut self.form,
                 "return[company_id]",
                 &self.companies,
-                scope.current_company().map(|id| id.get()),
+                reached
+                    .selected
+                    .or_else(|| scope.current_company().map(|id| id.get())),
             );
-        }
-        if let Some(order) = &self.order {
-            let chosen = self
-                .form
-                .get("return[company_id]")
-                .and_then(|value| value.parse::<i64>().ok());
-            if chosen.is_some_and(|company| company != order.company_id) {
-                self.order = None;
-            }
+            let company = super::chosen_company(
+                &self.companies,
+                self.form.get("return[company_id]").map(String::as_str),
+            );
+            let number =
+                params::positive_id(self.form.get("return[order_number]").map(String::as_str));
+            self.order = match (company, number) {
+                (Some(company), Some(number)) => {
+                    purchasing
+                        .find_order_by_number(db, scope, company, number)
+                        .await?
+                }
+                _ => None,
+            };
         }
         if !self.rows_changed {
             return Ok(());
@@ -246,8 +262,7 @@ impl Returns {
                 let previous = self.form.get("return[company_id]").cloned();
                 self.capture(payload);
                 if previous.as_deref() != self.form.get("return[company_id]").map(String::as_str) {
-                    self.form.remove("return[order_id]");
-                    self.form.retain(|key, _| !key.contains("[order_line_id]"));
+                    self.form.remove("return[order_number]");
                 }
             }
             "open_return" | "close_return" => {
@@ -280,29 +295,7 @@ impl Returns {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        let order_kept = self.form.get("return[order_id]").cloned();
-        self.form = payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.starts_with("return["))
-            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
-            .collect();
-        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let lines: Vec<Value> = (0..5)
-            .filter_map(|row| {
-                let line_key = format!("return[lines][{row}][order_line_id]");
-                let quantity = value(&format!("return[lines][{row}][quantity]"));
-                let order_line_id = params::positive_id(Some(self.form.get(&line_key)?.as_str()));
-                if order_line_id.is_none() && quantity.trim().is_empty() {
-                    return None;
-                }
-                Some(json!({
-                    "order_line_id": order_line_id.unwrap_or(0),
-                    "quantity": quantity,
-                }))
-            })
-            .collect();
+        self.capture(payload);
         let company = super::chosen_company(
             &self.companies,
             self.form.get("return[company_id]").map(String::as_str),
@@ -312,14 +305,34 @@ impl Returns {
             super::missing_company(&mut self.flash);
             return Ok(());
         };
-        let mut body = json!({
+        let Some(order) = self.order.as_ref().filter(|o| {
+            o.company_id == company && Some(o.order_number) == id(payload, "return[order_number]")
+        }) else {
+            self.flash
+                .error("Enter the number of a purchase order with received goods.");
+            return Ok(());
+        };
+        let lines: Vec<_> = order
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let qty = self
+                    .form
+                    .get(&format!("return[quantity][{}]", line.id))?
+                    .trim();
+                (!qty.is_empty()).then(|| json!({"order_line_id": line.id, "quantity": qty}))
+            })
+            .collect();
+        if lines.is_empty() {
+            self.flash.error("Enter the quantity to return.");
+            return Ok(());
+        }
+        let body = json!({
             "company_id": company,
-            "reason": value("return[reason]"),
+            "order_id": order.id,
+            "reason": text(payload, "return[reason]"),
             "lines": lines,
         });
-        if let Some(order_id) = id(payload, "return[order_id]") {
-            body["order_id"] = json!(order_id);
-        }
         match super::calls::submit(
             db,
             &self.core,
@@ -337,16 +350,11 @@ impl Returns {
                 self.creating = false;
                 self.redirect = Some((
                     format!("{PATH}/{id}"),
-                    format!("Return {number} saved as a draft."),
+                    format!("Return #{number} saved as a draft."),
                 ));
             }
             Err(message) => {
                 self.creating = true;
-                if !self.form.contains_key("return[order_id]") {
-                    if let Some(order) = order_kept {
-                        self.form.insert("return[order_id]".into(), order);
-                    }
-                }
                 self.flash.error(message);
             }
         }
@@ -355,45 +363,47 @@ impl Returns {
 
     pub(super) fn render(&self) -> Result<String> {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let received = self
+        let number = value("return[order_number]");
+        let lines: Vec<Field> = self
             .order
-            .as_ref()
-            .filter(|order| !order.opening)
-            .map(|order| {
-                order
-                    .lines
-                    .iter()
-                    .filter(|line| {
-                        line.received_quantity > Decimal::ZERO
-                            && line.superseded_by_amendment_id.is_none()
-                    })
-                    .map(|line| {
-                        Choice::new(
-                            format!(
-                                "Line {} {} — received {}",
-                                line.line_number, line.description, line.received_quantity
-                            ),
-                            line.id.to_string(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            });
-        let order_field = Field::in_form("return", "order_id")
-            .label("Purchase order")
-            .required()
-            .value(value("return[order_id]"))
-            .hint(match &self.order {
-                Some(order) if order.opening => "This is an opening order. It cannot be returned.",
-                Some(order)
-                    if matches!(
-                        order.status,
+            .iter()
+            .filter(|o| {
+                !o.opening
+                    && matches!(
+                        o.status,
                         OrderStatus::PartiallyReceived | OrderStatus::Closed
-                    ) =>
-                {
-                    "Lines below are the ones this order has received."
-                }
-                Some(_) => "Only a partially received or closed order can be returned.",
-                None => "Open Return goods on the purchase order to list received lines.",
+                    )
+            })
+            .flat_map(|order| order.lines.iter())
+            .filter(|line| line.received_quantity > Decimal::ZERO)
+            .map(|line| {
+                let name = format!("return[quantity][{}]", line.id);
+                Field::named(&name)
+                    .id(format!("return_quantity_{}", line.id))
+                    .label(format!("{}. {}", line.line_number, line.description))
+                    .hint(format!(
+                        "Received {} {}",
+                        super::format_qty(line.received_quantity),
+                        line.unit
+                    ))
+                    .attr("inputmode", "decimal")
+                    .value(value(&name))
+            })
+            .collect();
+        let order_field = Field::in_form("return", "order_number")
+            .label("Purchase order number")
+            .attr("inputmode", "numeric")
+            .required()
+            .value(&number)
+            .hint(match &self.order {
+                None if number.trim().is_empty() => String::new(),
+                None => "Check the order number and company.".into(),
+                Some(_) if lines.is_empty() => "Choose an order with goods you can return.".into(),
+                Some(order) => order
+                    .supplier
+                    .as_ref()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
             });
         let company = super::company_combobox(
             "return-company",
@@ -411,7 +421,7 @@ impl Returns {
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
         )?;
-        let fields = vec![
+        let mut fields = vec![
             order_field,
             Field::in_form("return", "reason")
                 .label("Reason")
@@ -419,32 +429,8 @@ impl Returns {
                 .kind(InputKind::Textarea)
                 .value(value("return[reason]")),
         ];
-        let lines = (0..5)
-            .map(|row| {
-                let line_name = format!("return[lines][{row}][order_line_id]");
-                let quantity_name = format!("return[lines][{row}][quantity]");
-                let line = Field::named(&line_name)
-                    .id(format!("return_line_{row}_id"))
-                    .label("Received line")
-                    .aria_label(format!("Line {} order line", row + 1))
-                    .value(value(&line_name));
-                let line = match &received {
-                    Some(options) => line
-                        .kind(InputKind::Select)
-                        .prompt("Choose a received line")
-                        .options(options.clone()),
-                    None => line.hint("The id of a received line on that order."),
-                };
-                let quantity = Field::named(&quantity_name)
-                    .id(format!("return_line_{row}_quantity"))
-                    .label("Quantity")
-                    .aria_label(format!("Line {} quantity", row + 1))
-                    .attr("inputmode", "decimal")
-                    .value(value(&quantity_name))
-                    .hint("Up to the quantity already received.");
-                [line, quantity]
-            })
-            .collect();
+        // Leave the preselected company picker closed when the dialog opens.
+        fields[usize::from(self.order.is_some())].attrs.autofocus = true;
         let rows = self
             .returns
             .iter()
@@ -478,12 +464,27 @@ impl Returns {
                             body: Html::text(&format!("PO #{}", goods.order_number)),
                         })?,
                     )
-                    .slot("status", Html::text(label(goods.status)))
+                    .slot(
+                        "status",
+                        render(&Badge::status(
+                            status_kind(goods.status),
+                            if goods.approval_pending {
+                                "Waiting for approval"
+                            } else {
+                                label(goods.status)
+                            },
+                        ))?,
+                    )
                     .slot("reason", Html::text(goods.reason.as_deref().unwrap_or("—")))
                     .slot("lines", Html::text(&goods.lines.len().to_string())))
             })
             .collect::<Result<Vec<_>>>()?;
         let searching = !self.list.search.trim().is_empty();
+        let empty_action = if !searching && self.can_manage {
+            super::lists::create_action("empty-open-return", "Purchase return", "open_return")?
+        } else {
+            Html::EMPTY
+        };
         let returns = paged_table(
             "purchase-returns-table",
             "Purchase returns",
@@ -503,15 +504,34 @@ impl Returns {
                 if searching {
                     "Try a return number, an order number or a reason."
                 } else {
-                    "Return goods from a partially received or closed purchase order."
+                    ""
                 },
-            ),
+            )
+            .action(empty_action),
         )?;
-        let actions = if self.can_manage {
-            super::lists::create_action("open-return", "Purchase return", "open_return")?
-        } else {
-            Html::EMPTY
-        };
+        let selected = self.company_query.as_deref().unwrap_or("");
+        let mut actions = Html::EMPTY;
+        if self.can_configure {
+            let mut rules_query =
+                HashMap::from([("case".to_owned(), crate::RETURN_APPROVAL_CASE.to_owned())]);
+            if !selected.is_empty() {
+                rules_query.insert("company".to_owned(), selected.to_owned());
+            }
+            let rules_href = params::address("/workflow/approval-rules", &rules_query);
+            actions.push(&render(&Button {
+                id: "return-approval-rules",
+                href: &rules_href,
+                body: Html::text("Approval rules"),
+                ..Button::default()
+            })?);
+        }
+        if self.can_manage {
+            actions.push(&super::lists::create_action(
+                "open-return",
+                "Purchase return",
+                "open_return",
+            )?);
+        }
         ListView {
             flash: self.flash.map(),
             actions,
@@ -573,6 +593,14 @@ impl LiveState<Scope, Error> for Returns {
                 ..LiveBody::default()
             })
         })
+    }
+}
+
+pub(super) fn status_kind(status: ReturnStatus) -> BadgeKind {
+    match status {
+        ReturnStatus::Draft | ReturnStatus::Cancelled => BadgeKind::Neutral,
+        ReturnStatus::Submitted => BadgeKind::Warning,
+        ReturnStatus::Posted => BadgeKind::Success,
     }
 }
 

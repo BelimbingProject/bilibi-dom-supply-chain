@@ -74,10 +74,6 @@ pub(crate) fn refusal(refusal: Refusal) -> Error {
             Error::InvalidInput(fields)
         }
         Refusal::OrderNotFound | Refusal::ReturnNotFound => Error::NotFound,
-        Refusal::OwnReturn => Error::InvalidInput(BTreeMap::from([(
-            "return_id".into(),
-            vec!["You submitted this return, so someone else posts it.".into()],
-        )])),
         other => Error::InvalidInput(BTreeMap::from([(
             if matches!(other, Refusal::NoLines) {
                 "lines"
