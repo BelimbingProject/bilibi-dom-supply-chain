@@ -28,6 +28,7 @@ mod fine_prices;
 mod opening_orders;
 mod opening_receipts;
 mod order_events;
+mod order_review;
 mod overdue_orders;
 mod parity;
 mod portal;
@@ -1047,6 +1048,7 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .iter()
     .for_each(print_order);
+    order_review::publish_rule(db, &services, &admin, COMPANY).await?;
     show(
         "manager submits it",
         purchasing
@@ -1055,28 +1057,30 @@ pub async fn run(url: &str) -> Result<()> {
     );
     show(
         "manager approves the order they submitted",
-        purchasing
-            .approve_order(db, &manager, COMPANY, bracket_order.id, "")
-            .await,
+        order_review::vote(db, &services, &manager, COMPANY, bracket_order.id, true, "")
+            .await
+            .map(Outcome::Saved),
     );
     show(
         "admin returns it without a reason",
-        purchasing
-            .return_order(db, &admin, COMPANY, bracket_order.id, "")
-            .await,
+        order_review::vote(db, &services, &admin, COMPANY, bracket_order.id, false, "")
+            .await
+            .map(Outcome::Saved),
     );
-    show(
+    saved(show(
         "admin returns it",
-        purchasing
-            .return_order(
-                db,
-                &admin,
-                COMPANY,
-                bracket_order.id,
-                "Add the delivery bay to the reference",
-            )
-            .await,
-    );
+        order_review::vote(
+            db,
+            &services,
+            &admin,
+            COMPANY,
+            bracket_order.id,
+            false,
+            "Add the delivery bay to the reference",
+        )
+        .await
+        .map(Outcome::Saved),
+    ))?;
     show(
         "manager corrects the reference",
         purchasing
@@ -1100,16 +1104,24 @@ pub async fn run(url: &str) -> Result<()> {
     );
     show(
         "viewer approves it",
-        purchasing
-            .approve_order(db, &viewer, COMPANY, bracket_order.id, "")
-            .await,
+        order_review::vote(db, &services, &viewer, COMPANY, bracket_order.id, true, "")
+            .await
+            .map(Outcome::Saved),
     );
-    show(
+    saved(show(
         "admin approves it",
-        purchasing
-            .approve_order(db, &admin, COMPANY, bracket_order.id, "Within budget")
-            .await,
-    );
+        order_review::vote(
+            db,
+            &services,
+            &admin,
+            COMPANY,
+            bracket_order.id,
+            true,
+            "Within budget",
+        )
+        .await
+        .map(Outcome::Saved),
+    ))?;
     show(
         "manager records a receipt against the approved, unsent order",
         purchasing
@@ -1377,12 +1389,12 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     );
-    show(
+    saved(show(
         "admin approves it",
-        purchasing
-            .approve_order(db, &admin, COMPANY, gloves_order.id, "")
-            .await,
-    );
+        order_review::vote(db, &services, &admin, COMPANY, gloves_order.id, true, "")
+            .await
+            .map(Outcome::Saved),
+    ))?;
     show(
         "manager sends it",
         purchasing
@@ -1452,22 +1464,24 @@ pub async fn run(url: &str) -> Result<()> {
     );
     show(
         "manager approves the amended order",
-        purchasing
-            .approve_order(db, &manager, COMPANY, gloves_order.id, "")
-            .await,
+        order_review::vote(db, &services, &manager, COMPANY, gloves_order.id, true, "")
+            .await
+            .map(Outcome::Saved),
     );
-    show(
+    saved(show(
         "admin approves it",
-        purchasing
-            .approve_order(
-                db,
-                &admin,
-                COMPANY,
-                gloves_order.id,
-                "Second shift budgeted",
-            )
-            .await,
-    );
+        order_review::vote(
+            db,
+            &services,
+            &admin,
+            COMPANY,
+            gloves_order.id,
+            true,
+            "Second shift budgeted",
+        )
+        .await
+        .map(Outcome::Saved),
+    ))?;
     show(
         "manager cancels it without a reason",
         purchasing
@@ -1550,8 +1564,8 @@ pub async fn run(url: &str) -> Result<()> {
         print_order(order);
     }
 
-    // Orders left for the S4 browser walkthrough: the manager can decide
-    // what the admin submitted, and can submit the admin's remaining draft.
+    // Orders left for the browser walkthrough: one draft the manager can
+    // confirm, and one the admin submitted while a rule was published.
     for submit in [false, true] {
         let order = saved(show(
             "admin drafts an order for the browser walkthrough",
@@ -1681,6 +1695,7 @@ pub async fn run(url: &str) -> Result<()> {
             .list_tax_codes(db, &manager, COMPANY, false)
             .await?,
     );
+    order_review::withdraw_rule(db, &services, &admin, COMPANY).await?;
     agent::run(db, &services, &purchasing, &admin)
         .await
         .map_err(|error| {
@@ -1731,6 +1746,7 @@ pub async fn run(url: &str) -> Result<()> {
     portal::run(db, &client, &services, &admin, &manager).await?;
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
+    order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     Ok(())
 }
 

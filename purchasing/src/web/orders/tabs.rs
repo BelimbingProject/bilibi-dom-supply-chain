@@ -1,14 +1,12 @@
 //! The status tabs above the purchase order list.
 use super::super::render;
 use super::{label, Orders};
-use crate::approvals::TO_APPROVE;
 use crate::contributions::ORDERS_PATH;
 use bilibi_database::Result;
 use bilibi_ui::{params, Html, Tab, Tabs};
 
-pub(super) const TABS: [&str; 9] = [
+pub(super) const TABS: [&str; 8] = [
     "all",
-    TO_APPROVE,
     "draft",
     "submitted",
     "approved",
@@ -20,12 +18,7 @@ pub(super) const TABS: [&str; 9] = [
 
 impl Orders {
     pub(super) fn tabs(&self) -> Result<Html> {
-        // Only an approver has anything to approve.
-        let shown: Vec<&str> = TABS
-            .into_iter()
-            .filter(|tab| *tab != TO_APPROVE || self.approves || self.tab() == TO_APPROVE)
-            .collect();
-        let hrefs: Vec<_> = shown
+        let hrefs: Vec<_> = TABS
             .iter()
             .map(|t| {
                 let mut query = self.list.to_params();
@@ -37,12 +30,12 @@ impl Orders {
                 params::address(ORDERS_PATH, &query)
             })
             .collect();
-        let ids: Vec<_> = shown.iter().map(|t| format!("order-tab-{t}")).collect();
+        let ids: Vec<_> = TABS.iter().map(|t| format!("order-tab-{t}")).collect();
         render(&Tabs {
             id: "order-tabs",
             label: "Order statuses",
             class: "",
-            tabs: shown
+            tabs: TABS
                 .iter()
                 .zip(&hrefs)
                 .zip(&ids)

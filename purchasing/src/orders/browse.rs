@@ -24,14 +24,12 @@ fn order_sort(browse: &crate::ListBrowse) -> String {
 /// One page of orders in `companies`, plus the count of every match. When
 /// `overdue_before` is `Some(date)`, keeps only open-delivery orders (`sent`
 /// or `partially_received`) whose `expected_on` is strictly before `date`.
-/// `approver` keeps the submitted orders someone other than them submitted.
 pub(crate) async fn browse(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
     status: Option<OrderStatus>,
     overdue_before: Option<jiff::civil::Date>,
-    approver: Option<i64>,
     browse: &crate::ListBrowse,
 ) -> Result<crate::ListPage<Order>> {
     if companies.iter().any(|company| *company < 1) {
@@ -55,9 +53,7 @@ pub(crate) async fn browse(
                OR (o.status IN ('sent', 'partially_received')
                    AND NOT o.opening
                    AND o.expected_on IS NOT NULL
-                   AND o.expected_on < $5::text::date))
-          AND ($6::bigint IS NULL
-               OR (o.status='submitted' AND o.submitted_by_user_id<>$6))"#;
+                   AND o.expected_on < $5::text::date))"#;
     let total: i64 = client
         .query_one(
             &format!("SELECT COUNT(*)::bigint {from}"),
@@ -67,7 +63,6 @@ pub(crate) async fn browse(
                 &status,
                 &pattern,
                 &overdue_before,
-                &approver,
             ],
         )
         .await?
@@ -76,7 +71,7 @@ pub(crate) async fn browse(
     let rows = client
         .query(
             &format!(
-                "SELECT {columns} {from} ORDER BY {} LIMIT $7 OFFSET $8",
+                "SELECT {columns} {from} ORDER BY {} LIMIT $6 OFFSET $7",
                 order_sort(browse)
             ),
             &[
@@ -85,7 +80,6 @@ pub(crate) async fn browse(
                 &status,
                 &pattern,
                 &overdue_before,
-                &approver,
                 &limit,
                 &offset,
             ],

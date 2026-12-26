@@ -178,7 +178,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "a billed draft accepts an update that names the same currency",
     )?;
     bought(p.submit_order(db, manager, COMPANY, order.id).await?)?;
-    bought(p.approve_order(db, admin, COMPANY, order.id, "").await?)?;
     let order = bought(p.send_order(db, manager, COMPANY, order.id).await?)?;
     let opening = |reference: &str, received_on: &str, quantity: &str| NewOpeningReceipt {
         reference: reference.into(),

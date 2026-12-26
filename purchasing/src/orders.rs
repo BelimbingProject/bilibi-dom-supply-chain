@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference";
+// Keep ORDER_COLUMNS in supplier_order aligned with COLUMNS.
+pub(crate) const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference,version,approval_request_id,approval_pending";
 const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight,already_billed_quantity";
 const LINE_COUNT: usize = 15;
 const CHARGE_COLUMNS: &str =
@@ -36,7 +37,7 @@ fn status(value: &str) -> Result<OrderStatus> {
     OrderStatus::parse(value).ok_or(Error::Internal)
 }
 
-fn from_row(row: &Row) -> Result<Order> {
+pub(crate) fn from_row(row: &Row) -> Result<Order> {
     let company_id: i64 = row.try_get(1)?;
     if company_id < 1 {
         return Err(Error::NotFound);
@@ -56,6 +57,9 @@ fn from_row(row: &Row) -> Result<Order> {
         notes: row.try_get(8)?,
         expected_on: row.try_get(9)?,
         amendment_count: row.try_get(10)?,
+        version: row.try_get(25)?,
+        approval_request_id: row.try_get(26)?,
+        approval_pending: row.try_get(27)?,
         created_by_user_id: row.try_get(11)?,
         created_by_impersonator_id: row.try_get(12)?,
         submitted_by_user_id: row.try_get(13)?,
@@ -124,7 +128,8 @@ pub(crate) fn to_json(order: &Order) -> Value {
         "purchase_request_id": order.purchase_request_id, "supplier_id": order.supplier_id,
         "currency_code": order.currency_code, "reference": order.reference,
         "notes": order.notes, "expected_on": order.expected_on,
-        "amendment_count": order.amendment_count,
+        "amendment_count": order.amendment_count, "version": order.version,
+        "approval_request_id": order.approval_request_id, "approval_pending": order.approval_pending,
         "created_by_user_id": order.created_by_user_id,
         "created_by_impersonator_id": order.created_by_impersonator_id,
         "submitted_by_user_id": order.submitted_by_user_id,
@@ -169,7 +174,7 @@ pub(crate) fn line_change(order_id: i64, old: Option<&OrderLine>, new: &OrderLin
 }
 
 /// The current lines (not superseded) of each order in `ids`, by line number.
-async fn current_lines(
+pub(crate) async fn current_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     ids: &[i64],
@@ -410,7 +415,7 @@ pub(crate) async fn company_of(
 
 /// The header only, `FOR UPDATE` when `lock`: a write reads its order
 /// locked, so a transition is judged on the status it will change.
-async fn header(
+pub(crate) async fn header(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -565,7 +570,7 @@ pub(crate) async fn supplier_order(
     let mut lines = Vec::new();
     let mut balances = HashMap::new();
     let mut form_lines = HashMap::new();
-    const ORDER_COLUMNS: usize = 25;
+    const ORDER_COLUMNS: usize = 28;
     for row in &rows {
         if row.try_get::<_, Option<i64>>(ORDER_COLUMNS)?.is_some() {
             let line = line_at(row, ORDER_COLUMNS)?;

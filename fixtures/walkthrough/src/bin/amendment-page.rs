@@ -89,7 +89,7 @@ async fn approved(
     db: &mut bilibi_database::Db,
     p: &Purchasing,
     author: &Scope,
-    approver: &Scope,
+    _approver: &Scope,
     company: i64,
     supplier: i64,
     tax: i64,
@@ -121,11 +121,7 @@ async fn approved(
         )
         .await?,
     )?;
-    saved(p.submit_order(db, author, company, order.id).await?)?;
-    saved(
-        p.approve_order(db, approver, company, order.id, "Within budget")
-            .await?,
-    )
+    saved(p.submit_order(db, author, company, order.id).await?)
 }
 #[tokio::main]
 async fn main() -> Result<()> {

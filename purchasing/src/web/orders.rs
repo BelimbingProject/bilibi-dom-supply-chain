@@ -1,11 +1,10 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, or_empty, render, text, Core, Flash};
-use crate::approvals::TO_APPROVE;
 use crate::contributions::ORDERS_PATH;
 use crate::{
     ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
-    APPROVE_ORDERS, MANAGE_ORDERS,
+    CONFIGURE, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -13,7 +12,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, Choice, ColumnsOutcome, Combobox, EmptyState, Field, Filter,
+    params, Badge, BadgeKind, Button, Choice, ColumnsOutcome, Combobox, EmptyState, Field, Filter,
     FilterToolbar, FlashMap, FlexRow, Html, InputKind, ListColumns, ListSpec, ListState,
     RecordLink, SortDir, StatusKind, ToolbarControl,
 };
@@ -107,8 +106,7 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
-    /// Whether the reader may approve in any company.
-    approves: bool,
+    can_configure: bool,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -157,7 +155,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
-            approves: false,
+            can_configure: false,
             creating: false,
             framed,
             form: HashMap::new(),
@@ -191,10 +189,7 @@ impl Orders {
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
-        let client = db.get().await?;
-        self.approves = !crate::approvals::companies(&**client, scope, APPROVE_ORDERS)
-            .await?
-            .is_empty();
+        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
         self.display = self.core.display_context(db, scope).await?;
         let current = scope.current_company().map(|id| id.get());
         self.today = super::today(db, scope.tenant(), current).await?;
@@ -242,14 +237,11 @@ impl Orders {
         let p = &self.core.purchasing;
         let overdue = self.overdue_only().then_some(self.today);
         let browse = browse_of(&self.list);
-        super::or_page(if self.tab() == TO_APPROVE {
-            p.browse_orders_to_approve(db, scope, companies, overdue, &browse)
-                .await
-        } else {
-            let status = OrderStatus::parse(self.tab());
+        let status = OrderStatus::parse(self.tab());
+        super::or_page(
             p.browse_orders(db, scope, companies, status, overdue, &browse)
-                .await
-        })
+                .await,
+        )
     }
     /// Suppliers and tax codes follow the company chosen on the draft, not the
     /// list filter. Archived companies are not writable.
@@ -631,36 +623,65 @@ impl Orders {
                 "reference",
             ],
             self.total,
-            EmptyState::missing(
-                if searching {
-                    "No purchase orders match this search."
-                } else if self.overdue_only() {
-                    "No overdue purchase orders."
-                } else if self.tab() == TO_APPROVE {
-                    "No purchase orders need your approval."
-                } else {
-                    "No purchase orders here"
-                },
-                if searching {
-                    "Try a number, a reference or a supplier.".to_owned()
-                } else if self.overdue_only() {
-                    "Sent and partially received orders past their expected delivery date appear here."
-                        .to_owned()
-                } else if self.tab() == TO_APPROVE {
-                    String::new()
-                } else if self.tab() == "all" {
-                    "Orders you draft appear here.".to_owned()
-                } else {
-                    format!("No order is {}.", label(self.tab()).to_lowercase())
-                },
-            ),
+            {
+                let mut empty = EmptyState::missing(
+                    if searching {
+                        "No purchase orders match this search."
+                    } else if self.overdue_only() {
+                        "No overdue purchase orders."
+                    } else if matches!(self.tab(), "all" | "draft") {
+                        "No purchase orders yet"
+                    } else {
+                        "No purchase orders here"
+                    },
+                    if searching {
+                        "Try a number, a reference or a supplier.".to_owned()
+                    } else if self.overdue_only() {
+                        "Sent and partially received orders past their expected delivery date appear here."
+                            .to_owned()
+                    } else if matches!(self.tab(), "all" | "draft") {
+                        String::new()
+                    } else {
+                        format!("No order is {}.", label(self.tab()).to_lowercase())
+                    },
+                );
+                if self.can_manage
+                    && !searching
+                    && !self.overdue_only()
+                    && matches!(self.tab(), "all" | "draft")
+                {
+                    empty.action = super::lists::create_action(
+                        "empty-open-order",
+                        "Purchase order",
+                        "open_order",
+                    )?;
+                }
+                empty
+            },
         )?;
-        let actions = if self.can_manage {
-            super::lists::create_action("open-order", "Purchase order", "open_order")?
-        } else {
-            Html::EMPTY
-        };
         let selected = self.company_query.as_deref().unwrap_or("");
+        let mut actions = Html::EMPTY;
+        if self.can_configure {
+            let mut rules_query =
+                HashMap::from([("case".to_owned(), crate::ORDER_APPROVAL_CASE.to_owned())]);
+            if !selected.is_empty() {
+                rules_query.insert("company".to_owned(), selected.to_owned());
+            }
+            let rules_href = params::address("/workflow/approval-rules", &rules_query);
+            actions.push(&render(&Button {
+                id: "order-approval-rules",
+                href: &rules_href,
+                body: Html::text("Approval rules"),
+                ..Button::default()
+            })?);
+        }
+        if self.can_manage {
+            actions.push(&super::lists::create_action(
+                "open-order",
+                "Purchase order",
+                "open_order",
+            )?);
+        }
         let picked = self
             .companies
             .iter()

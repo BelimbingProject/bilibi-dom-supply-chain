@@ -196,9 +196,6 @@ pub async fn run(
     let _ = purchasing
         .submit_order(db, admin, COMPANY, order.id)
         .await?;
-    let _ = purchasing
-        .approve_order(db, manager, COMPANY, order.id, "")
-        .await?;
     let Outcome::Saved(order) = purchasing.send_order(db, admin, COMPANY, order.id).await? else {
         return Err(Error::Internal);
     };

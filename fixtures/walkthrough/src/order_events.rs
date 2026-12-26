@@ -73,18 +73,18 @@ pub(super) async fn run(
             .is_empty(),
         "draft creation publishes no transition",
     )?;
+    crate::order_review::publish_rule(db, services, admin, COMPANY).await?;
     kept(p.submit_order(db, manager, COMPANY, draft.id).await?)?;
     let before = evidence(db, draft.id).await?;
     check(
-        matches!(
-            p.approve_order(db, manager, COMPANY, draft.id, "").await?,
-            Outcome::Refused(_)
-        ),
+        crate::order_review::vote(db, services, manager, COMPANY, draft.id, true, "")
+            .await
+            .is_err(),
         "submitter cannot approve",
     )?;
     check(
         matches!(
-            p.approve_order(db, viewer, COMPANY, draft.id, "").await,
+            crate::order_review::vote(db, services, viewer, COMPANY, draft.id, true, "").await,
             Err(Error::Forbidden)
         ),
         "missing capability cannot approve",
@@ -93,10 +93,9 @@ pub(super) async fn run(
         before == evidence(db, draft.id).await?,
         "refusals create no order, history, audit or outbox change",
     )?;
-    let approved = kept(
-        p.approve_order(db, admin, COMPANY, draft.id, "S7 approval")
-            .await?,
-    )?;
+    let approved =
+        crate::order_review::vote(db, services, admin, COMPANY, draft.id, true, "S7 approval")
+            .await?;
     let approval = facts(db, draft.id, "order_approved").await?;
     check(
         party.party_id.is_some()
@@ -190,10 +189,16 @@ pub(super) async fn run(
                 .is_some_and(|s| decimal(s) == decimal("4.5001")),
         "changed-line amendment resubmits and snapshots all three retained generations",
     )?;
-    kept(
-        p.approve_order(db, admin, COMPANY, draft.id, "S7 reapproval")
-            .await?,
-    )?;
+    crate::order_review::vote(
+        db,
+        services,
+        admin,
+        COMPANY,
+        draft.id,
+        true,
+        "S7 reapproval",
+    )
+    .await?;
     kept(p.send_order(db, manager, COMPANY, draft.id).await?)?;
     kept(
         p.close_order(db, manager, COMPANY, draft.id, "S7 closed short")
@@ -239,9 +244,16 @@ pub(super) async fn run(
     let before = evidence(db, rollback.id).await?;
     let c = bilibi_walkthrough_fixture::checking().await?;
     c.batch_execute("CREATE FUNCTION walkthrough_refuse_order_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.publisher='supply_chain/purchasing' AND NEW.payload->>'part_index'='2' THEN RAISE EXCEPTION 'S7 later-part refusal'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_refuse_order_part BEFORE INSERT ON base_events FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_order_part()").await?;
-    let failure = p
-        .approve_order(db, admin, COMPANY, rollback.id, "S7 forced refusal")
-        .await;
+    let failure = crate::order_review::vote(
+        db,
+        services,
+        admin,
+        COMPANY,
+        rollback.id,
+        true,
+        "S7 forced refusal",
+    )
+    .await;
     c.batch_execute("DROP TRIGGER walkthrough_refuse_order_part ON base_events; DROP FUNCTION walkthrough_refuse_order_part()").await?;
     check(
         failure.is_err() && before == evidence(db, rollback.id).await?,
@@ -250,10 +262,16 @@ pub(super) async fn run(
 
     // A caller-owned receipt closes this order. Reserve the next history ID
     // in this isolated DB to inject a conflicting key before publication.
-    kept(
-        p.approve_order(db, admin, COMPANY, rollback.id, "S7 recovered")
-            .await?,
-    )?;
+    crate::order_review::vote(
+        db,
+        services,
+        admin,
+        COMPANY,
+        rollback.id,
+        true,
+        "S7 recovered",
+    )
+    .await?;
     let sent = kept(p.send_order(db, manager, COMPANY, rollback.id).await?)?;
     let receipts: Vec<ReceiptLine> = sent
         .lines
@@ -404,6 +422,7 @@ pub(super) async fn run(
         "re-posting return is refused and emits no duplicate snapshot",
     )?;
 
+    crate::order_review::withdraw_rule(db, services, admin, COMPANY).await?;
     let c = db.get().await?;
     let large: i64 = c.query_one("SELECT count(*) FROM base_events WHERE publisher='supply_chain/purchasing' AND (payload->>'part_count')::integer>100", &[]).await?.get(0);
     check(

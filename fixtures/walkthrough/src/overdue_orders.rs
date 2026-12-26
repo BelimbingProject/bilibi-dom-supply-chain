@@ -54,20 +54,14 @@ async fn send_order(
     db: &mut Db,
     purchasing: &Purchasing,
     manager: &Scope,
-    admin: &Scope,
+    _admin: &Scope,
     order_id: i64,
     label: &str,
 ) -> Result<Order> {
     saved(show(
-        &format!("submit {label}"),
+        &format!("confirm {label}"),
         purchasing
             .submit_order(db, manager, COMPANY, order_id)
-            .await,
-    ))?;
-    saved(show(
-        &format!("approve {label}"),
-        purchasing
-            .approve_order(db, admin, COMPANY, order_id, "")
             .await,
     ))?;
     saved(show(

@@ -71,7 +71,7 @@ pub(super) async fn plan(
     ))
 }
 
-pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Result<()> {
+pub(super) async fn run(db: &mut Db, services: &Services, _admin: &Scope) -> Result<()> {
     let purchasing = &*services.get::<Purchasing>(SERVICE)?;
     let receiving = &*services.get::<Receiving>(RECEIVING)?;
     let plans = &*services.get::<Plans>("base/agent_api.plans")?;
@@ -186,7 +186,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     )?;
 
     saved(purchasing.submit_order(db, manager, COMPANY, id).await?)?;
-    saved(purchasing.approve_order(db, admin, COMPANY, id, "").await?)?;
     plan(
         db,
         plans,

@@ -291,15 +291,9 @@ pub async fn run(
     }
 
     saved(show(
-        "manager submits the priced order",
+        "manager confirms the priced order",
         purchasing
             .submit_order(db, manager, COMPANY, filled.id)
-            .await,
-    ))?;
-    saved(show(
-        "admin approves the priced order",
-        purchasing
-            .approve_order(db, admin, COMPANY, filled.id, "")
             .await,
     ))?;
     saved(show(

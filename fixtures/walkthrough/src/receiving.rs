@@ -65,7 +65,7 @@ async fn sent(
     db: &mut bilibi_database::Db,
     p: &Purchasing,
     manager: &Scope,
-    admin: &Scope,
+    _admin: &Scope,
     supplier: i64,
     count: usize,
 ) -> Result<Order> {
@@ -96,12 +96,8 @@ async fn sent(
         .await,
     ))?;
     saved(show(
-        "S5 submit order",
+        "S5 confirm order",
         p.submit_order(db, manager, COMPANY, order.id).await,
-    ))?;
-    saved(show(
-        "S5 approve order",
-        p.approve_order(db, admin, COMPANY, order.id, "").await,
     ))?;
     saved(show(
         "S5 send order",
@@ -610,11 +606,6 @@ pub(super) async fn run(
             },
         )
         .await,
-    ))?;
-    saved(show(
-        "S5 reapprove",
-        p.approve_order(db, admin, COMPANY, amend_order.id, "")
-            .await,
     ))?;
     saved(show(
         "S5 resend",

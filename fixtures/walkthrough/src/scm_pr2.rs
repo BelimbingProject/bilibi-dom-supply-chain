@@ -410,9 +410,6 @@ pub async fn run(
     };
     assert_eq!(po.charges.len(), 1);
     let _ = purchasing.submit_order(db, manager, COMPANY, po.id).await?;
-    let _ = purchasing
-        .approve_order(db, admin, COMPANY, po.id, "Approved for import")
-        .await?;
     let po = match purchasing.send_order(db, manager, COMPANY, po.id).await? {
         PurchaseOutcome::Saved(o) => o,
         other => panic!("expected sent PO, got {other:?}"),

@@ -46,6 +46,7 @@ pub(crate) async fn publish_supplier_links(
 pub(crate) struct OrderBefore {
     status: OrderStatus,
     amendment_count: i32,
+    last_event_id: Option<i64>,
     received: Vec<(i64, Decimal)>,
 }
 
@@ -68,6 +69,14 @@ pub(crate) async fn before(
     };
     let status = OrderStatus::parse(row.try_get(0)?).ok_or(Error::Internal)?;
     let amendment_count = row.try_get(1)?;
+    let last_event_id: Option<i64> = tx
+        .sql()
+        .query_opt(
+            "SELECT max(id) FROM supply_chain_purchasing_order_events WHERE order_id=$1",
+            &[&order_id],
+        )
+        .await?
+        .and_then(|row| row.get(0));
     let line_rows = tx
         .sql()
         .query(
@@ -83,6 +92,7 @@ pub(crate) async fn before(
     Ok(Some(OrderBefore {
         status,
         amendment_count,
+        last_event_id,
         received,
     }))
 }
@@ -147,10 +157,12 @@ async fn snapshot(
     let OrderBefore {
         status: from,
         amendment_count,
+        last_event_id,
         received: before_received,
     } = before;
     let changed = from != order.status;
     let amended = amendment_count != order.amendment_count;
+    let new_event = order.events.last().filter(|e| Some(e.id) != last_event_id);
     // Retain every generation, not just the current lines. Payables can still
     // match an old line ID and see both supersession and terminal order status.
     let rows = tx
@@ -185,11 +197,13 @@ async fn snapshot(
         return Ok(());
     }
     let history = if changed {
-        let event = order.events.last().ok_or(Error::Internal)?;
+        let event = new_event.ok_or(Error::Internal)?;
         if event.from_status != Some(from) || event.to_status != order.status {
             return Err(Error::Internal);
         }
         Some(event.id)
+    } else if amended && order.status == OrderStatus::Approved {
+        new_event.map(|event| event.id)
     } else {
         None
     };
@@ -209,7 +223,9 @@ async fn snapshot(
     }
     let mut publications = Vec::new();
     if let Some(id) = history {
-        publications.push((STATUS_CHANGED, format!("status:{id}")));
+        if changed {
+            publications.push((STATUS_CHANGED, format!("status:{id}")));
+        }
         if order.status == OrderStatus::Approved {
             publications.push((APPROVED, format!("approved:{id}")));
         }

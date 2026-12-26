@@ -3,11 +3,10 @@
 //! the current lines and sends a changed order back for approval, and goods
 //! recorded as received against a sent order or taken back when a receipt is
 //! reversed. Private to the facade.
-use crate::approvals::{self, Document};
 use crate::order_lifecycle::refuse;
 use crate::orders::{
-    actor, insert_lines, locked, pricing_revision, require_status, saved, set_received,
-    supersede_lines, transition_in, update_header, validate_lines, Amendable, Stamps, ValidLine,
+    actor, insert_lines, locked, require_status, saved, set_received, supersede_lines,
+    transition_in, update_header, validate_lines, Amendable, Stamps, ValidLine,
 };
 use crate::validate::{reason, Checks};
 use crate::{
@@ -53,12 +52,16 @@ pub(crate) async fn prepare_amendment(
     if current.opening {
         return Ok(Err(Refusal::OpeningOrder));
     }
-    if let Err(refusal) = require_status(
-        current,
-        &[OrderStatus::Approved, OrderStatus::Sent],
-        "amended",
-    ) {
-        return Ok(Err(refusal));
+    if current.approval_pending {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
+    let returned_amendment =
+        current.status == OrderStatus::Submitted && current.amendment_count > 0;
+    if !returned_amendment && !matches!(current.status, OrderStatus::Approved | OrderStatus::Sent) {
+        return Ok(Err(Refusal::InvalidTransition {
+            status: current.status.as_str(),
+            target: "amended",
+        }));
     }
     if input.lines.is_empty() {
         return Ok(Err(Refusal::NoLines));
@@ -125,7 +128,8 @@ pub(crate) async fn prepare_amendment(
     Ok(Ok(PreparedAmendment {
         reason,
         header,
-        resubmitted: lines_changed(&current.lines, &lines),
+        resubmitted: current.status == OrderStatus::Submitted
+            || lines_changed(&current.lines, &lines),
         lines,
     }))
 }
@@ -153,11 +157,12 @@ async fn claimed_lines(
         .collect()
 }
 
-/// An approved or sent order amended: the amendment row, the header's
-/// amendable facts and count, the current lines superseded and the new ones
-/// added, all in one mutation. A change to the lines also returns the order
-/// to submitted, clearing its approval and sending, so someone other than
-/// the amender approves it again.
+/// An approved, sent or returned amended order: the amendment row, the
+/// header's amendable facts and count, the current lines superseded and the
+/// new ones added, all in one mutation. A line change clears any sending
+/// date. With a published rule it routes through Workflow for approval; with
+/// no published rule it confirms directly to approved and leaves
+/// `approved_by_user_id` empty. Header facts alone keep the status.
 pub(crate) async fn amend(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -173,7 +178,14 @@ pub(crate) async fn amend(
         return Err(bilibi_database::Error::Conflict);
     }
     let prepared = refuse!(prepare_amendment(tx.sql(), tenant, company_id, &current, input).await?);
-    if expected_pricing.is_some_and(|expected| expected != pricing_revision(&prepared.lines)) {
+    let policy_id = if prepared.resubmitted {
+        Some(crate::order_approval::policy_on(tx.sql(), scope, company_id).await?)
+    } else {
+        None
+    };
+    if expected_pricing.is_some_and(|expected| {
+        expected != crate::order_approval::amend_revision(&prepared.lines, policy_id)
+    }) {
         return Err(bilibi_database::Error::Conflict);
     }
     let PreparedAmendment {
@@ -182,77 +194,92 @@ pub(crate) async fn amend(
         lines: valid_lines,
         resubmitted,
     } = prepared;
+    let requires_approval = policy_id.unwrap_or(0) != 0;
+    let prior_request = (current.status == OrderStatus::Submitted)
+        .then_some(current.approval_request_id)
+        .flatten();
     let actor = actor(scope);
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            // The trigger numbers the amendment and refuses one of an order
-            // that is not approved or sent.
-            let row = sql
-                .query_one(
-                    "INSERT INTO supply_chain_purchasing_order_amendments(tenant_id,company_id,order_id,reason,amended_by_user_id,amended_by_impersonator_id) \
-                     VALUES($1,$2,$3,$4,$5,$6) RETURNING id,amendment_number",
-                    &[&tenant, &company_id, &current.id, &reason, &actor.0, &actor.1],
-                )
-                .await?;
-            let amendment_id: i64 = row.try_get(0)?;
-            let amendment_number: i32 = row.try_get(1)?;
-            let mut changes = vec![Change {
-                kind: "supply_chain.purchasing.order_amendment".into(),
-                id: amendment_id,
-                old: json!({}),
-                new: json!({
-                    "id": amendment_id, "order_id": current.id,
-                    "amendment_number": amendment_number, "reason": reason,
-                    "amended_by_user_id": actor.0, "amended_by_impersonator_id": actor.1,
-                }),
-            }];
-            let fields = serde_json::Value::Object(current.custom_fields.clone());
-            let header = update_header(
-                sql,
-                company_id,
-                &current,
-                current.supplier_id,
-                &current.currency_code,
-                &amendable,
-                amendment_number,
-                &fields,
-                &mut changes,
-            )
-            .await?;
-            supersede_lines(sql, &current, amendment_id, &mut changes).await?;
-            insert_lines(
-                sql,
-                tenant,
-                company_id,
-                current.id,
-                Some(amendment_id),
-                &valid_lines,
-                &mut changes,
-            )
-            .await?;
-            if resubmitted {
-                transition_in(
+    let updated = tx
+        .mutate(move |sql| {
+            Box::pin(async move {
+                let row = sql
+                    .query_one(
+                        "INSERT INTO supply_chain_purchasing_order_amendments(tenant_id,company_id,order_id,reason,amended_by_user_id,amended_by_impersonator_id) \
+                         VALUES($1,$2,$3,$4,$5,$6) RETURNING id,amendment_number",
+                        &[&tenant, &company_id, &current.id, &reason, &actor.0, &actor.1],
+                    )
+                    .await?;
+                let amendment_id: i64 = row.try_get(0)?;
+                let amendment_number: i32 = row.try_get(1)?;
+                let mut changes = vec![Change {
+                    kind: "supply_chain.purchasing.order_amendment".into(),
+                    id: amendment_id,
+                    old: json!({}),
+                    new: json!({
+                        "id": amendment_id, "order_id": current.id,
+                        "amendment_number": amendment_number, "reason": reason,
+                        "amended_by_user_id": actor.0, "amended_by_impersonator_id": actor.1,
+                    }),
+                }];
+                let fields = serde_json::Value::Object(current.custom_fields.clone());
+                let mut header = update_header(
                     sql,
-                    tenant,
                     company_id,
-                    &header,
-                    OrderStatus::Submitted,
-                    Stamps::Resubmitted,
-                    actor,
-                    Some(&reason),
+                    &current,
+                    current.supplier_id,
+                    &current.currency_code,
+                    &amendable,
+                    amendment_number,
+                    &fields,
                     &mut changes,
                 )
                 .await?;
-            }
-            Ok(((), changes))
+                supersede_lines(sql, &current, amendment_id, &mut changes).await?;
+                header.lines = insert_lines(
+                    sql,
+                    tenant,
+                    company_id,
+                    current.id,
+                    Some(amendment_id),
+                    &valid_lines,
+                    &mut changes,
+                )
+                .await?;
+                if resubmitted {
+                    let (to, stamps) = if requires_approval {
+                        (OrderStatus::Submitted, Stamps::Resubmitted)
+                    } else {
+                        (OrderStatus::Approved, Stamps::DirectAmended)
+                    };
+                    header = transition_in(
+                        sql,
+                        tenant,
+                        company_id,
+                        &header,
+                        to,
+                        stamps,
+                        actor,
+                        Some(&reason),
+                        &mut changes,
+                    )
+                    .await?;
+                }
+                Ok((header, changes))
+            })
         })
-    })
-    .await?;
-    let outcome = saved(tx, scope, company_id, order_id).await?;
-    if let (true, Outcome::Saved(order)) = (resubmitted, &outcome) {
-        approvals::submitted(tx, scope, &Document::order(order)).await?;
+        .await?;
+    if resubmitted && requires_approval {
+        let request_id = crate::order_approval::submit_round(
+            tx,
+            scope,
+            updated.id,
+            updated.version,
+            prior_request,
+        )
+        .await?;
+        crate::order_approval::link_workflow(tx, company_id, &updated, request_id).await?;
     }
-    Ok(outcome)
+    saved(tx, scope, company_id, order_id).await
 }
 
 /// One line's new received quantity, judged by `judge` (the receipt's
