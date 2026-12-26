@@ -107,6 +107,7 @@ inventory::submit! {
         ("supply-chain-purchasing-014-delivery-notice-documents", include_str!("../migrations/014-delivery-notice-documents.sql")),
         ("supply-chain-purchasing-015-delivery-notice-line-versions", include_str!("../migrations/015-delivery-notice-line-versions.sql")),
         ("supply-chain-purchasing-016-order-workflow-approval", include_str!("../migrations/016-order-workflow-approval.sql")),
+        ("supply-chain-purchasing-017-request-workflow-approval", include_str!("../migrations/017-request-workflow-approval.sql")),
 ],
         services: &[
             Service {
@@ -276,8 +277,6 @@ inventory::submit! {
             ("toggle_tax_code", crate::agent_operations::suppliers::TAX_UPDATE),
             ("save_request", crate::agent_operations::requests::CREATE),
             ("confirm", crate::agent_operations::requests::SUBMIT),
-            ("confirm", crate::agent_operations::requests::APPROVE),
-            ("confirm", crate::agent_operations::requests::REJECT),
             ("confirm", crate::agent_operations::requests::CANCEL),
             ("confirm", crate::agent_operations::orders::SUBMIT),
             ("confirm", crate::agent_operations::orders::SEND),

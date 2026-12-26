@@ -1,17 +1,14 @@
 //! What a reader may do to a purchase request, on the list's rows and on the
-//! request's own page: submit, approve or reject, cancel, and order from an
-//! approved one. Every write but the order waits for the confirmation
-//! dialog, which acts on the action held here on the server.
+//! request's own page: confirm or send a draft for approval, cancel an open
+//! request, and draft an order from an approved one. Every transition other
+//! than order creation waits for the shared confirmation dialog.
 use super::{capabilities_in, id, render, text, Core, Flash};
-use crate::agent_operations::requests::{APPROVE, CANCEL, REJECT, SUBMIT};
-use crate::{
-    OrderFromRequest, Request, RequestStatus, Supplier, APPROVE_REQUESTS, MANAGE_ORDERS,
-    MANAGE_REQUESTS,
-};
+use crate::agent_operations::requests::{CANCEL, SUBMIT};
+use crate::{OrderFromRequest, Request, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Button, Choice, ConfirmDialog, Field, Html, InputKind};
+use bilibi_ui::{Button, ButtonVariant, Choice, ConfirmDialog, Field, Html, InputKind};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
@@ -20,9 +17,7 @@ const GONE: &str = "That purchase request is no longer available.";
 /// A write that waits for confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
-    Submit,
-    Approve,
-    Reject,
+    Submit { requires_approval: bool },
     Cancel,
 }
 
@@ -30,21 +25,15 @@ struct Pending {
     action: Action,
     request_id: i64,
     reason: String,
-    revision: Option<String>,
+    expected: Option<String>,
 }
 
-/// The controls of one request: what its status allows the reader to do.
-/// Each form is its fields in order, then its submit button. Approving and
-/// rejecting are two forms, each with its reason, because the live
-/// transport posts a form's values without the button that submitted it.
 #[derive(Template)]
 #[template(path = "request_actions.html")]
 struct Controls {
     id: i64,
     page: bool,
     submit: Html,
-    approve: Vec<Field>,
-    reject: Vec<Field>,
     order: Vec<Field>,
     cancel: Vec<Field>,
 }
@@ -53,22 +42,48 @@ struct Controls {
 pub(super) struct RequestActions {
     /// What the reader holds in each company that owns a shown request.
     grants: HashMap<i64, BTreeSet<&'static str>>,
-    reader: i64,
+    /// Active approval policy ID per company (`0` when no rule is published).
+    /// Absent when a broken policy pointer failed closed.
+    policies: HashMap<i64, i64>,
     pending: Option<Pending>,
 }
+
 impl RequestActions {
-    /// Takes the reader's capabilities as they are now in `companies`.
+    /// Takes the reader's capabilities and active request-approval policy IDs
+    /// in `companies`.
     pub(super) async fn grant(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         companies: BTreeSet<i64>,
+        flash: &mut Flash,
     ) -> Result<()> {
-        self.reader = scope.user();
         self.grants.clear();
-        for company in companies {
+        self.policies.clear();
+        for &company in &companies {
             let granted = capabilities_in(db, scope, company).await?;
             self.grants.insert(company, granted);
+        }
+        if !companies.is_empty() {
+            let c = db.get_mut_to_read().await?;
+            let tx = c.transaction().await?;
+            let mut failed_policy = false;
+            for company in companies {
+                match crate::request_approval::policy_on(&tx, scope, company).await {
+                    Ok(policy_id) => {
+                        self.policies.insert(company, policy_id);
+                    }
+                    Err(_) => {
+                        failed_policy = true;
+                    }
+                }
+            }
+            tx.commit().await?;
+            if failed_policy {
+                flash.error(
+                    "Check this company’s purchase request approval rule before continuing.",
+                );
+            }
         }
         Ok(())
     }
@@ -86,12 +101,10 @@ impl RequestActions {
     fn permitted(&self, kind: &str, company: i64) -> bool {
         let capability = match kind {
             "submit" | "cancel" => MANAGE_REQUESTS,
-            "decide" => APPROVE_REQUESTS,
             "create_order" => MANAGE_ORDERS,
             _ => match self.pending.as_ref().map(|pending| pending.action) {
                 None => return true,
-                Some(Action::Submit | Action::Cancel) => MANAGE_REQUESTS,
-                Some(Action::Approve | Action::Reject) => APPROVE_REQUESTS,
+                Some(Action::Submit { .. } | Action::Cancel) => MANAGE_REQUESTS,
             },
         };
         self.holds(company, capability)
@@ -127,39 +140,87 @@ impl RequestActions {
             flash.error(GONE);
             return Ok(None);
         };
-        self.grant(db, scope, BTreeSet::from([request.company_id]))
+        self.grant(db, scope, BTreeSet::from([request.company_id]), flash)
             .await?;
         if !self.permitted(kind, request.company_id) {
             flash.forbidden("work on purchase requests");
             return Ok(None);
         }
-        let action = match kind {
-            "submit" => Action::Submit,
-            "cancel" => Action::Cancel,
-            "decide" => match text(payload, "decision") {
-                "approve" => Action::Approve,
-                "reject" => Action::Reject,
-                _ => return Err(Error::Invalid),
-            },
+        match kind {
+            "submit" => {
+                if request.lines.is_empty() {
+                    flash.error(crate::Refusal::NoLines.text());
+                    return Ok(None);
+                }
+                let c = db.get_mut_to_read().await?;
+                let tx = c.transaction().await?;
+                let guard =
+                    crate::request_guard::check((&tx).into(), scope, request.company_id, request)
+                        .await;
+                let review = if matches!(guard, Ok(Ok(()))) {
+                    Some(
+                        crate::request_approval::review_submit(
+                            &tx,
+                            scope,
+                            request.company_id,
+                            request,
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                };
+                tx.commit().await?;
+                match guard {
+                    Ok(Ok(())) => {}
+                    Ok(Err(refusal)) => {
+                        flash.error(refusal.text());
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                }
+                match review.expect("checked guard") {
+                    Ok(Ok(quote)) => {
+                        self.pending = Some(Pending {
+                            action: Action::Submit {
+                                requires_approval: quote.requires_approval,
+                            },
+                            request_id: request.id,
+                            reason: String::new(),
+                            expected: Some(quote.expected),
+                        });
+                    }
+                    Ok(Err(refusal)) => {
+                        flash.error(refusal.text());
+                    }
+                    Err(_) => {
+                        flash.error(
+                            "Check this company’s purchase request approval rule before continuing.",
+                        );
+                    }
+                }
+                Ok(None)
+            }
+            "cancel" => {
+                self.pending = Some(Pending {
+                    action: Action::Cancel,
+                    request_id: request.id,
+                    reason: text(payload, "reason").to_owned(),
+                    expected: None,
+                });
+                Ok(None)
+            }
             "create_order" => {
-                return create_order(db, core, scope, credential, payload, request, flash).await
+                create_order(db, core, scope, credential, payload, request, flash).await
             }
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
                     run(db, core, scope, credential, pending, request, flash).await?;
                 }
-                return Ok(None);
+                Ok(None)
             }
-            _ => return Err(Error::Invalid),
-        };
-        self.pending = Some(Pending {
-            action,
-            request_id: request.id,
-            reason: text(payload, "reason").to_owned(),
-            revision: matches!(action, Action::Approve | Action::Reject)
-                .then(|| crate::agent_operations::requests::revision(request)),
-        });
-        Ok(None)
+            _ => Err(Error::Invalid),
+        }
     }
 
     /// `page` is the request's own page, which already links its approval.
@@ -192,23 +253,35 @@ impl RequestActions {
         };
         let in_workflow = status == Submitted && request.approval_request_id.is_some();
         let can_manage = self.holds(request.company_id, MANAGE_REQUESTS);
-        let can_approve = self.holds(request.company_id, APPROVE_REQUESTS);
         let can_order = self.holds(request.company_id, MANAGE_ORDERS);
         let submit = if can_manage && status == Draft {
-            let value = id.to_string();
-            render(&Button {
-                id: &format!("request-submit-{id}"),
-                button_type: "button",
-                event: "submit",
-                name: "request_id",
-                value: &value,
-                body: Html::text(if page {
-                    "Submit for approval"
+            if let Some(&policy_id) = self.policies.get(&request.company_id) {
+                let requires_approval = policy_id != 0;
+                let label = if requires_approval {
+                    "Send for approval"
+                } else if page {
+                    "Confirm request"
                 } else {
-                    "Submit"
-                }),
-                ..Button::default()
-            })?
+                    "Confirm"
+                };
+                let value = id.to_string();
+                render(&Button {
+                    id: &format!("request-submit-{id}"),
+                    variant: if page {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    button_type: "button",
+                    event: "submit",
+                    name: "request_id",
+                    value: &value,
+                    body: Html::text(label),
+                    ..Button::default()
+                })?
+            } else {
+                Html::EMPTY
+            }
         } else if let Some(aid) = request
             .approval_request_id
             .filter(|_| status == Submitted && !page)
@@ -222,20 +295,6 @@ impl RequestActions {
         } else {
             Html::EMPTY
         };
-        let own = request.submitted_by_user_id == Some(self.reader);
-        let decision = |form: &str, decision: &str| {
-            if can_approve && status == Submitted && !in_workflow && !own {
-                vec![
-                    hidden(form, "request_id", id.to_string()),
-                    hidden(form, "decision", decision.to_owned()),
-                    reason(form, "Reason", decision == "reject"),
-                ]
-            } else {
-                Vec::new()
-            }
-        };
-        let approve = decision("decide", "approve");
-        let reject = decision("reject", "reject");
         let order = if can_order && status == Approved {
             vec![
                 hidden("order-from", "request_id", id.to_string()),
@@ -259,6 +318,7 @@ impl RequestActions {
                     .aria_label("Currency")
                     .placeholder("Currency")
                     .attr("maxlength", "3")
+                    .value(request.currency_code.clone().unwrap_or_default())
                     .wrapper_class("w-24"),
             ]
         } else {
@@ -273,15 +333,13 @@ impl RequestActions {
         } else {
             Vec::new()
         };
-        if submit.is_empty() && approve.is_empty() && order.is_empty() && cancel.is_empty() {
+        if submit.is_empty() && order.is_empty() && cancel.is_empty() {
             return Ok(Html::EMPTY);
         }
         render(&Controls {
             id,
             page,
             submit,
-            approve,
-            reject,
             order,
             cancel,
         })
@@ -352,14 +410,17 @@ async fn run(
     flash: &mut Flash,
 ) -> Result<()> {
     let (contract, reason, message) = match pending.action {
-        Action::Submit => (SUBMIT, None, "Request submitted for approval."),
-        Action::Approve => (APPROVE, Some(pending.reason.as_str()), "Request approved."),
-        Action::Reject => (REJECT, Some(pending.reason.as_str()), "Request rejected."),
+        Action::Submit {
+            requires_approval: false,
+        } => (SUBMIT, None, "Request confirmed."),
+        Action::Submit {
+            requires_approval: true,
+        } => (SUBMIT, None, "Request sent for approval."),
         Action::Cancel => (CANCEL, Some(pending.reason.as_str()), "Request cancelled."),
     };
     let mut input = super::calls::action(request.company_id, "request_id", request.id, reason);
-    if let Some(revision) = pending.revision {
-        input["expected_revision"] = json!(revision);
+    if let Some(expected) = pending.expected {
+        input["expected"] = json!(expected);
     }
     match super::calls::submit(db, core, scope, credential, "confirm", contract, input).await? {
         Ok(_) => flash.success(message),
@@ -369,34 +430,33 @@ async fn run(
 }
 
 fn confirm_dialog(requests: &[Request], request_id: i64, action: Action) -> Result<Html> {
-    let subject = requests
-        .iter()
-        .find(|request| request.id == request_id)
-        .map_or("This purchase request".to_owned(), |request| {
-            format!("Purchase request {}", request.request_number)
-        });
+    let found = requests.iter().find(|request| request.id == request_id);
+    let subject = found.map_or("this purchase request".to_owned(), |request| {
+        format!("purchase request #{}", request.request_number)
+    });
+    let detail_title = found
+        .map(|request| request.title.clone())
+        .unwrap_or_default();
     let (consequence, detail, confirm, working) = match action {
-        Action::Submit => (
-            format!("{subject} will be submitted for approval."),
-            "Its title and lines are fixed from then on; an approver decides it.",
-            "Submit",
-            "Submitting…",
+        Action::Submit {
+            requires_approval: false,
+        } => (
+            format!("Confirm {subject}?"),
+            detail_title,
+            "Confirm request",
+            "Confirming…",
         ),
-        Action::Approve => (
-            format!("{subject} will be approved."),
-            "The decision is recorded with your name and cannot be undone.",
-            "Approve",
-            "Approving…",
-        ),
-        Action::Reject => (
-            format!("{subject} will be rejected."),
-            "The requester sees your reason. This cannot be undone.",
-            "Reject",
-            "Rejecting…",
+        Action::Submit {
+            requires_approval: true,
+        } => (
+            format!("Send {subject} for approval?"),
+            detail_title,
+            "Send for approval",
+            "Sending…",
         ),
         Action::Cancel => (
-            format!("{subject} will be cancelled."),
-            "It keeps its number and history. This cannot be undone.",
+            format!("Cancel {subject}?"),
+            "This cannot be undone.".into(),
             "Cancel request",
             "Cancelling…",
         ),
@@ -404,7 +464,7 @@ fn confirm_dialog(requests: &[Request], request_id: i64, action: Action) -> Resu
     render(&ConfirmDialog {
         id: "request-confirm",
         consequence: &consequence,
-        detail,
+        detail: &detail,
         confirm,
         working,
         confirm_event: "confirm",

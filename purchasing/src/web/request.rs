@@ -61,7 +61,7 @@ impl RequestPage {
         }
     }
 
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         self.request = match self
             .core
@@ -76,20 +76,20 @@ impl RequestPage {
         self.suppliers.clear();
         if let Some(request) = &self.request {
             let company = request.company_id;
+            let created_by = request.created_by_user_id;
+            let created_imp = request.created_by_impersonator_id;
+            let dec_actor = decision(request).map(|(_, event)| event.actor_user_id);
+            let dec_imp = decision(request).and_then(|(_, event)| event.actor_impersonator_id);
+            let is_approved = request.status == RequestStatus::Approved;
             self.actions
-                .grant(db, scope, BTreeSet::from([company]))
+                .grant(db, scope, BTreeSet::from([company]), &mut self.flash)
                 .await?;
-            if self.actions.holds(company, MANAGE_ORDERS)
-                && request.status == RequestStatus::Approved
-            {
+            if self.actions.holds(company, MANAGE_ORDERS) && is_approved {
                 let purchasing = &self.core.purchasing;
                 self.suppliers =
                     super::or_empty(purchasing.list_suppliers(db, scope, company, true).await)?;
             }
-            let people = [
-                Some(request.created_by_user_id),
-                decision(request).map(|(_, event)| event.actor_user_id),
-            ];
+            let people = [Some(created_by), created_imp, dec_actor, dec_imp];
             self.people = self
                 .core
                 .resolve_users(db, scope, people.into_iter().flatten())
@@ -198,8 +198,8 @@ impl RequestPage {
                 items.push(("Reason", reason.clone()));
             }
         }
-        if let Some(aid) = request.approval_request_id {
-            items.push(("Approval", format!("Workflow approval #{aid}")));
+        if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
+            items.push(("Approval", "Waiting for approval".into()));
         }
         if !custom.is_empty() {
             items.push(("Custom fields", custom));
@@ -267,7 +267,7 @@ impl RequestPage {
             &list,
             rows,
             false,
-            EmptyState::missing("No lines yet", "A draft can be saved before it has lines."),
+            EmptyState::missing("No lines yet", ""),
         )?;
         View {
             flash: self.flash.map(),
@@ -322,10 +322,11 @@ pub(super) fn status_kind(status: RequestStatus) -> bilibi_ui::BadgeKind {
     }
 }
 
-/// Who last decided the request and what they did, from its history.
+/// Who last confirmed or decided the request and what they did, from its history.
 fn decision(request: &Request) -> Option<(&'static str, &RequestEvent)> {
     let last = request.events.last()?;
     let title = match (last.from_status, last.to_status) {
+        (Some(RequestStatus::Draft), RequestStatus::Approved) => "Confirmed by",
         (_, RequestStatus::Approved) => "Approved by",
         (_, RequestStatus::Rejected) => "Rejected by",
         (_, RequestStatus::Cancelled) => "Cancelled by",
@@ -350,7 +351,7 @@ impl RequestPage {
                 .clear(payload.get("key").and_then(serde_json::Value::as_str)),
             "request_lines_grid" => {}
             "dismiss" => self.actions.dismiss(),
-            "submit" | "decide" | "cancel" | "create_order" | "confirm" => {
+            "submit" | "cancel" | "create_order" | "confirm" => {
                 let Some(request) = &self.request else {
                     return Err(Error::NotFound);
                 };

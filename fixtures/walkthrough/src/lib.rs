@@ -34,6 +34,7 @@ mod parity;
 mod portal;
 mod price_limits;
 mod receiving;
+mod request_review;
 mod rounding;
 mod rules_source;
 mod scm_pr2;
@@ -797,7 +798,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager changes the submitted request's title",
+        "manager changes the confirmed request's title",
         purchasing
             .update_request(
                 db,
@@ -812,21 +813,9 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager approves the request they submitted",
+        "viewer confirms a draft request",
         purchasing
-            .approve_request(db, &manager, COMPANY, brackets.id, "")
-            .await,
-    );
-    show(
-        "viewer approves it",
-        purchasing
-            .approve_request(db, &viewer, COMPANY, brackets.id, "")
-            .await,
-    );
-    show(
-        "admin approves it",
-        purchasing
-            .approve_request(db, &admin, COMPANY, brackets.id, "Budgeted for Q4")
+            .submit_request(db, &viewer, COMPANY, brackets.id)
             .await,
     );
 
@@ -845,7 +834,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     ))?;
     show(
-        "manager submits it",
+        "manager confirms it with no lines",
         purchasing
             .submit_request(db, &manager, COMPANY, empty.id)
             .await,
@@ -866,25 +855,19 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     );
     show(
-        "manager submits it",
+        "manager confirms it",
         purchasing
             .submit_request(db, &manager, COMPANY, empty.id)
             .await,
     );
     show(
-        "admin rejects it without a reason",
+        "manager cancels it without a reason",
         purchasing
-            .reject_request(db, &admin, COMPANY, empty.id, " ")
+            .cancel_request(db, &manager, COMPANY, empty.id, " ")
             .await,
     );
     show(
-        "admin rejects it",
-        purchasing
-            .reject_request(db, &admin, COMPANY, empty.id, "Use the stock in bay 4")
-            .await,
-    );
-    show(
-        "manager cancels the rejected request",
+        "manager cancels the confirmed request",
         purchasing
             .cancel_request(db, &manager, COMPANY, empty.id, "No longer needed")
             .await,
@@ -1747,6 +1730,7 @@ pub async fn run(url: &str) -> Result<()> {
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
+    request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     Ok(())
 }
 

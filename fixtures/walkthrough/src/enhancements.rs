@@ -490,15 +490,9 @@ pub async fn run(
             .await,
     ))?;
     saved(show(
-        "manager submits the noted request",
+        "manager confirms the noted request",
         purchasing
             .submit_request(db, manager, COMPANY, noted.id)
-            .await,
-    ))?;
-    saved(show(
-        "admin approves the noted request",
-        purchasing
-            .approve_request(db, admin, COMPANY, noted.id, "Stock the bay")
             .await,
     ))?;
     let ordered = saved(show(
