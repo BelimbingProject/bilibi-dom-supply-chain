@@ -9,10 +9,13 @@ use crate::contributions::{ORDERS_PATH, REQUESTS_PATH};
 use crate::{Order, Request, APPROVE_ORDERS, APPROVE_REQUESTS, VIEW};
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_notifications::{
-    Notice, NotificationBoundary, TodoFuture, TodoItem, TodoList, TodoSource, MAX_RECIPIENTS,
+    Notice, NotificationBoundary, TodoBatch, TodoFuture, TodoItem, TodoQuery, TodoRole, TodoSource,
+    MAX_RECIPIENTS,
 };
 use bilibi_tenancy::{Authentication, NamedOrganisation, Scope};
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 /// The list filter value the To do "All" link opens: what waits for the reader.
 pub(crate) const TO_APPROVE: &str = "to_approve";
@@ -74,7 +77,7 @@ impl Kind {
         }
     }
     /// The oldest first, at most one more than the bell counts. `$1` tenant,
-    /// `$2` companies, `$3` reader, `$4` counted, `$5` shown.
+    /// `$2` companies, `$3` reader, `$4` counted, `$5` shown, `$6` earliest submission.
     fn waiting(self) -> &'static str {
         match self {
             Self::Request => {
@@ -83,8 +86,9 @@ impl Kind {
                    FROM supply_chain_purchasing_requests \
                    WHERE tenant_id=$1 AND company_id=ANY($2) AND status='submitted' \
                      AND approval_request_id IS NULL AND submitted_by_user_id<>$3 \
+                     AND ($6::timestamp IS NULL OR submitted_at >= $6) \
                    ORDER BY submitted_at,id LIMIT $4) \
-                 SELECT id,company_id,request_number,title,count(*) OVER () \
+                 SELECT id,company_id,request_number,title,count(*) OVER (),submitted_at \
                  FROM waiting ORDER BY submitted_at,id LIMIT $5"
             }
             Self::Order => {
@@ -93,8 +97,9 @@ impl Kind {
                    FROM supply_chain_purchasing_orders \
                    WHERE tenant_id=$1 AND company_id=ANY($2) AND status='submitted' \
                      AND submitted_by_user_id<>$3 \
+                     AND ($6::timestamp IS NULL OR submitted_at >= $6) \
                    ORDER BY submitted_at,id LIMIT $4) \
-                 SELECT w.id,w.company_id,w.order_number,s.name,count(*) OVER () \
+                 SELECT w.id,w.company_id,w.order_number,s.name,count(*) OVER (),w.submitted_at \
                  FROM waiting w JOIN supply_chain_purchasing_suppliers s \
                    ON s.id=w.supplier_id AND s.company_id=w.company_id \
                  ORDER BY w.submitted_at,w.id LIMIT $5"
@@ -334,24 +339,50 @@ pub(crate) async fn companies(
 /// The bell's To do: requests or orders the reader may decide, oldest first.
 struct Waiting(Kind);
 impl TodoSource for Waiting {
+    fn key(&self) -> &'static str {
+        match self.0 {
+            Kind::Request => "supply_chain.purchasing.requests",
+            Kind::Order => "supply_chain.purchasing.orders",
+        }
+    }
+    fn role(&self) -> TodoRole {
+        TodoRole::Decide
+    }
     fn label(&self) -> &'static str {
         match self.0 {
             Kind::Request => "Purchase requests to approve",
             Kind::Order => "Purchase orders to approve",
         }
     }
-    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
+    fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope, query: TodoQuery) -> TodoFuture<'a> {
         Box::pin(async move {
             if scope.principal().is_some() {
-                return Ok(TodoList::default());
+                return Err(Error::Forbidden);
             }
             let kind = self.0;
             let client = db.get().await?;
             let companies = companies(&**client, scope, kind.capability()).await?;
-            if companies.is_empty() {
-                return Ok(TodoList::default());
+            let ids: Vec<i64> = companies
+                .iter()
+                .map(|company| company.id.get())
+                .filter(|id| query.company_id.is_none_or(|wanted| wanted == *id))
+                .collect();
+            if ids.is_empty() {
+                return Err(Error::Forbidden);
             }
-            let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
+            // PostgreSQL stores microseconds. Rounding down could include an earlier submission.
+            let since = query
+                .since
+                .map(|at| {
+                    at.round(
+                        TimestampRound::new()
+                            .smallest(Unit::Microsecond)
+                            .mode(RoundMode::Ceil),
+                    )
+                    .map(SystemTime::from)
+                })
+                .transpose()
+                .map_err(|_| Error::Invalid)?;
             let rows = client
                 .query(
                     kind.waiting(),
@@ -360,40 +391,57 @@ impl TodoSource for Waiting {
                         &ids,
                         &scope.user(),
                         &(TODO_COUNT + 1),
-                        &TODO_ROWS,
+                        &if query.counts_only { 1_i64 } else { TODO_ROWS },
+                        &since,
                     ],
                 )
                 .await?;
             // Each row carries the whole count.
             let count: i64 = rows.first().map_or(0, |row| row.get(4));
-            let items = rows
-                .iter()
-                .map(|row| {
-                    let company: i64 = row.get(1);
-                    // Each company numbers its own documents.
-                    let of = companies
-                        .iter()
-                        .filter(|_| companies.len() > 1)
-                        .find(|named| named.id.get() == company)
-                        .map_or(String::new(), |named| format!(" ({})", named.name));
-                    TodoItem {
-                        title: format!(
-                            "{}{of}: {}",
-                            kind.name(row.get(2)),
-                            row.get::<_, String>(3)
-                        ),
-                        url: format!("{}/{}", kind.path(), row.get::<_, i64>(0)),
-                        overdue: false,
-                    }
-                })
-                .collect();
-            Ok(TodoList {
-                label: self.label().into(),
-                items,
+            let mut batch = TodoBatch {
                 count: count.min(TODO_COUNT) as usize,
                 more: count > TODO_COUNT,
-                see_all: Some(format!("{}?status={TO_APPROVE}&company=", kind.path())),
-            })
+                ..Default::default()
+            };
+            if query.counts_only || count == 0 {
+                return Ok(batch);
+            }
+            let filter = query
+                .company_id
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            batch.see_all = Some(format!(
+                "{}?status={TO_APPROVE}&company={filter}",
+                kind.path()
+            ));
+            for row in rows {
+                let id: i64 = row.get(0);
+                let company: i64 = row.get(1);
+                // Each company numbers its own documents.
+                let of = companies
+                    .iter()
+                    .filter(|_| companies.len() > 1)
+                    .find(|named| named.id.get() == company)
+                    .map_or(String::new(), |named| format!(" ({})", named.name));
+                batch.items.push(TodoItem {
+                    title: format!("{}{of}: {}", kind.name(row.get(2)), row.get::<_, String>(3)),
+                    url: format!("{}/{id}", kind.path()),
+                    record_kind: match kind {
+                        Kind::Request => "supply_chain/purchasing.request",
+                        Kind::Order => "supply_chain/purchasing.order",
+                    }
+                    .into(),
+                    record_id: id.to_string(),
+                    company_id: Some(company),
+                    reason: "Waiting for your approval".into(),
+                    since: Timestamp::try_from(row.try_get::<_, SystemTime>(5)?)
+                        .map_err(|_| Error::Internal)?,
+                    due_at: None,
+                    amount: None,
+                    next: None,
+                });
+            }
+            Ok(batch)
         })
     }
 }
