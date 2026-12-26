@@ -302,31 +302,35 @@ AI Connect and another module's facade call all tell the same people.
 
 | What happens | Who gets a notification |
 | --- | --- |
-| A request or order is submitted, or an amendment sends an order back for approval | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, wherever their desk is, never the submitter (at most 500) |
+| A request is submitted, and no approval rule is published | Active staff who hold the approve capability and `supply-chain.purchasing.view` in that company, wherever their desk is, never the submitter (at most 500) |
+| A purchase order is confirmed with no published rule, or sent for approval under one | Nobody from Purchasing. With no rule the order is approved in that step. With a rule, Workflow lists it under **Approvals** and notifies the approvers. |
 | It is returned to draft, rejected, or cancelled while submitted, by someone else | The person who submitted it, with the reason |
 
 Each notification opens the request or order. An opening order tells nobody.
 
-The bell's To do has two lists, **Purchase requests to approve** and
-**Purchase orders to approve**. `core.user.todo.list` gives an AI connection
-the same lists. An item leaves as soon as the record is no longer submitted;
-reading the notification does not remove it. Each list is one query: the
-five oldest, and a count up to 99, then `99+`. Its last link opens
-`?status=to_approve&company=`, the list's **To approve** tab, which holds the
-same records.
+The bell's To do lists **Purchase requests to approve**. `core.user.todo.list`
+gives an AI connection the same list. An item leaves as soon as the request
+is no longer submitted; reading the notification does not remove it. The list
+is one query: the five oldest, and a count up to 99, then `99+`. The last
+link opens `?status=to_approve&company=` on purchase requests, the **To approve**
+tab, which holds the same requests. A purchase order is not on this bell.
 
 A request under [approval rules](#multi-stage-purchase-request-approval-rules)
-is not in these lists. Workflow notifies its approvers and lists it under
+is not in this list. Workflow notifies its approvers and lists it under
 **Approvals**; Purchasing tells only the submitter, when it is rejected or
-someone else recalls it.
+someone else recalls it. A purchase order is confirmed with no notice when
+no rule is published, or listed under Workflow **Approvals** when a rule is.
 
 ## Orders already partly billed
 
 For an order still open when the company starts here, a loader calls
 `create_order` with the original quantity and `NewOrderLine.already_billed_quantity`
 on each line. Use the line's unit and a non-negative decimal with up to four
-decimal places. A blank value means zero. Submit, approve and send the order
-as usual, then record the [opening receipts](../receiving/README.md#opening-receipts).
+decimal places. A blank value means zero. Submit the order and then send it,
+then record the [opening receipts](../receiving/README.md#opening-receipts).
+With no published purchase-order approval rule, submit confirms the order and
+tells nobody. With a published rule, Workflow lists it under Approvals until
+someone else approves it, and only then can it be sent.
 No page or AI operation sets the billed quantity.
 
 The amount stays fixed as receipts, reversals and returns change the received

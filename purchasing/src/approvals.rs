@@ -1,10 +1,14 @@
-//! Who is told about a purchase request or order that waits for approval.
+//! Who is told when a purchase request waits for approval, and when a
+//! request or order is sent back.
 //!
-//! Submitting one notifies the people who may approve it, never its
-//! submitter, and puts it on their bell's To do list until someone decides.
-//! Sending it back, rejecting it or cancelling it tells the submitter why.
-//! A request under approval rules is Workflow's: Workflow notifies its
-//! approvers and lists it as an approval, so only its outcome is told here.
+//! Submitting a request with no approval rule published notifies the people
+//! who may approve it, never the submitter, and puts the request on the bell
+//! until someone decides. A purchase order is not on that bell. With no
+//! published rule it is confirmed and tells nobody. With a rule, Workflow
+//! notifies the approvers. Sending a request or order back, rejecting it or
+//! cancelling it tells the submitter why. When a request is under approval
+//! rules, Workflow notifies the approvers and lists the approval, so only
+//! the outcome is told here.
 use crate::contributions::{ORDERS_PATH, REQUESTS_PATH};
 use crate::{Order, Request, APPROVE_ORDERS, APPROVE_REQUESTS, VIEW};
 use bilibi_database::{Db, Error, MutationTransaction, Result};

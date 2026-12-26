@@ -203,7 +203,6 @@ impl Purchasing {
         review["reason"] = json!(prepared.reason);
         review["replaces_all_lines"] = json!(true);
         review["requires_approval"] = json!(requires_approval);
-        review["reapproval_required"] = json!(requires_approval);
         review["before"] = before;
         review["after"] = json!({
                 "id":current.id, "order_number":current.order_number,
