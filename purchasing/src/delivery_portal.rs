@@ -213,7 +213,7 @@ async fn notices(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true).await?;
     Ok(notices)
 }
 
@@ -254,7 +254,7 @@ async fn notice(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true).await?;
     Ok(notices.pop())
 }
 

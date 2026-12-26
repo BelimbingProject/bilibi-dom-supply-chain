@@ -1,7 +1,7 @@
 //! Keep the submitted text and its feedback together until this form succeeds.
 use super::{posted, render};
 use crate::{DeliveryChanges, FieldError, NewDeliveryLine};
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_ui::{Field, Html, InputKind};
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -63,12 +63,26 @@ impl Draft {
             .collect()
     }
 
+    pub fn version(payload: &Value) -> Result<i64> {
+        posted(payload, "version").parse().map_err(|_| Error::Invalid)
+    }
+
+    pub fn version_field(&self, id: &str, version: i64) -> Result<Html> {
+        render(
+            &Field::named("version")
+                .id(id)
+                .kind(InputKind::Hidden)
+                .value(self.value("version", &version.to_string())),
+        )
+    }
+
     pub fn changes(&self) -> DeliveryChanges {
         DeliveryChanges {
             reference: Some(posted(&self.values, "reference")),
             expected_on: Some(posted(&self.values, "expected_on")),
             notes: Some(posted(&self.values, "notes")),
             lines: Some(self.lines()),
+            ..DeliveryChanges::default()
         }
     }
 

@@ -125,8 +125,7 @@ struct PortalPage {
     shipments: Vec<DeliveryNotice>,
     uploads: Uploads,
     can_manage: bool,
-    selected_bill: Option<i64>,
-    edits: HashMap<i64, Draft>,
+    bill_refusals: HashMap<i64, Draft>,
     currency: Combobox,
     redirect: Option<String>,
     flash: super::Flash,
@@ -152,8 +151,7 @@ impl PortalPage {
                     .accept(["application/pdf", ".pdf"])
             })),
             can_manage: false,
-            selected_bill: None,
-            edits: HashMap::new(),
+            bill_refusals: HashMap::new(),
             currency: Combobox::default(),
             redirect: None,
             flash: super::Flash::default(),
@@ -307,7 +305,10 @@ impl PortalPage {
             }
             "save_notice" if self.operation == "notice" => {
                 self.form = Draft::posted(payload);
-                let changes = self.form.changes();
+                let changes = crate::DeliveryChanges {
+                    expected_version: Some(Draft::version(payload)?),
+                    ..self.form.changes()
+                };
                 let outcome = if posted(payload, "action") == "submit" {
                     self.purchasing
                         .portal_submit_notice(db, portal, self.id, &changes)
@@ -360,18 +361,6 @@ impl PortalPage {
             "update_bill" if self.operation == "bills" => {
                 self.edit_bill(db, portal, payload).await?
             }
-            "bill_fields" if self.operation == "bills" => {
-                // Switching the selected row must not discard another bill's work.
-                let id = posted(payload, "bill_id")
-                    .parse()
-                    .map_err(|_| Error::Invalid)?;
-                if self.bills.iter().any(|bill| bill.id == id) {
-                    self.edits.insert(id, Draft::posted(payload));
-                }
-            }
-            "open_bill" if self.operation == "bills" => {
-                self.selected_bill = posted(payload, "bill_id").parse().ok();
-            }
             "clear-flash" => self
                 .flash
                 .clear(payload.get("key").and_then(serde_json::Value::as_str)),
@@ -394,7 +383,12 @@ impl PortalPage {
                 form.refused(errors);
                 flash.error("Check the values entered.");
             }
-            Outcome::Refused(refusal) => flash.error(refusal.text()),
+            Outcome::Refused(refusal) => {
+                if matches!(refusal, Refusal::StaleDraft) {
+                    *form = Draft::default();
+                }
+                flash.error(refusal.text());
+            }
             Outcome::CompanyArchived => flash.error("This company is archived and read-only."),
         }
     }
@@ -428,10 +422,7 @@ impl LiveState<PortalScope, Error> for PortalPage {
             let mut notice = None;
             if let LiveInput::Event(payload) = request.input {
                 self.event(request.db, request.scope, payload).await?;
-                if !matches!(
-                    posted(payload, "type").as_str(),
-                    "clear-flash" | "open_bill" | "bill_fields"
-                ) {
+                if posted(payload, "type") != "clear-flash" {
                     notice = self.flash.0.clone();
                 }
             }
@@ -562,7 +553,7 @@ impl PortalPage {
     }
 
     fn order_view(&self) -> Result<Html> {
-        let Some(crate::SupplierOrder { order, balances }) = &self.order else {
+        let Some(crate::SupplierOrder { order, balances, form_lines }) = &self.order else {
             return render(&EmptyState::missing(
                 "This purchase order is not available.",
                 "It may belong to another supplier, or the link is out of date.",
@@ -642,14 +633,15 @@ impl PortalPage {
         let mut form = Html::EMPTY;
         for line in &order.lines {
             let open = balances.get(&line.id).ok_or(Error::Internal)?.available;
+            let form_id = *form_lines.get(&line.id).ok_or(Error::Internal)?;
             if !open.is_zero()
                 || !self
                     .form
-                    .value(&format!("line[{}]", line.id), "")
+                    .value(&format!("line[{form_id}]"), "")
                     .is_empty()
             {
                 form.push(&self.form.quantity(
-                    line.id,
+                    form_id,
                     line.line_number,
                     &line.description,
                     open,
@@ -785,23 +777,25 @@ impl PortalPage {
         )?);
         if self.can_upload() {
             let mut form = Html::EMPTY;
-            for line in &notice.lines {
-                form.push(&self.form.quantity(
-                    line.order_line_id,
-                    line.line_number,
-                    &line.description,
-                    line.open,
-                    &line.quantity.normalize().to_string(),
-                )?);
-            }
-            form.push(&self.form.header(Some(notice))?);
-            let mut actions = render(&Button {
-                id: "notice-save",
-                button_type: "submit",
-                body: t("Save draft"),
-                ..Button::default()
-            })?;
+            let mut actions = Html::EMPTY;
             if notice.order_open {
+                form.push(&self.form.version_field("notice-version", notice.version)?);
+                for line in &notice.lines {
+                    form.push(&self.form.quantity(
+                        line.form_line_id,
+                        line.line_number,
+                        &line.description,
+                        line.open,
+                        &line.quantity.normalize().to_string(),
+                    )?);
+                }
+                form.push(&self.form.header(Some(notice))?);
+                actions.push(&render(&Button {
+                    id: "notice-save",
+                    button_type: "submit",
+                    body: t("Save draft"),
+                    ..Button::default()
+                })?);
                 actions.push(&render(&Button {
                     id: "notice-submit",
                     button_type: "submit",

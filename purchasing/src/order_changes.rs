@@ -92,33 +92,35 @@ pub(crate) async fn prepare_amendment(
     if let Err(errors) = checks.finish() {
         return Ok(Err(Refusal::Invalid(errors)));
     }
-    let replaced: Vec<_> = current
+    let claims = if let Some(tx) = client.transaction() {
+        claimed_lines(tx, tenant, company_id, current.id).await?
+    } else {
+        claimed_lines(client.sql_client().await?, tenant, company_id, current.id).await?
+    };
+    let errors: Vec<_> = current
         .lines
         .iter()
         .enumerate()
-        .filter(|(index, old)| {
-            !lines.get(*index).is_some_and(|line| line.same_goods_as(old))
+        .filter_map(|(index, old)| {
+            let claimed = claims.get(&old.id)?;
+            let message = match lines.get(index) {
+                Some(line) if line.same_goods_as(old) => {
+                    if line.quantity >= *claimed {
+                        return None;
+                    }
+                    format!("has {claimed} units claimed on delivery notices. Enter at least {claimed}.")
+                }
+                _ => "has a delivery notice. Keep its item and unit in place.".into(),
+            };
+            Some(FieldError {
+                field: "line",
+                line: Some(index + 1),
+                message,
+            })
         })
-        .map(|(_, old)| old.id)
         .collect();
-    if !replaced.is_empty() {
-        let claimed = if let Some(tx) = client.transaction() {
-            claimed_lines(tx, tenant, company_id, current.id, &replaced).await?
-        } else {
-            let sql = client.sql_client().await?;
-            claimed_lines(sql, tenant, company_id, current.id, &replaced).await?
-        };
-        if !claimed.is_empty() {
-            let errors = claimed
-                .into_iter()
-                .map(|line| FieldError {
-                    field: "line",
-                    line: Some(line as usize),
-                    message: "has a delivery notice. Keep its item and unit in place.".into(),
-                })
-                .collect();
-            return Ok(Err(Refusal::Invalid(errors)));
-        }
+    if !errors.is_empty() {
+        return Ok(Err(Refusal::Invalid(errors)));
     }
     Ok(Ok(PreparedAmendment {
         reason,
@@ -133,19 +135,19 @@ async fn claimed_lines(
     tenant: i64,
     company: i64,
     order: i64,
-    ids: &[i64],
-) -> Result<Vec<i32>> {
+) -> Result<std::collections::HashMap<i64, Decimal>> {
     let quantity = crate::delivery::announced("NULL::bigint");
     client
         .query(
-            &format!("SELECT line_number FROM supply_chain_purchasing_order_lines ol \
-             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND id=ANY($4) \
-               AND {quantity}>0 ORDER BY line_number"),
-            &[&tenant, &company, &order, &ids],
+            &format!("SELECT id,claimed FROM (SELECT ol.id,{quantity} AS claimed \
+             FROM supply_chain_purchasing_order_lines ol \
+             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 \
+               AND superseded_by_amendment_id IS NULL) lines WHERE claimed>0"),
+            &[&tenant, &company, &order],
         )
         .await?
         .iter()
-        .map(|row| Ok(row.try_get(0)?))
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
         .collect()
 }
 

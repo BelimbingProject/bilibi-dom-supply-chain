@@ -135,6 +135,7 @@ pub(crate) async fn load_events(
 
 /// One bill locked for a write, with the facts the reach check needs.
 pub(crate) struct LockedBill {
+    pub version: i64,
     pub company_id: i64,
     pub status: FreightStatus,
 }
@@ -149,7 +150,7 @@ pub(crate) async fn lock(
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
     tx.sql()
         .query_opt(
-            "SELECT company_id,status FROM supply_chain_purchasing_freight_bills \
+            "SELECT company_id,status,version FROM supply_chain_purchasing_freight_bills \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR forwarder_id = ANY($4)) FOR UPDATE",
             &[&tenant, &bill_id, &company_id, &forwarder],
@@ -157,6 +158,7 @@ pub(crate) async fn lock(
         .await?
         .map(|row| -> Result<LockedBill> {
             Ok(LockedBill {
+                version: row.try_get(2)?,
                 company_id: row.try_get(0)?,
                 status: status(row.try_get::<_, String>(1)?.as_str())?,
             })
@@ -310,6 +312,12 @@ pub(crate) async fn update(
     submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<FreightBill>> {
     let tenant = scope.tenant();
+    if changes
+        .expected_version
+        .is_some_and(|version| version != locked.version)
+    {
+        return Ok(Outcome::Refused(Refusal::StaleDraft));
+    }
     if submitter.is_some() && locked.status != FreightStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,

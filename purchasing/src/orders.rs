@@ -446,8 +446,8 @@ async fn history(client: &(impl GenericClient + Sync), order: &mut Order) -> Res
         .collect::<Result<_>>()?;
     let amendments = client
         .query(
-            &format!("SELECT {AMENDMENT_COLUMNS} FROM supply_chain_purchasing_order_amendments WHERE order_id=$1 ORDER BY amendment_number"),
-            &[&order.id],
+            &format!("SELECT {AMENDMENT_COLUMNS} FROM supply_chain_purchasing_order_amendments WHERE order_id=$1 AND amendment_number<=$2 ORDER BY amendment_number"),
+            &[&order.id, &order.amendment_count],
         )
         .await?;
     if amendments.is_empty() {
@@ -537,7 +537,9 @@ pub(crate) async fn supplier_order(
                 "SELECT o.*,ol.* FROM (SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
                    WHERE tenant_id=$1 AND id=$2 AND company_id=ANY($3) AND supplier_id=ANY($4) \
                      AND company_id>0 AND NOT opening AND status IN ('sent','partially_received')) o \
-                 LEFT JOIN LATERAL (SELECT {LINE_COLUMNS},{announced} AS announced \
+                 LEFT JOIN LATERAL (SELECT {LINE_COLUMNS},{announced} AS announced, \
+                   (SELECT min(line_id) FROM supply_chain_purchasing_notice_line_versions(ol.tenant_id,ol.company_id,ol.order_id) \
+                    WHERE current_line_id=ol.id) AS form_line_id \
                    FROM supply_chain_purchasing_order_lines ol \
                    WHERE ol.tenant_id=$1 AND ol.company_id=o.company_id AND ol.order_id=o.id \
                      AND ol.superseded_by_amendment_id IS NULL) ol ON true ORDER BY ol.line_number"
@@ -552,10 +554,12 @@ pub(crate) async fn supplier_order(
     let company = order.company_id;
     let mut lines = Vec::new();
     let mut balances = HashMap::new();
+    let mut form_lines = HashMap::new();
     const ORDER_COLUMNS: usize = 25;
     for row in &rows {
         if row.try_get::<_, Option<i64>>(ORDER_COLUMNS)?.is_some() {
             let line = line_at(row, ORDER_COLUMNS)?;
+            form_lines.insert(line.id, row.try_get("form_line_id")?);
             balances.insert(
                 line.id,
                 crate::delivery::balance(
@@ -578,7 +582,7 @@ pub(crate) async fn supplier_order(
     .await?;
     let [mut order] = orders;
     history(client, &mut order).await?;
-    Ok(Some(crate::SupplierOrder { order, balances }))
+    Ok(Some(crate::SupplierOrder { order, balances, form_lines }))
 }
 
 /// The opening order the company recorded under `reference`, if any.

@@ -1,4 +1,4 @@
-//! The forwarder's new bill and selected bill use the same fields.
+//! The forwarder's create and edit forms use the same fields.
 //! Each form owns its refused values, including its currency and shipment.
 use super::{delivery_badge, freight_badge, posted, render, t, Draft, PortalPage};
 use crate::{
@@ -94,9 +94,6 @@ impl PortalPage {
             },
             Err(error) => Outcome::Refused(Refusal::Invalid(vec![error])),
         };
-        if let Outcome::Saved(bill) = &outcome {
-            self.selected_bill = Some(bill.id);
-        }
         self.report(outcome);
         Ok(())
     }
@@ -110,8 +107,8 @@ impl PortalPage {
         let id = posted(payload, "bill_id")
             .parse()
             .map_err(|_| Error::Invalid)?;
-        self.selected_bill = Some(id);
         let changes = FreightChanges {
+            expected_version: Some(Draft::version(payload)?),
             currency_code: Some(posted(payload, "currency_code")),
             amount: Some(posted(payload, "amount")),
             reference: Some(posted(payload, "reference")),
@@ -126,9 +123,13 @@ impl PortalPage {
                 .portal_update_freight_bill(db, portal, id, &changes)
                 .await?
         };
-        let draft = self.edits.entry(id).or_default();
-        *draft = Draft::posted(payload);
-        Self::feedback(&mut self.flash, draft, outcome);
+        self.bill_refusals.remove(&id);
+        let mut draft = Draft::posted(payload);
+        let retain = matches!(&outcome, Outcome::Refused(Refusal::Invalid(_)));
+        Self::feedback(&mut self.flash, &mut draft, outcome);
+        if retain {
+            self.bill_refusals.insert(id, draft);
+        }
         Ok(())
     }
 
@@ -194,7 +195,8 @@ impl PortalPage {
                 .value(bill.id.to_string()),
         )?;
         let blank = Draft::default();
-        let draft = self.edits.get(&bill.id).unwrap_or(&blank);
+        let draft = self.bill_refusals.get(&bill.id).unwrap_or(&blank);
+        fields.push(&draft.version_field(&format!("{prefix}-version"), bill.version)?);
         fields.push(&draft.bill_fields(&prefix, &self.currency, Some(bill))?);
         let mut actions = render(&Button {
             id: &format!("{prefix}-save"),
@@ -222,16 +224,13 @@ impl PortalPage {
                     bill.bill_number, bill.notice_number
                 ),
             ),
-            body: Form {
+            body: render(&Form {
                 id: &format!("{prefix}-form"),
-                event: "bill_fields",
-                change: true,
+                event: "update_bill",
                 body: fields,
                 actions,
                 ..Form::default()
-            }
-            .submit_event("update_bill")
-            .map_err(|_| Error::Internal)?,
+            })?,
             ..Card::default()
         })
     }
@@ -273,22 +272,8 @@ impl PortalPage {
             .bills
             .iter()
             .map(|bill| {
-                let number = t(format!("#{}", bill.bill_number));
-                let link = if self.can_manage && editable(bill) {
-                    render(&Button {
-                        id: &format!("open-bill-{}", bill.id),
-                        button_type: "button",
-                        event: "open_bill",
-                        name: "bill_id",
-                        value: &bill.id.to_string(),
-                        body: number,
-                        ..Button::default()
-                    })?
-                } else {
-                    number
-                };
                 Ok(FlexRow::new(bill.id.to_string())
-                    .slot("number", link)
+                    .slot("number", t(format!("#{}", bill.bill_number)))
                     .slot(
                         "shipment",
                         t(self
@@ -318,12 +303,7 @@ impl PortalPage {
             "No freight bills yet.",
         )?);
         if self.can_manage {
-            let mut editable = self.bills.iter().filter(|b| editable(b));
-            if let Some(bill) = editable
-                .clone()
-                .find(|b| Some(b.id) == self.selected_bill)
-                .or_else(|| editable.next())
-            {
+            for bill in self.bills.iter().filter(|bill| editable(bill)) {
                 body.push(&self.edit_bill_form(bill)?);
             }
         }

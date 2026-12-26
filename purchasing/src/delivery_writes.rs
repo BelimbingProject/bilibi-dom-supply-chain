@@ -24,6 +24,12 @@ pub(crate) async fn update_notice(
     submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<DeliveryNotice>> {
     let tenant = scope.tenant();
+    if changes
+        .expected_version
+        .is_some_and(|version| version != locked.version)
+    {
+        return Ok(Outcome::Refused(Refusal::StaleDraft));
+    }
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
@@ -34,7 +40,7 @@ pub(crate) async fn update_notice(
             },
         )));
     }
-    if submitter.is_some() {
+    if submitter.is_some() || changes.lines.is_some() {
         if let Err(refusal) = require_open_order(
             tx.sql(),
             tenant,
@@ -55,12 +61,10 @@ pub(crate) async fn update_notice(
             stored = tx
                 .sql()
                 .query(
-                    "SELECT COALESCE(versions.current_line_id,l.order_line_id), l.quantity::text \
-                     FROM supply_chain_purchasing_delivery_notice_lines l \
-                     LEFT JOIN supply_chain_purchasing_notice_line_versions($1,$2,$3) versions \
-                       ON versions.line_id=l.order_line_id \
-                     WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.notice_id=$4 ORDER BY l.id",
-                    &[&tenant, &locked.company_id, &locked.order_id, &notice_id],
+                    "SELECT order_line_id, quantity::text \
+                     FROM supply_chain_purchasing_delivery_notice_lines \
+                     WHERE tenant_id=$1 AND company_id=$2 AND notice_id=$3 ORDER BY id",
+                    &[&tenant, &locked.company_id, &notice_id],
                 )
                 .await?
                 .iter()

@@ -106,29 +106,35 @@ pub(crate) fn balance(
     }
 }
 
-pub(crate) async fn open_quantities(
+async fn open_quantities(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     order_id: i64,
     notice_id: Option<i64>,
-) -> Result<std::collections::HashMap<i64, crate::NoticeBalance>> {
+    line_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (i64, Decimal)>> {
     let announced = announced("$4::bigint");
     client
         .query(
             &format!(
-                "SELECT ol.id,ol.quantity,ol.received_quantity,{announced} FROM supply_chain_purchasing_order_lines ol \
+                "SELECT versions.line_id,ol.id,ol.quantity,ol.received_quantity,{announced} \
+                  FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) versions \
+                  JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id \
                   WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.order_id=$3 \
-                    AND ol.superseded_by_amendment_id IS NULL"
+                    AND versions.line_id=ANY($5)"
             ),
-            &[&tenant, &company_id, &order_id, &notice_id],
+            &[&tenant, &company_id, &order_id, &notice_id, &line_ids],
         )
         .await?
         .iter()
         .map(|row| {
             Ok((
                 row.try_get(0)?,
-                balance(row.try_get(1)?, row.try_get(2)?, row.try_get(3)?),
+                (
+                    row.try_get(1)?,
+                    available(row.try_get(2)?, row.try_get(3)?, row.try_get(4)?),
+                ),
             ))
         })
         .collect()
@@ -140,6 +146,7 @@ pub(crate) async fn load_notice_details(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     notices: &mut [DeliveryNotice],
+    portal: bool,
 ) -> Result<()> {
     let tenant = scope.tenant();
     if notices.is_empty() {
@@ -152,14 +159,15 @@ pub(crate) async fn load_notice_details(
              CASE WHEN n.status='draft' THEN COALESCE(ol.id,saved.id) ELSE saved.id END, \
              saved.line_number,saved.description,saved.unit, \
              COALESCE(ol.quantity,saved.quantity),COALESCE(ol.received_quantity,saved.received_quantity),{}, \
-             l.quantity,ol.id IS NOT NULL \
+             l.quantity,ol.id IS NOT NULL,l.order_line_id \
              FROM supply_chain_purchasing_delivery_notice_lines l \
              JOIN supply_chain_purchasing_delivery_notices n ON (n.tenant_id,n.company_id,n.id)=(l.tenant_id,l.company_id,l.notice_id) \
+             JOIN supply_chain_purchasing_orders o ON (o.tenant_id,o.company_id,o.id)=(n.tenant_id,n.company_id,n.order_id) \
              JOIN supply_chain_purchasing_order_lines saved ON (saved.tenant_id,saved.company_id,saved.id)=(l.tenant_id,l.company_id,l.order_line_id) \
              LEFT JOIN supply_chain_purchasing_notice_line_versions(n.tenant_id,n.company_id,n.order_id) versions ON versions.line_id=saved.id \
-             LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id \
+             LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id AND (NOT $3::boolean OR o.sent_at IS NOT NULL) \
              WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id,saved.line_number", announced("l.notice_id")),
-            &[&tenant, &ids],
+            &[&tenant, &ids, &portal],
         )
         .await?;
     let events = client
@@ -192,6 +200,7 @@ pub(crate) async fn load_notice_details(
                 let elsewhere: Decimal = row.try_get(8)?;
                 Ok(DeliveryLine {
                     id: row.try_get(1)?,
+                    form_line_id: row.try_get(11)?,
                     order_line_id: row.try_get(2)?,
                     line_number: row.try_get(3)?,
                     description: row.try_get(4)?,
@@ -254,7 +263,7 @@ pub(crate) async fn list_notices(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices).await?;
+    load_notice_details(client, scope, &mut notices, false).await?;
     Ok(notices)
 }
 
@@ -312,7 +321,7 @@ pub(crate) async fn browse_notices(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices).await?;
+    load_notice_details(client, scope, &mut notices, false).await?;
     Ok(crate::ListPage {
         rows: notices,
         total,
@@ -335,7 +344,7 @@ pub(crate) async fn get_notice(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices).await?;
+    load_notice_details(client, scope, &mut notices, false).await?;
     Ok(notices.pop())
 }
 
@@ -383,11 +392,14 @@ pub(crate) async fn validate_notice_lines(
     }
     let mut valid = Vec::with_capacity(lines.len());
     let mut errors = Vec::new();
-    let mut open = open_quantities(client, tenant, company_id, order_id, notice_id).await?;
+    let ids: Vec<_> = lines.iter().map(|line| line.order_line_id).collect();
+    let mut open = open_quantities(client, tenant, company_id, order_id, notice_id, &ids).await?;
+    let mut seen = std::collections::HashSet::new();
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
-        // Taking a line also refuses a second claim on the same line.
-        let Some(remaining) = open.remove(&line.order_line_id) else {
+        let Some((current_id, remaining)) = open.remove(&line.order_line_id)
+            .filter(|(id, _)| seen.insert(*id))
+        else {
             errors.push(FieldError {
                 field: "line",
                 line: Some(number),
@@ -402,7 +414,7 @@ pub(crate) async fn validate_notice_lines(
                 continue;
             }
         };
-        if quantity > remaining.available {
+        if quantity > remaining {
             errors.push(FieldError {
                 field: "quantity",
                 line: Some(number),
@@ -411,7 +423,7 @@ pub(crate) async fn validate_notice_lines(
             continue;
         }
         valid.push(ValidNoticeLine {
-            order_line_id: line.order_line_id,
+            order_line_id: current_id,
             quantity,
         });
     }
@@ -563,6 +575,7 @@ pub(crate) struct LockedNotice {
     pub forwarder_id: Option<i64>,
     pub order_id: i64,
     pub supplier_id: i64,
+    pub version: i64,
     pub status: DeliveryStatus,
 }
 
@@ -581,7 +594,7 @@ pub(crate) async fn lock_notice(
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
     tx.sql()
         .query_opt(
-            "SELECT company_id,forwarder_id,order_id,status,supplier_id \
+            "SELECT company_id,forwarder_id,order_id,status,supplier_id,version \
              FROM supply_chain_purchasing_delivery_notices \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR supplier_id = ANY($4)) \
@@ -596,6 +609,7 @@ pub(crate) async fn lock_notice(
                 forwarder_id: row.try_get(1)?,
                 order_id: row.try_get(2)?,
                 supplier_id: row.try_get(4)?,
+                version: row.try_get(5)?,
                 status: delivery_status(row.try_get::<_, String>(3)?.as_str())?,
             })
         })

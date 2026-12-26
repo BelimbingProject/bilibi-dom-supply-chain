@@ -7,6 +7,7 @@ use std::time::SystemTime;
 /// An open order and the quantity still available for a new notice on each current line.
 #[derive(Clone, Debug)]
 pub struct SupplierOrder {
+    pub(crate) form_lines: std::collections::HashMap<i64, i64>,
     pub order: crate::Order,
     pub balances: std::collections::HashMap<i64, NoticeBalance>,
 }
@@ -134,6 +135,7 @@ impl FreightStatus {
 /// received, minus what other open notices already claim.
 #[derive(Clone, Debug)]
 pub struct DeliveryLine {
+    pub(crate) form_line_id: i64,
     pub id: i64,
     pub order_line_id: i64,
     pub line_number: i32,
@@ -216,6 +218,7 @@ pub struct NewDeliveryNotice {
 /// `lines`, when given, replaces every line.
 #[derive(Clone, Debug, Default)]
 pub struct DeliveryChanges {
+    pub expected_version: Option<i64>,
     pub reference: Option<String>,
     pub expected_on: Option<String>,
     pub notes: Option<String>,
@@ -275,6 +278,7 @@ pub struct NewFreightBill {
 /// A change to an undecided freight bill; only the fields given change.
 #[derive(Clone, Debug, Default)]
 pub struct FreightChanges {
+    pub expected_version: Option<i64>,
     pub currency_code: Option<String>,
     pub amount: Option<String>,
     pub reference: Option<String>,

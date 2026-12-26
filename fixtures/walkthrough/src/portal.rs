@@ -420,6 +420,16 @@ pub async fn run(
         return Err(Error::Internal);
     };
     let line = amended.lines.first().ok_or(Error::Internal)?;
+    let mut reduction = amendment.clone();
+    reduction.lines[0].quantity = "29".into();
+    check(
+        matches!(
+            purchasing.amend_order(db, admin, COMPANY, order.id, &reduction).await?,
+            Outcome::Refused(Refusal::Invalid(errors))
+                if errors.iter().any(|error| error.line == Some(1) && error.message.contains("30"))
+        ),
+        "an amendment cannot reduce the line below the 30 units already claimed",
+    )?;
     let mut replacement = amendment;
     replacement.lines[0].unit = "box".into();
     check(
@@ -496,6 +506,25 @@ pub async fn run(
             Outcome::Refused(_)
         ),
         "creation, editing and a competing draft's submission all refuse 51",
+    )?;
+    let update = DeliveryChanges {
+        expected_version: Some(other.version),
+        lines: Some(vec![NewDeliveryLine {
+            order_line_id: original_line,
+            quantity: "49".into(),
+        }]),
+        ..DeliveryChanges::default()
+    };
+    check(
+        matches!(
+            purchasing.portal_update_notice(db, &portal_a, other.id, &update).await?,
+            Outcome::Saved(saved) if saved.lines[0].quantity == 49.into()
+                && saved.lines[0].order_line_id == line.id
+        ) && matches!(
+            purchasing.portal_submit_notice(db, &portal_a, other.id, &update).await?,
+            Outcome::Refused(Refusal::StaleDraft)
+        ),
+        "an older line ID preserves the edit, and a stale draft version cannot submit it",
     )?;
     check(
         matches!(
@@ -604,6 +633,29 @@ pub async fn run(
             return Err(Error::Internal);
         }
     };
+    check(
+        matches!(
+            purchasing
+                .portal_submit_freight_bill(
+                    db,
+                    &portal_f,
+                    bill.id,
+                    &FreightChanges {
+                        expected_version: Some(bill.version),
+                        amount: Some("120.00".into()),
+                        ..FreightChanges::default()
+                    },
+                )
+                .await?,
+            Outcome::Refused(Refusal::StaleDraft)
+        ) && purchasing
+            .portal_forwarder_bills(db, &portal_f, 10)
+            .await?
+            .iter()
+            .any(|saved| saved.id == bill.id && saved.status == FreightStatus::Draft
+                && saved.amount == 125.into()),
+        "a stale freight form preserves the newer saved amount and draft status",
+    )?;
     check(
         edited.amount
             == "125.00"
