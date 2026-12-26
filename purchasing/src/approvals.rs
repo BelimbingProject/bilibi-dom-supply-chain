@@ -37,9 +37,7 @@ pub(crate) fn bind(
     authentication: Arc<Authentication>,
     notifications: Arc<NotificationBoundary>,
 ) -> bilibi_module_registry::Result<()> {
-    for kind in [Kind::Request, Kind::Order] {
-        notifications.register_todos(Arc::new(Waiting(kind)))?;
-    }
+    notifications.register_todos(Arc::new(Waiting(Kind::Request)))?;
     BOUND
         .set(Bound {
             authentication,

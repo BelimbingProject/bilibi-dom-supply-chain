@@ -3,8 +3,7 @@
 //! capability and return one page plus the count of every match.
 use crate::{
     delivery, money, orders, prices, requests, returns, suppliers, DeliveryNotice, GoodsReturn,
-    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, APPROVE_ORDERS,
-    APPROVE_REQUESTS, VIEW,
+    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, APPROVE_REQUESTS, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -327,42 +326,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        orders::browse(
-            &**client,
-            scope,
-            companies,
-            status,
-            overdue_before,
-            None,
-            browse,
-        )
-        .await
-    }
-
-    /// Submitted orders `scope` may approve in `companies`: the ones its
-    /// bell's To do counts. Capabilities [`VIEW`] and [`APPROVE_ORDERS`].
-    pub async fn browse_orders_to_approve(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        companies: &[i64],
-        overdue_before: Option<jiff::civil::Date>,
-        browse: &ListBrowse,
-    ) -> Result<ListPage<Order>> {
-        prepare(browse)?;
-        let client = db.get().await?;
-        let companies = approvable(&**client, scope, companies, APPROVE_ORDERS).await?;
-        let me = Some(scope.user());
-        orders::browse(
-            &**client,
-            scope,
-            &companies,
-            None,
-            overdue_before,
-            me,
-            browse,
-        )
-        .await
+        orders::browse(&**client, scope, companies, status, overdue_before, browse).await
     }
 
     /// Non-opening sent and partially received orders for the receive form. A

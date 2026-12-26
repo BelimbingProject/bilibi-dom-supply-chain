@@ -118,11 +118,6 @@ async fn receive_only_reversal(
             .await?,
     )?;
     saved(purchasing.submit_order(db, manager, 1, order.id).await?)?;
-    saved(
-        purchasing
-            .approve_order(db, admin, 1, order.id, "Approved for receipt")
-            .await?,
-    )?;
     let order = saved(purchasing.send_order(db, manager, 1, order.id).await?)?;
     let receipt = receiving_saved(
         receiving
@@ -300,6 +295,7 @@ pub(super) async fn run(
             )
             .await?,
     )?;
+    crate::order_review::publish_rule(db, services, admin, 1).await?;
     saved(purchasing.submit_order(db, &manager, 1, draft.id).await?)?;
     let approver_login = accounts
         .login(
@@ -332,22 +328,49 @@ pub(super) async fn run(
             .ok_or("order missing from status list")?;
         Ok(row["revision"].clone())
     };
-    let approval = async |db: &mut Db| -> Result<PlannedOperation> {
+    let engine = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let approval = async |db: &mut Db, key_tag: &str| -> Result<PlannedOperation> {
+        let current = purchasing
+            .get_order(db, &approver, 1, draft.id)
+            .await?
+            .ok_or("order missing")?;
+        let req_id = current
+            .approval_request_id
+            .ok_or("missing approval_request_id")?;
+        let item = engine.approval_detail(db, &approver, req_id).await?;
+        let stage = &item.request.stages[item.request.stage_index].key;
+        let seat = item.seats.first().ok_or("no eligible seat")?;
         Ok(PlannedOperation {
-            key: "supply_chain.purchasing.order.approve".into(),
-            input: json!({"company_id": 1, "order_id": draft.id, "expected_revision": order_revision(db, &approver, "submitted").await?, "reason": "Within budget"}),
+            key: bilibi_supply_chain_purchasing::ORDER_APPROVAL_DECIDE_CONTRACT.into(),
+            input: json!({
+                "request": req_id,
+                "version": item.request.version,
+                "subject_version": item.subject_version,
+                "routing_version": item.request.routing_version,
+                "stage": stage,
+                "seat": seat,
+                "approve": true,
+                "reason": "Within budget",
+                "key": format!("h7-decide:{req_id}:{key_tag}"),
+                "input": {},
+            }),
         })
     };
-    let old = [approval(db).await?];
+    let old = [approval(db, "old").await?];
     let reviewed = preview(db, &plans, &approval_browser, &old).await?;
     if reviewed["valid"] != true {
         return Err(format!("approval did not preview: {reviewed}").into());
     }
-    saved(
-        purchasing
-            .return_order(db, admin, 1, draft.id, "Review submission again")
-            .await?,
-    )?;
+    crate::order_review::vote(
+        db,
+        services,
+        admin,
+        1,
+        draft.id,
+        false,
+        "Review submission again",
+    )
+    .await?;
     saved(purchasing.submit_order(db, &manager, 1, draft.id).await?)?;
     let stale = plans.commit(db, &approver, &approval_browser, &old).await;
     let resubmitted = purchasing
@@ -358,7 +381,7 @@ pub(super) async fn run(
     {
         return Err("stale approval changed the new submission".into());
     }
-    let fresh = approval(db).await?;
+    let fresh = approval(db, "fresh").await?;
     plans
         .submit(db, &approver, &approval_browser, &fresh)
         .await?;
@@ -566,17 +589,13 @@ pub(super) async fn run(
         "H7 changed-line commit: {:?}",
         plans.commit(db, &manager, &browser, &ops).await?
     );
-    println!(
-        "H7 own approval: {:?}",
-        purchasing
-            .approve_order(db, &manager, 1, draft.id, "")
-            .await?
-    );
-    saved(
-        purchasing
-            .approve_order(db, admin, 1, draft.id, "Reapproved")
-            .await?,
-    )?;
+    let own_vote = crate::order_review::vote(db, services, &manager, 1, draft.id, true, "").await;
+    if own_vote.is_ok() {
+        return Err("preparer unexpectedly approved their own amendment".into());
+    }
+    println!("H7 own approval refused: {own_vote:?}");
+    crate::order_review::vote(db, services, admin, 1, draft.id, true, "Reapproved").await?;
+    crate::order_review::withdraw_rule(db, services, admin, 1).await?;
     let send = send_order(db).await?;
     let sent = plans.submit(db, &manager, &browser, &send).await?;
     if sent["result"]["record"]["status"] != "sent" {

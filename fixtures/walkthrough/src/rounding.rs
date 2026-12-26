@@ -171,11 +171,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
             .submit_order(db, manager, COMPANY, myr.id)
             .await?,
     )?;
-    saved(
-        purchasing
-            .approve_order(db, admin, COMPANY, myr.id, "")
-            .await?,
-    )?;
     let (review, _) = plan(
         db,
         plans,
@@ -265,11 +260,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     saved(
         purchasing
             .submit_order(db, manager, COMPANY, euro.id)
-            .await?,
-    )?;
-    saved(
-        purchasing
-            .approve_order(db, admin, COMPANY, euro.id, "")
             .await?,
     )?;
     saved(purchasing.send_order(db, manager, COMPANY, euro.id).await?)?;

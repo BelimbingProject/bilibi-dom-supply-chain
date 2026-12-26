@@ -9,7 +9,7 @@ pub(super) async fn prepare(
     db: &mut bilibi_database::Db,
     purchasing: &Purchasing,
     manager: &Scope,
-    admin: &Scope,
+    _admin: &Scope,
 ) -> Result<()> {
     let supplier = saved(show(
         "rule source supplier",
@@ -52,14 +52,8 @@ pub(super) async fn prepare(
             .await,
     ))?;
     saved(show(
-        "submit rule source",
+        "confirm rule source",
         purchasing.submit_order(db, manager, 1, order.id).await,
-    ))?;
-    saved(show(
-        "independently approve rule source",
-        purchasing
-            .approve_order(db, admin, 1, order.id, "Follow-up proof")
-            .await,
     ))?;
     Ok(())
 }
@@ -166,20 +160,8 @@ pub async fn prepare_rules(url: &str, mode: &str, order_id: Option<i64>) -> Resu
             )
             .await,
     ))?;
-    if mode == "amend-header" {
-        if amended.status.as_str() != "approved" {
-            return Err(bilibi_database::Error::Invalid);
-        }
-    } else {
-        if amended.status.as_str() != "submitted" {
-            return Err(bilibi_database::Error::Invalid);
-        }
-        saved(show(
-            "independently approve amended rule source",
-            purchasing
-                .approve_order(db, &admin, 1, id, "A distinct approval snapshot")
-                .await,
-        ))?;
+    if amended.status.as_str() != "approved" {
+        return Err(bilibi_database::Error::Invalid);
     }
     Ok(())
 }

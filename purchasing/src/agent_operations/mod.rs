@@ -176,13 +176,34 @@ impl Purchasing {
         )
         .await?
         .map_err(|reason| scoped_refusal(scope, reason))?;
-        let pricing = order_rows::pricing_revision(&prepared.lines);
+        let tx = client
+            .transaction()
+            .ok_or_else(|| Error::Backend(bilibi_database::Error::Internal))?;
+        let policy_id = if prepared.resubmitted {
+            Some(
+                crate::order_approval::policy_on(tx, scope, company_id)
+                    .await
+                    .map_err(Error::Backend)?,
+            )
+        } else {
+            None
+        };
+        let requires_approval = policy_id.unwrap_or(0) != 0;
+        let pricing = crate::order_approval::amend_revision(&prepared.lines, policy_id);
         support::check_pricing(input, &pricing)?;
         let before = record(&current);
+        let after_status = if !prepared.resubmitted {
+            current.status.as_str()
+        } else if requires_approval {
+            "submitted"
+        } else {
+            "approved"
+        };
         review["pricing_revision"] = json!(pricing);
         review["reason"] = json!(prepared.reason);
         review["replaces_all_lines"] = json!(true);
-        review["reapproval_required"] = json!(prepared.resubmitted);
+        review["requires_approval"] = json!(requires_approval);
+        review["reapproval_required"] = json!(requires_approval);
         review["before"] = before;
         review["after"] = json!({
                 "id":current.id, "order_number":current.order_number,
@@ -190,10 +211,11 @@ impl Purchasing {
                 "reference":prepared.header.reference, "notes":prepared.header.notes,
                 "expected_on":prepared.header.expected_on,
                 "amendment_count":current.amendment_count + 1,
-                "status":if prepared.resubmitted { "submitted" } else { current.status.as_str() },
+                "status":after_status,
                 "submitted_by_user_id":if prepared.resubmitted { Some(scope.user()) } else { current.submitted_by_user_id },
                 "approved_by_user_id":if prepared.resubmitted { None } else { current.approved_by_user_id },
-                "approval_cleared":prepared.resubmitted, "sending_cleared":prepared.resubmitted,
+                "approval_cleared":prepared.resubmitted && current.approved_by_user_id.is_some(),
+                "sending_cleared":prepared.resubmitted && current.sent_at.is_some(),
         });
         let after = &mut review["after"];
         if prepared.resubmitted {
@@ -295,7 +317,7 @@ fn schema() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[Operation {
         key: AMEND, title: "Amend a purchase order",
-        summary: "Amend an approved or sent purchase order with a reason and complete replacement lines. Changed lines require fresh approval and sending.",
+        summary: "Amend an approved, sent or returned amended purchase order with a reason and complete replacement lines.",
         keywords: &["purchase", "order", "amend", "amendment", "supplier"],
         capability: MANAGE_ORDERS, input: schema,
         output: || json!({"type":"object","description":"Amended record with status, amendment_count, current lines, exact decimal totals and lifecycle actors."}),
@@ -308,6 +330,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.age
         key: "supply_chain.purchasing.order", title: "Purchase order amendments",
         summary: "Review and commit amendments from the purchase order page or an agent.",
         keywords: &["purchase", "order", "amendment", "approval"], capability: MANAGE_ORDERS,
-        body: "Use supply_chain.purchasing.order.amend only for approved or sent orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether fresh approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price, weight or tax returns the order to submitted, clears approval and sending, and makes the amender the submitter; someone else approves it. Header-only changes preserve approved/sent status.\n\nPreview is not a reservation: order, tax, company or permission changes can require a fresh review. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
+        body: "Use supply_chain.purchasing.order.amend for approved, sent or returned amended purchase orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether Workflow approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price, weight or tax confirms the new revision directly when the company has no published purchase-order approval rule, or submits it to Workflow when a rule is published. Header-only changes on approved or sent orders preserve status.\n\nPreview is not a reservation: order, tax, approval-rule, company or permission changes can require a fresh review. Pass pricing_revision from preview as expected_pricing to fence tax rates, agreement prices and the approval rule. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
     }],
 }) }

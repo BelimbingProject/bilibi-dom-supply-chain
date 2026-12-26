@@ -7,41 +7,50 @@ use bilibi_database::Result;
 use bilibi_ui::{ConfirmDialog, Html};
 
 pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
-    let subject = format!("Purchase order {}", order.order_number);
+    let subject = format!("Purchase order #{}", order.order_number);
+    let total = format!(
+        "{} {}",
+        bilibi_locale::money(order.total, order.minor_units),
+        order.currency_code,
+    );
     let (consequence, detail, confirm, working) = match action {
-        Action::Submit => (
-            format!("{subject} will be submitted for approval."),
-            "Its supplier, currency and lines are fixed from then on unless an approver returns it.",
-            "Submit",
-            "Submitting…",
+        Action::Submit {
+            requires_approval: false,
+        } => (
+            format!(
+                "Confirm purchase order #{} for {total}?",
+                order.order_number
+            ),
+            format!("Supplier: {}", supplier(order)),
+            "Confirm order",
+            "Confirming…",
         ),
-        Action::Approve => (
-            format!("{subject} will be approved."),
-            "From then on it changes only through a recorded amendment. This cannot be undone.",
-            "Approve",
-            "Approving…",
-        ),
-        Action::Return => (
-            format!("{subject} will go back to draft."),
-            "The submitter sees your reason and may resubmit it.",
-            "Return",
-            "Returning…",
+        Action::Submit {
+            requires_approval: true,
+        } => (
+            format!(
+                "Send purchase order #{} for {total} for approval?",
+                order.order_number
+            ),
+            format!("Supplier: {}", supplier(order)),
+            "Send for approval",
+            "Sending…",
         ),
         Action::Send => (
-            format!("{subject} will be marked as sent to {}.", supplier(order)),
-            "Receipts can be recorded against it from then on. This cannot be undone.",
+            format!("Mark {subject} as sent to {}?", supplier(order)),
+            "Receipts can be recorded against it after this.".into(),
             "Mark sent",
             "Marking…",
         ),
         Action::Close => (
-            format!("{subject} will be closed."),
-            "No further receipt can be recorded against it. This cannot be undone.",
+            format!("Close {subject}?"),
+            "No further receipts can be recorded against it.".into(),
             "Close",
             "Closing…",
         ),
         Action::Cancel => (
-            format!("{subject} will be cancelled."),
-            "It keeps its number, lines and history. This cannot be undone.",
+            format!("Cancel {subject}?"),
+            "This cannot be undone.".into(),
             "Cancel order",
             "Cancelling…",
         ),
@@ -49,7 +58,7 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
     render(&ConfirmDialog {
         id: "order-confirm",
         consequence: &consequence,
-        detail,
+        detail: &detail,
         confirm,
         working,
         confirm_event: "confirm",

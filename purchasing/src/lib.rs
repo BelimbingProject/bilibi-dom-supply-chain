@@ -31,6 +31,7 @@ mod forwarders;
 mod freight;
 mod money;
 mod opening_orders;
+mod order_approval;
 mod order_changes;
 mod order_events;
 mod order_lifecycle;
@@ -60,6 +61,12 @@ pub use delivery_types::{
     DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
     FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
     NoticeBalance, SupplierOrder,
+};
+pub use order_approval::{
+    default_order_approval_rules, CASE as ORDER_APPROVAL_CASE, DECIDE as ORDER_APPROVAL_DECIDE,
+    DECIDE_CONTRACT as ORDER_APPROVAL_DECIDE_CONTRACT,
+    POLICY_CONTRACT as ORDER_APPROVAL_POLICY_CONTRACT,
+    RECALL_CONTRACT as ORDER_APPROVAL_RECALL_CONTRACT,
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
@@ -137,8 +144,10 @@ pub enum Refusal {
     NoLines,
     /// The approver or rejecter is the person who submitted the request.
     OwnRequest,
-    /// The approver is the person who submitted (or amended) the order.
-    OwnOrder,
+    /// The order total or company approval rule changed since it was reviewed.
+    RuleChanged,
+    /// A pre-upgrade submitted order needs a published approval rule or cancellation.
+    ApprovalRuleRequired,
     /// The opening reference is on this order number, with other details.
     OpeningReferenceUsed(i64),
     /// An opening order finished before the company started here.
@@ -187,7 +196,10 @@ impl Refusal {
             ),
             Self::NoLines => "Add at least one line first.".into(),
             Self::OwnRequest => "You submitted this request, so someone else decides it.".into(),
-            Self::OwnOrder => "You submitted this order, so someone else approves it.".into(),
+            Self::RuleChanged => "Review the order total and approval rule again.".into(),
+            Self::ApprovalRuleRequired => {
+                "Publish a purchase order approval rule or cancel the order.".into()
+            }
             Self::OpeningReferenceUsed(number) => format!(
                 "Purchase order #{number} already uses this reference with different details."
             ),
@@ -201,8 +213,7 @@ impl Refusal {
             Self::ForwarderNotFound => "That forwarder is no longer available.".into(),
             Self::ForwarderInactive => "Choose an active forwarder.".into(),
             Self::ManagedByWorkflow => {
-                "This purchase request is in workflow approval. Decide or recall it through Approvals."
-                    .into()
+                "Open Approvals to decide or recall this submission.".into()
             }
             Self::SubmitRefused(message) => message.clone(),
         }
@@ -1317,8 +1328,10 @@ impl Purchasing {
         )
     }
 
-    /// Submits a draft order for approval; it needs at least one line and an
-    /// active supplier. Capability [`MANAGE_ORDERS`].
+    /// Confirms a draft purchase order directly when the company has no
+    /// published purchase-order approval rule, or submits it into Workflow when
+    /// a rule is published. Needs at least one line and an active supplier.
+    /// Capability [`MANAGE_ORDERS`].
     pub async fn submit_order(
         &self,
         db: &mut Db,
@@ -1334,54 +1347,7 @@ impl Purchasing {
             order_id,
             MANAGE_ORDERS,
             "supply_chain.purchasing.order.submit",
-            |tx| order_lifecycle::submit(&mut tx, scope, company_id, order_id)
-        )
-    }
-
-    /// Approves a submitted order, with an optional `reason` (blank for
-    /// none). The approver is not the person who submitted it. From here on
-    /// the order changes only through [`Purchasing::amend_order`]. Capability
-    /// [`APPROVE_ORDERS`].
-    pub async fn approve_order(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        order_id: i64,
-        reason: &str,
-    ) -> Result<Outcome<Order>> {
-        order_write!(
-            self,
-            db,
-            scope,
-            company_id,
-            order_id,
-            APPROVE_ORDERS,
-            "supply_chain.purchasing.order.approve",
-            |tx| order_lifecycle::approve(&mut tx, scope, company_id, order_id, reason)
-        )
-    }
-
-    /// Returns a submitted order to draft so it can be corrected and
-    /// resubmitted; a `reason` is required. An amended order keeps its trail,
-    /// so it is approved or cancelled instead. Capability [`APPROVE_ORDERS`].
-    pub async fn return_order(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        order_id: i64,
-        reason: &str,
-    ) -> Result<Outcome<Order>> {
-        order_write!(
-            self,
-            db,
-            scope,
-            company_id,
-            order_id,
-            APPROVE_ORDERS,
-            "supply_chain.purchasing.order.return",
-            |tx| order_lifecycle::return_to_draft(&mut tx, scope, company_id, order_id, reason)
+            |tx| order_lifecycle::submit(&mut tx, scope, company_id, order_id, None)
         )
     }
 

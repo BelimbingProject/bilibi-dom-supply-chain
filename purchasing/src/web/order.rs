@@ -11,8 +11,8 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListState,
-    LivePanelAnchor, LivePanelStack, RowMode,
+    params, BackLink, Button, EmptyState, FlashMap, FlexRow, Html, ListState, LivePanelAnchor,
+    LivePanelStack, RowMode,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
@@ -22,9 +22,7 @@ mod actions;
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
-    Submit,
-    Approve,
-    Return,
+    Submit { requires_approval: bool },
     Send,
     Close,
     Cancel,
@@ -32,9 +30,9 @@ pub(super) enum Action {
 impl Action {
     fn parse(value: &str) -> Option<Self> {
         Some(match value {
-            "submit" => Self::Submit,
-            "approve" => Self::Approve,
-            "return" => Self::Return,
+            "submit" => Self::Submit {
+                requires_approval: false,
+            },
             "send" => Self::Send,
             "close" => Self::Close,
             "cancel" => Self::Cancel,
@@ -43,18 +41,10 @@ impl Action {
     }
     fn key(self) -> &'static str {
         match self {
-            Self::Submit => "submit",
-            Self::Approve => "approve",
-            Self::Return => "return",
+            Self::Submit { .. } => "submit",
             Self::Send => "send",
             Self::Close => "close",
             Self::Cancel => "cancel",
-        }
-    }
-    fn permitted(self, manage: bool, approve: bool) -> bool {
-        match self {
-            Self::Approve | Self::Return => approve,
-            _ => manage,
         }
     }
 }
@@ -62,6 +52,7 @@ struct Pending {
     action: Action,
     reason: String,
     revision: Option<String>,
+    expected: Option<String>,
 }
 #[derive(Template)]
 #[template(path = "order.html")]
@@ -109,7 +100,7 @@ pub(super) struct OrderPage {
     order: Option<Order>,
     can_manage: bool,
     can_approve: bool,
-    reader: i64,
+    policy: Option<i64>,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -134,7 +125,7 @@ impl OrderPage {
             order: None,
             can_manage: false,
             can_approve: false,
-            reader: 0,
+            policy: None,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -201,14 +192,27 @@ impl OrderPage {
         };
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
-        self.reader = scope.user();
         Ok(())
     }
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
+    pub(super) fn submittable(o: &Order) -> bool {
+        !o.opening
+            && !o.lines.is_empty()
+            && (o.status == OrderStatus::Draft
+                || (o.status == OrderStatus::Submitted
+                    && !o.approval_pending
+                    && (o.approval_request_id.is_none() || o.amendment_count > 0)))
+    }
+    pub(super) async fn load(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        rows_changed: bool,
+    ) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         if !rows_changed {
             return self.grant(db, scope).await;
         }
+        self.policy = None;
         self.order = match self
             .core
             .purchasing
@@ -224,6 +228,11 @@ impl OrderPage {
         self.today = super::today(db, scope.tenant(), company).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
+        let policy_company = self
+            .order
+            .as_ref()
+            .filter(|o| self.can_manage && Self::submittable(o))
+            .map(|o| o.company_id);
         if let Some(o) = &self.order {
             self.panels = resolve_panels(db, scope, &self.core.panels, o).await?;
             let ids = o
@@ -238,7 +247,16 @@ impl OrderPage {
                     [Some(a.amended_by_user_id), a.amended_by_impersonator_id]
                         .into_iter()
                         .flatten()
-                }));
+                }))
+                .chain(
+                    [
+                        Some(o.created_by_user_id),
+                        o.submitted_by_user_id,
+                        o.approved_by_user_id,
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
             self.actors = self.core.resolve_users(db, scope, ids).await?;
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
             self.history.columns.load(&o.events, |e| e.id.to_string());
@@ -249,6 +267,17 @@ impl OrderPage {
             self.actors.clear();
             self.pending = None;
             self.amendment = None;
+        }
+        if let Some(company_id) = policy_company {
+            let c = db.get_mut_to_read().await?;
+            let tx = c.transaction().await?;
+            match crate::order_approval::policy_on(&tx, scope, company_id).await {
+                Ok(id) => self.policy = Some(id),
+                Err(_) => self
+                    .flash
+                    .error("Check this company’s purchase order approval rule before continuing."),
+            }
+            tx.commit().await?;
         }
         if let Some(fields) = &fields {
             self.custom_line =
@@ -288,22 +317,51 @@ impl OrderPage {
                     }
                     return Ok(true);
                 };
-                if !action.permitted(self.can_manage, self.can_approve) {
+                if !self.can_manage {
                     self.flash.forbidden("change purchase orders");
                 } else if text(payload, "type") == "transition" {
-                    let revision = if matches!(action, Action::Submit) {
-                        None
+                    let Some(order) = self.order.clone() else {
+                        self.flash
+                            .error("That purchase order is no longer available.");
+                        return Ok(true);
+                    };
+                    let (action, revision, expected) = if matches!(action, Action::Submit { .. }) {
+                        let c = db.get_mut_to_read().await?;
+                        let tx = c.transaction().await?;
+                        let review = crate::order_approval::review_submit(
+                            &tx,
+                            scope,
+                            order.company_id,
+                            &order,
+                        )
+                        .await;
+                        tx.commit().await?;
+                        match review {
+                            Ok(quote) => (
+                                Action::Submit {
+                                    requires_approval: quote.requires_approval,
+                                },
+                                None,
+                                Some(quote.expected),
+                            ),
+                            Err(_) => {
+                                self.flash.error(
+                                    "Check this company’s purchase order approval rule before continuing.",
+                                );
+                                return Ok(true);
+                            }
+                        }
                     } else {
-                        let Some(order) = &self.order else {
-                            self.flash
-                                .error("That purchase order is no longer available.");
-                            return Ok(true);
-                        };
-                        Some(crate::agent_operations::orders::revision(order))
+                        (
+                            action,
+                            Some(crate::agent_operations::orders::revision(&order)),
+                            None,
+                        )
                     };
                     self.pending = Some(Pending {
                         action,
                         revision,
+                        expected,
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
@@ -330,20 +388,14 @@ impl OrderPage {
             .ok_or(Error::NotFound)?;
         let id = self.id;
         let (contract, reason, message) = match pending.action {
-            Action::Submit => (
+            Action::Submit { requires_approval } => (
                 crate::agent_operations::orders::SUBMIT,
                 None,
-                "Order submitted for approval.",
-            ),
-            Action::Approve => (
-                crate::agent_operations::orders::APPROVE,
-                Some(pending.reason.as_str()),
-                "Order approved.",
-            ),
-            Action::Return => (
-                crate::agent_operations::orders::RETURN,
-                Some(pending.reason.as_str()),
-                "Order returned to draft.",
+                if requires_approval {
+                    "Order sent for approval."
+                } else {
+                    "Order confirmed."
+                },
             ),
             Action::Send => (
                 crate::agent_operations::orders::SEND,
@@ -364,6 +416,9 @@ impl OrderPage {
         let mut input = super::calls::action(company, "order_id", id, reason);
         if let Some(revision) = pending.revision {
             input["expected_revision"] = json!(revision);
+        }
+        if let Some(expected) = pending.expected {
+            input["expected"] = json!(expected);
         }
         match super::calls::submit(
             db, &self.core, scope, credential, "confirm", contract, input,
@@ -386,11 +441,20 @@ impl OrderPage {
         })
     }
     pub(super) fn render(&self) -> Result<String> {
-        let mut back = render(&BackLink {
+        let mut back = Html::EMPTY;
+        if let Some(approval_id) = self.order.as_ref().and_then(|o| o.approval_request_id) {
+            back.push(&render(&Button {
+                id: "order-open-approval",
+                href: &format!("/workflow/approvals/{approval_id}"),
+                body: Html::text("Open approval"),
+                ..Button::default()
+            })?);
+        }
+        back.push(&render(&BackLink {
             href: ORDERS_PATH,
             title: "Back to purchase orders",
             ..BackLink::default()
-        })?;
+        })?);
         for panel in &self.panels {
             if panel.slot == HEADER_ACTION_SLOT {
                 back.push(&render(&LivePanelAnchor { id: &panel.spec.id })?);
@@ -446,67 +510,7 @@ impl OrderPage {
                 supplier: supplier(o),
                 currency: &o.currency_code,
             })?;
-            let money = |v| {
-                let amount = bilibi_locale::money(v, o.minor_units);
-                format!("{amount} {}", o.currency_code)
-            };
-            let charges_line = if o.charges.is_empty() {
-                "—".into()
-            } else {
-                o.charges
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{} ({} {}, by {})",
-                            c.description,
-                            c.currency_code,
-                            bilibi_locale::money(c.amount, c.minor_units),
-                            c.allocation_method.as_str()
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            };
-            let opening = o
-                .opening_reference
-                .as_deref()
-                .map(|reference| ("Opening reference", Html::text(reference)));
-            view.facts = render(&Facts {
-                id: "order-facts",
-                items: [
-                    ("Supplier", Html::text(supplier(o))),
-                    (
-                        "Supplier reference",
-                        Html::text(o.reference.as_deref().unwrap_or("—")),
-                    ),
-                    (
-                        "Expected delivery",
-                        super::lists::expected_delivery(&self.display, o, self.today)?,
-                    ),
-                    (
-                        "From request",
-                        Html::text(
-                            &o.purchase_request_number
-                                .map_or("—".into(), |v| format!("PR #{v}")),
-                        ),
-                    ),
-                    ("Subtotal", Html::text(&money(o.subtotal))),
-                    ("Tax", Html::text(&money(o.tax_total))),
-                    ("Total", Html::text(&money(o.total))),
-                    ("Expected charges", Html::text(&charges_line)),
-                    ("Amendments", Html::text(&o.amendment_count.to_string())),
-                    ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
-                    ("Custom fields", Html::text(&self.custom_line)),
-                ]
-                .into_iter()
-                .chain(opening)
-                .map(|(title, value)| Fact {
-                    title,
-                    value,
-                    ..Fact::default()
-                })
-                .collect(),
-            })?;
+            view.facts = self.facts(o)?;
             let compact = self.lines.columns.mode() == RowMode::Compact;
             let mut lines: Vec<_> = o.lines.iter().collect();
             sort(&mut lines, &self.lines.list, |a, b, c| match c {

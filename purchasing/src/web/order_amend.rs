@@ -215,8 +215,10 @@ impl Editor {
             let summary = facts(
                 "amend-review-summary",
                 &json!({
-                    "Reason":preview["reason"], "All current lines will be replaced":preview["replaces_all_lines"],
-                    "Fresh approval and sending required":preview["reapproval_required"]
+                    "Reason": preview["reason"],
+                    "All current lines replaced": preview["replaces_all_lines"],
+                    "Approval required": preview["requires_approval"],
+                    "Mark as sent again": preview["after"]["sending_cleared"],
                 }),
                 None,
             )?;
@@ -339,8 +341,7 @@ impl Editor {
             },
             cancel_event: "amend_cancel",
             width: ModalWidth::Wide,
-            description:
-                "Replaces every current line, and changed lines need fresh approval and sending.",
+            description: "",
             flash: Some(self.flash.map()),
             body: render(&Body { parts })?,
             ..Modal::default()

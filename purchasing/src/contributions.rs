@@ -29,7 +29,7 @@ pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
 pub const APPROVE_REQUESTS: &str = "supply-chain.purchasing.requests.approve";
 /// Creates, submits, sends, amends, closes and cancels purchase orders.
 pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
-/// Approves a submitted purchase order or returns it to draft.
+/// Independently approves or rejects a purchase order or posts a purchase return.
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
 /// Records or reverses goods received against a sent order; Receiving's seam.
 pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
@@ -106,6 +106,7 @@ inventory::submit! {
         ("supply-chain-purchasing-013-already-billed-quantity", include_str!("../migrations/013-already-billed-quantity.sql")),
         ("supply-chain-purchasing-014-delivery-notice-documents", include_str!("../migrations/014-delivery-notice-documents.sql")),
         ("supply-chain-purchasing-015-delivery-notice-line-versions", include_str!("../migrations/015-delivery-notice-line-versions.sql")),
+        ("supply-chain-purchasing-016-order-workflow-approval", include_str!("../migrations/016-order-workflow-approval.sql")),
 ],
         services: &[
             Service {
@@ -115,13 +116,20 @@ inventory::submit! {
                     let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
                     crate::agent_operations::bind(events.clone(), parties.clone())?;
                     crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
+                    let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+                    let authentication = services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
                     crate::request_approval::bind(
-                        services.get(bilibi_workflow::SERVICE)?,
+                        workflow.clone(),
                         services.get(bilibi_currency::SERVICE)?,
-                        services.get("base/tenancy.authentication")?,
+                        authentication.clone(),
+                    )?;
+                    crate::order_approval::bind(
+                        workflow,
+                        events.clone(),
+                        authentication.clone(),
                     )?;
                     crate::approvals::bind(
-                        services.get("base/tenancy.authentication")?,
+                        authentication,
                         services.get("base/notifications.sink")?,
                     )?;
                     Ok(Arc::new(Purchasing::new(
@@ -272,8 +280,6 @@ inventory::submit! {
             ("confirm", crate::agent_operations::requests::REJECT),
             ("confirm", crate::agent_operations::requests::CANCEL),
             ("confirm", crate::agent_operations::orders::SUBMIT),
-            ("confirm", crate::agent_operations::orders::APPROVE),
-            ("confirm", crate::agent_operations::orders::RETURN),
             ("confirm", crate::agent_operations::orders::SEND),
             ("confirm", crate::agent_operations::orders::CLOSE),
             ("confirm", crate::agent_operations::orders::CANCEL),

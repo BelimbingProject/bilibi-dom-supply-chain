@@ -10,9 +10,7 @@ use crate::money;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
 use crate::orders::{self};
-use crate::{
-    NewOrder, NewOrderCharge, NewOrderLine, Order, OrderFromRequest, APPROVE_ORDERS, MANAGE_ORDERS,
-};
+use crate::{NewOrder, NewOrderCharge, NewOrderLine, Order, OrderFromRequest, MANAGE_ORDERS};
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -21,8 +19,6 @@ use serde_json::{json, Map, Value};
 pub(crate) const CREATE: &str = "supply_chain.purchasing.order.create";
 pub(crate) const CREATE_FROM_REQUEST: &str = "supply_chain.purchasing.order.create_from_request";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.order.submit";
-pub(crate) const APPROVE: &str = "supply_chain.purchasing.order.approve";
-pub(crate) const RETURN: &str = "supply_chain.purchasing.order.return";
 pub(crate) const SEND: &str = "supply_chain.purchasing.order.send";
 pub(crate) const CLOSE: &str = "supply_chain.purchasing.order.close";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.order.cancel";
@@ -344,8 +340,14 @@ async fn preview_submit(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let reviewed =
-        preview_transition(client, scope, input, MANAGE_ORDERS, "Submit purchase order").await?;
+    let mut reviewed = preview_transition(
+        client,
+        scope,
+        input,
+        MANAGE_ORDERS,
+        "Confirm purchase order",
+    )
+    .await?;
     let company = id(input, "company_id")?;
     let order = current_order(client, scope, company, id(input, "order_id")?)
         .await
@@ -355,14 +357,25 @@ async fn preview_submit(
             }
             other => other,
         })?;
-    let checked = if let Some(tx) = client.transaction() {
-        order_lifecycle::check_submit(tx, scope.tenant(), company, &order).await
-    } else {
-        let sql = client.sql_client().await.map_err(db)?;
-        order_lifecycle::check_submit(sql, scope.tenant(), company, &order).await
-    }
-    .map_err(db)?;
+    let tx = client
+        .transaction()
+        .ok_or_else(|| db(bilibi_database::Error::Internal))?;
+    let checked = order_lifecycle::check_submit(tx, scope.tenant(), company, &order)
+        .await
+        .map_err(db)?;
     sql_refusal(scope, checked)?;
+    let submit_review = crate::order_approval::review_submit(tx, scope, company, &order)
+        .await
+        .map_err(db)?;
+    if let Some(given) = input.get("expected").and_then(Value::as_str) {
+        if given != submit_review.expected {
+            return Err(super::support::refusal(scope, crate::Refusal::RuleChanged));
+        }
+    }
+    reviewed["expected"] = json!(submit_review.expected);
+    reviewed["requires_approval"] = json!(submit_review.requires_approval);
+    reviewed["total"] = json!(submit_review.total);
+    reviewed["currency_code"] = json!(submit_review.currency_code);
     Ok(reviewed)
 }
 
@@ -373,13 +386,17 @@ async fn commit_submit(
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let order_id = id(input, "order_id")?;
+    let expected = input
+        .get("expected")
+        .and_then(Value::as_str)
+        .ok_or_else(|| super::support::refusal(scope, crate::Refusal::RuleChanged))?;
     order_write!(
         tx,
         scope,
         company_id,
         order_id,
         MANAGE_ORDERS,
-        order_lifecycle::submit(tx, scope, company_id, order_id)
+        order_lifecycle::submit(tx, scope, company_id, order_id, Some(expected))
     )
 }
 
@@ -420,78 +437,6 @@ async fn preview_decision(
     sql_refusal(scope, check(&current))?;
     reviewed["record"] = order_record(&current);
     Ok(reviewed)
-}
-
-async fn preview_approve(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Value> {
-    let reason = bilibi_agent_api::text_field(input, "reason");
-    preview_decision(
-        client,
-        scope,
-        input,
-        APPROVE_ORDERS,
-        "Approve purchase order",
-        |order| order_lifecycle::check_approve(scope, order, &reason).map(|_| ()),
-    )
-    .await
-}
-
-async fn commit_approve(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Output> {
-    let company_id = id(input, "company_id")?;
-    let order_id = id(input, "order_id")?;
-    let reason = bilibi_agent_api::text_field(input, "reason");
-    order_write!(
-        tx,
-        scope,
-        company_id,
-        order_id,
-        APPROVE_ORDERS,
-        order_lifecycle::approve(tx, scope, company_id, order_id, &reason),
-        input
-    )
-}
-
-async fn preview_return(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Value> {
-    let reason = bilibi_agent_api::text_field(input, "reason");
-    preview_decision(
-        client,
-        scope,
-        input,
-        APPROVE_ORDERS,
-        "Return purchase order",
-        |order| order_lifecycle::check_return(order, &reason).map(|_| ()),
-    )
-    .await
-}
-
-async fn commit_return(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Output> {
-    let company_id = id(input, "company_id")?;
-    let order_id = id(input, "order_id")?;
-    let reason = bilibi_agent_api::text_field(input, "reason");
-    order_write!(
-        tx,
-        scope,
-        company_id,
-        order_id,
-        APPROVE_ORDERS,
-        order_lifecycle::return_to_draft(tx, scope, company_id, order_id, &reason),
-        input
-    )
 }
 
 async fn preview_send(client: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
@@ -605,8 +550,6 @@ agent_handler!(
     commit_from_request
 );
 agent_handler!(OrderSubmit, preview_submit, commit_submit);
-agent_handler!(OrderApprove, preview_approve, commit_approve);
-agent_handler!(OrderReturn, preview_return, commit_return);
 agent_handler!(OrderSend, preview_send, commit_send);
 agent_handler!(OrderClose, preview_close, commit_close);
 agent_handler!(OrderCancel, preview_cancel, commit_cancel);
@@ -614,8 +557,6 @@ agent_handler!(OrderCancel, preview_cancel, commit_cancel);
 pub(crate) static ORDER_CREATE: OrderCreate = OrderCreate;
 pub(crate) static ORDER_FROM_REQUEST: OrderFromRequestOp = OrderFromRequestOp;
 pub(crate) static ORDER_SUBMIT: OrderSubmit = OrderSubmit;
-pub(crate) static ORDER_APPROVE: OrderApprove = OrderApprove;
-pub(crate) static ORDER_RETURN: OrderReturn = OrderReturn;
 pub(crate) static ORDER_SEND: OrderSend = OrderSend;
 pub(crate) static ORDER_CLOSE: OrderClose = OrderClose;
 pub(crate) static ORDER_CANCEL: OrderCancel = OrderCancel;
@@ -669,6 +610,16 @@ pub(crate) fn id_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1}
     }})
+}
+
+pub(crate) fn submit_schema() -> Value {
+    let mut schema = id_schema();
+    schema["properties"]["expected"] = json!({
+        "type":"string",
+        "maxLength":64,
+        "description":"Copy expected from the preview to confirm or submit the order."
+    });
+    schema
 }
 
 pub(crate) fn reason_schema() -> Value {

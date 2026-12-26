@@ -570,20 +570,19 @@ pub(crate) async fn insert_event(
     })
 }
 
-/// The lifecycle columns a transition sets, beside the status. `$4` is the
-/// acting user.
+/// The lifecycle columns a transition sets, beside the status. `$4` is the acting user.
 #[derive(Clone, Copy)]
 pub(crate) enum Stamps {
     None,
     Submitted,
-    /// Back to submitted by an amendment: the approval and sending go.
+    DirectConfirmed,
+    DirectAmended,
     Resubmitted,
     Approved,
-    /// Back to draft: the submission goes.
     Returned,
+    AmendmentReturned,
     Sent,
     Closed,
-    /// Closed back to partially received: the closing goes.
     Reopened,
     Cancelled,
 }
@@ -592,9 +591,12 @@ impl Stamps {
         match self {
             Self::None => "",
             Self::Submitted => ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC'",
-            Self::Resubmitted => ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC',approved_by_user_id=NULL,approved_at=NULL,sent_at=NULL",
-            Self::Approved => ",approved_by_user_id=$4,approved_at=clock_timestamp() AT TIME ZONE 'UTC'",
-            Self::Returned => ",submitted_by_user_id=NULL,submitted_at=NULL",
+            Self::DirectConfirmed => ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC',approved_by_user_id=NULL,approved_at=NULL,sent_at=NULL,approval_request_id=NULL,approval_pending=false,version=version+1",
+            Self::DirectAmended => ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC',approved_by_user_id=NULL,approved_at=NULL,sent_at=NULL,approval_request_id=NULL,approval_pending=false,version=version+1",
+            Self::Resubmitted => ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC',approved_by_user_id=NULL,approved_at=NULL,sent_at=NULL,approval_pending=false,version=version+1",
+            Self::Approved => ",approved_by_user_id=$4,approved_at=clock_timestamp() AT TIME ZONE 'UTC',approval_pending=false,version=version+1",
+            Self::Returned => ",submitted_by_user_id=NULL,submitted_at=NULL,approval_pending=false,version=version+1",
+            Self::AmendmentReturned => ",approval_pending=false,version=version+1",
             Self::Sent => ",sent_at=clock_timestamp() AT TIME ZONE 'UTC'",
             Self::Closed => ",closed_at=clock_timestamp() AT TIME ZONE 'UTC'",
             Self::Reopened => ",closed_at=NULL",

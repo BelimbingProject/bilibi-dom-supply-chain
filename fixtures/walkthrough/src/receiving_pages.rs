@@ -39,12 +39,8 @@ pub(super) async fn run(
         .await,
     ))?;
     saved(show(
-        "S6 submit order",
+        "S6 confirm order",
         p.submit_order(db, manager, COMPANY, order.id).await,
-    ))?;
-    saved(show(
-        "S6 approve order",
-        p.approve_order(db, admin, COMPANY, order.id, "").await,
     ))?;
     let order = saved(show(
         "S6 send order",
@@ -77,12 +73,8 @@ pub(super) async fn run(
         .await,
     ))?;
     saved(show(
-        "SU1 submit large order",
+        "SU1 confirm large order",
         p.submit_order(db, manager, COMPANY, bulk.id).await,
-    ))?;
-    saved(show(
-        "SU1 approve large order",
-        p.approve_order(db, admin, COMPANY, bulk.id, "").await,
     ))?;
     saved(show(
         "SU1 send large order",

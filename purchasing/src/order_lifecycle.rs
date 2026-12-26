@@ -10,13 +10,14 @@ use crate::orders::{
     require_status, saved, transition, update_header, validate_charges, validate_lines, Amendable,
     Stamps, ValidCharge, ValidLine,
 };
-use crate::validate::{reason, Checks, BLANK};
+use crate::validate::{optional_text, reason, Checks, BLANK};
 use crate::{
     requests, FieldError, NewOrder, NewOrderLine, Order, OrderChanges, OrderStatus, Outcome,
     Refusal, RequestStatus, APPROVE_ORDERS,
 };
-use bilibi_database::{Change, MutationTransaction, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
+use bilibi_workflow::ApprovalOutcome;
 use serde_json::{json, Map, Value};
 use tokio_postgres::GenericClient;
 
@@ -452,8 +453,16 @@ pub(crate) async fn check_submit(
     company_id: i64,
     order: &Order,
 ) -> Result<std::result::Result<(), Refusal>> {
-    if let Err(refusal) = require_status(order, &[OrderStatus::Draft], "submitted") {
-        return Ok(Err(refusal));
+    if order.approval_pending {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
+    let resubmittable = order.status == OrderStatus::Submitted
+        && (order.approval_request_id.is_none() || order.amendment_count > 0);
+    if order.status != OrderStatus::Draft && !resubmittable {
+        return Ok(Err(Refusal::InvalidTransition {
+            status: order.status.as_str(),
+            target: "submitted",
+        }));
     }
     if order.lines.is_empty() {
         return Ok(Err(Refusal::NoLines));
@@ -467,81 +476,128 @@ pub(crate) async fn check_submit(
     Ok(Ok(()))
 }
 
-/// Draft to submitted: at least one line and an active supplier.
+/// Confirms a draft order directly when the company has no published approval
+/// rule, or submits it into Workflow when a rule is published.
 pub(crate) async fn submit(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     order_id: i64,
+    expected: Option<&str>,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     refuse!(check_submit(tx.sql(), scope.tenant(), company_id, &order).await?);
-    let to = OrderStatus::Submitted;
-    let outcome = transition(tx, scope, company_id, order, to, Stamps::Submitted, None).await?;
-    if let Outcome::Saved(order) = &outcome {
-        approvals::submitted(tx, scope, &Document::order(order)).await?;
+    let policy_id = crate::order_approval::policy_on(tx.sql(), scope, company_id).await?;
+    if expected
+        .is_some_and(|given| given != crate::order_approval::submit_expected(&order, policy_id))
+    {
+        return Ok(Outcome::Refused(Refusal::RuleChanged));
     }
-    Ok(outcome)
+    if order.status == OrderStatus::Submitted && order.approval_request_id.is_none() {
+        if policy_id == 0 {
+            return Ok(Outcome::Refused(Refusal::ApprovalRuleRequired));
+        }
+        let request_id =
+            crate::order_approval::submit_round(tx, scope, order.id, order.version, None).await?;
+        crate::order_approval::link_workflow(tx, company_id, &order, request_id).await?;
+        return saved(tx, scope, company_id, order_id).await;
+    }
+    if policy_id == 0 {
+        return transition(
+            tx,
+            scope,
+            company_id,
+            order,
+            OrderStatus::Approved,
+            Stamps::DirectConfirmed,
+            None,
+        )
+        .await;
+    }
+    let Outcome::Saved(submitted) = transition(
+        tx,
+        scope,
+        company_id,
+        order,
+        OrderStatus::Submitted,
+        Stamps::Submitted,
+        None,
+    )
+    .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let request_id = crate::order_approval::submit_round(
+        tx,
+        scope,
+        submitted.id,
+        submitted.version,
+        submitted.approval_request_id,
+    )
+    .await?;
+    crate::order_approval::link_workflow(tx, company_id, &submitted, request_id).await?;
+    saved(tx, scope, company_id, order_id).await
 }
 
-pub(crate) fn check_approve(
-    scope: &Scope,
-    order: &Order,
-    reason_text: &str,
-) -> std::result::Result<Option<String>, Refusal> {
-    require_status(order, &[OrderStatus::Submitted], "approved")?;
-    if order.submitted_by_user_id == Some(scope.user()) {
-        return Err(Refusal::OwnOrder);
-    }
-    reason(reason_text, false).map_err(|e| Refusal::Invalid(vec![e]))
-}
-
-/// Submitted to approved, by someone other than its submitter.
-pub(crate) async fn approve(
+/// Applies the terminal outcome of a `base/workflow` approval round inside
+/// Workflow's own mutation transaction.
+pub(crate) async fn apply_workflow_outcome(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     order_id: i64,
+    outcome: ApprovalOutcome,
     reason_text: &str,
 ) -> Result<Outcome<Order>> {
-    let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    let reason = refuse!(check_approve(scope, &order, reason_text));
-    let to = OrderStatus::Approved;
-    approvals::decided(tx, scope, &Document::order(&order)).await?;
-    transition(tx, scope, company_id, order, to, Stamps::Approved, reason).await
-}
-
-pub(crate) fn check_return(
-    order: &Order,
-    reason_text: &str,
-) -> std::result::Result<Option<String>, Refusal> {
-    require_status(order, &[OrderStatus::Submitted], "draft")?;
-    if order.amendment_count != 0 {
-        return Err(Refusal::InvalidTransition {
-            status: order.status.as_str(),
-            target: "draft",
-        });
+    let order = locked(tx, scope, company_id, order_id)
+        .await?
+        .map_err(|_| Error::NotFound)?;
+    if order.status != OrderStatus::Submitted || !order.approval_pending {
+        return Err(Error::Conflict);
     }
-    reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e]))
-}
-
-/// Submitted back to draft with a reason; an amended order keeps its trail,
-/// so it is approved or cancelled instead.
-pub(crate) async fn return_to_draft(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-    order_id: i64,
-    reason_text: &str,
-) -> Result<Outcome<Order>> {
-    let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    let reason = refuse!(check_return(&order, reason_text));
-    let to = OrderStatus::Draft;
+    let note = match outcome {
+        ApprovalOutcome::Approved => optional_text("reason", reason_text, 500).unwrap_or(None),
+        ApprovalOutcome::Rejected => optional_text("reason", reason_text, 500)
+            .unwrap_or(None)
+            .or_else(|| Some("Rejected in approval.".into())),
+        ApprovalOutcome::Recalled => optional_text("reason", reason_text, 500)
+            .unwrap_or(None)
+            .or_else(|| Some("Recalled from approval.".into())),
+    };
+    if outcome == ApprovalOutcome::Approved {
+        return transition(
+            tx,
+            scope,
+            company_id,
+            order,
+            OrderStatus::Approved,
+            Stamps::Approved,
+            note,
+        )
+        .await;
+    }
+    let happened = if order.amendment_count == 0 {
+        "was returned to draft"
+    } else if outcome == ApprovalOutcome::Rejected {
+        "amendment was rejected"
+    } else {
+        "amendment was recalled"
+    };
     let document = Document::order(&order);
-    approvals::decided(tx, scope, &document).await?;
-    let why = reason.as_deref().unwrap_or_default();
-    approvals::refused(tx, scope, &document, "was returned to draft", why).await?;
-    transition(tx, scope, company_id, order, to, Stamps::Returned, reason).await
+    approvals::refused(
+        tx,
+        scope,
+        &document,
+        happened,
+        note.as_deref().unwrap_or_default(),
+    )
+    .await?;
+    let (to, stamps) = if order.amendment_count == 0 {
+        (OrderStatus::Draft, Stamps::Returned)
+    } else {
+        (OrderStatus::Submitted, Stamps::AmendmentReturned)
+    };
+    transition(tx, scope, company_id, order, to, stamps, note).await
 }
 
 pub(crate) fn check_send(order: &Order) -> std::result::Result<(), Refusal> {
@@ -613,7 +669,6 @@ pub(crate) async fn cancel(
     // approver refuses it.
     if order.status == OrderStatus::Submitted {
         let document = Document::order(&order);
-        approvals::decided(tx, scope, &document).await?;
         let why = reason.as_deref().unwrap_or_default();
         approvals::refused(tx, scope, &document, "was cancelled", why).await?;
     }
@@ -626,6 +681,9 @@ pub(crate) async fn check_cancellation(
     company_id: i64,
     order: &Order,
 ) -> Result<std::result::Result<(), Refusal>> {
+    if order.approval_pending {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
     let open = [
         OrderStatus::Draft,
         OrderStatus::Submitted,
