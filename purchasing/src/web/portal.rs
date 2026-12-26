@@ -115,7 +115,7 @@ struct PortalPage {
     operation: &'static str,
     id: i64,
     orders: Vec<crate::Order>,
-    buyers: HashMap<i64, String>,
+    buyers: HashMap<i64, crate::delivery_portal::BuyerLabel>,
     /// Today where each ordering company is.
     today: HashMap<i64, jiff::civil::Date>,
     order: Option<crate::SupplierOrder>,
@@ -168,9 +168,12 @@ impl PortalPage {
     }
 
     fn qualified(&self, company: i64, reference: String) -> String {
-        match self.buyers.get(&company) {
-            Some(buyer) => format!("{reference} · {buyer}"),
-            None => reference,
+        let Some(buyer) = self.buyers.get(&company) else {
+            return reference;
+        };
+        match buyer.number {
+            Some(number) => format!("{reference} (Buyer {number}) · {}", buyer.name),
+            None => format!("{reference} · {}", buyer.name),
         }
     }
 

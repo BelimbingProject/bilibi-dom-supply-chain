@@ -107,12 +107,17 @@ pub(crate) async fn forwarder(
     }
 }
 
+pub(crate) struct BuyerLabel {
+    pub name: String,
+    pub number: Option<i64>,
+}
+
 pub(crate) async fn buyers(
     facade: &Purchasing,
     db: &Db,
     portal: &PortalScope,
     bills: bool,
-) -> Result<std::collections::HashMap<i64, String>> {
+) -> Result<std::collections::HashMap<i64, BuyerLabel>> {
     let client = db.get().await?;
     let capability = if bills {
         crate::contributions::PORTAL_FORWARDER_VIEW
@@ -138,8 +143,9 @@ pub(crate) async fn buyers(
     client
         .query(
             &format!(
-                "SELECT id,label FROM (SELECT c.id,count(*) OVER () AS buyers, \
-                    'Buyer ' || row_number() OVER (ORDER BY c.id) || ' · ' || c.name AS label \
+                "SELECT id,name,number FROM (SELECT c.id,c.name,count(*) OVER () AS buyers, \
+                    CASE WHEN count(*) OVER (PARTITION BY c.name)>1 THEN \
+                        row_number() OVER (PARTITION BY c.name ORDER BY c.id) END AS number \
                     FROM companies c JOIN ({records}) records ON records.company_id=c.id \
                     WHERE c.tenant_id=$1) buyers WHERE buyers.buyers>1"
             ),
@@ -147,7 +153,15 @@ pub(crate) async fn buyers(
         )
         .await?
         .iter()
-        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .map(|row| {
+            Ok((
+                row.try_get(0)?,
+                BuyerLabel {
+                    name: row.try_get(1)?,
+                    number: row.try_get(2)?,
+                },
+            ))
+        })
         .collect()
 }
 
