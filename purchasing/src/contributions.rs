@@ -25,7 +25,7 @@ pub const VIEW: &str = "supply-chain.purchasing.view";
 pub const CONFIGURE: &str = "supply-chain.purchasing.configuration.manage";
 /// Creates, submits and cancels purchase requests.
 pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
-/// Approves or rejects a submitted purchase request.
+/// Decides a purchase request that is in Workflow approval.
 pub const APPROVE_REQUESTS: &str = "supply-chain.purchasing.requests.approve";
 /// Creates, submits, sends, amends, closes and cancels purchase orders.
 pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";

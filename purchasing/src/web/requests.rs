@@ -1,13 +1,13 @@
 //! `/supply-chain/purchase-requests` (Bilimbi
 //! `Purchasing.Web.RequestsLive`): the company's purchase requests by status
 //! tab in a FlexTable, the draft form with five line rows, and per row the
-//! actions its status allows: submit, approve or reject, cancel, and create
+//! actions its status allows: confirm or send for approval, cancel, and create
 //! a draft order from an approved request. Viewing needs
 //! `supply-chain.purchasing.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
-//! shared operation checks it once more. Submitting, deciding and cancelling
-//! wait for the shared confirmation dialog, which acts on the action held on
-//! the server.
+//! shared operation checks it once more. Confirming, sending for approval and
+//! cancelling wait for the shared confirmation dialog, which acts on the
+//! action held on the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
 use super::{can, capabilities, or_empty, render, Core, Flash};
