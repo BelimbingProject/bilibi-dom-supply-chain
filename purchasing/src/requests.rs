@@ -803,7 +803,7 @@ async fn transition(
             ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC'"
         }
         Stamps::DirectConfirmed => {
-            ",submitted_by_user_id=$4,submitted_at=clock_timestamp() AT TIME ZONE 'UTC',decided_by_user_id=NULL,decided_at=NULL,decision_reason=NULL,approval_request_id=NULL,version=version+1"
+            ",submitted_by_user_id=COALESCE(submitted_by_user_id,$4),submitted_at=COALESCE(submitted_at,clock_timestamp() AT TIME ZONE 'UTC'),decided_by_user_id=NULL,decided_at=NULL,decision_reason=NULL,approval_request_id=NULL,version=version+1"
         }
         Stamps::Decided => {
             ",decided_by_user_id=$4,decided_at=clock_timestamp() AT TIME ZONE 'UTC',decision_reason=$5,version=version+1"
@@ -874,7 +874,14 @@ pub(crate) async fn prepare_submit(
         Ok(request) => request,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    if let Err(refusal) = require_status(&request, &[RequestStatus::Draft], "submitted") {
+    if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
+        return Ok(Err(Refusal::ManagedByWorkflow));
+    }
+    if let Err(refusal) = require_status(
+        &request,
+        &[RequestStatus::Draft, RequestStatus::Submitted],
+        "submitted",
+    ) {
         return Ok(Err(refusal));
     }
     if request.lines.is_empty() {
@@ -974,18 +981,23 @@ pub(crate) async fn submit(
         request.currency_code = updated.currency_code;
     }
     let version = request.version;
-    let submitted = transition(
-        tx,
-        scope,
-        company_id,
-        request,
-        RequestStatus::Submitted,
-        Stamps::Submitted,
-        None,
-    )
-    .await?;
-    let Outcome::Saved(req) = submitted else {
-        return Ok(submitted);
+    let req = if request.status == RequestStatus::Draft {
+        let submitted = transition(
+            tx,
+            scope,
+            company_id,
+            request,
+            RequestStatus::Submitted,
+            Stamps::Submitted,
+            None,
+        )
+        .await?;
+        let Outcome::Saved(req) = submitted else {
+            return Ok(submitted);
+        };
+        req
+    } else {
+        request
     };
     let approval_id = engine
         .submit_approval_in(

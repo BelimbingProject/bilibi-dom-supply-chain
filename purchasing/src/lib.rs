@@ -952,10 +952,10 @@ impl Purchasing {
         )
     }
 
-    /// Confirms a draft request directly when the company has no published
-    /// purchase-request approval rule, or submits it to Base Workflow when a
-    /// rule is published; it needs at least one line. Capability
-    /// [`MANAGE_REQUESTS`].
+    /// Confirms a draft, or a submitted request that is not yet in Workflow,
+    /// directly when the company has no published purchase-request approval
+    /// rule, or submits it to Base Workflow when a rule is published. It needs
+    /// at least one line. Capability [`MANAGE_REQUESTS`].
     pub async fn submit_request(
         &self,
         db: &mut Db,

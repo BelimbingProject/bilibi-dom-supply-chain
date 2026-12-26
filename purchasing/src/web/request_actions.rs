@@ -1,7 +1,8 @@
 //! What a reader may do to a purchase request, on the list's rows and on the
-//! request's own page: confirm or send a draft for approval, cancel an open
-//! request, and draft an order from an approved one. Every transition other
-//! than order creation waits for the shared confirmation dialog.
+//! request's own page: confirm or send a draft, or a submitted request that
+//! is not yet in Workflow, cancel an open request, and draft an order from an
+//! approved one. Every transition other than order creation waits for the
+//! shared confirmation dialog.
 use super::{capabilities_in, id, render, text, Core, Flash};
 use crate::agent_operations::requests::{CANCEL, SUBMIT};
 use crate::{OrderFromRequest, Request, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
@@ -254,7 +255,9 @@ impl RequestActions {
         let in_workflow = status == Submitted && request.approval_request_id.is_some();
         let can_manage = self.holds(request.company_id, MANAGE_REQUESTS);
         let can_order = self.holds(request.company_id, MANAGE_ORDERS);
-        let submit = if can_manage && status == Draft {
+        let can_submit = can_manage
+            && (status == Draft || (status == Submitted && request.approval_request_id.is_none()));
+        let submit = if can_submit {
             if let Some(&policy_id) = self.policies.get(&request.company_id) {
                 let requires_approval = policy_id != 0;
                 let label = if requires_approval {

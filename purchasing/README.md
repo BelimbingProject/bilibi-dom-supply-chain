@@ -30,7 +30,7 @@ records; the schema is private.
 | `get_request` | `supply-chain.purchasing.view` | One request with its lines and history (oldest first), or `None` |
 | `create_request` | `supply-chain.purchasing.requests.manage` | A draft: `title`, optional `justification`, `needed_on`, `currency_code`, `category`, lines (with optional `estimated_unit_price`), and an optional `custom_fields` patch for `purchase_request` |
 | `update_request` | `supply-chain.purchasing.requests.manage` | Changes a draft's given fields (`RequestChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
-| `submit_request` | `supply-chain.purchasing.requests.manage` | Confirms a draft directly when the company has no published purchase-request approval rule, or submits it to `base/workflow` when a rule is published; needs a line |
+| `submit_request` | `supply-chain.purchasing.requests.manage` | Confirms a draft, or a submitted request not yet in Workflow, directly when the company has no published purchase-request approval rule, or submits it to `base/workflow` when a rule is published; needs a line |
 | `cancel_request` | `supply-chain.purchasing.requests.manage` | Draft, submitted or approved to cancelled, reason required; refused with `ManagedByWorkflow` while submitted in Workflow approval |
 | `list_orders` | `supply-chain.purchasing.view` | Orders with their current lines and totals, newest number first; `OrderQuery` takes a status, a `supplier_id` and a `limit` (1 to 500, default 100) |
 | `get_order` | `supply-chain.purchasing.view` | One order with supplier, current lines, totals, history and amendments, or `None` |

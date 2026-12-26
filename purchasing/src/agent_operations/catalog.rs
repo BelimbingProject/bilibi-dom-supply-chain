@@ -179,7 +179,7 @@ static OPERATIONS: &[Operation] = &[
     op!(
         requests::SUBMIT,
         "Confirm a purchase request or send it for approval",
-        "Confirm a draft purchase request directly, or submit it to Workflow when a rule is published.",
+        "Confirm a draft, or a submitted request not yet in Workflow, directly, or submit it to Workflow when a rule is published.",
         &["request", "purchasing", "confirm", "approve"],
         crate::MANAGE_REQUESTS,
         requests::submit_schema,

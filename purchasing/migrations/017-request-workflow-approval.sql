@@ -1,7 +1,9 @@
 -- Purchasing 017: optional purchase-request approval on base/workflow.
 -- With no published purchase-request approval rule, confirming a draft
 -- completes directly to `approved` (`submitted_by_user_id` records who
--- confirmed it while `decided_by_user_id` remains null). With a published
+-- confirmed it while `decided_by_user_id` remains null). A request already
+-- `submitted` with no workflow round uses that same confirmation and keeps
+-- its submitter; this migration does not rewrite those rows. With a published
 -- rule, `submit` opens a Workflow round and final approval or rejection stamps
 -- `decided_by_user_id`.
 
@@ -49,9 +51,12 @@ BEGIN
     END IF;
   ELSIF OLD.status = 'submitted'
     AND OLD.approval_request_id IS NULL
-    AND NEW.approval_request_id IS NOT NULL THEN
-    -- Linking a submitted request to its Workflow approval round in the same
-    -- submission transaction does not alter its business fields.
+    AND (
+      NEW.approval_request_id IS NOT NULL
+      OR (OLD.currency_code IS NULL AND NEW.currency_code IS NOT NULL)
+    ) THEN
+    -- Linking a submitted request to its Workflow approval round, or filling
+    -- a missing currency before that link, does not alter its other fields.
     NULL;
   ELSIF OLD.status <> 'draft' THEN
     RAISE EXCEPTION 'purchase request % is %: it changes only by a status transition',
@@ -62,7 +67,15 @@ BEGIN
   IF OLD.status <> 'draft' AND (NEW.title <> OLD.title
     OR NEW.justification IS DISTINCT FROM OLD.justification
     OR NEW.needed_on IS DISTINCT FROM OLD.needed_on
-    OR NEW.currency_code IS DISTINCT FROM OLD.currency_code
+    OR (
+      NEW.currency_code IS DISTINCT FROM OLD.currency_code
+      AND NOT (
+        OLD.status = 'submitted'
+        AND OLD.approval_request_id IS NULL
+        AND OLD.currency_code IS NULL
+        AND NEW.currency_code IS NOT NULL
+      )
+    )
     OR NEW.category IS DISTINCT FROM OLD.category) THEN
     RAISE EXCEPTION 'purchase request % is %: its title, justification, date, currency and category are fixed',
       OLD.id, OLD.status

@@ -138,6 +138,40 @@ async fn withdraw_rule(
     submitted.map(|_| ())
 }
 
+/// Leaves a draft as the old no-rule state: submitted, submitter stamped, and
+/// not linked to a Workflow round. The history row is written in the same
+/// statement the deferred audit trigger checks.
+async fn park_unlinked_submitted(
+    db: &mut Db,
+    tenant: i64,
+    company: i64,
+    request_id: i64,
+    submitter: i64,
+) -> Result<()> {
+    let updated = db
+        .get()
+        .await?
+        .execute(
+            "WITH parked AS (\
+               UPDATE supply_chain_purchasing_requests \
+               SET status='submitted', submitted_by_user_id=$4, \
+                   submitted_at=clock_timestamp() AT TIME ZONE 'UTC', \
+                   updated_at=now() AT TIME ZONE 'UTC' \
+               WHERE tenant_id=$1 AND company_id=$2 AND id=$3 \
+                 AND status='draft' AND approval_request_id IS NULL \
+               RETURNING id, tenant_id, company_id) \
+             INSERT INTO supply_chain_purchasing_request_events \
+               (tenant_id, company_id, request_id, from_status, to_status, actor_user_id) \
+             SELECT tenant_id, company_id, id, 'draft', 'submitted', $4 FROM parked",
+            &[&tenant, &company, &request_id, &submitter],
+        )
+        .await?;
+    check(
+        updated == 1,
+        "unlinked submitted request was parked with its history row",
+    )
+}
+
 async fn decide(
     db: &mut Db,
     services: &Services,
@@ -577,11 +611,115 @@ pub(crate) async fn run_proofs(
         "new draft after rule withdrawal confirms directly",
     )?;
 
+    // 6. A request already submitted with no workflow round — the previous
+    //    no-rule state — is confirmed directly, or routed once a rule exists.
+    let legacy = saved(
+        purchasing
+            .create_request(
+                db,
+                manager,
+                co,
+                &NewRequest {
+                    title: "Legacy unlinked request".into(),
+                    currency_code: "MYR".into(),
+                    lines: vec![line("3", "12.00")],
+                    ..NewRequest::default()
+                },
+            )
+            .await?,
+        "legacy unlinked draft",
+    )?;
+    park_unlinked_submitted(db, manager.tenant(), co, legacy.id, admin.user()).await?;
+    let legacy = purchasing
+        .get_request(db, manager, co, legacy.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        legacy.status == RequestStatus::Submitted
+            && legacy.approval_request_id.is_none()
+            && legacy.submitted_by_user_id == Some(admin.user()),
+        "parked request is submitted with no workflow round",
+    )?;
+    let legacy_confirmed = saved(
+        purchasing
+            .submit_request(db, manager, co, legacy.id)
+            .await?,
+        "confirm unlinked submitted request",
+    )?;
+    let confirmer = legacy_confirmed
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.to_status == RequestStatus::Approved);
+    check(
+        legacy_confirmed.status == RequestStatus::Approved
+            && legacy_confirmed.submitted_by_user_id == Some(admin.user())
+            && legacy_confirmed.decided_by_user_id.is_none()
+            && legacy_confirmed.approval_request_id.is_none()
+            && confirmer.map(|event| (event.from_status, event.actor_user_id))
+                == Some((Some(RequestStatus::Submitted), manager.user())),
+        "unlinked submitted request confirms directly and keeps its submitter",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .submit_request(db, manager, co, legacy.id)
+                .await?,
+            Outcome::Refused(Refusal::InvalidTransition { .. })
+        ),
+        "an approved request is not confirmed again",
+    )?;
+
+    let legacy_ruled = saved(
+        purchasing
+            .create_request(
+                db,
+                manager,
+                co,
+                &NewRequest {
+                    title: "Legacy unlinked under a rule".into(),
+                    lines: vec![line("2", "40.00")],
+                    ..NewRequest::default()
+                },
+            )
+            .await?,
+        "legacy unlinked draft under a rule",
+    )?;
+    check(
+        legacy_ruled.currency_code.is_none(),
+        "legacy ruled draft has no currency yet",
+    )?;
+    park_unlinked_submitted(db, manager.tenant(), co, legacy_ruled.id, admin.user()).await?;
+    publish_rule(db, services, admin, co).await?;
+    let routed = saved(
+        purchasing
+            .submit_request(db, manager, co, legacy_ruled.id)
+            .await?,
+        "route unlinked submitted request",
+    )?;
+    check(
+        routed.status == RequestStatus::Submitted
+            && routed.approval_request_id.is_some()
+            && routed.currency_code.is_some()
+            && routed.submitted_by_user_id == Some(admin.user()),
+        "unlinked submitted request opens a Workflow round and keeps its submitter",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .submit_request(db, manager, co, legacy_ruled.id)
+                .await?,
+            Outcome::Refused(Refusal::ManagedByWorkflow)
+        ),
+        "a request already in Workflow is not submitted again",
+    )?;
+    withdraw_rule(db, services, admin, co).await?;
+
     let _ = accounts
         .logout(db, &manager_login.token, &manager_login.csrf)
         .await;
     println!(
-        "request_review: direct confirmation, fencing, fail-closed pointer, withdrawal, recall and maintenance proofs passed"
+        "request_review: direct confirmation, fencing, fail-closed pointer, withdrawal, recall, maintenance and unlinked submitted proofs passed"
     );
     Ok(())
 }

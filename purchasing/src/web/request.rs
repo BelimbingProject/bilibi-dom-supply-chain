@@ -5,7 +5,7 @@
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;
 use super::{render, Core, Flash};
-use crate::{Request, RequestEvent, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS};
+use crate::{Request, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -78,8 +78,9 @@ impl RequestPage {
             let company = request.company_id;
             let created_by = request.created_by_user_id;
             let created_imp = request.created_by_impersonator_id;
-            let dec_actor = decision(request).map(|(_, event)| event.actor_user_id);
-            let dec_imp = decision(request).and_then(|(_, event)| event.actor_impersonator_id);
+            let shown = decision(request);
+            let dec_actor = shown.as_ref().map(|shown| shown.user_id);
+            let dec_imp = shown.as_ref().and_then(|shown| shown.impersonator_id);
             let is_approved = request.status == RequestStatus::Approved;
             self.actions
                 .grant(db, scope, BTreeSet::from([company]), &mut self.flash)
@@ -185,17 +186,13 @@ impl RequestPage {
                 ),
             ));
         }
-        if let Some((title, event)) = decision(request) {
+        if let Some(shown) = decision(request) {
             items.push((
-                title,
-                super::actor_label(
-                    &self.people,
-                    event.actor_user_id,
-                    event.actor_impersonator_id,
-                ),
+                shown.title,
+                super::actor_label(&self.people, shown.user_id, shown.impersonator_id),
             ));
-            if let Some(reason) = &event.reason {
-                items.push(("Reason", reason.clone()));
+            if let Some(reason) = shown.reason {
+                items.push(("Reason", reason.to_owned()));
             }
         }
         if request.status == RequestStatus::Submitted && request.approval_request_id.is_some() {
@@ -322,8 +319,36 @@ pub(super) fn status_kind(status: RequestStatus) -> bilibi_ui::BadgeKind {
     }
 }
 
+struct ShownDecision<'a> {
+    title: &'static str,
+    user_id: i64,
+    impersonator_id: Option<i64>,
+    reason: Option<&'a str>,
+}
+
 /// Who last confirmed or decided the request and what they did, from its history.
-fn decision(request: &Request) -> Option<(&'static str, &RequestEvent)> {
+fn decision(request: &Request) -> Option<ShownDecision<'_>> {
+    if request.status == RequestStatus::Approved && request.decided_by_user_id.is_none() {
+        if let Some(event) = request
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.to_status == RequestStatus::Approved)
+        {
+            return Some(ShownDecision {
+                title: "Confirmed by",
+                user_id: event.actor_user_id,
+                impersonator_id: event.actor_impersonator_id,
+                reason: event.reason.as_deref(),
+            });
+        }
+        return request.submitted_by_user_id.map(|user_id| ShownDecision {
+            title: "Confirmed by",
+            user_id,
+            impersonator_id: None,
+            reason: None,
+        });
+    }
     let last = request.events.last()?;
     let title = match (last.from_status, last.to_status) {
         (Some(RequestStatus::Draft), RequestStatus::Approved) => "Confirmed by",
@@ -333,7 +358,12 @@ fn decision(request: &Request) -> Option<(&'static str, &RequestEvent)> {
         (Some(RequestStatus::Submitted), RequestStatus::Draft) => "Returned by",
         _ => return None,
     };
-    Some((title, last))
+    Some(ShownDecision {
+        title,
+        user_id: last.actor_user_id,
+        impersonator_id: last.actor_impersonator_id,
+        reason: last.reason.as_deref(),
+    })
 }
 
 impl RequestPage {
