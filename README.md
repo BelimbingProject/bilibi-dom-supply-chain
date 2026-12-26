@@ -60,7 +60,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, mark sent, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
-| Purchase returns | `/supply-chain/purchase-returns` | draft a return of received lines; open one to post directly, send for approval or cancel |
+| Purchase returns | `/supply-chain/purchase-returns` | [return received goods](purchasing/README.md#pages-and-menu) |
 | Delivery notices | `/supply-chain/delivery-notices` | forwarders, suppliers' advance shipping notices and freight bills; assign a forwarder, accept or reject |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
@@ -88,8 +88,8 @@ line through the `supply_chain/purchasing.order_line` port (the grant-all
 `admin@example.test` approves the order the manager submitted). The same run then
 saves supplier price agreements, fills a blank order-line price from the
 matching agreement, keeps a typed price, posts a purchase return of received
-goods, and stores opt-in custom fields on a request and an order. It prints the
-refusals beside the writes (a taken code, a broken rule, a missing grant, an
+goods in one step, and stores opt-in custom fields on a request and an order.
+It prints the refusals beside the writes (a taken code, a broken rule, a missing grant, an
 order decided by its own submitter, an inactive supplier, an
 over-receipt, a transition that no longer applies) and shows PostgreSQL
 refusing a change to an approved request, a closed order, their lines or
@@ -97,6 +97,10 @@ their history, and a transition without a history row. It also has the
 admin confirm two more requests, Forklift service and Pallet wrap, which stay approved for the browser.
 
 The same fixture also runs the H7 amendment operation through the registry and plan services. It checks that preview leaves records unchanged and that amendment requires view access. It covers header and line changes, sent orders, retries, revoked grants and field errors. Changed tax rates appear in a fresh preview, and a second amendment of the same order in one plan rolls back both writes. The parity walkthrough saves one supplier from a browser session and another from an AI Connect connection, compares their saved values and audit history, and checks a plan that also writes Receiving tolerance. Session credentials are never printed.
+
+The [purchase-return walkthrough](fixtures/walkthrough/src/return_review.rs)
+exercises direct posting, Workflow review, stale previews, and quantity
+reservations after receipt corrections and rule withdrawal.
 
 The S5 continuation uses the Receiving facade for mixed accepted/rejected deliveries, draft replacement, cancellation, posting and reversal; exact decimal inputs, tolerance boundaries and changes between draft and post; competing concurrent deliveries; revoked grants, tenant/company isolation, impersonation and archived companies; net summaries and posting cursors. It forces a late outbox failure and a Purchasing reversal refusal to verify rollback of business records, history, audit and events. A 101-line Unicode receipt proves bounded, complete per-line events without imposing a receipt line limit. SQL probes verify retained evidence cannot be rewritten, deleted or truncated.
 

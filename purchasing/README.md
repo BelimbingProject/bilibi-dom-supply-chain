@@ -67,8 +67,8 @@ records; the schema is private.
 | `get_return` | `supply-chain.purchasing.view` | One return with its lines, or `None` |
 | `create_return` | `supply-chain.purchasing.orders.manage` | A draft against current lines of a partially received or closed order. Reason required |
 | `update_return` | `supply-chain.purchasing.orders.manage` | Replaces a draft's reason and lines |
-| `submit_return` | `supply-chain.purchasing.orders.manage` | Posts a draft (or unlinked submitted) return directly when the company has no published purchase-return approval rule (`supply_chain.purchase_return`), reducing received quantity, reopening a closed order to partially received and publishing the updated order snapshot (`order_status_changed`); or submits it into a `base/workflow` round when a rule is published |
-| `cancel_return` | `supply-chain.purchasing.orders.manage` | Cancels a draft return or a submitted return not awaiting Workflow approval. A posted return stays posted |
+| `submit_return` | `supply-chain.purchasing.orders.manage` | Completes a draft or unlinked submitted return. See [return handling](#purchase-returns) |
+| `cancel_return` | `supply-chain.purchasing.orders.manage` | Cancels a draft or a submitted return outside Workflow approval |
 
 A write answers `Outcome::Saved(record)`, `Outcome::Refused(refusal)` or
 `Outcome::CompanyArchived`. `Refusal` is every reason short of
@@ -246,7 +246,7 @@ request an order was made from; a request may be ordered more than once.
 | sent | partially received or closed | `record_receipt` | orders.receive |
 | partially received | closed | `record_receipt`, `close_order` (reason) | orders.receive, orders.manage |
 | partially received, closed | partially received | `reverse_receipt` (reason) | orders.receive |
-| closed | partially received | `submit_return` (no published return rule) or Workflow `supply_chain.purchasing.return.approval.decide` | orders.manage (no rule) or orders.approve independent of preparer (published rule) |
+| closed | partially received | [Posting a purchase return](#purchase-returns) | See return handling |
 | draft, unlinked/returned submitted, approved, sent, partially received | cancelled | `cancel_order` (reason; nothing received; refused while waiting in Workflow) | orders.manage, plus orders.approve when an approver approved it. A direct confirmation needs only orders.manage |
 
 - **History and optional approval.** Every creation and transition appends an `OrderEvent` (actor,
@@ -269,22 +269,6 @@ request an order was made from; a request may be ordered more than once.
   ("exceeds what was received"), and takes a closed order back to partially
   received with the reason in its history. The goods receipt itself is
   Receiving's record.
-- **Returns.** Posting a return (`submit_return` directly when the company has
-  no published `supply_chain.purchase_return` rule, or final approval on
-  `supply_chain.purchasing.return.approval.decide` when a rule is published)
-  subtracts the return's quantities from current received quantities. Other
-  draft and submitted returns on the same line count toward "is more than the
-  received quantity still available to return". A closed order becomes
-  partially received. A partially received order stays partially received, and
-  every posted return publishes the updated order snapshot
-  (`order_status_changed`). When a rule is published, `base/workflow` enforces
-  preparer independence, rejection cancels the return with its reason (freeing
-  reserved quantities), and recall returns it to draft. Withdrawing the rule
-  leaves pending approvals in Workflow. Migration
-  `supply-chain-purchasing-018-return-workflow-approval` adds version and
-  approval fields without changing existing return history or publishing a
-  rule. A submitted return without a Workflow link keeps its original submitter
-  and follows the company’s rule when someone completes it.
 - **Totals.** A line's `line_total` is quantity times unit price, rounded to
   the currency's decimals (Core Currency's `minor_units`, half away from
   zero). Its `tax_amount` is that rounded total times the rate over 100,
@@ -302,14 +286,41 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+### Purchase returns
+
+`submit_return` posts a draft or unlinked submitted return in one step when the
+company has no published `supply_chain.purchase_return` rule. With a published
+rule, it sends the return to `base/workflow`. Final approval posts it in the
+same transaction as the decision. The decision requires `orders.approve` and
+an independent reviewer. Workflow excludes the creator, submitter, and prior
+draft or submission actors, including recorded impersonators. The return case
+disables delegation and uses the return total for display only.
+
+Draft saves, submission preview, submission, and final approval all count
+quantities reserved by other draft and submitted returns on the same lines
+against current received quantities. Posting subtracts the quantities, reopens
+a closed order to partially received, and publishes an updated
+`order_status_changed` snapshot even if the order status stays the same.
+A posted return is final.
+
+Rejection cancels the return, records the decision reason in its history, and
+releases the reservation. Recall requires `orders.manage` and returns it to
+draft, where its quantities still count as reserved. Withdrawing a rule leaves
+pending approvals in Workflow. Migration
+`supply-chain-purchasing-018-return-workflow-approval` adds version and approval
+fields while preserving existing return history. It publishes no rule. A
+submitted return without a Workflow link keeps its original submitter when
+completed under the company's current rule.
+
 ## Who is told about an approval
 
-`src/approvals.rs` tells people inside the write's own transaction, so a page,
-AI Connect and another module's facade call all tell the same people.
+Outcome notifications from Purchasing are recorded in the same transaction as
+the change, whether it comes from a page, AI Connect or a facade call.
 
 | What happens | Who gets a notification |
 | --- | --- |
-| A purchase request, purchase order or purchase return is completed with no published rule, or sent for approval under one | Nobody from Purchasing. With no rule the record completes in that step. With a rule, Workflow lists it under **Approvals** and notifies the approvers. |
+| A purchase request, purchase order or purchase return completes with no published rule | Nobody |
+| A record is sent for approval | Workflow lists it under **Approvals** and notifies the approvers |
 | Someone else returns a purchase request or purchase order to draft, rejects it, or cancels it while submitted | The person who submitted it, with the reason |
 
 Purchasing outcome notifications open the request or order. Workflow owns
@@ -637,7 +648,9 @@ They require `supply-chain.purchasing.view`. Purchase requests show the
 summary fields from the browser list; `request.submit` and `request.cancel`
 return those same summary fields. Preview `request.submit`, `order.submit` or `return.submit`
 and commit with `expected` from the preview to complete the record directly or
-submit it to Workflow. Use `request.approval.*`, `order.approval.*` and `return.approval.*`
+submit it to Workflow. For a purchase return, the preview's `requires_approval`
+indicates which action will run. Preview again if the return or rule changes.
+Use `request.approval.*`, `order.approval.*` and `return.approval.*`
 (`.decide`, `.recall` and `.rules`) for Workflow review and company rules.
 `order.get` returns a purchase order's lines, totals, `revision`, status
 history (`events`) and `amendments`. To send, close or cancel an order, use
@@ -666,7 +679,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
 
 - **Purchase orders** (Bilimbi `OrdersLive`): an **Approval rules** button (`/workflow/approval-rules?case=supply_chain.purchase_order`) for `configuration.manage`, status tabs (`?status=`, `all` by default), the orders FlexTable with a reference column, searched and paged in SQL (number, reference, opening reference or supplier; 25, 50 or 100 rows; newest number first), and the five-line New purchase order form with active supplier and tax-code choices, currency, reference, expected delivery, notes and any custom fields the tenant defined for purchase orders. A blank unit price is filled as described under [Purchase orders](#purchase-orders). Blank-description rows are ignored. A refused form keeps its values; a saved draft navigates to its detail with the success flash.
 - **Price agreements**: one list of effective-dated unit prices (showing minimum and optional "Below quantity"), searched and paged in SQL (supplier or item reference; 25, 50 or 100 rows). The form asks for supplier, item reference, currency, minimum quantity, optional "Below quantity" (the price applies below it), unit price and the dates it applies. The active switch turns a price off without deleting it, and that inactive row no longer blocks a new overlapping agreement. An active overlap is still refused. Writing needs `supply-chain.purchasing.configuration.manage`.
-- **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`): one list (with an **Approval rules** button deep-linking to `/workflow/approval-rules?case=supply_chain.purchase_return` for `configuration.manage`) and one return page. The list is searched and paged in SQL (return number, order number or reason; 25, 50 or 100 rows; newest number first). The list and the return page show the company's purchase order number and link to `/supply-chain/purchase-orders/{id}`. Open **Return goods** on the order or enter its number on the form. Enter quantities only for the received lines to return. On the return page (`supply-chain.purchasing.orders.manage`), a draft or unlinked submitted return offers **Post return** when no purchase-return rule is published, or **Send for approval** when a rule is active, plus **Cancel return**. Posting and sending use `expected` from the displayed return and rule. A return awaiting Workflow approval shows **Open approval** (`/workflow/approvals/{id}`) and `Waiting for approval`. Posting reduces received quantity and reopens a closed order to partially received. A posted return stays posted and shows **Posted by** (direct) or **Approved by** (Workflow).
+- **Purchase returns** (`/supply-chain/purchase-returns` and `/supply-chain/purchase-returns/{id}`). Search by return number, order number or reason, with 25, 50 or 100 rows per page and newest number first. The list and detail link to the purchase order. Open **Return goods** on the order or enter its number on the form, then fill in quantities for the received lines you want to return. With `orders.manage`, a draft or unlinked submitted return offers **Post return** with no published rule, or **Send for approval** with a published rule, alongside **Cancel return**. A pending return shows **Waiting for approval**. **Open approval** links to its Workflow round wherever a link is recorded, including after a decision. A posted return shows **Posted by** for direct posting or **Approved by** for Workflow approval. With `configuration.manage`, choose **Approval rules** on the list to open the purchase-return rules, scoped to the company filter when selected. See [return handling](#purchase-returns) for status and quantity effects.
 - **Purchase request**: opened from record search, the request number or a notification. It offers the same actions as the list's row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
 - **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** when the reader holds `orders.manage`, and `orders.approve` as well when an approver approved the order. A direct confirmation needs only `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 

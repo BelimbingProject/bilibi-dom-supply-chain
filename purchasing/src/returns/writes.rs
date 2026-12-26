@@ -3,8 +3,8 @@
 
 use super::{
     company_of, from_row, insert_event, insert_lines, line_from_row, line_json, list, list_in,
-    load, reserved, to_json, validate_lines, GoodsReturn, NewGoodsReturn, ReturnQuery, ReturnStatus,
-    COLUMNS, LINE_COLUMNS,
+    load, reserved, to_json, validate_lines, GoodsReturn, NewGoodsReturn, ReturnQuery,
+    ReturnStatus, COLUMNS, LINE_COLUMNS,
 };
 use crate::order_events::{self, before};
 use crate::orders::{self, actor, locked, set_received, transition_in, Stamps};
