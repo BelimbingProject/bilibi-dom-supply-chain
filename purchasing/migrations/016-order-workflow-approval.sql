@@ -1,6 +1,7 @@
 -- Purchasing 016: optional purchase-order approval on base/workflow.
 -- Preserve independent review for every company that already submitted,
--- approved or amended a non-opening order. Fresh companies and companies with
+-- approved or amended a non-opening order, including one later returned to
+-- draft or cancelled before approval. Fresh companies and companies with
 -- only drafts or imported opening orders start without a rule.
 
 SELECT base_workflow_install_approval_policy(
@@ -12,11 +13,20 @@ SELECT base_workflow_install_approval_policy(
   false
 )
 FROM (
-  SELECT DISTINCT tenant_id, company_id
-  FROM supply_chain_purchasing_orders
-  WHERE NOT opening
-    AND company_id > 0
-    AND (status = 'submitted' OR approved_by_user_id IS NOT NULL OR amendment_count > 0)
+  SELECT DISTINCT o.tenant_id, o.company_id
+  FROM supply_chain_purchasing_orders o
+  WHERE NOT o.opening
+    AND o.company_id > 0
+    AND (
+      o.status = 'submitted'
+      OR o.submitted_by_user_id IS NOT NULL
+      OR o.approved_by_user_id IS NOT NULL
+      OR o.amendment_count > 0
+      OR EXISTS (
+        SELECT 1 FROM supply_chain_purchasing_order_events e
+        WHERE e.order_id = o.id AND e.to_status IN ('submitted', 'approved')
+      )
+    )
 ) AS prior;
 
 ALTER TABLE supply_chain_purchasing_orders

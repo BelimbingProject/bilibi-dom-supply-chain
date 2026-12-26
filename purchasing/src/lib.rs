@@ -1421,12 +1421,14 @@ impl Purchasing {
         )
     }
 
-    /// Amends an approved or sent order: records the amendment with its
-    /// `reason`, replaces the current lines (at least one; the superseded
-    /// ones stay, marked with the amendment) and applies any `reference`,
-    /// `notes` or `expected_on` given. A change to the lines returns the
-    /// order to submitted for a fresh approval by someone else; a change to
-    /// the header facts alone keeps its status. Capability [`MANAGE_ORDERS`].
+    /// Amends an approved, sent or returned amended order: records the
+    /// amendment with its `reason`, replaces the current lines (at least one;
+    /// the superseded ones stay, marked with the amendment) and applies any
+    /// `reference`, `notes` or `expected_on` given. A line change clears any
+    /// sending date. With a published rule it routes through Workflow for
+    /// approval; with no published rule it confirms directly to approved and
+    /// leaves `approved_by_user_id` empty. Header facts alone keep the status.
+    /// Capability [`MANAGE_ORDERS`].
     pub async fn amend_order(
         &self,
         db: &mut Db,

@@ -9,6 +9,7 @@ use crate::{
     money, order_events, order_lifecycle, orders, Order, OrderStatus, APPROVE_ORDERS, CONFIGURE,
     MANAGE_ORDERS, MODULE, VIEW,
 };
+use bilibi_authz::SystemAuthentication;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::Events;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -660,10 +661,8 @@ impl ApprovalAdapter for OrderReviews {
             let mut order = unscoped_order(sql, scope.tenant(), company_id, subject.id)
                 .await?
                 .ok_or(Error::NotFound)?;
-            let totals = money::price_lines(&mut order.lines, money::DEFAULT_MINOR_UNITS);
-            order.subtotal = totals.subtotal;
-            order.tax_total = totals.tax_total;
-            order.total = totals.total;
+            let scope = self.authentication.for_system(sql, scope).await?;
+            money::price_orders(sql, &scope, std::slice::from_mut(&mut order)).await?;
             let preparers = preparer_accounts(sql, &order).await?;
             Ok(build_subject(company_id, &order, preparers))
         })

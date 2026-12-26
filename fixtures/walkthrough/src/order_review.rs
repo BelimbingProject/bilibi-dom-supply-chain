@@ -200,6 +200,62 @@ pub(crate) async fn recall(
         .ok_or(Error::NotFound)
 }
 
+/// Same selection as migration 016: a non-opening order that was submitted,
+/// approved or amended, including one later returned to draft or cancelled.
+const UPGRADE_PRIOR: &str = "NOT o.opening AND o.company_id > 0 AND (\
+o.status = 'submitted' OR o.submitted_by_user_id IS NOT NULL \
+OR o.approved_by_user_id IS NOT NULL OR o.amendment_count > 0 OR EXISTS (\
+SELECT 1 FROM supply_chain_purchasing_order_events e \
+WHERE e.order_id = o.id AND e.to_status IN ('submitted', 'approved')))";
+
+async fn upgrade_selects(db: &mut Db, tenant: i64, company: i64, order: i64) -> Result<bool> {
+    Ok(db
+        .get()
+        .await?
+        .query_one(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM supply_chain_purchasing_orders o \
+                 WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.id=$3 AND {UPGRADE_PRIOR})"
+            ),
+            &[&tenant, &company, &order],
+        )
+        .await?
+        .get(0))
+}
+
+async fn company_needs_upgrade(db: &mut Db, tenant: i64, company: i64) -> Result<bool> {
+    Ok(db
+        .get()
+        .await?
+        .query_one(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM supply_chain_purchasing_orders o \
+                 WHERE o.tenant_id=$1 AND o.company_id=$2 AND {UPGRADE_PRIOR})"
+            ),
+            &[&tenant, &company],
+        )
+        .await?
+        .get(0))
+}
+
+async fn install_upgrade_rule(db: &mut Db, tenant: i64, company: i64) -> Result<()> {
+    db.get()
+        .await?
+        .query_one(
+            &format!(
+                "SELECT base_workflow_install_approval_policy(tenant_id,company_id,\
+                 'supply_chain.purchase_order','supply-chain.purchasing.orders.approve',\
+                 'Preserve purchase order approval on upgrade',false) \
+                 FROM (SELECT DISTINCT o.tenant_id, o.company_id \
+                       FROM supply_chain_purchasing_orders o \
+                       WHERE o.tenant_id=$1 AND o.company_id=$2 AND {UPGRADE_PRIOR}) AS prior"
+            ),
+            &[&tenant, &company],
+        )
+        .await?;
+    Ok(())
+}
+
 fn check(ok: bool, what: &str) -> Result<()> {
     if ok {
         Ok(())
@@ -767,19 +823,8 @@ pub(crate) async fn run_proofs(
             .await?,
         "company 2 opening order",
     )?;
-    let qualifies_with_only_draft_and_opening: bool = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT EXISTS(SELECT 1 FROM supply_chain_purchasing_orders \
-             WHERE tenant_id=$1 AND company_id=$2 AND NOT opening \
-               AND (status='submitted' OR approved_by_user_id IS NOT NULL OR amendment_count > 0))",
-            &[&admin.tenant(), &crate::OTHER_COMPANY],
-        )
-        .await?
-        .get(0);
     check(
-        !qualifies_with_only_draft_and_opening,
+        !company_needs_upgrade(db, admin.tenant(), crate::OTHER_COMPANY).await?,
         "draft-only and imported opening orders do not trigger an upgraded approval rule",
     )?;
 
@@ -828,17 +873,143 @@ pub(crate) async fn run_proofs(
         ),
         "pre-upgrade unlinked submitted order is never silently auto-approved without a rule",
     )?;
-    // Run the migration's upgrade policy installation query for Company 2.
+    let returned_before_upgrade = saved(
+        purchasing
+            .create_order(
+                db,
+                manager,
+                crate::OTHER_COMPANY,
+                &NewOrder {
+                    supplier_id: Some(sup2.id),
+                    currency_code: "MYR".into(),
+                    lines: vec![mk_line("1", "12.00")],
+                    ..NewOrder::default()
+                },
+            )
+            .await?,
+        "order submitted then returned to draft before upgrade",
+    )?;
+    let cancelled_before_upgrade = saved(
+        purchasing
+            .create_order(
+                db,
+                manager,
+                crate::OTHER_COMPANY,
+                &NewOrder {
+                    supplier_id: Some(sup2.id),
+                    currency_code: "MYR".into(),
+                    lines: vec![mk_line("1", "13.00")],
+                    ..NewOrder::default()
+                },
+            )
+            .await?,
+        "order submitted then cancelled before upgrade",
+    )?;
     db.get()
         .await?
-        .query_one(
-            "SELECT base_workflow_install_approval_policy(tenant_id,company_id,'supply_chain.purchase_order','supply-chain.purchasing.orders.approve','Preserve purchase order approval on upgrade',false) \
-             FROM (SELECT DISTINCT tenant_id,company_id FROM supply_chain_purchasing_orders \
-                   WHERE tenant_id=$1 AND company_id=$2 AND NOT opening \
-                     AND (status='submitted' OR approved_by_user_id IS NOT NULL OR amendment_count > 0)) AS prior",
-            &[&admin.tenant(), &crate::OTHER_COMPANY],
-        )
+        .batch_execute(&format!(
+            "BEGIN; \
+             INSERT INTO supply_chain_purchasing_order_events(tenant_id,company_id,order_id,from_status,to_status,actor_user_id) \
+             VALUES({t},{c},{returned},'draft','submitted',{u}), \
+                    ({t},{c},{cancelled},'draft','submitted',{u}); \
+             UPDATE supply_chain_purchasing_orders \
+             SET status='submitted',submitted_by_user_id={u},submitted_at=clock_timestamp() AT TIME ZONE 'UTC' \
+             WHERE id IN ({returned},{cancelled}); \
+             INSERT INTO supply_chain_purchasing_order_events(tenant_id,company_id,order_id,from_status,to_status,actor_user_id) \
+             VALUES({t},{c},{returned},'submitted','draft',{u}), \
+                    ({t},{c},{cancelled},'submitted','cancelled',{u}); \
+             UPDATE supply_chain_purchasing_orders \
+             SET status='draft',submitted_by_user_id=NULL,submitted_at=NULL \
+             WHERE id={returned}; \
+             UPDATE supply_chain_purchasing_orders \
+             SET status='cancelled',cancelled_at=clock_timestamp() AT TIME ZONE 'UTC' \
+             WHERE id={cancelled}; \
+             COMMIT;",
+            t = admin.tenant(),
+            c = crate::OTHER_COMPANY,
+            u = manager.user(),
+            returned = returned_before_upgrade.id,
+            cancelled = cancelled_before_upgrade.id,
+        ))
         .await?;
+    let returned_before_upgrade = purchasing
+        .get_order(
+            db,
+            manager,
+            crate::OTHER_COMPANY,
+            returned_before_upgrade.id,
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    let cancelled_before_upgrade = purchasing
+        .get_order(
+            db,
+            manager,
+            crate::OTHER_COMPANY,
+            cancelled_before_upgrade.id,
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        returned_before_upgrade.status == OrderStatus::Draft
+            && returned_before_upgrade.submitted_by_user_id.is_none()
+            && returned_before_upgrade.approved_by_user_id.is_none()
+            && returned_before_upgrade.amendment_count == 0
+            && upgrade_selects(
+                db,
+                admin.tenant(),
+                crate::OTHER_COMPANY,
+                returned_before_upgrade.id,
+            )
+            .await?,
+        "a submitted order later returned to draft still selects the upgraded approval rule",
+    )?;
+    check(
+        cancelled_before_upgrade.status == OrderStatus::Cancelled
+            && cancelled_before_upgrade.submitted_by_user_id == Some(manager.user())
+            && cancelled_before_upgrade.approved_by_user_id.is_none()
+            && cancelled_before_upgrade.amendment_count == 0
+            && upgrade_selects(
+                db,
+                admin.tenant(),
+                crate::OTHER_COMPANY,
+                cancelled_before_upgrade.id,
+            )
+            .await?,
+        "an order cancelled before approval still selects the upgraded approval rule",
+    )?;
+    // Run the migration's upgrade policy installation query for Company 2.
+    install_upgrade_rule(db, admin.tenant(), crate::OTHER_COMPANY).await?;
+    let routed_after_return = saved(
+        purchasing
+            .submit_order(
+                db,
+                manager,
+                crate::OTHER_COMPANY,
+                returned_before_upgrade.id,
+            )
+            .await?,
+        "submit after upgrade sees the returned order's history",
+    )?;
+    check(
+        routed_after_return.status == OrderStatus::Submitted
+            && routed_after_return.approval_pending,
+        "history of a returned order preserves approval instead of confirming directly",
+    )?;
+    let returned_again = vote(
+        db,
+        services,
+        admin,
+        crate::OTHER_COMPANY,
+        returned_before_upgrade.id,
+        false,
+        "Clear the upgrade proof",
+    )
+    .await?;
+    check(
+        returned_again.status == OrderStatus::Draft && !returned_again.approval_pending,
+        "the upgrade proof order returns to draft",
+    )?;
     let routed_legacy = saved(
         purchasing
             .submit_order(db, manager, crate::OTHER_COMPANY, legacy_draft.id)
