@@ -140,7 +140,8 @@ pub(crate) async fn buyers(
             &format!(
                 "SELECT id,label FROM (SELECT c.id,count(*) OVER () AS buyers, \
                     CASE WHEN count(*) OVER (PARTITION BY c.name)>1 \
-                        THEN c.name || ' (' || c.code || ')' ELSE c.name END AS label \
+                        THEN c.name || ' (Buyer ' || row_number() OVER (PARTITION BY c.name ORDER BY c.id) || ')' \
+                        ELSE c.name END AS label \
                     FROM companies c JOIN ({records}) records ON records.company_id=c.id \
                     WHERE c.tenant_id=$1) buyers WHERE buyers.buyers>1"
             ),
