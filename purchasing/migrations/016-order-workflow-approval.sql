@@ -3,6 +3,9 @@
 -- approved or amended a non-opening order, including one later returned to
 -- draft or cancelled before approval. Fresh companies and companies with
 -- only drafts or imported opening orders start without a rule.
+-- A submitted order that is not yet linked to a round stays where it is.
+-- There are no real pre-release users, and a buyer routes any draft or
+-- submitted test row by submitting it. The migration does not open a round.
 
 SELECT base_workflow_install_approval_policy(
   tenant_id,

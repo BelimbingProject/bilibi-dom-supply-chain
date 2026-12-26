@@ -1397,9 +1397,10 @@ impl Purchasing {
     }
 
     /// Cancels an order that is not closed or cancelled; a `reason` is
-    /// required. An order that was ever approved also needs
-    /// [`APPROVE_ORDERS`] (`Error::Forbidden` without it), and one with goods
-    /// received against a current line is refused as `GoodsReceived`.
+    /// required. An order an approver approved also needs [`APPROVE_ORDERS`]
+    /// (`Error::Forbidden` without it). A direct confirmation has no approver
+    /// decision, so [`MANAGE_ORDERS`] alone can cancel it before goods are
+    /// received. Goods on a current line are refused as `GoodsReceived`.
     /// Capability [`MANAGE_ORDERS`].
     pub async fn cancel_order(
         &self,

@@ -206,7 +206,12 @@ impl OrderPage {
             buttons.push(super::super::returns::return_goods_button(o.id)?);
         }
         let final_status = matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled);
-        if self.can_manage && !final_status && !o.approval_pending {
+        let approver_decided = crate::order_lifecycle::had_approver_decision(o);
+        if self.can_manage
+            && (!approver_decided || self.can_approve)
+            && !final_status
+            && !o.approval_pending
+        {
             add(
                 "order-cancel",
                 "Cancel order",

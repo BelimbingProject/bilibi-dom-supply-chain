@@ -653,8 +653,9 @@ pub(crate) async fn check_cancel(
 }
 
 /// Any open order cancelled with a reason, never with goods received
-/// against it. Cancelling an order that was ever approved undoes an
-/// approver's decision, so it takes the approver's capability as well.
+/// against it. Cancelling an order an approver approved undoes that
+/// decision, so it also takes `orders.approve`. A direct confirmation
+/// has no approver decision, so `orders.manage` alone can cancel it.
 pub(crate) async fn cancel(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -701,10 +702,36 @@ pub(crate) async fn check_cancellation(
     {
         return Ok(Err(Refusal::GoodsReceived));
     }
-    let never_approved = matches!(order.status, OrderStatus::Draft | OrderStatus::Submitted)
-        && order.amendment_count == 0;
-    if !never_approved {
+    if had_approver_decision_recorded(client, order).await? {
         crate::authorize(client, scope, company_id, APPROVE_ORDERS).await?;
     }
     Ok(Ok(()))
+}
+
+pub(crate) fn had_approver_decision(order: &Order) -> bool {
+    order.approved_by_user_id.is_some()
+        || order.events.iter().any(|event| {
+            event.from_status == Some(OrderStatus::Submitted)
+                && event.to_status == OrderStatus::Approved
+        })
+}
+
+async fn had_approver_decision_recorded(
+    client: &dyn bilibi_tenancy::ProofClient,
+    order: &Order,
+) -> Result<bool> {
+    let recorded = had_approver_decision(order);
+    if recorded || !order.events.is_empty() {
+        return Ok(recorded);
+    }
+    let from = OrderStatus::Submitted.as_str();
+    let to = OrderStatus::Approved.as_str();
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM supply_chain_purchasing_order_events \
+             WHERE order_id=$1 AND from_status=$2 AND to_status=$3",
+            &[&order.id, &from, &to],
+        )
+        .await?
+        .is_some())
 }
