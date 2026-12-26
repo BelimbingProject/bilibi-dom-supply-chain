@@ -105,6 +105,7 @@ inventory::submit! {
         ("supply-chain-purchasing-012-opening-orders", include_str!("../migrations/012-opening-orders.sql")),
         ("supply-chain-purchasing-013-already-billed-quantity", include_str!("../migrations/013-already-billed-quantity.sql")),
         ("supply-chain-purchasing-014-delivery-notice-documents", include_str!("../migrations/014-delivery-notice-documents.sql")),
+        ("supply-chain-purchasing-015-delivery-notice-line-versions", include_str!("../migrations/015-delivery-notice-line-versions.sql")),
 ],
         services: &[
             Service {
@@ -306,8 +307,8 @@ inventory::submit! {
         contracts: &[],
         pending: Pending::Temporary {
             events: &[
-                "create_notice", "save_notice", "submit_notice", "cancel_notice",
-                "upload_document", "create_bill", "update_bill", "submit_bill",
+                "create_notice", "save_notice", "cancel_notice",
+                "upload_document", "create_bill", "update_bill",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",

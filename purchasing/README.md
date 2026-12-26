@@ -377,6 +377,8 @@ with the supplier's or forwarder's company.
   party ids, and every write repeats the reproof and binding inside its
   mutation transaction after locking the buying company. A row of another
   party is answered as not found, never as a refusal that reveals it exists.
+  Notice list and detail reads and freight bill lists use one database snapshot
+  for authorization and record details.
 - **Capabilities.** `supply-chain.purchasing.portal.supplier.view` and
   `.manage`, and `supply-chain.purchasing.portal.forwarder.view` and
   `.manage`, are portal-audience keys. The `supplier_portal` and
@@ -389,13 +391,30 @@ with the supplier's or forwarder's company.
   received), one order with its lines and open quantities, and its delivery
   notices (advance shipping notices). It creates and edits a draft notice,
   submits or cancels it, and uploads delivery documents (and downloads them at
-  `.../notices/{id}/documents/{kind}`). A notice's line quantity
-  is capped at the open quantity: ordered, minus received, minus what the
-  supplier's other submitted or accepted notices already claim. An over-ship
-  is refused by field.
+  `.../notices/{id}/documents/{kind}`). The order's **On notices** column totals
+  submitted and accepted notices. **Open** is ordered quantity minus received
+  quantity and those claims, with a minimum of zero. A notice's own **Open**
+  quantity excludes its claim. Drafts reserve nothing. The buying company lock
+  covers the open-order check and the quantity cap when creating a notice,
+  saving its quantities or submitting it. Quantities over the cap are refused
+  by field. While an amended order awaits approval or sending, suppliers see
+  the quantities from the linked line and cannot edit notice quantities or submit.
+- **Amendments with notice claims.** A submitted or accepted notice's claim
+  follows a line through amendments while its position, unit and item reference
+  stay the same. Lines without an item reference use the description to match.
+  An amendment must keep each claimed line in place and its ordered quantity
+  at least as high as its total claim.
 - **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
-  assigned to the forwarder and its own freight bills. It drafts a bill against
-  one assigned notice, edits it while it is undecided, and submits it.
+  assigned to the forwarder and its own freight bills. Forwarders see the
+  quantities on their assigned shipment. To draft a bill, choose a submitted or
+  accepted shipment and enter the currency, amount and any reference or notes.
+  An undecided bill stays editable, and only a draft can be submitted.
+- **Buyer labels.** When the portal party has records for multiple buying
+  companies, portal references include the buyer's name. Same-named buyers
+  also get a separate numbered label.
+- **Submitting edits.** Submit saves the values in the notice or freight bill
+  form and submits the draft in one transaction. Save and Submit refuse stale
+  forms. Review the latest saved values before retrying.
 - **Staff** see the same records on **Delivery notices**
   (`/supply-chain/delivery-notices`): forwarders (add, deactivate), notices
   searched and paged in SQL (notice number, order, supplier, reference or
@@ -434,6 +453,10 @@ Migration `supply-chain-purchasing-008-delivery-portal` creates
 `_delivery_notice_events`, `_freight_bills` and `_freight_bill_events`. Notices,
 lines, bills and history are never deleted; a notice's lines are fixed once it
 leaves draft, and a decided notice or bill keeps its status.
+
+Migration `supply-chain-purchasing-015-delivery-notice-line-versions` resolves
+historical notice line links to their matching current order lines without
+rewriting stored rows.
 
 ## Database
 

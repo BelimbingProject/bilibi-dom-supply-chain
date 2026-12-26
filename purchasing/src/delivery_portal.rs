@@ -107,6 +107,64 @@ pub(crate) async fn forwarder(
     }
 }
 
+pub(crate) struct BuyerLabel {
+    pub name: String,
+    pub number: Option<i64>,
+}
+
+pub(crate) async fn buyers(
+    facade: &Purchasing,
+    db: &Db,
+    portal: &PortalScope,
+    bills: bool,
+) -> Result<std::collections::HashMap<i64, BuyerLabel>> {
+    let client = db.get().await?;
+    let capability = if bills {
+        crate::contributions::PORTAL_FORWARDER_VIEW
+    } else {
+        crate::contributions::PORTAL_SUPPLIER_VIEW
+    };
+    let live = reprove(facade, &**client, portal, capability).await?;
+    let party = if bills {
+        forwarder(&**client, &live).await?
+    } else {
+        supplier(&**client, &live).await?
+    };
+    let records = if bills {
+        "SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND forwarder_id=ANY($2)
+         UNION
+         SELECT company_id FROM supply_chain_purchasing_freight_bills WHERE tenant_id=$1 AND forwarder_id=ANY($2)"
+    } else {
+        "SELECT company_id FROM supply_chain_purchasing_orders WHERE tenant_id=$1 AND supplier_id=ANY($2)
+           AND NOT opening AND status IN ('sent','partially_received')
+         UNION
+         SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND supplier_id=ANY($2)"
+    };
+    client
+        .query(
+            &format!(
+                "SELECT id,name,number FROM (SELECT c.id,c.name,count(*) OVER () AS buyers, \
+                    CASE WHEN count(*) OVER (PARTITION BY c.name)>1 THEN \
+                        row_number() OVER (PARTITION BY c.name ORDER BY c.id) END AS number \
+                    FROM companies c JOIN ({records}) records ON records.company_id=c.id \
+                    WHERE c.tenant_id=$1) buyers WHERE buyers.buyers>1"
+            ),
+            &[&live.scope().tenant(), &party.ids],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0)?,
+                BuyerLabel {
+                    name: row.try_get(1)?,
+                    number: row.try_get(2)?,
+                },
+            ))
+        })
+        .collect()
+}
+
 fn actor(portal: &PortalScope) -> (i64, Option<i64>) {
     (portal.scope().user(), None)
 }
@@ -117,10 +175,6 @@ const OPEN: [crate::OrderStatus; 2] = [
     crate::OrderStatus::Sent,
     crate::OrderStatus::PartiallyReceived,
 ];
-
-fn open(status: crate::OrderStatus) -> bool {
-    OPEN.contains(&status)
-}
 
 /// The supplier's own open purchase orders (sent or partially received),
 /// across every buying company that keeps a supplier row for it.
@@ -150,40 +204,21 @@ pub(crate) async fn supplier_orders(
     Ok(orders)
 }
 
-/// One open order of the supplier's, or `None` for any order it is not bound
-/// to (another supplier's, another company's, another tenant's).
-pub(crate) async fn supplier_order(
-    client: &(impl GenericClient + Sync),
-    portal: &PortalScope,
-    party: &PartyRows,
-    order_id: i64,
-) -> Result<Option<crate::Order>> {
-    let tenant = portal.scope().tenant();
-    let Some(company) = crate::orders::company_of(client, tenant, order_id).await? else {
-        return Ok(None);
-    };
-    if !party.companies.contains(&company) {
-        return Ok(None);
-    }
-    let Some(order) = crate::orders::get(client, portal.scope(), company, order_id).await? else {
-        return Ok(None);
-    };
-    if !party.ids.contains(&order.supplier_id) || !open(order.status) || order.opening {
-        return Ok(None);
-    }
-    Ok(Some(order))
-}
-
 async fn notices(
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
-    column: &str,
+    forwarder: bool,
     ids: &[i64],
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let column = if forwarder {
+        "forwarder_id"
+    } else {
+        "supplier_id"
+    };
     let mut notices = client
         .query(
             &format!(
@@ -196,7 +231,14 @@ async fn notices(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
+    crate::delivery::load_notice_details(
+        client,
+        portal.scope(),
+        &mut notices,
+        true,
+        forwarder.then_some(ids),
+    )
+    .await?;
     Ok(notices)
 }
 
@@ -206,7 +248,7 @@ pub(crate) async fn supplier_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(client, portal, "supplier_id", &party.ids, limit).await
+    notices(client, portal, false, &party.ids, limit).await
 }
 
 pub(crate) async fn forwarder_notices(
@@ -215,20 +257,19 @@ pub(crate) async fn forwarder_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(client, portal, "forwarder_id", &party.ids, limit).await
+    notices(client, portal, true, &party.ids, limit).await
 }
 
 async fn notice(
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
-    column: &str,
     ids: &[i64],
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
     let mut notices = client
         .query(
             &format!(
-                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) AND n.id=$3",
+                "{} WHERE n.tenant_id=$1 AND n.supplier_id = ANY($2) AND n.id=$3",
                 crate::delivery::NOTICE_SELECT
             ),
             &[&portal.scope().tenant(), &ids, &notice_id],
@@ -237,7 +278,7 @@ async fn notice(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true, None).await?;
     Ok(notices.pop())
 }
 
@@ -247,7 +288,7 @@ pub(crate) async fn supplier_notice(
     party: &PartyRows,
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
-    notice(client, portal, "supplier_id", &party.ids, notice_id).await
+    notice(client, portal, &party.ids, notice_id).await
 }
 
 pub(crate) async fn forwarder_bills(
@@ -271,6 +312,31 @@ pub(crate) async fn forwarder_bills(
         .collect::<Result<Vec<_>>>()?;
     crate::freight::complete(client, portal.scope(), &mut bills).await?;
     Ok(bills)
+}
+
+/// Holds the portal authorization and record reads in one snapshot. Authz
+/// records its decision on this connection, so the transaction permits that
+/// log write even though Purchasing only reads here.
+pub(crate) async fn read_snapshot<'a>(
+    facade: &Purchasing,
+    db: &'a mut Db,
+    portal: &PortalScope,
+    capability: &str,
+) -> Result<(tokio_postgres::Transaction<'a>, PortalScope)> {
+    let client = db.get_mut_to_read().await?;
+    let snapshot = (**client)
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
+    match reprove(facade, &snapshot, portal, capability).await {
+        Ok(live) => Ok((snapshot, live)),
+        Err(Error::Forbidden) => {
+            snapshot.commit().await?;
+            Err(Error::Forbidden)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Reproves the customer's live account standing and organisation affiliation
@@ -467,7 +533,7 @@ pub(crate) async fn create_forwarder_bill(
 
 pub(crate) enum NoticeAction<'a> {
     Update(&'a DeliveryChanges),
-    Submit,
+    Submit(&'a DeliveryChanges),
     Cancel,
     Document(crate::DeliveryDocumentKind, &'a str),
 }
@@ -476,7 +542,7 @@ impl NoticeAction<'_> {
     fn name(&self) -> &'static str {
         match self {
             Self::Update(_) => "supply_chain.purchasing.notice.update",
-            Self::Submit => "supply_chain.purchasing.notice.submit",
+            Self::Submit(_) => "supply_chain.purchasing.notice.submit",
             Self::Cancel => "supply_chain.purchasing.notice.cancel",
             Self::Document(..) => "supply_chain.purchasing.notice.document",
         }
@@ -543,16 +609,18 @@ pub(crate) async fn supplier_notice_write(
                 notice_id,
                 &locked,
                 changes,
+                None,
             )
             .await?
         }
-        NoticeAction::Submit => {
-            let outcome = crate::delivery_writes::submit_notice(
+        NoticeAction::Submit(changes) => {
+            let outcome = crate::delivery_writes::update_notice(
                 &mut tx,
                 portal.scope(),
                 notice_id,
                 &locked,
-                actor(portal),
+                changes,
+                Some(actor(portal)),
             )
             .await?;
             if let Outcome::Saved(notice) = &outcome {
@@ -608,14 +676,14 @@ pub(crate) async fn supplier_notice_write(
 
 pub(crate) enum BillAction<'a> {
     Update(&'a crate::FreightChanges),
-    Submit,
+    Submit(&'a crate::FreightChanges),
 }
 
 impl BillAction<'_> {
     fn name(&self) -> &'static str {
         match self {
             Self::Update(_) => "supply_chain.purchasing.freight_bill.update",
-            Self::Submit => "supply_chain.purchasing.freight_bill.submit",
+            Self::Submit(_) => "supply_chain.purchasing.freight_bill.submit",
         }
     }
 }
@@ -663,12 +731,18 @@ pub(crate) async fn forwarder_bill_write(
     let portal = &live;
     let outcome = match action {
         BillAction::Update(changes) => {
-            crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes).await?
+            crate::freight::update(&mut tx, portal.scope(), bill_id, &locked, changes, None).await?
         }
-        BillAction::Submit => {
-            let outcome =
-                crate::freight::submit(&mut tx, portal.scope(), bill_id, &locked, actor(portal))
-                    .await?;
+        BillAction::Submit(changes) => {
+            let outcome = crate::freight::update(
+                &mut tx,
+                portal.scope(),
+                bill_id,
+                &locked,
+                changes,
+                Some(actor(portal)),
+            )
+            .await?;
             if let Outcome::Saved(bill) = &outcome {
                 notify_approvers(
                     facade,

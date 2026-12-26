@@ -89,15 +89,68 @@ pub(crate) async fn prepare_amendment(
         ask,
     )
     .await?;
-    Ok(checks
-        .finish()
-        .map_err(Refusal::Invalid)
-        .map(|()| PreparedAmendment {
-            reason,
-            header,
-            resubmitted: lines_changed(&current.lines, &lines),
-            lines,
-        }))
+    if let Err(errors) = checks.finish() {
+        return Ok(Err(Refusal::Invalid(errors)));
+    }
+    let claims = if let Some(tx) = client.transaction() {
+        claimed_lines(tx, tenant, company_id, current.id).await?
+    } else {
+        claimed_lines(client.sql_client().await?, tenant, company_id, current.id).await?
+    };
+    let errors: Vec<_> = current
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, old)| {
+            let claimed = claims.get(&old.id)?;
+            let message = match lines.get(index) {
+                Some(line) if line.same_goods_as(old) => {
+                    if line.quantity >= *claimed {
+                        return None;
+                    }
+                    format!("has {claimed} units claimed on delivery notices. Enter at least {claimed}.")
+                }
+                _ => "has a delivery notice. Keep its item and unit in place.".into(),
+            };
+            Some(FieldError {
+                field: "line",
+                line: Some(index + 1),
+                message,
+            })
+        })
+        .collect();
+    if !errors.is_empty() {
+        return Ok(Err(Refusal::Invalid(errors)));
+    }
+    Ok(Ok(PreparedAmendment {
+        reason,
+        header,
+        resubmitted: lines_changed(&current.lines, &lines),
+        lines,
+    }))
+}
+
+async fn claimed_lines(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    order: i64,
+) -> Result<std::collections::HashMap<i64, Decimal>> {
+    let claims = crate::delivery::NOTICE_CLAIMS;
+    client
+        .query(
+            &format!(
+                "WITH versions AS MATERIALIZED (
+                SELECT $3::bigint AS order_id,v.* FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) v
+             )
+             SELECT current_line_id,sum(quantity) FROM ({claims}) claims GROUP BY current_line_id"
+            ),
+            &[&tenant, &company, &order],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .collect()
 }
 
 /// An approved or sent order amended: the amendment row, the header's

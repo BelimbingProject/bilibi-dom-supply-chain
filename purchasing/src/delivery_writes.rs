@@ -2,7 +2,7 @@
 //! own draft; staff accept or reject a submitted one and assign a forwarder.
 //! The caller locks the notice first (`delivery`).
 use crate::delivery::{
-    get_notice, lock_notice, notice_from_row, notice_json, transition_refusal,
+    get_notice, lock_notice, notice_from_row, notice_json, require_open_order, transition_refusal,
     validate_notice_lines, LockedNotice, NOTICE_SELECT,
 };
 use crate::delivery_types::{DeliveryChanges, DeliveryNotice, DeliveryStatus};
@@ -13,23 +13,76 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
 
-/// Changes a draft notice's header and, when given, replaces its lines. The
-/// notice was locked by [`lock_notice`], so its status cannot change under us.
+/// Save the draft, optionally submitting it in the same mutation. Line
+/// changes must precede the status change because submitted lines are frozen.
 pub(crate) async fn update_notice(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     notice_id: i64,
     locked: &LockedNotice,
     changes: &DeliveryChanges,
+    submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<DeliveryNotice>> {
     let tenant = scope.tenant();
+    let edits = changes.reference.is_some()
+        || changes.expected_on.is_some()
+        || changes.notes.is_some()
+        || changes.lines.is_some();
+    if (submitter.is_some() && edits && changes.expected_version.is_none())
+        || changes
+            .expected_version
+            .is_some_and(|version| version != locked.version)
+    {
+        return Ok(Outcome::Refused(Refusal::StaleDraft));
+    }
     if locked.status != DeliveryStatus::Draft {
         return Ok(Outcome::Refused(transition_refusal(
             locked.status,
-            "edited",
+            if submitter.is_some() {
+                "submitted"
+            } else {
+                "edited"
+            },
         )));
     }
-    let lines = match &changes.lines {
+    if submitter.is_some() || changes.lines.is_some() {
+        if let Err(refusal) = require_open_order(
+            tx.sql(),
+            tenant,
+            locked.company_id,
+            locked.order_id,
+            locked.supplier_id,
+        )
+        .await?
+        {
+            return Ok(Outcome::Refused(refusal));
+        }
+    }
+    // A partial edit may omit lines, but submit always rechecks the whole
+    // claim against other submissions made since the draft was opened.
+    let stored: Vec<_>;
+    let requested = match &changes.lines {
+        None if submitter.is_some() => {
+            stored = tx
+                .sql()
+                .query(
+                    "SELECT order_line_id, quantity::text \
+                     FROM supply_chain_purchasing_delivery_notice_lines \
+                     WHERE tenant_id=$1 AND company_id=$2 AND notice_id=$3 ORDER BY id",
+                    &[&tenant, &locked.company_id, &notice_id],
+                )
+                .await?
+                .iter()
+                .map(|row| crate::delivery_types::NewDeliveryLine {
+                    order_line_id: row.get(0),
+                    quantity: row.get(1),
+                })
+                .collect();
+            Some(&stored)
+        }
+        lines => lines.as_ref(),
+    };
+    let lines = match requested {
         Some(lines) => match validate_notice_lines(
             tx.sql(),
             tenant,
@@ -40,7 +93,7 @@ pub(crate) async fn update_notice(
         )
         .await?
         {
-            Ok(lines) => Some(lines),
+            Ok(lines) => changes.lines.is_some().then_some(lines),
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
         },
         None => None,
@@ -71,20 +124,6 @@ pub(crate) async fn update_notice(
                 )
                 .await?;
             let before = notice_from_row(&before)?;
-            sql.execute(
-                "UPDATE supply_chain_purchasing_delivery_notices SET \
-                   reference=CASE WHEN $3 THEN $4 ELSE reference END, \
-                   expected_on=CASE WHEN $5 THEN $6::text::date ELSE expected_on END, \
-                   notes=CASE WHEN $7 THEN $8 ELSE notes END, \
-                   version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status='draft'",
-                &[
-                    &tenant, &company_id, &reference.is_some(), &reference,
-                    &expected_on.is_some(), &expected_on,
-                    &notes.is_some(), &notes, &notice_id,
-                ],
-            )
-            .await?;
             let mut changes = Vec::new();
             if let Some(lines) = lines {
                 let removed = sql
@@ -123,6 +162,37 @@ pub(crate) async fn update_notice(
                     });
                 }
             }
+            sql.execute(
+                "UPDATE supply_chain_purchasing_delivery_notices SET \
+                   reference=CASE WHEN $3 THEN $4 ELSE reference END, \
+                   expected_on=CASE WHEN $5 THEN $6::text::date ELSE expected_on END, \
+                   notes=CASE WHEN $7 THEN $8 ELSE notes END, \
+                   status=CASE WHEN $10 THEN 'submitted' ELSE status END, \
+                   submitted_at=CASE WHEN $10 THEN now() AT TIME ZONE 'UTC' ELSE submitted_at END, \
+                   version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$9 AND status='draft'",
+                &[
+                    &tenant, &company_id, &reference.is_some(), &reference,
+                    &expected_on.is_some(), &expected_on,
+                    &notes.is_some(), &notes, &notice_id, &submitter.is_some(),
+                ],
+            )
+            .await?;
+            if let Some((actor, impersonator)) = submitter {
+                let event = sql
+                    .query_one(
+                        "INSERT INTO supply_chain_purchasing_delivery_notice_events(tenant_id,company_id,notice_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
+                         VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
+                        &[&tenant, &company_id, &notice_id, &actor, &impersonator],
+                    )
+                    .await?;
+                changes.push(Change {
+                    kind: "supply_chain.purchasing.delivery_notice_event".into(),
+                    id: event.get(0),
+                    old: json!({}),
+                    new: json!({"notice_id": notice_id, "from_status": "draft", "to_status": "submitted"}),
+                });
+            }
             let after = sql
                 .query_one(
                     &format!("{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"),
@@ -136,111 +206,6 @@ pub(crate) async fn update_notice(
                 old: notice_json(&before),
                 new: notice_json(&after),
             });
-            Ok(((), changes))
-        })
-    })
-    .await?;
-    Ok(Outcome::Saved(
-        get_notice(tx.sql(), scope, locked.company_id, notice_id)
-            .await?
-            .ok_or(Error::Internal)?,
-    ))
-}
-
-/// Moves a draft notice to submitted, recording its history row.
-pub(crate) async fn submit_notice(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    notice_id: i64,
-    locked: &LockedNotice,
-    actor: (i64, Option<i64>),
-) -> Result<Outcome<DeliveryNotice>> {
-    let tenant = scope.tenant();
-    if locked.status != DeliveryStatus::Draft {
-        return Ok(Outcome::Refused(transition_refusal(
-            locked.status,
-            "submitted",
-        )));
-    }
-    let unlined: i64 = tx
-        .sql()
-        .query_one(
-            "SELECT count(*) FROM supply_chain_purchasing_delivery_notice_lines WHERE tenant_id=$1 AND notice_id=$2",
-            &[&tenant, &notice_id],
-        )
-        .await?
-        .get(0);
-    if unlined == 0 {
-        return Ok(Outcome::Refused(Refusal::NoLines));
-    }
-    // Other drafts may have taken the open quantity since this one was
-    // written: the cap is decided again at submit, under the company lock.
-    let lines: Vec<crate::delivery_types::NewDeliveryLine> = tx
-        .sql()
-        .query(
-            "SELECT order_line_id, quantity::text FROM supply_chain_purchasing_delivery_notice_lines \
-             WHERE tenant_id=$1 AND notice_id=$2 ORDER BY id",
-            &[&tenant, &notice_id],
-        )
-        .await?
-        .iter()
-        .map(|row| crate::delivery_types::NewDeliveryLine {
-            order_line_id: row.get(0),
-            quantity: row.get(1),
-        })
-        .collect();
-    if let Err(refusal) = validate_notice_lines(
-        tx.sql(),
-        tenant,
-        locked.company_id,
-        locked.order_id,
-        Some(notice_id),
-        &lines,
-    )
-    .await?
-    {
-        return Ok(Outcome::Refused(refusal));
-    }
-    let company_id = locked.company_id;
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let before = sql
-                .query_one(
-                    &format!("{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.id=$3"),
-                    &[&tenant, &company_id, &notice_id],
-                )
-                .await?;
-            let before = notice_from_row(&before)?;
-            sql.execute(
-                "UPDATE supply_chain_purchasing_delivery_notices SET status='submitted', \
-                   submitted_at=now() AT TIME ZONE 'UTC', version=version+1, \
-                   updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND status='draft'",
-                &[&tenant, &company_id, &notice_id],
-            )
-            .await?;
-            let (actor, impersonator) = actor;
-            let event = sql
-                .query_one(
-                    "INSERT INTO supply_chain_purchasing_delivery_notice_events(tenant_id,company_id,notice_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
-                     VALUES($1,$2,$3,'draft','submitted',$4,$5,now() AT TIME ZONE 'UTC') RETURNING id",
-                    &[&tenant, &company_id, &notice_id, &actor, &impersonator],
-                )
-                .await?;
-            let changes = vec![
-                Change {
-                    kind: "supply_chain.purchasing.delivery_notice".into(),
-                    id: notice_id,
-                    old: notice_json(&before),
-                    new: json!({"status": "submitted", "submitted_at": "now"}),
-                },
-                Change {
-                    kind: "supply_chain.purchasing.delivery_notice_event".into(),
-                    id: event.get(0),
-                    old: json!({}),
-                    new: json!({"notice_id": notice_id, "from_status": "draft", "to_status": "submitted"}),
-                },
-            ];
             Ok(((), changes))
         })
     })

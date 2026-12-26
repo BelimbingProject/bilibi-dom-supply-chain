@@ -2,7 +2,8 @@
 use super::{check, COMPANY, TENANT};
 use bilibi_database::{Db, Error, Result};
 use bilibi_supply_chain_purchasing::{
-    DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Outcome, Purchasing, Refusal,
+    DeliveryChanges, DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Outcome, Purchasing,
+    Refusal,
 };
 use bilibi_tenancy::{PortalScope, Scope};
 use tokio::io::AsyncReadExt;
@@ -86,16 +87,29 @@ pub(super) async fn run(
         marked == 1,
         "the proof marks the packing list as quarantined",
     )?;
+    let mut edits = DeliveryChanges {
+        expected_version: Some(
+            purchasing
+                .portal_supplier_notice(db, portal_a, notice.id)
+                .await?
+                .ok_or(Error::Internal)?
+                .version,
+        ),
+        expected_on: Some("2028-02-29".into()),
+        ..DeliveryChanges::default()
+    };
     check(
         matches!(
             purchasing
-                .portal_submit_notice(db, portal_a, notice.id)
+                .portal_submit_notice(db, portal_a, notice.id, &edits)
                 .await?,
             Outcome::Refused(Refusal::DeliveryDocumentQuarantined)
         ) && purchasing
             .portal_supplier_notice(db, portal_a, notice.id)
             .await?
-            .is_some_and(|saved| saved.status == DeliveryStatus::Draft),
+            .is_some_and(|saved| {
+                saved.status == DeliveryStatus::Draft && saved.expected_on == notice.expected_on
+            }),
         "submission refuses a quarantined PDF and keeps the notice in draft",
     )?;
     check(
@@ -113,6 +127,13 @@ pub(super) async fn run(
         ),
         "supplier replaced the packing list",
     )?;
+    edits.expected_version = Some(
+        purchasing
+            .portal_supplier_notice(db, portal_a, notice.id)
+            .await?
+            .ok_or(Error::Internal)?
+            .version,
+    );
     let deleted_approver: i64 = client
         .query_one(
             "WITH identity AS (
@@ -163,13 +184,14 @@ pub(super) async fn run(
         .map(|row| row.get(0))
         .collect();
     let Outcome::Saved(submitted) = purchasing
-        .portal_submit_notice(db, portal_a, notice.id)
+        .portal_submit_notice(db, portal_a, notice.id, &edits)
         .await?
     else {
         return Err(Error::Internal);
     };
     check(
         submitted.status == DeliveryStatus::Submitted
+            && submitted.expected_on == edits.expected_on
             && client
                 .query_opt(
                     "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",

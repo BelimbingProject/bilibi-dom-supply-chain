@@ -46,10 +46,7 @@ lists to accounts holding `supply-chain.warehouse.view`; the Tenant Owner role
 holds every staff Purchasing, Receiving and Warehouse capability, while the
 portal roles hold the portal-audience ones.
 
-A supplier or forwarder signs in to the customer portal (`/portal/...`):
-`supplier_portal` and `forwarder_portal` accounts see only their own purchase
-orders, delivery notices and freight bills, bound to their company by the
-sealed portal proof. See [Purchasing](purchasing/README.md#delivery-portal).
+Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal).
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 
@@ -107,7 +104,7 @@ The S7 continuation prints the Purchasing outbox after approval, header-only and
 
 The same run then runs the delivery portal proof: two supplier customer
 accounts are affiliated with two supplier companies, and through the
-Purchasing facade one sees and changes only its own order, partial delivery
+Purchasing facade one reads its own order and manages its partial delivery
 notice and four PDF delivery documents (delivery note, packing list, shipping
 document and certificate of analysis, including replacing one and downloading
 each after submission as supplier and staff) while the other is refused on
@@ -165,7 +162,7 @@ and every Purchasing and Warehouse page answers 403.
 
 ## Checks
 
-There are no unit tests. The gate is the Platform's `scripts/domain-ci.sh`,
+The gate is the Platform's `scripts/domain-ci.sh`,
 run from the Bilibi root with this repository mounted and `DATABASE_URL`
 naming an empty PostgreSQL 18 database: discovery, the committed CSS, the
 mounted `Cargo.lock` pin, `cargo fmt`, `cargo clippy -D warnings`, the locked

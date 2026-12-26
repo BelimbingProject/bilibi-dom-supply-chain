@@ -55,6 +55,14 @@ pub(crate) struct ValidLine {
     pub(crate) price_agreement_id: Option<i64>,
 }
 
+impl ValidLine {
+    pub(crate) fn same_goods_as(&self, old: &OrderLine) -> bool {
+        self.unit == old.unit
+            && self.external_item_ref == old.external_item_ref
+            && (old.external_item_ref.is_some() || self.description == old.description)
+    }
+}
+
 pub(crate) fn pricing_revision(lines: &[ValidLine]) -> String {
     let facts: Vec<_> = lines
         .iter()
@@ -216,11 +224,7 @@ fn keep_billing_history(checks: &mut Checks, previous: &[OrderLine], lines: &mut
     }
     for (index, old) in previous.iter().enumerate() {
         if !old.already_billed_quantity.is_zero()
-            && !lines.get(index).is_some_and(|line| {
-                line.unit == old.unit
-                    && line.external_item_ref == old.external_item_ref
-                    && (old.external_item_ref.is_some() || line.description == old.description)
-            })
+            && !lines.get(index).is_some_and(|line| line.same_goods_as(old))
         {
             checks.take_line(
                 index + 1,

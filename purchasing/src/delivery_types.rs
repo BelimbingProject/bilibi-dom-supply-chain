@@ -4,6 +4,21 @@
 use rust_decimal::Decimal;
 use std::time::SystemTime;
 
+/// An open order and the quantity still available for a new notice on each current line.
+#[derive(Clone, Debug)]
+pub struct SupplierOrder {
+    pub(crate) form_lines: std::collections::HashMap<i64, i64>,
+    pub order: crate::Order,
+    pub balances: std::collections::HashMap<i64, NoticeBalance>,
+}
+
+/// The part of an order line already announced and the part still available.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoticeBalance {
+    pub announced: Decimal,
+    pub available: Decimal,
+}
+
 /// A party the company ships through. Like a supplier it is deactivated,
 /// never deleted, and its code is fixed for good.
 #[derive(Clone, Debug)]
@@ -115,16 +130,18 @@ impl FreightStatus {
     }
 }
 
-/// One line of a delivery notice, against one current order line. `open` is
-/// what the supplier may still notice: the ordered quantity, minus what was
-/// received, minus what other open notices already claim.
+/// One line of a delivery notice. A draft can point to the current version of
+/// its order line. After submission, the line ID stays as recorded.
 #[derive(Clone, Debug)]
 pub struct DeliveryLine {
+    pub(crate) form_line_id: i64,
     pub id: i64,
     pub order_line_id: i64,
     pub line_number: i32,
     pub description: String,
     pub unit: String,
+    /// Forwarder portal reads mask `ordered`, `received`, `noticed_elsewhere`
+    /// and `open` with zero.
     pub ordered: Decimal,
     pub received: Decimal,
     pub noticed_elsewhere: Decimal,
@@ -163,6 +180,7 @@ pub struct DeliveryNotice {
     /// An ISO date (`YYYY-MM-DD`).
     pub expected_on: Option<String>,
     pub notes: Option<String>,
+    pub(crate) order_open: bool,
     /// Private Base Media attachment public IDs by document kind; access is
     /// checked by Base Media on every download.
     pub(crate) documents: std::collections::BTreeMap<DeliveryDocumentKind, String>,
@@ -201,6 +219,9 @@ pub struct NewDeliveryNotice {
 /// `lines`, when given, replaces every line.
 #[derive(Clone, Debug, Default)]
 pub struct DeliveryChanges {
+    /// The version read by the caller. Required when submitting edits. Any
+    /// supplied version must match the current record on save or submit.
+    pub expected_version: Option<i64>,
     pub reference: Option<String>,
     pub expected_on: Option<String>,
     pub notes: Option<String>,
@@ -260,6 +281,9 @@ pub struct NewFreightBill {
 /// A change to an undecided freight bill; only the fields given change.
 #[derive(Clone, Debug, Default)]
 pub struct FreightChanges {
+    /// The version read by the caller, with the same rules as
+    /// [`DeliveryChanges::expected_version`].
+    pub expected_version: Option<i64>,
     pub currency_code: Option<String>,
     pub amount: Option<String>,
     pub reference: Option<String>,
