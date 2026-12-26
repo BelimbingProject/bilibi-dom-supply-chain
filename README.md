@@ -57,7 +57,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 
 | Page | Path | Does |
 | --- | --- | --- |
-| Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate |
+| Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate, Link vendor for a supplier with no Core party |
 | Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, submit, approve or reject, cancel (each confirmed) and Create order |
 | Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; submit, approve or reject, cancel and Create order; search and the bell open this page |
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
@@ -125,7 +125,10 @@ creating a duplicate Core company, a repeated call returns the same supplier
 without recording an audit change, a missing capability, an archived buying
 company, an archived vendor with an existing relationship and non-positive
 party IDs are refused, and `create_supplier` still creates its own Core
-company.
+company. It then links a supplier that has no Core party to a vendor, taking it
+from an unused duplicate, and checks that the supplier's open order is sent the
+party and stays unchanged. A missing capability, an already linked supplier and
+a vendor on a supplier with orders or a landed cost are refused.
 
 The four-decimal price proof (`fixtures/walkthrough/src/fine_prices.rs`) takes a unit price of 0.0125 through a price agreement, a request, an order created and amended by the agent operations, the order event, a posted receipt and a return, and checks that each keeps it exactly and that a fifth decimal is refused.
 

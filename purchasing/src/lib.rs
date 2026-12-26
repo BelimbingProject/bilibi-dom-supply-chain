@@ -43,6 +43,7 @@ mod request_approval;
 mod request_guard;
 mod requests;
 mod returns;
+mod supplier_records;
 mod suppliers;
 mod tax_codes;
 mod validate;
@@ -76,6 +77,7 @@ pub use request_guard::{RequestSubmitGuard, SubmitGuardFuture, REQUEST_SUBMIT_GU
 pub use returns::{
     GoodsReturn, GoodsReturnLine, NewGoodsReturn, ReturnLineInput, ReturnQuery, ReturnStatus,
 };
+pub use supplier_records::{SupplierRecordCheck, SupplierRecordFuture, SUPPLIER_RECORD_CHECKS};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
@@ -297,6 +299,10 @@ pub struct SupplierChanges {
     pub country_iso: Option<String>,
     pub admin1_code: Option<String>,
     pub active: Option<bool>,
+    /// Links a supplier that has no Core party to a current vendor of its
+    /// company, as `(party_kind, party_id)`. A supplier with no records that
+    /// holds that party gives it up and is deactivated.
+    pub party: Option<(String, i64)>,
 }
 
 /// A company's tax code: a code fixed for good, a name, and a rate in
@@ -596,8 +602,8 @@ impl Purchasing {
         suppliers::list_in(&**client, scope.tenant(), companies, active_only).await
     }
 
-    /// Vendor relationships that are not purchasing rows yet.
-    pub(crate) async fn list_shared_parties(
+    /// Vendor relationships, each with the purchasing row that holds it.
+    pub(crate) async fn list_vendor_parties(
         &self,
         db: &Db,
         scope: &Scope,
@@ -605,7 +611,7 @@ impl Purchasing {
     ) -> Result<Vec<suppliers::SharedParty>> {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW).await?;
-        suppliers::shared_parties(&**client, scope.tenant(), company_id).await
+        suppliers::vendor_parties(&**client, scope.tenant(), company_id).await
     }
 
     /// Adds a supplier: `code` (unique in the company, fixed for good), `name`,
@@ -711,7 +717,8 @@ impl Purchasing {
         suppliers::get(client, scope.tenant(), company_id, supplier_id).await
     }
 
-    /// Changes a supplier's details or `active` flag; its code never changes.
+    /// Changes a supplier's details or `active` flag, or links its missing Core
+    /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
     /// Capability [`CONFIGURE`].
     pub async fn update_supplier(
@@ -729,7 +736,15 @@ impl Purchasing {
             company_id,
             CONFIGURE,
             "supply_chain.purchasing.supplier.update",
-            |tx| suppliers::update(&mut tx, scope.tenant(), company_id, supplier_id, changes)
+            |tx| suppliers::update(
+                &mut tx,
+                scope,
+                &self.parties,
+                &self.events,
+                company_id,
+                supplier_id,
+                changes
+            )
         )
     }
 

@@ -22,7 +22,7 @@ records; the schema is private.
 | `get_supplier` | `supply-chain.purchasing.view` | One supplier, or `None` |
 | `create_supplier` | `supply-chain.purchasing.configuration.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
 | `create_supplier_for_party` | `supply-chain.purchasing.configuration.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
-| `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag (`SupplierChanges`); the code never changes |
+| `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag, or links an unlinked supplier to a Core vendor (`SupplierChanges`); the code never changes |
 | `list_tax_codes` | `supply-chain.purchasing.view` | The company's tax codes by code: `code`, `name`, `rate` (a percentage), `active` |
 | `create_tax_code` | `supply-chain.purchasing.configuration.manage` | Adds a tax code |
 | `update_tax_code` | `supply-chain.purchasing.configuration.manage` | Changes the given `name`, `rate` or `active` flag (`TaxCodeChanges`) |
@@ -154,8 +154,22 @@ company, is refused as usual. It needs `admin.company.view` and
 
 `update_supplier` edits a linked supplier the same way as any other: only the
 fields in `SupplierChanges` change (`name`, contact facts, address, `active`),
-so a field a person changed stays until a later call names it. Its code and
-Core party never change.
+so a field a person changed stays until a later call names it. Its code never
+changes, and neither does a Core party once set.
+
+A supplier recorded before Core links has no party. Link it with **Link vendor**
+on the Suppliers page, or with `supply_chain.purchasing.supplier.update`
+(`company_id`, `supplier_id`, `party_kind`, `party_id`). The party must be a
+current vendor of the buying company; add it as a vendor in Core first. If
+another supplier already holds it, the same write takes the party from that
+duplicate and deactivates it, provided nothing names the duplicate: no order,
+order charge, price agreement or Receiving landed cost. Otherwise the link is
+refused. A module contributes its own check under
+`supply_chain/purchasing.supplier_record_checks`. Finance bills are not read
+here; they belong to the Core vendor, and ones that name an order need a
+supplier with that order. The supplier keeps its ID and orders. The same write records
+`supply_chain/purchasing.supplier_registered` for the supplier and for each of
+its open orders (submitted, approved, sent or partially received).
 
 A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to
@@ -519,6 +533,8 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
   "order_id": 42,
   "order_number": 7,
   "supplier_id": 9,
+  "supplier_party_kind": "company",
+  "supplier_party_id": 17,
   "currency_code": "MYR",
   "order_status": "submitted",
   "from_status": "approved",
@@ -550,6 +566,14 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 - `snapshot_key` is `status:<order_event_id>`, `approved:<order_event_id>`, `amendment:<amendment_id>`, `return:<return_id>` (for a return that keeps status unchanged), or `received:<seq>` (for a receipt or reversal that keeps status unchanged), respectively. The Base idempotency key is `<snapshot_key>:line:<line_id>` (line `0` for the empty part). Together with tenant and publisher it identifies one immutable fact. Repeated API calls are still judged by the facade's transition/count rules, not treated as new approvals or amendments.
 - These are lifecycle snapshots, not a continuously updated draft mirror. A returned draft can delete/replace lines without an amendment. Consumers needing exact snapshot membership must reconcile all parts of a completed batch, identified by tenant, publisher, event name and `snapshot_key`. Commit/stage incomplete parts successfully: refusing an early part while waiting for later parts would block them behind it.
 - Delivery is at least once and ordered per subscriber, tenant, **publisher** and subject. Using `order:<id>` in both Purchasing and Receiving does not order the two publishers together; Payables must tolerate a receipt arriving before its order fact. New subscribers replay retained events through Base Events; an absent Finance subscriber does not block Purchasing. Consumers own their serde types and projection; the JSON contract is the only dependency. See the Platform's `apps/base/events/README.md` for delivery, grants and replay.
+
+### Refresh existing order suppliers
+
+Each snapshot includes the supplier’s Core `supplier_party_kind` (company or person) and `supplier_party_id`. Both can be null for suppliers recorded before Core links and absent on earlier v1 events. Match by these IDs within the buying company, never by name or code.
+
+For an upgrade, run `supply_chain.purchasing.order.refresh_suppliers` with `company_id` and Purchasing view and configuration rights. Pass each non-null `record.next_after` as `after` on the next call. Each page covers up to 100 existing non-draft orders, excluding openings. The reviewed write reads the identities again under the company lock. It emits `supply_chain/purchasing.supplier_registered` v1 with the same supplier fields plus `order_id`, on subject `order:<id>`. Consumers can fill missing links even when the original events have expired. Rerunning the refresh publishes fresh identity facts without replaying approvals, receipts or quantities.
+
+`record.unlinked_order_ids` lists orders whose supplier has no Core identity. [Link each supplier](#suppliers-and-tax-codes) from Suppliers (**Link vendor**) or `supply_chain.purchasing.supplier.update`; that fills the links on its open orders, and running the refresh again covers closed and cancelled ones. The refresh itself accepts no caller-supplied identity.
 
 ## Reviewed amendment contract
 
@@ -606,7 +630,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   a FlexTable (column settings, row height and compact rows, sort on every
   column in memory over the facade's bounded list; the tax codes' sort
   query names carry a `tax_` prefix), the New supplier and New tax code
-  forms, and Deactivate/Activate per row, all under
+  forms, Deactivate/Activate per row, and Link vendor on a supplier with no
+  Core party, all under
   `configuration.manage`. A toggle names its row and sets the opposite of
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request

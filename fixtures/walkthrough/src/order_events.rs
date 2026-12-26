@@ -51,7 +51,9 @@ pub(super) async fn run(
 ) -> Result<()> {
     let p = services.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let supplier = p.list_suppliers(db, manager, COMPANY, true).await?[0].id;
+    let suppliers = p.list_suppliers(db, manager, COMPANY, true).await?;
+    let party = &suppliers[0];
+    let supplier = party.id;
     let mut input = NewOrder {
         supplier_id: Some(supplier),
         currency_code: "MYR".into(),
@@ -96,6 +98,15 @@ pub(super) async fn run(
             .await?,
     )?;
     let approval = facts(db, draft.id, "order_approved").await?;
+    check(
+        party.party_id.is_some()
+            && approval.iter().all(|part| {
+                part["supplier_id"] == supplier
+                    && part["supplier_party_kind"].as_str() == party.party_kind.as_deref()
+                    && part["supplier_party_id"].as_i64() == party.party_id
+            }),
+        "each approval part identifies the supplier by its Core party",
+    )?;
     check(
         approval.len() == 2
             && approval[0]["lines"][0]["id"] == approved.lines[0].id

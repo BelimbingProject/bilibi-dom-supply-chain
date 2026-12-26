@@ -1,7 +1,8 @@
 //! `/supply-chain/suppliers` (Bilimbi `Purchasing.Web.SuppliersLive`): the
 //! company's suppliers and tax codes, each in a FlexTable, with the add
-//! forms and the Deactivate/Activate toggle. Viewing needs
-//! `supply-chain.purchasing.view`; adding and toggling need
+//! forms, the Deactivate/Activate toggle and Link vendor on a supplier with
+//! no Core party. Viewing needs
+//! `supply-chain.purchasing.view`; adding, toggling and linking need
 //! `supply-chain.purchasing.configuration.manage`, read again on every
 //! write event and checked by the shared operation once more.
 //!
@@ -17,7 +18,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
+    params, Button, Choice, ColumnsOutcome, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
     ListColumns, ListSpec, ListState, RowMode, SortDir,
 };
 use serde_json::Value;
@@ -86,8 +87,14 @@ struct View<'a> {
     supplier_company: Html,
     tax_company: Html,
     company_filter: Html,
+    link: Option<LinkForm<'a>>,
     suppliers: Html,
     tax_codes: Html,
+}
+
+struct LinkForm<'a> {
+    supplier: &'a str,
+    party: Option<Field>,
 }
 
 pub(super) struct Suppliers {
@@ -100,6 +107,8 @@ pub(super) struct Suppliers {
     tax_code_form: HashMap<String, String>,
     suppliers: Vec<Supplier>,
     shared: Vec<SharedParty>,
+    linking: Option<i64>,
+    candidates: Vec<SharedParty>,
     tax_codes: Vec<TaxCode>,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
@@ -158,6 +167,8 @@ impl Suppliers {
             tax_code_form: HashMap::new(),
             suppliers: Vec::new(),
             shared: Vec::new(),
+            linking: None,
+            candidates: Vec::new(),
             tax_codes: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -233,11 +244,31 @@ impl Suppliers {
             self.supplier_form.get("company_id").map(String::as_str),
         ) {
             Some(company) if self.supplier_open => {
-                or_empty(purchasing.list_shared_parties(db, scope, company).await)?
+                let mut parties =
+                    or_empty(purchasing.list_vendor_parties(db, scope, company).await)?;
+                parties.retain(|party| party.holder.is_none());
+                parties
             }
             _ => Vec::new(),
         };
+        let linking = self
+            .linking_supplier()
+            .filter(|_| self.can_configure)
+            .map(|supplier| (supplier.id, supplier.company_id));
+        self.linking = linking.map(|(id, _)| id);
+        self.candidates = match linking {
+            Some((_, company)) => {
+                or_empty(purchasing.list_vendor_parties(db, scope, company).await)?
+            }
+            None => Vec::new(),
+        };
         Ok(())
+    }
+
+    fn linking_supplier(&self) -> Option<&Supplier> {
+        self.suppliers
+            .iter()
+            .find(|supplier| Some(supplier.id) == self.linking && supplier.party_id.is_none())
     }
 
     async fn event(
@@ -280,12 +311,18 @@ impl Suppliers {
                     self.company_search = value.clone();
                 }
             }
-            "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code" => {
+            "close_link" => {
+                self.linking = None;
+                self.rows_changed = false;
+            }
+            "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code"
+            | "open_link" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 self.rows_changed = false;
                 if !self.can_configure {
                     self.supplier_open = false;
                     self.tax_open = false;
+                    self.linking = None;
                     self.flash.forbidden("configure purchasing");
                 } else {
                     match kind {
@@ -299,11 +336,17 @@ impl Suppliers {
                             self.supplier_open = false;
                         }
                         "close_tax_code" => self.tax_open = false,
+                        "open_link" => {
+                            self.linking = id(payload, "id");
+                            self.supplier_open = false;
+                            self.tax_open = false;
+                        }
                         _ => {}
                     }
                 }
             }
-            "save_supplier" | "toggle_supplier" | "save_tax_code" | "toggle_tax_code" => {
+            "save_supplier" | "toggle_supplier" | "save_link" | "save_tax_code"
+            | "toggle_tax_code" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if self.can_configure {
                     self.write(db, scope, credential, kind, payload).await?;
@@ -441,6 +484,40 @@ impl Suppliers {
                     Err(message) => self.flash.error(message),
                 }
             }
+            "save_link" => {
+                let Some(shown) = self.linking_supplier() else {
+                    self.flash.error("That supplier is no longer available.");
+                    return Ok(());
+                };
+                let (company, supplier) = (shown.company_id, shown.id);
+                let Some((kind, party)) = payload
+                    .get("link[party]")
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.split_once(':'))
+                    .and_then(|(kind, id)| Some((kind, id.parse::<i64>().ok()?)))
+                else {
+                    self.flash.error("Choose the Core vendor.");
+                    return Ok(());
+                };
+                match run!(
+                    crate::agent_operations::suppliers::UPDATE,
+                    serde_json::json!({
+                        "company_id": company, "supplier_id": supplier,
+                        "party_kind": kind, "party_id": party,
+                    }),
+                )
+                .await?
+                {
+                    Ok(saved) => {
+                        self.linking = None;
+                        self.flash.success(format!(
+                            "Supplier {} is now linked to its Core vendor.",
+                            saved.text("code")?
+                        ));
+                    }
+                    Err(message) => self.flash.error(message),
+                }
+            }
             "toggle_tax_code" => {
                 let Some(shown) = id(payload, "id")
                     .and_then(|id| self.tax_codes.iter().find(|tax_code| tax_code.id == id))
@@ -507,7 +584,34 @@ impl Suppliers {
         } else {
             Html::EMPTY
         };
+        let link = self.linking_supplier().map(|supplier| LinkForm {
+            supplier: &supplier.name,
+            party: (!self.candidates.is_empty()).then(|| {
+                Field::in_form("link", "party")
+                    .label("Core vendor")
+                    .kind(InputKind::Select)
+                    .prompt("Choose")
+                    .options(
+                        self.candidates
+                            .iter()
+                            .map(|party| {
+                                let mut label = if party.kind == "person" {
+                                    format!("{} (person)", party.name)
+                                } else {
+                                    format!("{} {}", party.code, party.name)
+                                };
+                                if let Some((_, code)) = &party.holder {
+                                    label.push_str(&format!(" (on supplier {code})"));
+                                }
+                                Choice::new(&label, format!("{}:{}", party.kind, party.id))
+                            })
+                            .collect(),
+                    )
+                    .required()
+            }),
+        });
         View {
+            link,
             flash: self.flash.map(),
             actions,
             supplier_open: self.supplier_open,
@@ -566,6 +670,18 @@ impl Suppliers {
                     supplier.id,
                     supplier.active,
                 )?;
+                if supplier.party_id.is_none() {
+                    let value = supplier.id.to_string();
+                    row.actions.push(&render(&Button {
+                        id: &format!("supplier-link-{}", supplier.id),
+                        button_type: "button",
+                        event: "open_link",
+                        name: "id",
+                        value: &value,
+                        body: Html::text("Link vendor"),
+                        ..Button::default()
+                    })?);
+                }
             }
             rows.push(row);
         }

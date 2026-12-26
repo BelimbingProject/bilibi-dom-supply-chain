@@ -11,6 +11,38 @@ pub(crate) const APPROVED: &str = "supply_chain/purchasing.order_approved";
 pub(crate) const AMENDED: &str = "supply_chain/purchasing.order_amended";
 pub(crate) const STATUS_CHANGED: &str = "supply_chain/purchasing.order_status_changed";
 
+/// Tells consumers which Core party supplies each linked order, without
+/// replaying approvals, receipts or quantities.
+pub(crate) async fn publish_supplier_links(
+    events: &Events,
+    tx: &mut MutationTransaction<'_>,
+    links: &[Value],
+) -> Result<()> {
+    let seq: i64 = tx
+        .sql()
+        .query_one(
+            "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
+            &[],
+        )
+        .await?
+        .get(0);
+    for link in links {
+        let order = link["order_id"].as_i64().ok_or(Error::Internal)?;
+        events
+            .record(
+                tx,
+                NewEvent {
+                    name: crate::party_sync::SUPPLIER_REGISTERED,
+                    subject: &format!("order:{order}"),
+                    key: &format!("order-supplier:{seq}:{order}"),
+                    payload: link.clone(),
+                },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 pub(crate) struct OrderBefore {
     status: OrderStatus,
     amendment_count: i32,
@@ -200,6 +232,9 @@ async fn snapshot(
     if let Some(id) = amendment {
         publications.push((AMENDED, format!("amendment:{id}")));
     }
+    // A supplier first registered by a different module need never have
+    // emitted supplier_registered. Send the immutable Core identity too.
+    let supplier = order.supplier.as_ref().ok_or(Error::Internal)?;
     let subject = format!("order:{}", order.id);
     for (name, snapshot_key) in publications {
         for (index, line) in lines.iter().enumerate() {
@@ -210,6 +245,7 @@ async fn snapshot(
                 payload: json!({
                     "company_id": company, "order_id": order.id,
                     "order_number": order.order_number, "supplier_id": order.supplier_id,
+                    "supplier_party_kind": supplier.party_kind, "supplier_party_id": supplier.party_id,
                     "currency_code": order.currency_code, "order_status": order.status.as_str(),
                     "from_status": from.as_str(), "amendment_count": order.amendment_count,
                     "order_event_id": history, "amendment_id": amendment,

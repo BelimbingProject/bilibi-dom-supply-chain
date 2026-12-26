@@ -342,13 +342,26 @@ async fn insert(
             })
         })
         .await?;
-    let subject = format!("supplier:{}", created.id);
-    let key = format!(
+    register(events, tx, &created, registration_key(&created)).await?;
+    Ok(created)
+}
+
+fn registration_key(supplier: &Supplier) -> String {
+    format!(
         "{}:{}:{}",
         crate::party_sync::SUPPLIER_REGISTERED,
-        company_id,
-        created.id
-    );
+        supplier.company_id,
+        supplier.id
+    )
+}
+
+async fn register(
+    events: &bilibi_events::Events,
+    tx: &mut MutationTransaction<'_>,
+    supplier: &Supplier,
+    key: String,
+) -> Result<()> {
+    let subject = format!("supplier:{}", supplier.id);
     events
         .record(
             tx,
@@ -357,17 +370,17 @@ async fn insert(
                 subject: &subject,
                 key: &key,
                 payload: json!({
-                    "company_id": company_id,
-                    "supplier_id": created.id,
-                    "party_kind": created.party_kind,
-                    "party_id": created.party_id,
-                    "code": created.code,
-                    "name": created.name,
+                    "company_id": supplier.company_id,
+                    "supplier_id": supplier.id,
+                    "party_kind": supplier.party_kind,
+                    "party_id": supplier.party_id,
+                    "code": supplier.code,
+                    "name": supplier.name,
                 }),
             },
         )
         .await?;
-    Ok(created)
+    Ok(())
 }
 
 /// The buying company's supplier already bound to this Core company, if any.
@@ -564,51 +577,51 @@ fn company_errors(
         .collect()
 }
 
-/// A vendor relationship whose organisation is not yet a purchasing supplier.
+/// A vendor relationship and the purchasing supplier that holds it, if any.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedParty {
     pub kind: String,
     pub id: i64,
     pub code: String,
     pub name: String,
+    /// The holding supplier's ID and code.
+    pub holder: Option<(i64, String)>,
 }
 
-pub(crate) async fn shared_parties(
+pub(crate) async fn vendor_parties(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
 ) -> Result<Vec<SharedParty>> {
     let rows = client
         .query(
-            "SELECT 'company', c.id, c.code, c.name \
+            "SELECT 'company', c.id, c.code, c.name, s.id, s.code \
              FROM company_relationships r \
              JOIN company_relationship_roles role \
                ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
              JOIN companies c \
                ON c.tenant_id = r.tenant_id AND c.id = r.target_organisation_id AND c.deleted_at IS NULL \
+             LEFT JOIN supply_chain_purchasing_suppliers s \
+               ON s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+              AND s.party_kind = 'company' AND s.party_id = c.id \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_organisation_id IS NOT NULL \
                AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
                AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
-               AND NOT EXISTS ( \
-                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
-                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
-                   AND s.party_kind = 'company' AND s.party_id = c.id) \
              UNION ALL \
-             SELECT 'person', p.id, '', p.name \
+             SELECT 'person', p.id, '', p.name, s.id, s.code \
              FROM company_relationships r \
              JOIN company_relationship_roles role \
                ON role.tenant_id = r.tenant_id AND role.id = r.role_id AND role.code = 'vendor' \
              JOIN persons p \
                ON p.tenant_id = r.tenant_id AND p.id = r.target_person_id AND p.retired_at IS NULL \
+             LEFT JOIN supply_chain_purchasing_suppliers s \
+               ON s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
+              AND s.party_kind = 'person' AND s.party_id = p.id \
              WHERE r.tenant_id = $1 AND r.source_organisation_id = $2 AND r.unlinked_at IS NULL \
                AND r.target_person_id IS NOT NULL \
                AND (r.effective_from IS NULL OR r.effective_from <= (SELECT base_company_today($1,$2))) \
                AND (r.effective_to IS NULL OR r.effective_to >= (SELECT base_company_today($1,$2))) \
-               AND NOT EXISTS ( \
-                 SELECT 1 FROM supply_chain_purchasing_suppliers s \
-                 WHERE s.tenant_id = r.tenant_id AND s.company_id = r.source_organisation_id \
-                   AND s.party_kind = 'person' AND s.party_id = p.id) \
              ORDER BY 3, 4",
             &[&tenant, &company_id],
         )
@@ -620,6 +633,9 @@ pub(crate) async fn shared_parties(
                 id: row.try_get(1)?,
                 code: row.try_get(2)?,
                 name: row.try_get(3)?,
+                holder: row
+                    .try_get::<_, Option<i64>>(4)?
+                    .zip(row.try_get::<_, Option<String>>(5)?),
             })
         })
         .collect()
@@ -704,63 +720,213 @@ fn apply(
     checks.finish().map(|()| next)
 }
 
+pub(crate) struct Update {
+    current: Supplier,
+    next: Supplier,
+    pub(crate) link: Option<SharedParty>,
+}
+
 pub(crate) async fn prepare_update(
+    client: &(impl GenericClient + Sync),
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    company_id: i64,
+    supplier_id: i64,
+    changes: &SupplierChanges,
+) -> Result<std::result::Result<Update, Refusal>> {
+    let Some(current) = get(client, scope.tenant(), company_id, supplier_id).await? else {
+        return Ok(Err(Refusal::SupplierNotFound));
+    };
+    let mut next = match apply(&current, changes) {
+        Ok(next) => next,
+        Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
+    };
+    let link = match &changes.party {
+        None => None,
+        Some((kind, id)) => match linkable(client, scope, parties, &current, kind, *id).await? {
+            Ok(party) => {
+                next.party_kind = Some(party.kind.clone());
+                next.party_id = Some(party.id);
+                Some(party)
+            }
+            Err(message) => {
+                return Ok(Err(Refusal::Invalid(vec![FieldError::new(
+                    "party_id", message,
+                )])))
+            }
+        },
+    };
+    Ok(Ok(Update {
+        current,
+        next,
+        link,
+    }))
+}
+
+/// The vendor an unlinked supplier may be linked to: one of its company's
+/// vendors that no supplier with records holds, and for a company, one Core
+/// still proves.
+async fn linkable(
+    client: &(impl GenericClient + Sync),
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    supplier: &Supplier,
+    kind: &str,
+    id: i64,
+) -> Result<std::result::Result<SharedParty, String>> {
+    if supplier.party_id.is_some() {
+        return Ok(Err("cannot change once the supplier is linked".into()));
+    }
+    let Some(party) = vendor_parties(client, scope.tenant(), supplier.company_id)
+        .await?
+        .into_iter()
+        .find(|party| party.kind == kind && party.id == id)
+    else {
+        return Ok(Err(
+            "must be a current vendor of this company; add it as a vendor in Core first".into(),
+        ));
+    };
+    if let Some((holder, code)) = &party.holder {
+        let tenant = scope.tenant();
+        if crate::supplier_records::any(client, tenant, supplier.company_id, *holder).await? {
+            return Ok(Err(format!(
+                "belongs to supplier {code}, which has orders or other records, so it cannot be moved"
+            )));
+        }
+    }
+    if party.kind == "company" {
+        let organisation = bilibi_party_ids::OrganisationId::new(party.id)
+            .map_err(|_| bilibi_database::Error::Invalid)?;
+        match parties.organisation(client, scope, organisation).await {
+            Ok(_) => {}
+            Err(bilibi_database::Error::NotFound | bilibi_database::Error::Forbidden) => {
+                return Ok(Err("is archived or not available".into()))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Ok(party))
+}
+
+/// The supplier's orders still in progress, whose published facts a new party
+/// link must reach.
+pub(crate) async fn open_order_ids(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     supplier_id: i64,
-    changes: &SupplierChanges,
-) -> Result<std::result::Result<(Supplier, Supplier), Refusal>> {
-    let Some(current) = get(client, tenant, company_id, supplier_id).await? else {
-        return Ok(Err(Refusal::SupplierNotFound));
-    };
-    let next = match apply(&current, changes) {
-        Ok(next) => next,
-        Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
-    };
-    Ok(Ok((current, next)))
+) -> Result<Vec<i64>> {
+    client
+        .query(
+            "SELECT id FROM supply_chain_purchasing_orders \
+             WHERE tenant_id=$1 AND company_id=$2 AND supplier_id=$3 AND NOT opening \
+               AND status IN ('submitted','approved','sent','partially_received') \
+             ORDER BY id",
+            &[&tenant, &company_id, &supplier_id],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok(row.try_get(0)?))
+        .collect()
 }
 
 pub(crate) async fn update(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    events: &bilibi_events::Events,
     company_id: i64,
     supplier_id: i64,
     changes: &SupplierChanges,
 ) -> Result<Outcome<Supplier>> {
-    let (current, next) =
-        match prepare_update(tx.sql(), tenant, company_id, supplier_id, changes).await? {
-            Ok(pair) => pair,
-            Err(refusal) => return Ok(Outcome::Refused(refusal)),
-        };
+    let Update {
+        current,
+        next,
+        link,
+    } = match prepare_update(tx.sql(), scope, parties, company_id, supplier_id, changes).await? {
+        Ok(update) => update,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let duplicate = match link.as_ref().and_then(|party| party.holder.as_ref()) {
+        Some((holder, _)) => Some(
+            get(tx.sql(), scope.tenant(), company_id, *holder)
+                .await?
+                .ok_or(bilibi_database::Error::Internal)?,
+        ),
+        None => None,
+    };
     let updated = tx
         .mutate(move |sql| {
             Box::pin(async move {
+                let mut changes = Vec::with_capacity(2);
+                if let Some(duplicate) = duplicate {
+                    let row = sql
+                        .query_one(
+                            &format!(
+                                "UPDATE supply_chain_purchasing_suppliers SET party_kind=NULL,party_id=NULL,active=false,updated_at=now() AT TIME ZONE 'UTC' \
+                                 WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
+                            ),
+                            &[&company_id, &duplicate.id],
+                        )
+                        .await?;
+                    changes.push(Change {
+                        kind: "supply_chain.purchasing.supplier".into(),
+                        id: duplicate.id,
+                        old: to_json(&duplicate),
+                        new: to_json(&from_row(&row)?),
+                    });
+                }
                 let row = sql
                     .query_one(
                         &format!(
-                            "UPDATE supply_chain_purchasing_suppliers SET name=$3,contact_name=$4,email=$5,phone=$6,address_line1=$7,address_line2=$8,address_line3=$9,locality=$10,postcode=$11,country_iso=$12,admin1_code=$13,active=$14,updated_at=now() AT TIME ZONE 'UTC' \
+                            "UPDATE supply_chain_purchasing_suppliers SET name=$3,contact_name=$4,email=$5,phone=$6,address_line1=$7,address_line2=$8,address_line3=$9,locality=$10,postcode=$11,country_iso=$12,admin1_code=$13,active=$14,party_kind=$15,party_id=$16,updated_at=now() AT TIME ZONE 'UTC' \
                              WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
                         ),
                         &[
                             &company_id, &current.id, &next.name, &next.contact_name, &next.email,
                             &next.phone, &next.address_line1, &next.address_line2, &next.address_line3,
                             &next.locality, &next.postcode, &next.country_iso, &next.admin1_code,
-                            &next.active,
+                            &next.active, &next.party_kind, &next.party_id,
                         ],
                     )
                     .await?;
                 let updated = from_row(&row)?;
-                let change = Change {
+                changes.push(Change {
                     kind: "supply_chain.purchasing.supplier".into(),
                     id: updated.id,
                     old: to_json(&current),
                     new: to_json(&updated),
-                };
-                Ok((updated, vec![change]))
+                });
+                Ok((updated, changes))
             })
         })
         .await?;
+    if link.is_some() {
+        // A supplier that gave up a vendor keeps its earlier registration
+        // event, so each link needs a key of its own.
+        let seq: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
+                &[],
+            )
+            .await?
+            .get(0);
+        let key = format!("{}:{seq}", registration_key(&updated));
+        register(events, tx, &updated, key).await?;
+        let links: Vec<Value> = open_order_ids(tx.sql(), scope.tenant(), company_id, supplier_id)
+            .await?
+            .into_iter()
+            .map(|order_id| {
+                json!({
+                    "company_id": company_id, "order_id": order_id,
+                    "supplier_id": updated.id, "party_kind": updated.party_kind,
+                    "party_id": updated.party_id, "code": updated.code, "name": updated.name,
+                })
+            })
+            .collect();
+        crate::order_events::publish_supplier_links(events, tx, &links).await?;
+    }
     Ok(Outcome::Saved(updated))
 }
 
