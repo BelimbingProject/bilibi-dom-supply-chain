@@ -11,7 +11,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, ConfirmDialog, EmptyState, Fact, Facts, FlashMap,
+    params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, FlashMap,
     FlexRow, Html, ListColumns, ListSpec, ListState, RecordLink,
 };
 use serde_json::{json, Value};
@@ -32,7 +32,6 @@ struct DetailView<'a> {
     facts: Html,
     lines: Html,
     actions: Html,
-    dialog: Html,
     missing: Html,
 }
 
@@ -45,7 +44,6 @@ pub(super) struct ReturnPage {
     minor_units: u32,
     can_manage: bool,
     review: Option<crate::return_approval::SubmitReview>,
-    cancelling: bool,
     actors: HashMap<i64, String>,
     flash: Flash,
 }
@@ -60,7 +58,6 @@ impl ReturnPage {
             minor_units: crate::money::DEFAULT_MINOR_UNITS,
             can_manage: false,
             review: None,
-            cancelling: false,
             actors: HashMap::new(),
             flash: Flash::default(),
         }
@@ -134,7 +131,6 @@ impl ReturnPage {
             self.actors = self.core.resolve_users(db, scope, ids).await?;
         } else {
             self.actors.clear();
-            self.cancelling = false;
         }
         Ok(())
     }
@@ -167,7 +163,6 @@ impl ReturnPage {
                     self.flash.error(crate::Refusal::RuleChanged.text());
                     return Ok(());
                 };
-                self.cancelling = false;
                 input["expected"] = json!(review.expected);
                 let message = if review.requires_approval {
                     "Return sent for approval."
@@ -176,14 +171,7 @@ impl ReturnPage {
                 };
                 (crate::agent_contracts::RETURN_SUBMIT, message)
             }
-            "cancel_return" => {
-                self.cancelling = !goods.approval_pending
-                    && matches!(goods.status, ReturnStatus::Draft | ReturnStatus::Submitted);
-                return Ok(());
-            }
-            "confirm" if std::mem::take(&mut self.cancelling) => {
-                (crate::agent_contracts::RETURN_CANCEL, "Return cancelled.")
-            }
+            "cancel_return" => (crate::agent_contracts::RETURN_CANCEL, "Return cancelled."),
             _ => return Ok(()),
         };
         match super::calls::submit(db, &self.core, scope, credential, event, contract, input)
@@ -203,24 +191,6 @@ impl ReturnPage {
         } else {
             format!("{amount} {}", self.currency_code)
         }
-    }
-
-    fn dialog(&self, goods: &GoodsReturn) -> Result<Html> {
-        if !self.cancelling {
-            return Ok(Html::EMPTY);
-        }
-        render(
-            &ConfirmDialog {
-                id: "return-confirm",
-                consequence: &format!("Cancel purchase return #{}?", goods.return_number),
-                detail: "This cannot be undone.",
-                confirm: "Yes, cancel return",
-                working: "Cancelling…",
-                confirm_event: "confirm",
-                cancel_event: "dismiss",
-            }
-            .destructive(),
-        )
     }
 
     pub(super) fn render(&self) -> Result<String> {
@@ -260,7 +230,6 @@ impl ReturnPage {
                 facts: Html::EMPTY,
                 lines: Html::EMPTY,
                 actions: Html::EMPTY,
-                dialog: Html::EMPTY,
                 missing,
             }
             .render()
@@ -406,7 +375,6 @@ impl ReturnPage {
             facts,
             lines,
             actions,
-            dialog: self.dialog(goods)?,
             missing,
         }
         .render()
@@ -425,8 +393,7 @@ impl LiveState<Scope, Error> for ReturnPage {
                 match text(payload, "type") {
                     "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
                     "return_lines_grid" => {}
-                    "dismiss" => self.cancelling = false,
-                    "submit_return" | "cancel_return" | "confirm" => {
+                    "submit_return" | "cancel_return" => {
                         self.act(request.db, request.scope, request.credential, payload)
                             .await?;
                     }

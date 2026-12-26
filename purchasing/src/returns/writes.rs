@@ -6,7 +6,6 @@ use super::{
     load, to_json, validate_lines, GoodsReturn, NewGoodsReturn, ReturnQuery, ReturnStatus, COLUMNS,
     LINE_COLUMNS,
 };
-use crate::approvals::{self, Document};
 use crate::order_events::{self, before};
 use crate::orders::{self, actor, locked, set_received, transition_in, Stamps};
 use crate::validate::{optional_text, reason};
@@ -473,7 +472,7 @@ pub(crate) async fn apply_workflow_outcome(
         return Err(Error::Conflict);
     }
     let note = optional_text("reason", reason_text, 500).map_err(|_| Error::Invalid)?;
-    let (target, stamps, message) = match outcome {
+    let (target, stamps) = match outcome {
         ApprovalOutcome::Approved => {
             let order = locked(tx, scope, company_id, current.order_id)
                 .await?
@@ -492,25 +491,9 @@ pub(crate) async fn apply_workflow_outcome(
             .await?;
             return Ok(());
         }
-        ApprovalOutcome::Rejected => (
-            "cancelled",
-            "cancelled_at=clock_timestamp()",
-            "was rejected",
-        ),
-        ApprovalOutcome::Recalled => (
-            "draft",
-            "submitted_by_user_id=NULL,submitted_at=NULL",
-            "was returned to draft",
-        ),
+        ApprovalOutcome::Rejected => ("cancelled", "cancelled_at=clock_timestamp()"),
+        ApprovalOutcome::Recalled => ("draft", "submitted_by_user_id=NULL,submitted_at=NULL"),
     };
-    approvals::refused(
-        tx,
-        scope,
-        &Document::goods_return(&current),
-        message,
-        reason_text,
-    )
-    .await?;
     let actor = actor(scope);
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -558,17 +541,6 @@ pub(crate) async fn cancel(
             status: current.status.as_str(),
             target: "cancelled",
         }));
-    }
-    if current.status == ReturnStatus::Submitted {
-        let document = Document::goods_return(&current);
-        approvals::refused(
-            tx,
-            scope,
-            &document,
-            "was cancelled",
-            current.reason.as_deref().unwrap_or_default(),
-        )
-        .await?;
     }
     let actor = actor(scope);
     let from_status = current.status.as_str();

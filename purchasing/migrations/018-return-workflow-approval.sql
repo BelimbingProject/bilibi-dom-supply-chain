@@ -14,10 +14,6 @@ ALTER TABLE supply_chain_purchasing_returns
   ADD CONSTRAINT supply_chain_purchasing_returns_approval_pending
     CHECK (NOT approval_pending OR (status = 'submitted' AND approval_request_id IS NOT NULL));
 
-CREATE INDEX supply_chain_purchasing_returns_approval_request_index
-  ON supply_chain_purchasing_returns (tenant_id, approval_request_id)
-  WHERE approval_request_id IS NOT NULL;
-
 CREATE OR REPLACE FUNCTION supply_chain_purchasing_return_header_rules() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

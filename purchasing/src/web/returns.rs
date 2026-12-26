@@ -312,16 +312,20 @@ impl Returns {
                 .error("Enter the number of a purchase order with received goods.");
             return Ok(());
         };
-        let lines: Vec<_> = order
-            .lines
+        let mut quantities: Vec<_> = self
+            .form
             .iter()
-            .filter_map(|line| {
-                let qty = self
-                    .form
-                    .get(&format!("return[quantity][{}]", line.id))?
-                    .trim();
-                (!qty.is_empty()).then(|| json!({"order_line_id": line.id, "quantity": qty}))
+            .filter_map(|(key, value)| {
+                let line = key.strip_prefix("return[quantity][")?.strip_suffix(']')?;
+                let quantity = value.trim();
+                (!quantity.is_empty())
+                    .then(|| (params::positive_id(Some(line)).unwrap_or(0), quantity))
             })
+            .collect();
+        quantities.sort_unstable_by_key(|&(line, _)| line);
+        let lines: Vec<_> = quantities
+            .into_iter()
+            .map(|(line, quantity)| json!({"order_line_id": line, "quantity": quantity}))
             .collect();
         if lines.is_empty() {
             self.flash.error("Enter the quantity to return.");

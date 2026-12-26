@@ -13,14 +13,12 @@ use bilibi_authz::SystemAuthentication;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::Events;
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_notifications::TodoAmount;
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
-    ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
-    ApprovalFactKind, ApprovalIdentities, ApprovalMode, ApprovalOutcome, ApprovalPolicy,
-    ApprovalSeat, ApprovalSelector, ApprovalStage, ApprovalSubject, ApprovalSummary,
-    Contribution as WorkflowContribution, Engine, Load, Operation, OwnerFuture, Request as Move,
-    Subject, SubjectAdapter, CONTRIBUTIONS,
+    ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
+    ApprovalMode, ApprovalOutcome, ApprovalPolicy, ApprovalSeat, ApprovalSelector, ApprovalStage,
+    ApprovalSubject, ApprovalSummary, Contribution as WorkflowContribution, Engine, Load,
+    Operation, OwnerFuture, Request as Move, Subject, SubjectAdapter, CONTRIBUTIONS,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -70,7 +68,7 @@ pub(crate) const PURCHASE_RETURN_CASE: ApprovalCase = ApprovalCase {
     delegation_contract: DELEGATION_CONTRACT,
     revoke_contract: REVOKE_CONTRACT,
     review_contract: REVIEW_CONTRACT,
-    facts: &[("amount", ApprovalFactKind::Money)],
+    facts: &[],
     relationships: &[],
     required_capabilities: &[APPROVE_ORDERS],
     distinct_stages: true,
@@ -78,7 +76,7 @@ pub(crate) const PURCHASE_RETURN_CASE: ApprovalCase = ApprovalCase {
     reason_characters: 500,
     reason_bytes: 2000,
     allow_preparer: false,
-    delegation: true,
+    delegation: false,
     forbid_impersonation: false,
     step_up: None,
 };
@@ -397,12 +395,13 @@ struct ReturnReviews {
     authentication: Arc<Authentication>,
 }
 
-fn capability(access: ApprovalAccess) -> &'static str {
+fn capability(access: ApprovalAccess) -> Result<&'static str> {
     match access {
-        ApprovalAccess::Read => VIEW,
-        ApprovalAccess::Submit | ApprovalAccess::Recall => MANAGE_ORDERS,
-        ApprovalAccess::Decide | ApprovalAccess::Delegate => APPROVE_ORDERS,
-        ApprovalAccess::Policy | ApprovalAccess::Review => CONFIGURE,
+        ApprovalAccess::Read => Ok(VIEW),
+        ApprovalAccess::Submit | ApprovalAccess::Recall => Ok(MANAGE_ORDERS),
+        ApprovalAccess::Decide => Ok(APPROVE_ORDERS),
+        ApprovalAccess::Policy | ApprovalAccess::Review => Ok(CONFIGURE),
+        ApprovalAccess::Delegate => Err(Error::Forbidden),
     }
 }
 
@@ -482,13 +481,7 @@ fn build_subject(
     ApprovalSubject {
         company: company_id,
         revision: format!("v{}", goods.version),
-        facts: BTreeMap::from([(
-            "amount".into(),
-            ApprovalFact::Money {
-                currency: order.currency_code.clone(),
-                value: total.to_string(),
-            },
-        )]),
+        facts: BTreeMap::new(),
         preparers,
         beneficiaries: ApprovalIdentities::default(),
         label: format!(
@@ -533,16 +526,6 @@ impl ApprovalAdapter for ReturnReviews {
         case == CASE
     }
 
-    fn todo_amount(&self, subject: &ApprovalSubject) -> Option<TodoAmount> {
-        let ApprovalFact::Money { currency, value } = subject.facts.get("amount")? else {
-            return None;
-        };
-        Some(TodoAmount {
-            currency: currency.clone(),
-            value: value.parse().ok()?,
-        })
-    }
-
     fn authorize_company<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -551,7 +534,7 @@ impl ApprovalAdapter for ReturnReviews {
         access: ApprovalAccess,
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
-            bilibi_company::authorize_work_target(sql, scope, company, capability(access)).await?;
+            bilibi_company::authorize_work_target(sql, scope, company, capability(access)?).await?;
             Ok(())
         })
     }

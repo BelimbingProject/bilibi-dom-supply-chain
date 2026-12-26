@@ -399,7 +399,7 @@ pub(crate) async fn run_proofs(
         .await?;
 
     // 3. Published rule: route through Base Workflow, refuse cancel/self-approval,
-    //    test recall + resubmit, rejection (releasing reservation + notice) and
+    //    test recall + resubmit, rejection (releasing the reservation) and
     //    final approval (posting + outbox snapshot).
     let ruled_draft_html = render_page(
         db,
@@ -516,15 +516,6 @@ pub(crate) async fn run_proofs(
             .await?,
         "resubmit recalled return",
     )?;
-    let notices_pre_reject: i64 = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT count(*) FROM notifications WHERE tenant_id=$1",
-            &[&manager.tenant()],
-        )
-        .await?
-        .get(0);
     let rejected = vote(
         db,
         services,
@@ -535,20 +526,22 @@ pub(crate) async fn run_proofs(
         "Supplier sent replacement parts",
     )
     .await?;
-    let notices_post_reject: i64 = db
+    let outcome_notice = db
         .get()
         .await?
-        .query_one(
-            "SELECT count(*) FROM notifications WHERE tenant_id=$1",
-            &[&manager.tenant()],
+        .query_opt(
+            "SELECT id FROM notifications WHERE tenant_id=$1 AND title=$2 LIMIT 1",
+            &[
+                &manager.tenant(),
+                &format!("Purchase return {} was rejected", rejected.return_number),
+            ],
         )
-        .await?
-        .get(0);
+        .await?;
     check(
         rejected.status == ReturnStatus::Cancelled
             && !rejected.approval_pending
-            && notices_post_reject > notices_pre_reject,
-        "Workflow rejection cancels return, notifies submitter and releases reserved quantity",
+            && outcome_notice.is_none(),
+        "Workflow rejection cancels the return without a Purchasing outcome notice",
     )?;
 
     // Because rejection released the 7 reserved units, a new return of 5 succeeds,

@@ -296,7 +296,7 @@ inventory::submit! {
             ("toggle_agreement", crate::agent_contracts::PRICE_SAVE),
             ("save_return", crate::agent_contracts::RETURN_SAVE),
             ("submit_return", crate::agent_contracts::RETURN_SUBMIT),
-            ("confirm", crate::agent_contracts::RETURN_CANCEL),
+            ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
         pending: Pending::Temporary {
             events: &[
