@@ -3,8 +3,8 @@
 
 use super::{
     company_of, from_row, insert_event, insert_lines, line_from_row, line_json, list, list_in,
-    load, to_json, validate_lines, GoodsReturn, NewGoodsReturn, ReturnQuery, ReturnStatus, COLUMNS,
-    LINE_COLUMNS,
+    load, reserved, to_json, validate_lines, GoodsReturn, NewGoodsReturn, ReturnQuery, ReturnStatus,
+    COLUMNS, LINE_COLUMNS,
 };
 use crate::order_events::{self, before};
 use crate::orders::{self, actor, locked, set_received, transition_in, Stamps};
@@ -178,24 +178,25 @@ async fn reload(
         .ok_or(Error::Internal)
 }
 
-fn check_returnable_order(
+async fn check_returnable_order(
+    client: &(impl GenericClient + Sync),
     goods: &GoodsReturn,
     order: &Order,
-) -> std::result::Result<Vec<(OrderLine, Decimal)>, Refusal> {
+) -> Result<std::result::Result<Vec<(OrderLine, Decimal)>, Refusal>> {
     if order.opening {
-        return Err(Refusal::OpeningOrder);
+        return Ok(Err(Refusal::OpeningOrder));
     }
     if !matches!(
         order.status,
         OrderStatus::PartiallyReceived | OrderStatus::Closed
     ) {
-        return Err(Refusal::InvalidTransition {
+        return Ok(Err(Refusal::InvalidTransition {
             status: order.status.as_str(),
             target: "returned",
-        });
+        }));
     }
     if goods.lines.is_empty() {
-        return Err(Refusal::NoLines);
+        return Ok(Err(Refusal::NoLines));
     }
     let mut applied = Vec::with_capacity(goods.lines.len());
     for line in &goods.lines {
@@ -204,23 +205,24 @@ fn check_returnable_order(
             .iter()
             .find(|item| item.id == line.order_line_id)
         else {
-            return Err(Refusal::Invalid(vec![FieldError::new(
+            return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "order_line_id",
                 "is not a current line of this order",
-            )]));
+            )])));
         };
-        if line.quantity > order_line.received_quantity {
-            return Err(Refusal::Invalid(vec![FieldError::new(
+        let held = reserved(client, goods.company_id, order_line.id, goods.id).await?;
+        if line.quantity + held > order_line.received_quantity {
+            return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "quantity",
                 "is more than the received quantity still available to return",
-            )]));
+            )])));
         }
         applied.push((
             order_line.clone(),
             order_line.received_quantity - line.quantity,
         ));
     }
-    Ok(applied)
+    Ok(Ok(applied))
 }
 
 /// Read-only preview check for `submit_return`: verifies the return can be
@@ -246,7 +248,7 @@ pub(crate) async fn check_submit(
     let Some(order) = orders::get(client, scope, company_id, goods.order_id).await? else {
         return Ok(Err(Refusal::OrderNotFound));
     };
-    if let Err(refusal) = check_returnable_order(&goods, &order) {
+    if let Err(refusal) = check_returnable_order(client, &goods, &order).await? {
         return Ok(Err(refusal));
     }
     Ok(Ok((goods, order)))
@@ -386,7 +388,7 @@ pub(crate) async fn submit(
         Ok(order) => order,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let applied = match check_returnable_order(&current, &order) {
+    let applied = match check_returnable_order(tx.sql(), &current, &order).await? {
         Ok(applied) => applied,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
@@ -477,7 +479,9 @@ pub(crate) async fn apply_workflow_outcome(
             let order = locked(tx, scope, company_id, current.order_id)
                 .await?
                 .map_err(|_| Error::Conflict)?;
-            let applied = check_returnable_order(&current, &order).map_err(|_| Error::Conflict)?;
+            let applied = check_returnable_order(tx.sql(), &current, &order)
+                .await?
+                .map_err(|_| Error::Conflict)?;
             post_locked(
                 events,
                 tx,

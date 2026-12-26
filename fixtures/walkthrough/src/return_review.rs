@@ -637,6 +637,50 @@ pub(crate) async fn run_proofs(
             .await?,
         "draft return after withdrawal",
     )?;
+    let corrected_receipt = [ReceiptLine {
+        line_id: closed_line_id,
+        quantity: Decimal::new(2, 0),
+    }];
+    let reduced_order = saved(
+        purchasing
+            .reverse_receipt(
+                db,
+                manager,
+                co,
+                closed_order_id,
+                &corrected_receipt,
+                "Correct received quantity",
+            )
+            .await?,
+        "reverse two units while five are reserved by Workflow",
+    )?;
+    check(
+        reduced_order.lines[0].received_quantity == Decimal::new(5, 0),
+        "receipt reversal leaves exactly enough stock for the pending return",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .submit_return(db, &logged_manager, co, after_withdraw_direct.id)
+                .await?,
+            Outcome::Refused(Refusal::Invalid(errors))
+                if errors.len() == 1 && errors[0].field == "quantity"
+        ),
+        "direct posting refuses to consume the pending return's five units",
+    )?;
+    saved(
+        purchasing
+            .record_receipt(
+                db,
+                manager,
+                co,
+                closed_order_id,
+                &corrected_receipt,
+                Decimal::ZERO,
+            )
+            .await?,
+        "receive two units before retrying the refused return",
+    )?;
     let after_withdraw_direct = saved(
         purchasing
             .submit_return(db, &logged_manager, co, after_withdraw_direct.id)
