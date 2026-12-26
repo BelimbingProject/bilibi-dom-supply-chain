@@ -64,7 +64,9 @@ impl Draft {
     }
 
     pub fn version(payload: &Value) -> Result<i64> {
-        posted(payload, "version").parse().map_err(|_| Error::Invalid)
+        posted(payload, "version")
+            .parse()
+            .map_err(|_| Error::Invalid)
     }
 
     pub fn version_field(&self, id: &str, version: i64) -> Result<Html> {

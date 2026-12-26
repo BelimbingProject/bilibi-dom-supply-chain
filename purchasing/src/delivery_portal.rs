@@ -314,15 +314,29 @@ pub(crate) async fn forwarder_bills(
     Ok(bills)
 }
 
-pub(crate) async fn read_snapshot(db: &mut Db) -> Result<tokio_postgres::Transaction<'_>> {
-    Ok(db
-        .get_mut()
-        .await?
+/// Holds the portal authorization and record reads in one snapshot. Authz
+/// records its decision on this connection, so the transaction permits that
+/// log write even though Purchasing only reads here.
+pub(crate) async fn read_snapshot<'a>(
+    facade: &Purchasing,
+    db: &'a mut Db,
+    portal: &PortalScope,
+    capability: &str,
+) -> Result<(tokio_postgres::Transaction<'a>, PortalScope)> {
+    let client = db.get_mut_to_read().await?;
+    let snapshot = (**client)
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .read_only(true)
         .start()
-        .await?)
+        .await?;
+    match reprove(facade, &snapshot, portal, capability).await {
+        Ok(live) => Ok((snapshot, live)),
+        Err(Error::Forbidden) => {
+            snapshot.commit().await?;
+            Err(Error::Forbidden)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Reproves the customer's live account standing and organisation affiliation

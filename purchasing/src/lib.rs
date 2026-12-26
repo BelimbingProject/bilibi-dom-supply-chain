@@ -1873,9 +1873,8 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
-        let snapshot = delivery_portal::read_snapshot(db).await?;
-        let live =
-            delivery_portal::reprove(self, &snapshot, portal, contributions::PORTAL_SUPPLIER_VIEW)
+        let (snapshot, live) =
+            delivery_portal::read_snapshot(self, db, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
         let party = delivery_portal::supplier(&snapshot, &live).await?;
         let result = delivery_portal::supplier_notices(&snapshot, &live, &party, limit).await?;
@@ -1890,9 +1889,8 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         notice_id: i64,
     ) -> Result<Option<DeliveryNotice>> {
-        let snapshot = delivery_portal::read_snapshot(db).await?;
-        let live =
-            delivery_portal::reprove(self, &snapshot, portal, contributions::PORTAL_SUPPLIER_VIEW)
+        let (snapshot, live) =
+            delivery_portal::read_snapshot(self, db, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
         let party = delivery_portal::supplier(&snapshot, &live).await?;
         let result = delivery_portal::supplier_notice(&snapshot, &live, &party, notice_id).await?;
@@ -1973,14 +1971,9 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
-        let snapshot = delivery_portal::read_snapshot(db).await?;
-        let live = delivery_portal::reprove(
-            self,
-            &snapshot,
-            portal,
-            contributions::PORTAL_FORWARDER_VIEW,
-        )
-        .await?;
+        let (snapshot, live) =
+            delivery_portal::read_snapshot(self, db, portal, contributions::PORTAL_FORWARDER_VIEW)
+                .await?;
         let party = delivery_portal::forwarder(&snapshot, &live).await?;
         let result = delivery_portal::forwarder_notices(&snapshot, &live, &party, limit).await?;
         snapshot.commit().await?;
@@ -1994,14 +1987,9 @@ impl Purchasing {
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<FreightBill>> {
-        let snapshot = delivery_portal::read_snapshot(db).await?;
-        let live = delivery_portal::reprove(
-            self,
-            &snapshot,
-            portal,
-            contributions::PORTAL_FORWARDER_VIEW,
-        )
-        .await?;
+        let (snapshot, live) =
+            delivery_portal::read_snapshot(self, db, portal, contributions::PORTAL_FORWARDER_VIEW)
+                .await?;
         let party = delivery_portal::forwarder(&snapshot, &live).await?;
         let result = delivery_portal::forwarder_bills(&snapshot, &live, &party, limit).await?;
         snapshot.commit().await?;
@@ -2036,7 +2024,8 @@ impl Purchasing {
         .await
     }
 
-    /// The forwarder submits its own draft bill; eligible buying-company staff are told.
+    /// The forwarder saves and submits its own draft bill in one transaction.
+    /// Eligible buying-company staff are told.
     pub async fn portal_submit_freight_bill(
         &self,
         db: &mut Db,

@@ -130,9 +130,8 @@ impl FreightStatus {
     }
 }
 
-/// One line of a delivery notice, against one current order line. `open` is
-/// what the supplier may still notice: the ordered quantity, minus what was
-/// received, minus what other open notices already claim.
+/// One line of a delivery notice. A draft can point to the current version of
+/// its order line. After submission, the line ID stays as recorded.
 #[derive(Clone, Debug)]
 pub struct DeliveryLine {
     pub(crate) form_line_id: i64,
@@ -141,6 +140,8 @@ pub struct DeliveryLine {
     pub line_number: i32,
     pub description: String,
     pub unit: String,
+    /// Forwarder portal reads mask `ordered`, `received`, `noticed_elsewhere`
+    /// and `open` with zero.
     pub ordered: Decimal,
     pub received: Decimal,
     pub noticed_elsewhere: Decimal,
@@ -218,6 +219,8 @@ pub struct NewDeliveryNotice {
 /// `lines`, when given, replaces every line.
 #[derive(Clone, Debug, Default)]
 pub struct DeliveryChanges {
+    /// The version read by the caller. Required when submitting edits. Any
+    /// supplied version must match the current record on save or submit.
     pub expected_version: Option<i64>,
     pub reference: Option<String>,
     pub expected_on: Option<String>,
@@ -278,6 +281,8 @@ pub struct NewFreightBill {
 /// A change to an undecided freight bill; only the fields given change.
 #[derive(Clone, Debug, Default)]
 pub struct FreightChanges {
+    /// The version read by the caller, with the same rules as
+    /// [`DeliveryChanges::expected_version`].
     pub expected_version: Option<i64>,
     pub currency_code: Option<String>,
     pub amount: Option<String>,
