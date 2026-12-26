@@ -125,7 +125,10 @@ creating a duplicate Core company, a repeated call returns the same supplier
 without recording an audit change, a missing capability, an archived buying
 company, an archived vendor with an existing relationship and non-positive
 party IDs are refused, and `create_supplier` still creates its own Core
-company.
+company. It then links a supplier that has no Core party to a vendor, taking it
+from an unused duplicate, and checks that the supplier's open order is sent the
+party and stays unchanged. A missing capability, an already linked supplier and
+a vendor on a supplier with orders or a landed cost are refused.
 
 The four-decimal price proof (`fixtures/walkthrough/src/fine_prices.rs`) takes a unit price of 0.0125 through a price agreement, a request, an order created and amended by the agent operations, the order event, a posted receipt and a return, and checks that each keeps it exactly and that a fifth decimal is refused.
 
