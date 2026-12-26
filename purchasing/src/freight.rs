@@ -138,6 +138,8 @@ pub(crate) struct LockedBill {
     pub version: i64,
     pub company_id: i64,
     pub status: FreightStatus,
+    currency_code: String,
+    amount: Decimal,
 }
 
 pub(crate) async fn lock(
@@ -150,7 +152,7 @@ pub(crate) async fn lock(
     let forwarder: Option<Vec<i64>> = forwarder_ids.map(<[i64]>::to_vec);
     tx.sql()
         .query_opt(
-            "SELECT company_id,status,version FROM supply_chain_purchasing_freight_bills \
+            "SELECT company_id,status,version,currency_code,amount FROM supply_chain_purchasing_freight_bills \
              WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR company_id=$3) \
                AND ($4::bigint[] IS NULL OR forwarder_id = ANY($4)) FOR UPDATE",
             &[&tenant, &bill_id, &company_id, &forwarder],
@@ -161,6 +163,8 @@ pub(crate) async fn lock(
                 version: row.try_get(2)?,
                 company_id: row.try_get(0)?,
                 status: status(row.try_get::<_, String>(1)?.as_str())?,
+                currency_code: row.try_get(3)?,
+                amount: row.try_get(4)?,
             })
         })
         .transpose()
@@ -341,7 +345,8 @@ pub(crate) async fn update(
     let currency_code = changes
         .currency_code
         .as_deref()
-        .map(|value| checks.take(currency(value)));
+        .map(|value| checks.take(currency(value)))
+        .filter(|code| code != &locked.currency_code);
     let reference = changes
         .reference
         .as_deref()
@@ -366,14 +371,11 @@ pub(crate) async fn update(
         }
     }
     if amount.is_some() || currency_code.is_some() {
-        let Some(bill) = get(tx.sql(), scope, locked.company_id, bill_id).await? else {
-            return Err(Error::Internal);
-        };
-        let code = currency_code.as_deref().unwrap_or(&bill.currency_code);
+        let code = currency_code.as_deref().unwrap_or(&locked.currency_code);
         let units = crate::money::MinorUnits::default()
             .of(tx.sql(), scope, code)
             .await?;
-        if let Err(error) = in_currency("amount", amount.unwrap_or(bill.amount), code, units) {
+        if let Err(error) = in_currency("amount", amount.unwrap_or(locked.amount), code, units) {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![error])));
         }
     }

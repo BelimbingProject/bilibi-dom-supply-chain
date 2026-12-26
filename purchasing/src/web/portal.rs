@@ -183,15 +183,6 @@ impl PortalPage {
         }
     }
 
-    fn back() -> Result<Html> {
-        render(&bilibi_ui::BackLink {
-            id: "portal-orders-back",
-            href: "/portal/supply-chain/orders",
-            title: "Purchase orders",
-            class: "",
-        })
-    }
-
     async fn load(&mut self, db: &Db, portal: &PortalScope) -> Result<()> {
         match self.operation {
             "orders" => {
@@ -565,7 +556,6 @@ impl PortalPage {
                 order.company_id,
                 format!("Purchase order #{}", order.order_number),
             )),
-            actions: Self::back()?,
             ..Header::default()
         })?;
         body.push(&render(&Facts {
@@ -693,7 +683,6 @@ impl PortalPage {
                 notice.company_id,
                 format!("Delivery notice #{}", notice.notice_number),
             )),
-            actions: Self::back()?,
             ..Header::default()
         })?;
         let mut facts = Facts {
