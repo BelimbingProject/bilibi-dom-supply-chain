@@ -139,9 +139,7 @@ pub(crate) async fn buyers(
         .query(
             &format!(
                 "SELECT id,label FROM (SELECT c.id,count(*) OVER () AS buyers, \
-                    CASE WHEN count(*) OVER (PARTITION BY c.name)>1 \
-                        THEN c.name || ' (Buyer ' || row_number() OVER (PARTITION BY c.name ORDER BY c.id) || ')' \
-                        ELSE c.name END AS label \
+                    'Buyer ' || row_number() OVER (ORDER BY c.id) || ' · ' || c.name AS label \
                     FROM companies c JOIN ({records}) records ON records.company_id=c.id \
                     WHERE c.tenant_id=$1) buyers WHERE buyers.buyers>1"
             ),
@@ -195,13 +193,18 @@ pub(crate) async fn supplier_orders(
 async fn notices(
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
-    column: &str,
+    forwarder: bool,
     ids: &[i64],
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let column = if forwarder {
+        "forwarder_id"
+    } else {
+        "supplier_id"
+    };
     let mut notices = client
         .query(
             &format!(
@@ -214,7 +217,14 @@ async fn notices(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true).await?;
+    crate::delivery::load_notice_details(
+        client,
+        portal.scope(),
+        &mut notices,
+        true,
+        forwarder.then_some(ids),
+    )
+    .await?;
     Ok(notices)
 }
 
@@ -224,7 +234,7 @@ pub(crate) async fn supplier_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(client, portal, "supplier_id", &party.ids, limit).await
+    notices(client, portal, false, &party.ids, limit).await
 }
 
 pub(crate) async fn forwarder_notices(
@@ -233,20 +243,19 @@ pub(crate) async fn forwarder_notices(
     party: &PartyRows,
     limit: i64,
 ) -> Result<Vec<DeliveryNotice>> {
-    notices(client, portal, "forwarder_id", &party.ids, limit).await
+    notices(client, portal, true, &party.ids, limit).await
 }
 
 async fn notice(
     client: &(impl GenericClient + Sync),
     portal: &PortalScope,
-    column: &str,
     ids: &[i64],
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
     let mut notices = client
         .query(
             &format!(
-                "{} WHERE n.tenant_id=$1 AND n.{column} = ANY($2) AND n.id=$3",
+                "{} WHERE n.tenant_id=$1 AND n.supplier_id = ANY($2) AND n.id=$3",
                 crate::delivery::NOTICE_SELECT
             ),
             &[&portal.scope().tenant(), &ids, &notice_id],
@@ -255,7 +264,7 @@ async fn notice(
         .iter()
         .map(crate::delivery::notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true).await?;
+    crate::delivery::load_notice_details(client, portal.scope(), &mut notices, true, None).await?;
     Ok(notices.pop())
 }
 
@@ -265,7 +274,7 @@ pub(crate) async fn supplier_notice(
     party: &PartyRows,
     notice_id: i64,
 ) -> Result<Option<DeliveryNotice>> {
-    notice(client, portal, "supplier_id", &party.ids, notice_id).await
+    notice(client, portal, &party.ids, notice_id).await
 }
 
 pub(crate) async fn forwarder_bills(
@@ -289,6 +298,17 @@ pub(crate) async fn forwarder_bills(
         .collect::<Result<Vec<_>>>()?;
     crate::freight::complete(client, portal.scope(), &mut bills).await?;
     Ok(bills)
+}
+
+pub(crate) async fn read_snapshot(db: &mut Db) -> Result<tokio_postgres::Transaction<'_>> {
+    Ok(db
+        .get_mut()
+        .await?
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?)
 }
 
 /// Reproves the customer's live account standing and organisation affiliation

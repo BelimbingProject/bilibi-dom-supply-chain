@@ -87,7 +87,14 @@ pub(super) async fn run(
         marked == 1,
         "the proof marks the packing list as quarantined",
     )?;
-    let edits = DeliveryChanges {
+    let mut edits = DeliveryChanges {
+        expected_version: Some(
+            purchasing
+                .portal_supplier_notice(db, portal_a, notice.id)
+                .await?
+                .ok_or(Error::Internal)?
+                .version,
+        ),
         expected_on: Some("2028-02-29".into()),
         ..DeliveryChanges::default()
     };
@@ -120,6 +127,13 @@ pub(super) async fn run(
         ),
         "supplier replaced the packing list",
     )?;
+    edits.expected_version = Some(
+        purchasing
+            .portal_supplier_notice(db, portal_a, notice.id)
+            .await?
+            .ok_or(Error::Internal)?
+            .version,
+    );
     let deleted_approver: i64 = client
         .query_one(
             "WITH identity AS (

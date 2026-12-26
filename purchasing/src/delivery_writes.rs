@@ -24,9 +24,14 @@ pub(crate) async fn update_notice(
     submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<DeliveryNotice>> {
     let tenant = scope.tenant();
-    if changes
-        .expected_version
-        .is_some_and(|version| version != locked.version)
+    let edits = changes.reference.is_some()
+        || changes.expected_on.is_some()
+        || changes.notes.is_some()
+        || changes.lines.is_some();
+    if (submitter.is_some() && edits && changes.expected_version.is_none())
+        || changes
+            .expected_version
+            .is_some_and(|version| version != locked.version)
     {
         return Ok(Outcome::Refused(Refusal::StaleDraft));
     }

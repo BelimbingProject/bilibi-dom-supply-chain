@@ -316,9 +316,14 @@ pub(crate) async fn update(
     submitter: Option<(i64, Option<i64>)>,
 ) -> Result<Outcome<FreightBill>> {
     let tenant = scope.tenant();
-    if changes
-        .expected_version
-        .is_some_and(|version| version != locked.version)
+    let edits = changes.currency_code.is_some()
+        || changes.amount.is_some()
+        || changes.reference.is_some()
+        || changes.notes.is_some();
+    if (submitter.is_some() && edits && changes.expected_version.is_none())
+        || changes
+            .expected_version
+            .is_some_and(|version| version != locked.version)
     {
         return Ok(Outcome::Refused(Refusal::StaleDraft));
     }

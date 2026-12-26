@@ -1856,38 +1856,48 @@ impl Purchasing {
             delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
         let party = delivery_portal::supplier(&**client, &live).await?;
-        orders::supplier_order(&**client, live.scope(), &party.companies, &party.ids, order_id)
-            .await
+        orders::supplier_order(
+            &**client,
+            live.scope(),
+            &party.companies,
+            &party.ids,
+            order_id,
+        )
+        .await
     }
 
     /// The supplier's own delivery notices.
     pub async fn portal_supplier_notices(
         &self,
-        db: &Db,
+        db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
-        let client = db.get().await?;
+        let snapshot = delivery_portal::read_snapshot(db).await?;
         let live =
-            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            delivery_portal::reprove(self, &snapshot, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
-        let party = delivery_portal::supplier(&**client, &live).await?;
-        delivery_portal::supplier_notices(&**client, &live, &party, limit).await
+        let party = delivery_portal::supplier(&snapshot, &live).await?;
+        let result = delivery_portal::supplier_notices(&snapshot, &live, &party, limit).await?;
+        snapshot.commit().await?;
+        Ok(result)
     }
 
     /// One of the supplier's own notices, or `None`.
     pub async fn portal_supplier_notice(
         &self,
-        db: &Db,
+        db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         notice_id: i64,
     ) -> Result<Option<DeliveryNotice>> {
-        let client = db.get().await?;
+        let snapshot = delivery_portal::read_snapshot(db).await?;
         let live =
-            delivery_portal::reprove(self, &**client, portal, contributions::PORTAL_SUPPLIER_VIEW)
+            delivery_portal::reprove(self, &snapshot, portal, contributions::PORTAL_SUPPLIER_VIEW)
                 .await?;
-        let party = delivery_portal::supplier(&**client, &live).await?;
-        delivery_portal::supplier_notice(&**client, &live, &party, notice_id).await
+        let party = delivery_portal::supplier(&snapshot, &live).await?;
+        let result = delivery_portal::supplier_notice(&snapshot, &live, &party, notice_id).await?;
+        snapshot.commit().await?;
+        Ok(result)
     }
 
     /// The supplier creates a draft notice against its own open order.
@@ -1959,39 +1969,43 @@ impl Purchasing {
     /// The notices assigned to the forwarder.
     pub async fn portal_forwarder_notices(
         &self,
-        db: &Db,
+        db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<DeliveryNotice>> {
-        let client = db.get().await?;
+        let snapshot = delivery_portal::read_snapshot(db).await?;
         let live = delivery_portal::reprove(
             self,
-            &**client,
+            &snapshot,
             portal,
             contributions::PORTAL_FORWARDER_VIEW,
         )
         .await?;
-        let party = delivery_portal::forwarder(&**client, &live).await?;
-        delivery_portal::forwarder_notices(&**client, &live, &party, limit).await
+        let party = delivery_portal::forwarder(&snapshot, &live).await?;
+        let result = delivery_portal::forwarder_notices(&snapshot, &live, &party, limit).await?;
+        snapshot.commit().await?;
+        Ok(result)
     }
 
     /// The forwarder's own freight bills.
     pub async fn portal_forwarder_bills(
         &self,
-        db: &Db,
+        db: &mut Db,
         portal: &bilibi_tenancy::PortalScope,
         limit: i64,
     ) -> Result<Vec<FreightBill>> {
-        let client = db.get().await?;
+        let snapshot = delivery_portal::read_snapshot(db).await?;
         let live = delivery_portal::reprove(
             self,
-            &**client,
+            &snapshot,
             portal,
             contributions::PORTAL_FORWARDER_VIEW,
         )
         .await?;
-        let party = delivery_portal::forwarder(&**client, &live).await?;
-        delivery_portal::forwarder_bills(&**client, &live, &party, limit).await
+        let party = delivery_portal::forwarder(&snapshot, &live).await?;
+        let result = delivery_portal::forwarder_bills(&snapshot, &live, &party, limit).await?;
+        snapshot.commit().await?;
+        Ok(result)
     }
 
     /// The forwarder drafts a freight bill for one of its assigned notices.

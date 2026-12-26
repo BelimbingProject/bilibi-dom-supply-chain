@@ -174,16 +174,7 @@ impl PortalPage {
         }
     }
 
-    fn forwarder(notice: &DeliveryNotice) -> Html {
-        match (&notice.forwarder_name, &notice.forwarder_code) {
-            (Some(name), Some(code)) => t(format!("{name} ({code})")),
-            (Some(name), None) => t(name),
-            (_, Some(code)) => t(code),
-            _ => t("Not assigned"),
-        }
-    }
-
-    async fn load(&mut self, db: &Db, portal: &PortalScope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, portal: &PortalScope) -> Result<()> {
         match self.operation {
             "orders" => {
                 self.orders = self.purchasing.portal_supplier_orders(db, portal).await?;
@@ -525,7 +516,10 @@ impl PortalPage {
                             .qualified(notice.company_id, format!("PO #{}", notice.order_number))),
                     )
                     .slot("status", delivery_badge(notice.status)?)
-                    .slot("forwarder", Self::forwarder(notice)))
+                    .slot(
+                        "forwarder",
+                        t(notice.forwarder_code.as_deref().unwrap_or("")),
+                    ))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -544,7 +538,12 @@ impl PortalPage {
     }
 
     fn order_view(&self) -> Result<Html> {
-        let Some(crate::SupplierOrder { order, balances, form_lines }) = &self.order else {
+        let Some(crate::SupplierOrder {
+            order,
+            balances,
+            form_lines,
+        }) = &self.order
+        else {
             return render(&EmptyState::missing(
                 "This purchase order is not available.",
                 "It may belong to another supplier, or the link is out of date.",
@@ -588,18 +587,16 @@ impl PortalPage {
             .iter()
             .map(|line| {
                 let balance = balances.get(&line.id).ok_or(Error::Internal)?;
-                Ok(
-                    FlexRow::new(line.id.to_string())
-                        .slot("number", t(line.line_number.to_string()))
-                        .slot(
-                            "description",
-                            t(format!("{} ({})", line.description, line.unit)),
-                        )
-                        .slot("quantity", t(super::format_qty(line.quantity)))
-                        .slot("received", t(super::format_qty(line.received_quantity)))
-                        .slot("announced", t(super::format_qty(balance.announced)))
-                        .slot("open", t(super::format_qty(balance.available))),
-                )
+                Ok(FlexRow::new(line.id.to_string())
+                    .slot("number", t(line.line_number.to_string()))
+                    .slot(
+                        "description",
+                        t(format!("{} ({})", line.description, line.unit)),
+                    )
+                    .slot("quantity", t(super::format_qty(line.quantity)))
+                    .slot("received", t(super::format_qty(line.received_quantity)))
+                    .slot("announced", t(super::format_qty(balance.announced)))
+                    .slot("open", t(super::format_qty(balance.available))))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -624,12 +621,7 @@ impl PortalPage {
         for line in &order.lines {
             let open = balances.get(&line.id).ok_or(Error::Internal)?.available;
             let form_id = *form_lines.get(&line.id).ok_or(Error::Internal)?;
-            if !open.is_zero()
-                || !self
-                    .form
-                    .value(&format!("line[{form_id}]"), "")
-                    .is_empty()
-            {
+            if !open.is_zero() || !self.form.value(&format!("line[{form_id}]"), "").is_empty() {
                 form.push(&self.form.quantity(
                     form_id,
                     line.line_number,
@@ -701,7 +693,7 @@ impl PortalPage {
                 Fact {
                     title: "Forwarder",
                     id: "portal-notice-forwarder",
-                    value: Self::forwarder(notice),
+                    value: t(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
                 },
             ],
         };

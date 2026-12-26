@@ -517,11 +517,30 @@ pub async fn run(
     };
     check(
         matches!(
+            purchasing
+                .portal_submit_notice(
+                    db,
+                    &portal_a,
+                    other.id,
+                    &DeliveryChanges {
+                        expected_version: None,
+                        ..update.clone()
+                    }
+                )
+                .await?,
+            Outcome::Refused(Refusal::StaleDraft)
+        ),
+        "notice submission with edits requires a draft version",
+    )?;
+    check(
+        matches!(
             purchasing.portal_update_notice(db, &portal_a, other.id, &update).await?,
             Outcome::Saved(saved) if saved.lines[0].quantity == 49.into()
                 && saved.lines[0].order_line_id == line.id
         ) && matches!(
-            purchasing.portal_submit_notice(db, &portal_a, other.id, &update).await?,
+            purchasing
+                .portal_submit_notice(db, &portal_a, other.id, &update)
+                .await?,
             Outcome::Refused(Refusal::StaleDraft)
         ),
         "an older line ID preserves the edit, and a stale draft version cannot submit it",
@@ -587,7 +606,17 @@ pub async fn run(
         .portal_forwarder_notices(db, &portal_f, 10)
         .await?;
     check(
-        assigned.iter().any(|assigned| assigned.id == notice.id),
+        assigned.iter().any(|assigned| {
+            assigned.id == notice.id
+                && !assigned.lines.is_empty()
+                && assigned.lines.iter().all(|line| {
+                    line.quantity > rust_decimal::Decimal::ZERO
+                        && line.ordered.is_zero()
+                        && line.received.is_zero()
+                        && line.noticed_elsewhere.is_zero()
+                        && line.open.is_zero()
+                })
+        }),
         "the forwarder sees its assigned notice",
     )?;
     let bill = match purchasing
@@ -641,6 +670,23 @@ pub async fn run(
                     &portal_f,
                     bill.id,
                     &FreightChanges {
+                        amount: Some("75.25".into()),
+                        ..FreightChanges::default()
+                    }
+                )
+                .await?,
+            Outcome::Refused(Refusal::StaleDraft)
+        ),
+        "freight submission with edits requires a draft version",
+    )?;
+    check(
+        matches!(
+            purchasing
+                .portal_submit_freight_bill(
+                    db,
+                    &portal_f,
+                    bill.id,
+                    &FreightChanges {
                         expected_version: Some(bill.version),
                         amount: Some("120.00".into()),
                         ..FreightChanges::default()
@@ -652,8 +698,11 @@ pub async fn run(
             .portal_forwarder_bills(db, &portal_f, 10)
             .await?
             .iter()
-            .any(|saved| saved.id == bill.id && saved.status == FreightStatus::Draft
-                && saved.amount == 125.into()),
+            .any(|saved| {
+                saved.id == bill.id
+                    && saved.status == FreightStatus::Draft
+                    && saved.amount == 125.into()
+            }),
         "a stale freight form preserves the newer saved amount and draft status",
     )?;
     check(
@@ -667,7 +716,7 @@ pub async fn run(
     check(
         matches!(
             purchasing
-                .portal_submit_freight_bill(db, &portal_f, bill.id, &FreightChanges { notes: Some("Sent with bill".into()), ..FreightChanges::default() })
+                .portal_submit_freight_bill(db, &portal_f, bill.id, &FreightChanges { expected_version: Some(edited.version), notes: Some("Sent with bill".into()), ..FreightChanges::default() })
                 .await?,
             Outcome::Saved(bill) if bill.notes.as_deref() == Some("Sent with bill")
         ),
@@ -807,6 +856,7 @@ pub async fn run(
             &portal_a,
             extra.id,
             &DeliveryChanges {
+                expected_version: Some(extra.version),
                 lines: Some(vec![NewDeliveryLine {
                     order_line_id: line.id,
                     quantity: "2".into(),
@@ -936,12 +986,13 @@ pub async fn run(
                         &portal_a,
                         draft.id,
                         &DeliveryChanges {
+                            expected_version: Some(draft.version),
                             lines,
                             ..DeliveryChanges::default()
                         },
                     )
                     .await?,
-                Outcome::Refused(Refusal::InvalidTransition { status: "closed", .. })
+                Outcome::Refused(Refusal::OrderNotFound)
             ),
             "a closed order refuses notice submission",
         )?;
@@ -951,8 +1002,7 @@ pub async fn run(
         .await?
         .ok_or(Error::Internal)?;
     check(
-        saved.status == DeliveryStatus::Draft
-            && saved.lines[0].quantity == 1.into(),
+        saved.status == DeliveryStatus::Draft && saved.lines[0].quantity == 1.into(),
         "a refused submission preserves the saved draft",
     )?;
 

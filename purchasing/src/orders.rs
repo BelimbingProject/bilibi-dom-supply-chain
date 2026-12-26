@@ -530,19 +530,29 @@ pub(crate) async fn supplier_order(
     suppliers: &[i64],
     order_id: i64,
 ) -> Result<Option<crate::SupplierOrder>> {
-    let announced = crate::delivery::announced("NULL::bigint");
+    let claims = crate::delivery::NOTICE_CLAIMS;
     let rows = client
         .query(
             &format!(
-                "SELECT o.*,ol.* FROM (SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
+                "WITH target AS (SELECT {COLUMNS} FROM supply_chain_purchasing_orders \
                    WHERE tenant_id=$1 AND id=$2 AND company_id=ANY($3) AND supplier_id=ANY($4) \
-                     AND company_id>0 AND NOT opening AND status IN ('sent','partially_received')) o \
-                 LEFT JOIN LATERAL (SELECT {LINE_COLUMNS},{announced} AS announced, \
-                   (SELECT min(line_id) FROM supply_chain_purchasing_notice_line_versions(ol.tenant_id,ol.company_id,ol.order_id) \
-                    WHERE current_line_id=ol.id) AS form_line_id \
+                     AND company_id>0 AND NOT opening AND status IN ('sent','partially_received')),
+                 versions AS MATERIALIZED (
+                   SELECT o.id AS order_id,v.* FROM target o CROSS JOIN LATERAL
+                     supply_chain_purchasing_notice_line_versions($1,o.company_id,o.id) v
+                 ), totals AS (
+                   SELECT current_line_id,sum(quantity) AS quantity FROM ({claims}) claims GROUP BY current_line_id
+                 ), form_lines AS (
+                   SELECT current_line_id,min(line_id) AS form_line_id FROM versions GROUP BY current_line_id
+                 )
+                 SELECT o.*,ol.* FROM target o
+                 LEFT JOIN LATERAL (SELECT lines.*,COALESCE(totals.quantity,0) AS announced,form_lines.form_line_id
+                   FROM (SELECT {LINE_COLUMNS} \
                    FROM supply_chain_purchasing_order_lines ol \
                    WHERE ol.tenant_id=$1 AND ol.company_id=o.company_id AND ol.order_id=o.id \
-                     AND ol.superseded_by_amendment_id IS NULL) ol ON true ORDER BY ol.line_number"
+                     AND ol.superseded_by_amendment_id IS NULL) lines
+                   LEFT JOIN totals ON totals.current_line_id=lines.id
+                   LEFT JOIN form_lines ON form_lines.current_line_id=lines.id) ol ON true ORDER BY ol.line_number"
             ),
             &[&scope.tenant(), &order_id, &companies, &suppliers],
         )
@@ -582,7 +592,11 @@ pub(crate) async fn supplier_order(
     .await?;
     let [mut order] = orders;
     history(client, &mut order).await?;
-    Ok(Some(crate::SupplierOrder { order, balances, form_lines }))
+    Ok(Some(crate::SupplierOrder {
+        order,
+        balances,
+        form_lines,
+    }))
 }
 
 /// The opening order the company recorded under `reference`, if any.

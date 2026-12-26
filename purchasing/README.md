@@ -380,11 +380,14 @@ with the supplier's or forwarder's company.
   supplier's other submitted or accepted notices already claim. An over-ship
   is refused by field. The order, notice and final check use the same balance,
   excluding the notice itself. A submitted or accepted claim follows the same
-  item and unit through order amendments, and amendments keep at least the\n  claimed quantity. Drafts reserve nothing. Submission
+  item and unit through order amendments, and amendments keep at least the
+  claimed quantity. Drafts reserve nothing. Submission
   checks the order status and quantity under the buying company lock.
 - **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
   assigned to the forwarder and its own freight bills. It drafts a bill against
-  one assigned notice, edits it while it is undecided, and submits it.
+  one assigned notice, edits it while it is undecided, and submits it. The
+  forwarder sees the assigned shipment's quantities. Submitting a notice or
+  bill with edits requires the draft version those edits were based on.
 - **Staff** see the same records on **Delivery notices**
   (`/supply-chain/delivery-notices`): forwarders (add, deactivate), notices
   searched and paged in SQL (notice number, order, supplier, reference or

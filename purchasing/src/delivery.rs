@@ -82,14 +82,15 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
     })
 }
 
-pub(crate) fn announced(exclude: &'static str) -> String {
-    format!("COALESCE((SELECT sum(other.quantity) FROM supply_chain_purchasing_delivery_notice_lines other \
-          JOIN supply_chain_purchasing_delivery_notices n ON n.id=other.notice_id AND n.company_id=other.company_id AND n.tenant_id=other.tenant_id \
-          JOIN supply_chain_purchasing_notice_line_versions(ol.tenant_id,ol.company_id,ol.order_id) versions \
-            ON versions.line_id=other.order_line_id AND versions.current_line_id=ol.id \
-          WHERE n.order_id=ol.order_id AND other.tenant_id=ol.tenant_id AND other.company_id=ol.company_id \
-            AND other.notice_id IS DISTINCT FROM {exclude} AND n.status IN ('submitted','accepted')),0)")
-}
+pub(crate) const NOTICE_CLAIMS: &str =
+    "SELECT versions.current_line_id, n.id AS notice_id, sum(l.quantity) AS quantity
+     FROM versions
+     JOIN supply_chain_purchasing_delivery_notices n ON n.tenant_id=$1 AND n.order_id=versions.order_id
+     JOIN supply_chain_purchasing_delivery_notice_lines l
+       ON (l.tenant_id,l.company_id,l.notice_id)=(n.tenant_id,n.company_id,n.id)
+       AND l.order_line_id=versions.line_id
+     WHERE n.status IN ('submitted','accepted')
+     GROUP BY versions.current_line_id,n.id";
 
 fn available(ordered: Decimal, received: Decimal, elsewhere: Decimal) -> Decimal {
     (ordered - received - elsewhere).max(Decimal::ZERO)
@@ -114,13 +115,19 @@ async fn open_quantities(
     notice_id: Option<i64>,
     line_ids: &[i64],
 ) -> Result<std::collections::HashMap<i64, (i64, Decimal)>> {
-    let announced = announced("$4::bigint");
     client
         .query(
             &format!(
-                "SELECT versions.line_id,ol.id,ol.quantity,ol.received_quantity,{announced} \
-                  FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) versions \
-                  JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id \
+                "WITH versions AS MATERIALIZED (
+                    SELECT $3::bigint AS order_id,v.* FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) v
+                  ), totals AS (
+                    SELECT current_line_id,sum(quantity) AS quantity FROM ({NOTICE_CLAIMS}) claims
+                    WHERE notice_id IS DISTINCT FROM $4::bigint GROUP BY current_line_id
+                  )
+                  SELECT versions.line_id,ol.id,ol.quantity,ol.received_quantity,COALESCE(totals.quantity,0)
+                  FROM versions
+                  JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id
+                  LEFT JOIN totals ON totals.current_line_id=ol.id \
                   WHERE ol.tenant_id=$1 AND ol.company_id=$2 AND ol.order_id=$3 \
                     AND versions.line_id=ANY($5)"
             ),
@@ -147,27 +154,42 @@ pub(crate) async fn load_notice_details(
     scope: &Scope,
     notices: &mut [DeliveryNotice],
     portal: bool,
+    forwarders: Option<&[i64]>,
 ) -> Result<()> {
     let tenant = scope.tenant();
     if notices.is_empty() {
         return Ok(());
     }
     let ids: Vec<i64> = notices.iter().map(|notice| notice.id).collect();
+    let forwarders = forwarders.map(<[i64]>::to_vec);
     let lines = client
         .query(
-            &format!("SELECT l.notice_id,l.id, \
+            &format!("WITH orders AS (
+               SELECT DISTINCT n.tenant_id,n.company_id,n.order_id
+               FROM supply_chain_purchasing_delivery_notices n
+               WHERE n.tenant_id=$1 AND n.id=ANY($2) AND $4::bigint[] IS NULL
+             ), versions AS MATERIALIZED (
+               SELECT o.order_id,v.* FROM orders o CROSS JOIN LATERAL
+                 supply_chain_purchasing_notice_line_versions(o.tenant_id,o.company_id,o.order_id) v
+             ), claims AS MATERIALIZED ({NOTICE_CLAIMS}),
+             totals AS (SELECT current_line_id,sum(quantity) AS quantity FROM claims GROUP BY current_line_id)
+             SELECT l.notice_id,l.id, \
              CASE WHEN n.status='draft' THEN COALESCE(ol.id,saved.id) ELSE saved.id END, \
              saved.line_number,saved.description,saved.unit, \
-             COALESCE(ol.quantity,saved.quantity),COALESCE(ol.received_quantity,saved.received_quantity),{}, \
+             CASE WHEN $4 IS NULL THEN COALESCE(ol.quantity,saved.quantity) ELSE 0 END,
+             CASE WHEN $4 IS NULL THEN COALESCE(ol.received_quantity,saved.received_quantity) ELSE 0 END,
+             COALESCE(totals.quantity,0)-COALESCE(claims.quantity,0), \
              l.quantity,ol.id IS NOT NULL,l.order_line_id \
              FROM supply_chain_purchasing_delivery_notice_lines l \
              JOIN supply_chain_purchasing_delivery_notices n ON (n.tenant_id,n.company_id,n.id)=(l.tenant_id,l.company_id,l.notice_id) \
              JOIN supply_chain_purchasing_orders o ON (o.tenant_id,o.company_id,o.id)=(n.tenant_id,n.company_id,n.order_id) \
              JOIN supply_chain_purchasing_order_lines saved ON (saved.tenant_id,saved.company_id,saved.id)=(l.tenant_id,l.company_id,l.order_line_id) \
-             LEFT JOIN supply_chain_purchasing_notice_line_versions(n.tenant_id,n.company_id,n.order_id) versions ON versions.line_id=saved.id \
+             LEFT JOIN versions ON versions.line_id=saved.id \
              LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id AND (NOT $3::boolean OR o.sent_at IS NOT NULL) \
-             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id,saved.line_number", announced("l.notice_id")),
-            &[&tenant, &ids, &portal],
+             LEFT JOIN totals ON totals.current_line_id=ol.id
+             LEFT JOIN claims ON claims.current_line_id=ol.id AND claims.notice_id=n.id
+             WHERE l.tenant_id=$1 AND l.notice_id = ANY($2) ORDER BY l.notice_id,saved.line_number"),
+            &[&tenant, &ids, &portal, &forwarders],
         )
         .await?;
     let events = client
@@ -180,10 +202,11 @@ pub(crate) async fn load_notice_details(
     let mut bills = client
         .query(
             &format!(
-                "{} WHERE b.tenant_id=$1 AND b.notice_id = ANY($2) ORDER BY b.id",
+                "{} WHERE b.tenant_id=$1 AND b.notice_id = ANY($2) \
+                   AND ($3::bigint[] IS NULL OR b.forwarder_id=ANY($3)) ORDER BY b.id",
                 crate::freight::BILL_SELECT
             ),
-            &[&tenant, &ids],
+            &[&tenant, &ids, &forwarders],
         )
         .await?
         .iter()
@@ -191,6 +214,7 @@ pub(crate) async fn load_notice_details(
         .collect::<Result<Vec<_>>>()?;
     crate::freight::complete(client, scope, &mut bills).await?;
     for notice in notices.iter_mut() {
+        notice.order_open &= forwarders.is_none();
         notice.lines = lines
             .iter()
             .filter(|row| row.get::<_, i64>(0) == notice.id)
@@ -263,7 +287,7 @@ pub(crate) async fn list_notices(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices, false).await?;
+    load_notice_details(client, scope, &mut notices, false, None).await?;
     Ok(notices)
 }
 
@@ -321,7 +345,7 @@ pub(crate) async fn browse_notices(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices, false).await?;
+    load_notice_details(client, scope, &mut notices, false, None).await?;
     Ok(crate::ListPage {
         rows: notices,
         total,
@@ -344,7 +368,7 @@ pub(crate) async fn get_notice(
         .iter()
         .map(notice_from_row)
         .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices, false).await?;
+    load_notice_details(client, scope, &mut notices, false, None).await?;
     Ok(notices.pop())
 }
 
@@ -397,7 +421,8 @@ pub(crate) async fn validate_notice_lines(
     let mut seen = std::collections::HashSet::new();
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
-        let Some((current_id, remaining)) = open.remove(&line.order_line_id)
+        let Some((current_id, remaining)) = open
+            .remove(&line.order_line_id)
             .filter(|(id, _)| seen.insert(*id))
         else {
             errors.push(FieldError {
@@ -458,10 +483,7 @@ pub(crate) async fn require_open_order(
     Ok(if status.is_open_delivery() {
         Ok(())
     } else {
-        Err(Refusal::InvalidTransition {
-            status: status.as_str(),
-            target: "noticed",
-        })
+        Err(Refusal::OrderNotFound)
     })
 }
 

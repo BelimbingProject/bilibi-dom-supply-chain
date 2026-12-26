@@ -136,13 +136,15 @@ async fn claimed_lines(
     company: i64,
     order: i64,
 ) -> Result<std::collections::HashMap<i64, Decimal>> {
-    let quantity = crate::delivery::announced("NULL::bigint");
+    let claims = crate::delivery::NOTICE_CLAIMS;
     client
         .query(
-            &format!("SELECT id,claimed FROM (SELECT ol.id,{quantity} AS claimed \
-             FROM supply_chain_purchasing_order_lines ol \
-             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 \
-               AND superseded_by_amendment_id IS NULL) lines WHERE claimed>0"),
+            &format!(
+                "WITH versions AS MATERIALIZED (
+                SELECT $3::bigint AS order_id,v.* FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) v
+             )
+             SELECT current_line_id,sum(quantity) FROM ({claims}) claims GROUP BY current_line_id"
+            ),
             &[&tenant, &company, &order],
         )
         .await?
