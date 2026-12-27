@@ -131,7 +131,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     let staff = db.get().await?.query_one("SELECT count(*) FILTER (WHERE rc.capability=$1), count(*) FILTER (WHERE rc.capability=$2) FROM roles r JOIN role_capabilities rc ON rc.role_id=r.id WHERE r.tenant_id=$3 AND r.code='staff'", &[&buying::APPROVE_ORDERS, &buying::RECORD_OPENING_ORDERS, &TENANT]).await?;
     check(
         staff.try_get::<_, i64>(0)? == 0 && staff.try_get::<_, i64>(1)? == 0,
-        "the Staff role approves orders and cannot record opening orders",
+        "Staff cannot approve orders or record opening orders",
     )?;
     grants
         .set_direct(

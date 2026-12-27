@@ -1,0 +1,319 @@
+//! A fresh installation. Use the contributed roles as reconciled and the
+//! ordinary company-bound grant path, without substituting direct allows.
+use crate::{
+    line, order_line, order_review, request_review, staff_admin, supplier, warehouse, Grants,
+    WalkthroughContext, COMPANY, MANAGER, OTHER_COMPANY, TENANT, VIEWER,
+};
+use bilibi_authz::grants::Assignment;
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_supply_chain_purchasing as buy;
+use bilibi_supply_chain_receiving as goods;
+use bilibi_supply_chain_warehouse as stock;
+use bilibi_tenancy::{Authentication, Scope};
+
+const REQUESTER: i64 = 3;
+
+async fn job(
+    db: &mut Db,
+    ctx: &WalkthroughContext,
+    user: i64,
+    code: &str,
+    assign: bool,
+) -> Result<()> {
+    let role = bilibi_authz::roles::coded_roles(&**db.get().await?, &ctx.admin)
+        .await?
+        .into_iter()
+        .find(|r| r.code == code)
+        .ok_or(Error::NotFound)?;
+    let grants = ctx.services.get::<Grants>("base/authz.grants")?;
+    let company_id = (!matches!(
+        code,
+        "staff" | "tenant_owner" | "clerk" | "manager" | "viewer"
+    ))
+    .then_some(COMPANY);
+    let mutations = ctx
+        .services
+        .get::<MutationBoundary>("base/database.mutations")?;
+    let mut tx = mutations
+        .begin(
+            db.get_mut().await?,
+            ctx.admin.mutation_context("job_roles.assign"),
+        )
+        .await?;
+    grants
+        .assign_role_with_in(
+            &mut tx,
+            &ctx.admin,
+            user,
+            role.id,
+            assign,
+            &Assignment {
+                company_id,
+                ..Default::default()
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn saved<T>(outcome: buy::Outcome<T>) -> T {
+    match outcome {
+        buy::Outcome::Saved(record) => record,
+        buy::Outcome::Refused(why) => panic!("{}", why.text()),
+        buy::Outcome::CompanyArchived => panic!("unexpected archived company"),
+    }
+}
+
+fn forbidden<T>(result: Result<T>, risk: &str) {
+    assert!(matches!(result, Err(Error::Forbidden)), "{risk}");
+}
+
+async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Result<Scope> {
+    ctx.services
+        .get::<Authentication>("base/tenancy.authentication")?
+        .authenticate(&**db.get().await?, TENANT, user, "walkthrough".into())
+        .await
+}
+
+pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
+    let services = &ctx.services;
+    let admin = &ctx.admin;
+    let p = services.get::<buy::Purchasing>(buy::SERVICE)?;
+    let r = services.get::<goods::Receiving>(goods::SERVICE)?;
+    let w = services.get::<stock::Warehouse>(stock::SERVICE)?;
+    for (user, old) in [
+        (MANAGER, "manager"),
+        (VIEWER, "viewer"),
+        (REQUESTER, "clerk"),
+    ] {
+        job(db, ctx, user, old, false).await?;
+        job(db, ctx, user, "staff", true).await?;
+    }
+    job(db, ctx, MANAGER, "tenant_owner", false).await?;
+    let unlinked = actor(db, ctx, REQUESTER).await?;
+    staff_admin(db, services, &unlinked, "Requester").await?;
+    let staff = actor(db, ctx, REQUESTER).await?;
+    let input = buy::NewRequest {
+        title: "  Spare fittings  ".into(),
+        currency_code: "USD".into(),
+        lines: vec![line("Fitting,  8 mm", "2.5", "kg")],
+        ..Default::default()
+    };
+    let keys = bilibi_authz::effective_capabilities(&**db.get().await?, &staff).await?;
+    assert!(!keys.iter().any(|k| k.starts_with("supply-chain.")));
+    forbidden(
+        p.create_request(db, &staff, COMPANY, &input).await,
+        "unassigned demand",
+    );
+    forbidden(
+        p.list_suppliers(db, &staff, COMPANY, true).await,
+        "supplier contacts",
+    );
+    forbidden(
+        r.list_receipts(db, &staff, COMPANY, Default::default())
+            .await,
+        "delivery activity",
+    );
+    forbidden(
+        w.list_transfer_orders(db, &staff, COMPANY, Default::default())
+            .await,
+        "stock movements",
+    );
+    println!("Staff has a desk and no Supply Chain access");
+
+    job(db, ctx, VIEWER, "purchasing_approver", true).await?;
+    let no_desk = actor(db, ctx, VIEWER).await?;
+    forbidden(
+        p.list_orders(db, &no_desk, COMPANY, Default::default())
+            .await,
+        "deskless order access",
+    );
+    staff_admin(db, services, &no_desk, "Reviewer").await?;
+    let reviewer = actor(db, ctx, VIEWER).await?;
+    job(db, ctx, REQUESTER, "purchase_requester", true).await?;
+    let requester = actor(db, ctx, REQUESTER).await?;
+    let mine = saved(p.create_request(db, &requester, COMPANY, &input).await?);
+    let another = saved(p.create_request(db, admin, COMPANY, &input).await?);
+    let page = p
+        .browse_requests(
+            db,
+            &requester,
+            &[COMPANY],
+            None,
+            &buy::ListBrowse {
+                search: "Fitting".into(),
+                sort: "number".into(),
+                descending: true,
+                offset: 0,
+                limit: 1,
+            },
+        )
+        .await?;
+    assert_eq!((page.total, page.rows[0].id), (1, mine.id));
+    assert_eq!(
+        p.list_requests(db, &requester, COMPANY, Default::default())
+            .await?
+            .len(),
+        1
+    );
+    assert!(p
+        .get_request_in_tenant(db, &requester, another.id)
+        .await?
+        .is_none());
+    assert!(
+        matches!(
+            p.cancel_request(db, &requester, COMPANY, another.id, "Duplicate")
+                .await?,
+            buy::Outcome::Refused(buy::Refusal::RequestNotFound)
+        ),
+        "another person's request must survive"
+    );
+    forbidden(
+        p.list_orders(db, &requester, COMPANY, Default::default())
+            .await,
+        "purchase prices",
+    );
+    forbidden(
+        p.submit_request(db, &requester, COMPANY, mine.id).await,
+        "self-confirmation without a rule",
+    );
+    request_review::publish_rule(db, services, admin, COMPANY).await?;
+    let pending = saved(p.submit_request(db, &requester, COMPANY, mine.id).await?);
+    assert_eq!(pending.status, buy::RequestStatus::Submitted);
+    let approved =
+        request_review::decide(db, services, &reviewer, COMPANY, mine.id, true, "").await?;
+    assert_eq!(approved.status, buy::RequestStatus::Approved);
+    forbidden(
+        p.create_request(db, &reviewer, COMPANY, &input).await,
+        "reviewer preparing requests",
+    );
+    println!("Requester sees only personal requests. A separate approver decided the request");
+
+    job(db, ctx, MANAGER, "purchasing_buyer", true).await?;
+    let buyer = actor(db, ctx, MANAGER).await?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    users
+        .set_desk(db, admin, OTHER_COMPANY, MANAGER, true)
+        .await?;
+    forbidden(
+        p.list_orders(db, &buyer, OTHER_COMPANY, Default::default())
+            .await,
+        "second desk widening buyer authority",
+    );
+    let vendor = saved(
+        p.create_supplier(db, &buyer, COMPANY, &supplier("PARTS", "Parts supplier"))
+            .await?,
+    );
+    let vendor = saved(
+        p.update_supplier(
+            db,
+            &buyer,
+            COMPANY,
+            vendor.id,
+            &buy::SupplierChanges {
+                contact_name: Some("Sales office".into()),
+                ..Default::default()
+            },
+        )
+        .await?,
+    );
+    assert_eq!(vendor.contact_name.as_deref(), Some("Sales office"));
+    forbidden(
+        p.create_tax_code(db, &buyer, COMPANY, &crate::tax_code("X", "Tax", "5"))
+            .await,
+        "buyer changing tax rates",
+    );
+    let draft = buy::OrderFromRequest {
+        supplier_id: Some(vendor.id),
+        currency_code: "USD".into(),
+        lines: Some(vec![order_line("Fitting", "2.5", "kg", "19.73", None)]),
+        ..Default::default()
+    };
+    forbidden(
+        p.create_order_from_request(db, &reviewer, COMPANY, mine.id, &draft)
+            .await,
+        "reviewer placing orders",
+    );
+    let order = saved(
+        p.create_order_from_request(db, &buyer, COMPANY, mine.id, &draft)
+            .await?,
+    );
+    forbidden(
+        p.submit_order(db, &buyer, COMPANY, order.id).await,
+        "buyer confirming spend without a rule",
+    );
+    order_review::publish_rule(db, services, admin, COMPANY).await?;
+    saved(p.submit_order(db, &buyer, COMPANY, order.id).await?);
+    order_review::vote(db, services, &reviewer, COMPANY, order.id, true, "").await?;
+    forbidden(
+        p.cancel_order(db, &buyer, COMPANY, order.id, "Duplicate")
+            .await,
+        "buyer undoing a reviewed order",
+    );
+    let cancelled = saved(
+        p.cancel_order(db, &reviewer, COMPANY, order.id, "Duplicate")
+            .await?,
+    );
+    assert_eq!(cancelled.status, buy::OrderStatus::Cancelled);
+    let next = saved(
+        p.create_order_from_request(db, &buyer, COMPANY, mine.id, &draft)
+            .await?,
+    );
+    saved(p.submit_order(db, &buyer, COMPANY, next.id).await?);
+    order_review::vote(db, services, &reviewer, COMPANY, next.id, true, "").await?;
+    let sent = saved(p.send_order(db, &buyer, COMPANY, next.id).await?);
+    let delivery = goods::NewReceipt {
+        order_id: sent.id,
+        lines: vec![goods::NewReceiptLine {
+            order_line_id: sent.lines[0].id,
+            received_quantity: "1".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    forbidden(
+        r.create_receipt(db, &buyer, COMPANY, &delivery).await,
+        "buyer certifying delivery",
+    );
+    println!(
+        "Buyer maintained the supplier and ordered. Only the reviewer cancelled reviewed spend"
+    );
+
+    job(db, ctx, MANAGER, "purchasing_buyer", false).await?;
+    job(db, ctx, MANAGER, "warehouse", true).await?;
+    let worker = actor(db, ctx, MANAGER).await?;
+    forbidden(
+        p.get_order(db, &worker, COMPANY, next.id).await,
+        "warehouse reading full purchase prices",
+    );
+    forbidden(
+        r.configure(db, &worker, COMPANY, "50").await,
+        "warehouse loosening tolerance",
+    );
+    forbidden(
+        r.list_landed_costs(db, &worker, COMPANY, Default::default())
+            .await,
+        "warehouse accessing valuations",
+    );
+    assert_eq!(
+        p.receivable_orders(db, &worker, &[COMPANY], "", 10).await?[0].id,
+        sent.id
+    );
+    let goods::Outcome::Saved(receipt) = r.create_receipt(db, &worker, COMPANY, &delivery).await?
+    else {
+        panic!("receipt draft")
+    };
+    let goods::Outcome::Saved(posted) = r.post_receipt(db, &worker, COMPANY, receipt.id).await?
+    else {
+        panic!("receipt posting")
+    };
+    assert_eq!(posted.status, goods::ReceiptStatus::Posted);
+    let order = p
+        .get_order(db, &reviewer, COMPANY, sent.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    assert_eq!(order.lines[0].received_quantity, crate::decimal("1"));
+    println!("Warehouse received the goods without general purchasing or configuration access");
+    warehouse::run(services, db, &worker, admin, &requester).await
+}

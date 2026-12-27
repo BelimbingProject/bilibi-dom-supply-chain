@@ -1747,3 +1747,10 @@ pub fn zone() -> jiff::tz::TimeZone {
         .and_then(|zone| jiff::tz::TimeZone::get(&zone).ok())
         .unwrap_or(jiff::tz::TimeZone::UTC)
 }
+
+mod job_roles;
+
+pub async fn run_job_roles(url: &str) -> Result<()> {
+    let ctx = bootstrap(url).await?;
+    job_roles::run(&ctx, &mut ctx.pool.open()).await
+}
