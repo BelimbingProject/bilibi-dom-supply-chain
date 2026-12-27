@@ -3,7 +3,7 @@
 //! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, render, text, Core, Flash};
-use crate::{GoodsReturn, Order, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
+use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -391,10 +391,15 @@ impl Returns {
         let lines: Vec<Field> = self
             .order
             .iter()
-            .filter(|order| !order.opening)
+            .filter(|order| {
+                !order.opening
+                    && matches!(
+                        order.status,
+                        OrderStatus::PartiallyReceived | OrderStatus::Closed
+                    )
+            })
             .flat_map(|order| order.lines.iter())
-            // A reversal can take the whole order back to sent. Keep entered
-            // quantities visible for correction even when the receipt is gone.
+            // Keep an entered quantity visible even if its receipt was reversed.
             .filter(|line| {
                 line.received_quantity > Decimal::ZERO
                     || self

@@ -108,7 +108,7 @@ impl ReturnPage {
                     let c = db.get_mut_to_read().await?;
                     let tx = c.transaction().await?;
                     if let Err(why) =
-                        crate::returns::check_returnable_order(&tx, scope, goods, &order).await?
+                        crate::returns::check_returnable_order(&*tx, scope, goods, &order).await?
                     {
                         self.blocked = Some(why.text());
                     } else {

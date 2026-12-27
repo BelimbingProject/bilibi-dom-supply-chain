@@ -227,7 +227,12 @@ pub(crate) async fn check_returnable_order(
         if line.quantity + held > order_line.received_quantity {
             return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "quantity",
-                format!("Check the receipts and other returns for order line {} ({} available, {} requested).", order_line.line_number, (order_line.received_quantity - held).max(Decimal::ZERO).normalize(), line.quantity.normalize()),
+                format!(
+                    "Check the receipts and other returns for order line {} ({} available, {} requested).",
+                    order_line.line_number,
+                    (order_line.received_quantity - held).max(Decimal::ZERO).normalize(),
+                    line.quantity.normalize()
+                ),
             )])));
         }
         applied.push((
