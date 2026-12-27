@@ -183,7 +183,6 @@ pub(crate) fn capture_form(payload: &Value, prefix: &str) -> HashMap<String, Str
                 Some((key.clone(), text.to_owned()))
             }
         })
-        .take(160)
         .collect()
 }
 

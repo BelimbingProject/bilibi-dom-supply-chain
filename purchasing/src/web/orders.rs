@@ -1,4 +1,5 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
+use super::line_draft::{self, LineDraft};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
@@ -22,7 +23,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod lines;
 mod tabs;
+use lines::{line_name, too_many_lines, DraftLine};
 use tabs::TABS;
 
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
@@ -94,7 +97,8 @@ struct View<'a> {
     notes: Field,
     custom: Vec<Html>,
     item_ref_suggestions: Vec<String>,
-    lines: Vec<[Field; 6]>,
+    lines: Vec<DraftLine>,
+    paste: Field,
     company: Html,
     company_filter: Html,
     tabs: Html,
@@ -110,6 +114,7 @@ pub(super) struct Orders {
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
+    draft: LineDraft,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     orders: Vec<Order>,
@@ -159,6 +164,7 @@ impl Orders {
             creating: false,
             framed,
             form: HashMap::new(),
+            draft: LineDraft::default(),
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             orders: vec![],
@@ -357,6 +363,28 @@ impl Orders {
                     self.form.retain(|key, _| !key.contains("[tax_code_id]"));
                 }
             }
+            "add_order_line" | "remove_order_line" | "paste_order_lines" => {
+                self.rows_changed = false;
+                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash.forbidden("draft purchase orders");
+                    return Ok(());
+                }
+                match text(payload, "type") {
+                    "add_order_line" => {
+                        if self.draft.add().is_none() {
+                            self.flash.error(too_many_lines());
+                        }
+                    }
+                    "remove_order_line" => {
+                        if let Ok(row) = text(payload, "line").parse::<u32>() {
+                            self.remove_line(row);
+                        }
+                    }
+                    _ => self.paste_lines(),
+                }
+            }
             "save_order" => {
                 self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
@@ -365,9 +393,22 @@ impl Orders {
                 }
                 self.capture_order(payload);
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-                let lines = (0..5)
+                // Rows with nothing typed in them are not lines. Dropping them here
+                // keeps "Line N" in a refusal the same N the page shows.
+                let blank: Vec<u32> = self
+                    .draft
+                    .rows()
+                    .iter()
+                    .copied()
+                    .filter(|row| self.line_blank(*row))
+                    .collect();
+                self.draft.drop_blank(|row| blank.contains(&row));
+                let lines: Vec<NewOrderLine> = self
+                    .draft
+                    .rows()
+                    .iter()
                     .map(|row| {
-                        let v = |field: &str| value(&line_name(row, field));
+                        let v = |field: &str| value(&line_name(*row, field));
                         NewOrderLine {
                             description: v("description"),
                             external_item_ref: v("external_item_ref"),
@@ -379,8 +420,10 @@ impl Orders {
                             already_billed_quantity: String::new(),
                         }
                     })
-                    .filter(|l| !l.description.trim().is_empty())
                     .collect();
+                if self.draft.rows().is_empty() {
+                    self.draft.add();
+                }
                 let input = NewOrder {
                     supplier_id: id(payload, "order[supplier_id]"),
                     currency_code: value("order[currency_code]"),
@@ -407,7 +450,7 @@ impl Orders {
                         .error("Choose a company for this purchase order.");
                     return Ok(());
                 };
-                match super::calls::submit(
+                match super::calls::submit_fields(
                     db,
                     &self.core,
                     scope,
@@ -428,9 +471,9 @@ impl Orders {
                             ),
                         ))
                     }
-                    Err(message) => {
+                    Err(fields) => {
                         self.creating = true;
-                        self.flash.error(message);
+                        self.flash.error(lines::refusal_text(&fields));
                     }
                 }
             }
@@ -490,65 +533,7 @@ impl Orders {
             .is_some_and(|id| id > 0 && self.suppliers.iter().any(|s| s.id == id));
         let item_ref_suggestions =
             super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
-        let lines = (0..5)
-            .map(|row| {
-                let item_ref = value(&line_name(row, "external_item_ref"));
-                let qty = value(&line_name(row, "quantity"));
-                let (price_placeholder, price_hint) = super::order_prices::unit_price_guidance(
-                    &self.agreements,
-                    has_supplier,
-                    &currency,
-                    &item_ref,
-                    &qty,
-                    &today,
-                );
-                [
-                    "description",
-                    "external_item_ref",
-                    "quantity",
-                    "unit",
-                    "unit_price",
-                    "tax_code_id",
-                ]
-                .map(|name| {
-                    let (title, aria) = match name {
-                        "description" => ("Description", "description"),
-                        "external_item_ref" => ("Item reference", "item reference"),
-                        "quantity" => ("Quantity", "quantity"),
-                        "unit" => ("Unit", "unit"),
-                        "unit_price" => ("Unit price", "unit price"),
-                        _ => ("Tax code", "tax code"),
-                    };
-                    let control = Field::named(line_name(row, name))
-                        .id(format!("order_lines_{row}_{name}"))
-                        .label(title)
-                        .aria_label(format!("Line {} {aria}", row + 1))
-                        .value(value(&line_name(row, name)));
-                    match name {
-                        "external_item_ref" if !item_ref_suggestions.is_empty() => {
-                            control.attr("list", "order-item-ref-suggestions")
-                        }
-                        "quantity" => control.attr("inputmode", "decimal"),
-                        "unit_price" => {
-                            let control = control
-                                .attr("inputmode", "decimal")
-                                .hint(price_hint.clone());
-                            match &price_placeholder {
-                                Some(placeholder) => control.placeholder(placeholder.clone()),
-                                None => control,
-                            }
-                        }
-                        "tax_code_id" => control.kind(InputKind::Select).prompt("None").options(
-                            self.taxes
-                                .iter()
-                                .map(|t| Choice::new(&t.code, t.id.to_string()))
-                                .collect(),
-                        ),
-                        _ => control,
-                    }
-                })
-            })
-            .collect();
+        let lines = self.draft_lines(&item_ref_suggestions, &currency, &today, has_supplier)?;
         let tabs = self.tabs()?;
         let company_name = |order: &Order| {
             self.companies
@@ -736,6 +721,13 @@ impl Orders {
             custom: self.custom_controls.clone(),
             item_ref_suggestions,
             lines,
+            paste: Field::in_form("order", "paste")
+                .label("Pasted lines")
+                .kind(InputKind::Textarea)
+                .hint(
+                    "One line per row, cells separated by tabs as a spreadsheet copies them: description, item reference, quantity, unit, unit price, tax code.",
+                )
+                .value(value("order[paste]")),
             company,
             company_filter,
             tabs,
@@ -782,12 +774,9 @@ impl LiveState<Scope, Error> for Orders {
         })
     }
 }
-fn line_name(row: usize, field: &str) -> String {
-    format!("order[lines][{row}][{field}]")
-}
-
 impl Orders {
     fn capture_order(&mut self, payload: &Value) {
         self.form = crate::custom::capture_form(payload, "order[");
+        line_draft::keep_known(&mut self.form, "order", &self.draft);
     }
 }
