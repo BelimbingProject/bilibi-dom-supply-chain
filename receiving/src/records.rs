@@ -411,8 +411,14 @@ pub(crate) async fn summaries(
 pub(crate) fn header_json(r: &Receipt) -> Value {
     json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"opening":r.opening,"opening_reference":r.opening_reference,"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
 }
+// Only physical facts go to receipt operations. Audit snapshots add cost.
+pub(crate) fn physical_line_json(l: &ReceiptLine) -> Value {
+    json!({"id":l.id,"line_number":l.line_number,"order_line_id":l.order_line_id,"order_line_number":l.order_line_number,"description":l.description,"unit":l.unit,"ordered_quantity":l.ordered_quantity.to_string(),"unit_weight":l.unit_weight.map(|w| w.to_string()),"received_quantity":l.received_quantity.to_string(),"rejected_quantity":l.rejected_quantity.to_string(),"rejection_reason":l.rejection_reason})
+}
 pub(crate) fn line_json(l: &ReceiptLine) -> Value {
-    json!({"id":l.id,"line_number":l.line_number,"order_line_id":l.order_line_id,"order_line_number":l.order_line_number,"description":l.description,"unit":l.unit,"ordered_quantity":l.ordered_quantity.to_string(),"unit_price":l.unit_price.to_string(),"unit_weight":l.unit_weight.map(|w| w.to_string()),"received_quantity":l.received_quantity.to_string(),"rejected_quantity":l.rejected_quantity.to_string(),"rejection_reason":l.rejection_reason})
+    let mut line = physical_line_json(l);
+    line["unit_price"] = json!(l.unit_price.to_string());
+    line
 }
 pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     Change {

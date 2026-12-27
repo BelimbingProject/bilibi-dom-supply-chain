@@ -287,6 +287,11 @@ impl Suppliers {
             .get("type")
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?;
+        let key = if kind.ends_with("tax_code") {
+            CONFIGURE
+        } else {
+            crate::MANAGE_SUPPLIERS
+        };
         match kind {
             "suppliers_grid" => {
                 let outcome = self.supplier_columns.handle(
@@ -322,11 +327,6 @@ impl Suppliers {
             }
             "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code"
             | "open_link" => {
-                let key = if kind.ends_with("tax_code") {
-                    CONFIGURE
-                } else {
-                    crate::MANAGE_SUPPLIERS
-                };
                 self.rows_changed = false;
                 if !can(db, &self.core, scope, key).await? {
                     self.supplier_open = false;
@@ -334,33 +334,15 @@ impl Suppliers {
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
                 } else {
-                    match kind {
-                        "open_supplier" => {
-                            self.supplier_open = true;
-                            self.tax_open = false;
-                        }
-                        "close_supplier" => self.supplier_open = false,
-                        "open_tax_code" => {
-                            self.tax_open = true;
-                            self.supplier_open = false;
-                        }
-                        "close_tax_code" => self.tax_open = false,
-                        "open_link" => {
-                            self.linking = id(payload, "id");
-                            self.supplier_open = false;
-                            self.tax_open = false;
-                        }
-                        _ => {}
+                    self.supplier_open = kind == "open_supplier";
+                    self.tax_open = kind == "open_tax_code";
+                    if kind == "open_link" {
+                        self.linking = id(payload, "id");
                     }
                 }
             }
             "save_supplier" | "toggle_supplier" | "save_link" | "save_tax_code"
             | "toggle_tax_code" => {
-                let key = if kind.ends_with("tax_code") {
-                    CONFIGURE
-                } else {
-                    crate::MANAGE_SUPPLIERS
-                };
                 if can(db, &self.core, scope, key).await? {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {

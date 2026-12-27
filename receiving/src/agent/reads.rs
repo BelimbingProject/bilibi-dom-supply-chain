@@ -32,16 +32,7 @@ pub(super) fn receipt_json(receipt: &Receipt) -> Value {
     value["lines"] = json!(receipt
         .lines
         .iter()
-        .map(|line| {
-            // The audit and event snapshot retains the real acquisition cost.
-            // A receipt operation only reports the physical goods.
-            let mut value = records::line_json(line);
-            value
-                .as_object_mut()
-                .expect("receipt line")
-                .remove("unit_price");
-            value
-        })
+        .map(records::physical_line_json)
         .collect::<Vec<_>>());
     value
 }

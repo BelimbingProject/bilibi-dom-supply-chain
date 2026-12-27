@@ -5,7 +5,10 @@
 //! requests without gaps, and freezes a request and its lines once it leaves
 //! draft (migration 002). Private to the facade.
 mod decisions;
+mod visibility;
 pub(crate) use decisions::{apply_workflow_outcome, cancel, prepare_cancel};
+use visibility::header;
+pub(crate) use visibility::{full_view, require_visible, visible_rows};
 
 use crate::validate::{
     date, optional_currency, optional_non_negative, optional_text, quantity, required_text, Checks,
@@ -179,27 +182,6 @@ pub(crate) async fn list(
     list_in(client, scope, &[company_id], query).await
 }
 
-/// A built-in role cannot seed a narrowed grant. Use Authz's Mine predicate
-/// as a ceiling unless purchasing view is held in the record's company.
-/// All request queries bind tenant and reader first, before paging or counting.
-pub(crate) fn visible_rows() -> String {
-    let mine = bilibi_authz::Reach::Own.predicate("r.created_by_user_id", None);
-    format!("({mine} OR r.company_id = ANY($3))")
-}
-
-pub(crate) async fn full_view(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    companies: &[i64],
-) -> Result<Vec<i64>> {
-    Ok(
-        bilibi_authz::companies_reaching(client, scope, companies, &[crate::VIEW])
-            .await?
-            .into_iter()
-            .collect(),
-    )
-}
-
 /// Requests in every positive `companies` id, newest first. An empty slice
 /// reads nothing. Company 0 is never queried.
 pub(crate) async fn list_in(
@@ -251,43 +233,6 @@ pub(crate) async fn list_in(
     attach_lines(&mut requests, &rows)?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
-}
-
-/// The header only, `FOR UPDATE` when `lock`: a write reads its request
-/// locked, so a transition is judged on the status it will change.
-async fn header(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-    request_id: i64,
-    lock: bool,
-) -> Result<Option<Request>> {
-    let full = full_view(client, scope, &[company_id]).await?;
-    let visible = visible_rows();
-    client
-        .query_opt(
-            &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests r WHERE tenant_id=$1 AND {visible} AND company_id=$4 AND id=$5{}",
-                if lock { " FOR UPDATE" } else { "" }
-            ),
-            &[&scope.tenant(), &scope.user(), &full, &company_id, &request_id],
-        )
-        .await?
-        .as_ref()
-        .map(from_row)
-        .transpose()
-}
-
-pub(crate) async fn require_visible(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-    request_id: i64,
-) -> Result<()> {
-    header(client, scope, company_id, request_id, false)
-        .await?
-        .map(|_| ())
-        .ok_or(Error::NotFound)
 }
 
 pub(crate) async fn get(
