@@ -3,7 +3,7 @@
 //! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, id, render, text, Core, Flash};
-use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
+use crate::{GoodsReturn, Order, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -187,21 +187,14 @@ impl Returns {
             );
             let number =
                 params::positive_id(self.form.get("return[order_number]").map(String::as_str));
-            // Keep the fields the buyer saw until they change orders. A receipt
-            // reversal during a refresh must not remove a quantity from the
-            // next submit. The shared write checks every line under lock.
-            if !self.order.as_ref().is_some_and(|order| {
-                Some(order.company_id) == company && Some(order.order_number) == number
-            }) {
-                self.order = match (company, number) {
-                    (Some(company), Some(number)) => {
-                        purchasing
-                            .find_order_by_number(db, scope, company, number)
-                            .await?
-                    }
-                    _ => None,
-                };
-            }
+            self.order = match (company, number) {
+                (Some(company), Some(number)) => {
+                    purchasing
+                        .find_order_by_number(db, scope, company, number)
+                        .await?
+                }
+                _ => None,
+            };
         } else {
             self.order = None;
         }
@@ -398,15 +391,17 @@ impl Returns {
         let lines: Vec<Field> = self
             .order
             .iter()
-            .filter(|o| {
-                !o.opening
-                    && matches!(
-                        o.status,
-                        OrderStatus::PartiallyReceived | OrderStatus::Closed
-                    )
-            })
+            .filter(|order| !order.opening)
             .flat_map(|order| order.lines.iter())
-            .filter(|line| line.received_quantity > Decimal::ZERO)
+            // A reversal can take the whole order back to sent. Keep entered
+            // quantities visible for correction even when the receipt is gone.
+            .filter(|line| {
+                line.received_quantity > Decimal::ZERO
+                    || self
+                        .form
+                        .get(&format!("return[quantity][{}]", line.id))
+                        .is_some_and(|qty| !qty.trim().is_empty())
+            })
             .map(|line| {
                 let name = format!("return[quantity][{}]", line.id);
                 Field::named(&name)

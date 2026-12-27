@@ -335,7 +335,20 @@ impl SubjectAdapter for ReturnSubject {
         id: i64,
         mode: Load,
     ) -> OwnerFuture<'a, Subject> {
-        Box::pin(load_subject(sql, scope.tenant(), id, mode))
+        Box::pin(async move {
+            // Workflow locks the subject before apply_in. Take the same company
+            // lock as submit and cancel first, using the immutable owner.
+            if matches!(mode, Load::Lock) {
+                let company = returns::company_of(sql, scope.tenant(), id)
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                crate::authorize(sql, scope, company, VIEW).await?;
+                if !crate::agent_operations::guard::lock_company(sql, scope, company).await? {
+                    return Err(Error::Conflict);
+                }
+            }
+            load_subject(sql, scope.tenant(), id, mode).await
+        })
     }
 
     fn authorize<'a>(
@@ -573,7 +586,20 @@ impl ApprovalAdapter for ReturnReviews {
                 .await?
                 .ok_or(Error::NotFound)?;
             let preparers = preparer_accounts(sql, subject.tenant, &goods).await?;
-            Ok(build_subject(company_id, &goods, &order, preparers))
+            let mut review = build_subject(company_id, &goods, &order, preparers);
+            // Live availability belongs in the summary, never the frozen facts:
+            // a shortage must still allow rejection and recall.
+            if goods.approval_pending && matches!(access, ApprovalAccess::Read) {
+                if let Err(why) =
+                    returns::check_returnable_order(sql, scope, &goods, &order).await?
+                {
+                    review.summary.push(ApprovalSummary {
+                        label: "Cannot post".into(),
+                        value: why.text(),
+                    });
+                }
+            }
+            Ok(review)
         })
     }
 

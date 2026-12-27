@@ -296,9 +296,11 @@ an independent reviewer. Workflow excludes the creator, submitter, and prior
 draft or submission actors, including recorded impersonators. The return case
 disables delegation and uses the return total for display only.
 
-Draft saves, submission preview, submission, and final approval all count
-quantities reserved by other draft and submitted returns on the same lines
-against current received quantities. Posting subtracts the quantities, reopens
+Draft saves, submission previews and submission count other drafts and
+submitted returns against current receipts on each line. At final approval
+only other submitted returns reserve quantities. If Receiving corrects a
+receipt, a draft cannot displace a pending approval. Both the draft page
+and the approval summary show shortages before posting. Posting subtracts the quantities, reopens
 a closed order to partially received, and publishes an updated
 `order_status_changed` snapshot even if the order status stays the same.
 A posted return is final.
@@ -311,6 +313,16 @@ pending approvals in Workflow. Migration
 fields while preserving existing return history. It publishes no rule. A
 submitted return without a Workflow link keeps its original submitter when
 completed under the company's current rule.
+
+## Upgrade notes for agents
+
+Replace `Purchasing::post_return` with `Purchasing::submit_return` and
+`supply_chain.purchasing.return.post` with `supply_chain.purchasing.return.submit`.
+Preview the submit operation and pass its `expected` value on commit.
+Remove handling for `Refusal::OwnReturn`. To require independent approval,
+publish a purchase return rule before resuming submissions. Without a rule,
+submission posts directly, including for previously submitted returns without
+a Workflow request. Use Workflow to decide pending requests.
 
 ## Who is told about an approval
 

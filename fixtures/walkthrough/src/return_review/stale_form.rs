@@ -54,9 +54,9 @@ pub(super) async fn check_refresh(
         .collect();
     saved(
         purchasing
-            .record_receipt(db, scope, company, sent.id, &lines, Decimal::ZERO)
+            .record_receipt(db, scope, company, sent.id, &lines[..1], Decimal::ZERO)
             .await?,
-        "receive both items",
+        "receive the first item",
     )?;
     let pages = services.get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
     let mut live = pages
@@ -82,13 +82,36 @@ pub(super) async fn check_refresh(
         (&first): "1",
         (&second): "1",
     });
-    live.update(LiveRequest {
-        db,
-        scope,
-        credential,
-        input: LiveInput::Refresh,
-    })
-    .await?;
+    let initial = live
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    check(
+        initial.html.contains(&first) && !initial.html.contains(&second),
+        "only received lines appear initially",
+    )?;
+    saved(
+        purchasing
+            .record_receipt(db, scope, company, sent.id, &lines, Decimal::ZERO)
+            .await?,
+        "receive more of the first item and the second item",
+    )?;
+    let added = live
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    check(
+        added.html.contains("Received 2 pcs") && added.html.contains(&second),
+        "refresh updates totals and adds newly received lines",
+    )?;
     live.update(LiveRequest {
         db,
         scope,
@@ -118,7 +141,9 @@ pub(super) async fn check_refresh(
         })
         .await?;
     check(
-        refreshed.html.contains(&first) && refreshed.html.contains(&second),
+        refreshed.html.contains(&first)
+            && refreshed.html.contains(&second)
+            && refreshed.html.contains("Received 0 pcs"),
         "refresh keeps both quantity fields",
     )?;
     input["type"] = json!("save_return");

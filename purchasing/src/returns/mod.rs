@@ -375,21 +375,28 @@ pub(crate) async fn get(
     load(client, tenant, company_id, id, false).await
 }
 
+// Drafts reserve against one another, but they cannot displace a return
+// already awaiting approval if Receiving corrects an earlier receipt.
 async fn reserved(
     client: &(impl GenericClient + Sync),
+    scope: &Scope,
     company_id: i64,
-    order_line_id: i64,
+    order_id: i64,
     except_return: i64,
-) -> Result<Decimal> {
-    let row = client
-        .query_one(
-            "SELECT COALESCE(SUM(l.quantity), 0) FROM supply_chain_purchasing_return_lines l \
-             JOIN supply_chain_purchasing_returns r ON r.id=l.return_id AND r.tenant_id=l.tenant_id \
-             WHERE l.company_id=$1 AND l.order_line_id=$2 AND r.status IN ('draft','submitted') AND r.id <> $3",
-            &[&company_id, &order_line_id, &except_return],
+    include_drafts: bool,
+) -> Result<std::collections::HashMap<i64, Decimal>> {
+    let rows = client
+        .query(
+            "SELECT l.order_line_id, SUM(l.quantity) FROM supply_chain_purchasing_return_lines l \
+             JOIN supply_chain_purchasing_returns r ON r.id=l.return_id AND r.tenant_id=l.tenant_id AND r.company_id=l.company_id \
+             WHERE l.tenant_id=$1 AND l.company_id=$2 AND r.order_id=$3 AND r.id <> $4 \
+             AND (r.status='submitted' OR ($5 AND r.status='draft')) GROUP BY l.order_line_id",
+            &[&scope.tenant(), &company_id, &order_id, &except_return, &include_drafts],
         )
         .await?;
-    Ok(row.try_get(0)?)
+    rows.into_iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+        .collect()
 }
 
 struct ValidLine {
@@ -426,6 +433,7 @@ async fn validate_lines(
             target: "returned",
         }));
     }
+    let reservations = reserved(tx.sql(), scope, company_id, order_id, except_return, true).await?;
     let mut checks = Checks::default();
     let mut valid = Vec::with_capacity(lines.len());
     let mut seen = Vec::new();
@@ -457,7 +465,10 @@ async fn validate_lines(
             continue;
         };
         let quantity = checks.take_line(number, quantity("quantity", &line.quantity));
-        let held = reserved(tx.sql(), company_id, order_line.id, except_return).await?;
+        let held = reservations
+            .get(&order_line.id)
+            .copied()
+            .unwrap_or_default();
         if quantity + held > order_line.received_quantity {
             checks.take_line(
                 number,
@@ -540,4 +551,6 @@ async fn insert_event(
 
 mod writes;
 
-pub(crate) use writes::{apply_workflow_outcome, cancel, check_submit, create, submit, update};
+pub(crate) use writes::{
+    apply_workflow_outcome, cancel, check_returnable_order, check_submit, create, submit, update,
+};

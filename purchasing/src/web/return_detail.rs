@@ -21,6 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 #[template(path = "return_actions.html")]
 struct Actions {
     buttons: Vec<Html>,
+    blocked: Option<String>,
 }
 
 #[derive(Template)]
@@ -43,6 +44,7 @@ pub(super) struct ReturnPage {
     /// The decimals of the order's money.
     minor_units: u32,
     can_manage: bool,
+    blocked: Option<String>,
     review: Option<crate::return_approval::SubmitReview>,
     actors: HashMap<i64, String>,
     flash: Flash,
@@ -57,6 +59,7 @@ impl ReturnPage {
             currency_code: String::new(),
             minor_units: crate::money::DEFAULT_MINOR_UNITS,
             can_manage: false,
+            blocked: None,
             review: None,
             actors: HashMap::new(),
             flash: Flash::default(),
@@ -80,6 +83,7 @@ impl ReturnPage {
 
     pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.review = None;
+        self.blocked = None;
         self.goods = match self
             .core
             .purchasing
@@ -103,19 +107,25 @@ impl ReturnPage {
                     // Bind the button to exactly the lines, currency and rule on screen.
                     let c = db.get_mut_to_read().await?;
                     let tx = c.transaction().await?;
-                    match crate::return_approval::review_submit(
-                        &tx,
-                        scope,
-                        goods.company_id,
-                        goods,
-                        &order,
-                    )
-                    .await
+                    if let Err(why) =
+                        crate::returns::check_returnable_order(&tx, scope, goods, &order).await?
                     {
-                        Ok(review) => self.review = Some(review),
-                        Err(_) => self
-                            .flash
-                            .error("Check the purchase return approval rule before continuing."),
+                        self.blocked = Some(why.text());
+                    } else {
+                        match crate::return_approval::review_submit(
+                            &tx,
+                            scope,
+                            goods.company_id,
+                            goods,
+                            &order,
+                        )
+                        .await
+                        {
+                            Ok(review) => self.review = Some(review),
+                            Err(_) => self.flash.error(
+                                "Check the purchase return approval rule before continuing.",
+                            ),
+                        }
                     }
                     tx.commit().await?;
                 }
@@ -366,7 +376,10 @@ impl ReturnPage {
         let actions = if buttons.is_empty() {
             Html::EMPTY
         } else {
-            render(&Actions { buttons })?
+            render(&Actions {
+                buttons,
+                blocked: self.blocked.clone(),
+            })?
         };
         DetailView {
             flash: self.flash.map(),
