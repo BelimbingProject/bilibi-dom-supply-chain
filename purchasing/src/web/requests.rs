@@ -27,7 +27,7 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -223,9 +223,8 @@ impl Requests {
         }
         self.total = page.total;
         self.requests = page.rows;
-        let owners: BTreeSet<i64> = self.requests.iter().map(|r| r.company_id).collect();
         self.actions
-            .grant(db, scope, owners, &mut self.flash)
+            .grant(db, scope, &self.requests, &mut self.flash)
             .await?;
         // A buyer may only be a requester at another desk on the same page.
         let buyers: Vec<_> = listed

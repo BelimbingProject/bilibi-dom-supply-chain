@@ -122,6 +122,7 @@ impl ReturnPage {
                         .await
                         {
                             Ok(review) => self.review = Some(review),
+                            Err(Error::Forbidden) => {}
                             Err(_) => self.flash.error(
                                 "Check the purchase return approval rule before continuing.",
                             ),

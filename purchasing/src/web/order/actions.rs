@@ -152,7 +152,7 @@ impl OrderPage {
         if self.can_manage && o.status == OrderStatus::Approved && !self.email.pending {
             match crate::order_email::recipient(o) {
                 Ok(_) => {} // Primary action lives in the header.
-                Err(crate::Refusal::SupplierEmail) if self.can_configure => {
+                Err(crate::Refusal::SupplierEmail) if self.can_manage_suppliers => {
                     contact = Some((
                         Field::named("email")
                             .id("supplier-email")

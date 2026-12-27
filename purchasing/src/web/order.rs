@@ -110,7 +110,7 @@ pub(super) struct OrderPage {
     can_approve: bool,
     policy: Option<i64>,
     email: crate::order_email::Last,
-    can_configure: bool,
+    can_manage_suppliers: bool,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -138,7 +138,7 @@ impl OrderPage {
             can_approve: false,
             policy: None,
             email: Default::default(),
-            can_configure: false,
+            can_manage_suppliers: false,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -203,7 +203,7 @@ impl OrderPage {
             Some(order) => capabilities_in(db, scope, order.company_id).await?,
             None => Default::default(),
         };
-        self.can_configure = grants.contains(crate::CONFIGURE);
+        self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
         self.can_cancel = grants.contains(crate::CANCEL_ORDERS)
@@ -300,6 +300,7 @@ impl OrderPage {
             let tx = c.transaction().await?;
             match crate::order_approval::policy_on(&tx, scope, company_id).await {
                 Ok(id) => self.policy = Some(id),
+                Err(Error::Forbidden) => {}
                 Err(_) => self
                     .flash
                     .error("Check this company’s purchase order approval rule before continuing."),

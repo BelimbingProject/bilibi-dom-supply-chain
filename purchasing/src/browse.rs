@@ -127,17 +127,30 @@ pub(crate) async fn prove_companies(
     companies: &[i64],
     key: &str,
 ) -> Result<()> {
+    prove_companies_any(client, scope, companies, &[key]).await
+}
+
+async fn prove_companies_any(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<()> {
+    let Some(&audit_key) = keys.first() else {
+        return Err(Error::Forbidden);
+    };
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
-    let reached = bilibi_company::work_companies(client, scope, &[key]).await?;
+    let reached = bilibi_company::work_companies(client, scope, keys).await?;
     let held: BTreeSet<i64> = reached.iter().map(|company| company.id.get()).collect();
     if let Some(missing) = companies
         .iter()
         .copied()
         .find(|company| !held.contains(company))
     {
-        return crate::authorize(client, scope, missing, key).await;
+        crate::authorize(client, scope, missing, audit_key).await?;
+        return Err(Error::Forbidden);
     }
     Ok(())
 }
@@ -341,13 +354,7 @@ impl Purchasing {
             return Ok(Vec::new());
         }
         let client = db.get().await?;
-        let allowed =
-            bilibi_company::work_companies(&**client, scope, &[VIEW, crate::RECEIVE_ORDERS])
-                .await?;
-        let held: BTreeSet<_> = allowed.iter().map(|c| c.id.get()).collect();
-        if companies.iter().any(|id| !held.contains(id)) {
-            return Err(Error::Forbidden);
-        }
+        prove_companies_any(&**client, scope, companies, &[crate::RECEIVE_ORDERS, VIEW]).await?;
         orders::receivable(&**client, scope, companies, &like_pattern(search), limit).await
     }
 
