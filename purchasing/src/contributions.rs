@@ -508,26 +508,3 @@ bilibi_menu::contribute!(
         .requires(Requirement::Capability(PORTAL_FORWARDER_VIEW))
         .order(100)
 );
-
-#[test]
-fn purchasing_approval_rule_grants() {
-    let vocabulary = bilibi_authz::Vocabulary::from_inventory().unwrap();
-    for case in [
-        crate::request_approval::PURCHASE_REQUEST_CASE,
-        crate::order_approval::PURCHASE_ORDER_CASE,
-        crate::return_approval::PURCHASE_RETURN_CASE,
-    ] {
-        assert_eq!(case.policy_capability, MANAGE_APPROVAL_RULES);
-        assert_eq!(case.review_capability, CONFIGURE);
-    }
-    let managers: Vec<_> = vocabulary
-        .roles
-        .iter()
-        .filter(|(_, role)| role.capabilities.contains(MANAGE_APPROVAL_RULES))
-        .map(|(code, _)| *code)
-        .collect();
-    assert_eq!(managers, ["tenant_admin", "tenant_owner"]);
-    assert!(vocabulary.roles[bilibi_authz::STAFF_ROLE]
-        .capabilities
-        .contains(CONFIGURE));
-}

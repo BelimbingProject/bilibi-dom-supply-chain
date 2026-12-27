@@ -31,6 +31,47 @@ fn check(ok: bool, what: &str) -> Result<()> {
     }
 }
 
+fn approval_rule_grants(services: &Services) -> Result<()> {
+    use bilibi_supply_chain_purchasing::{
+        CONFIGURE, MANAGE_APPROVAL_RULES, ORDER_APPROVAL_CASE, RETURN_APPROVAL_CASE,
+    };
+    use bilibi_workflow::{Contribution, CONTRIBUTIONS};
+
+    let roles = &bilibi_authz::vocabulary()?.roles;
+    let managers: Vec<_> = roles
+        .iter()
+        .filter(|(_, role)| role.capabilities.contains(MANAGE_APPROVAL_RULES))
+        .map(|(code, _)| *code)
+        .collect();
+    check(
+        managers == ["tenant_admin", "tenant_owner"],
+        "Tenant Admin and Tenant Owner manage purchasing approval rules",
+    )?;
+    check(
+        roles[bilibi_authz::STAFF_ROLE]
+            .capabilities
+            .contains(CONFIGURE),
+        "Staff can configure purchasing",
+    )?;
+    let entries = services.catalog()?.entries::<Contribution>(CONTRIBUTIONS)?;
+    for key in [
+        REQUEST_APPROVAL_CASE,
+        ORDER_APPROVAL_CASE,
+        RETURN_APPROVAL_CASE,
+    ] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == key)
+            .ok_or(Error::Internal)?;
+        check(
+            matches!(entry.get::<Contribution>()?, Contribution::ApprovalCase(case)
+                if case.policy_capability == MANAGE_APPROVAL_RULES && case.review_capability == CONFIGURE),
+            key,
+        )?;
+    }
+    Ok(())
+}
+
 fn saved<T: Debug>(outcome: Outcome<T>, what: &str) -> Result<T> {
     match outcome {
         Outcome::Saved(value) => Ok(value),
@@ -259,6 +300,7 @@ pub(crate) async fn run_proofs(
     admin: &Scope,
     viewer: &Scope,
 ) -> Result<()> {
+    approval_rule_grants(services)?;
     let purchasing = services.get::<Purchasing>(SERVICE)?;
     let workflow = services.get::<Engine>(bilibi_workflow::SERVICE)?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
