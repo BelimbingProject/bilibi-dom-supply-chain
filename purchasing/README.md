@@ -314,16 +314,6 @@ fields while preserving existing return history. It publishes no rule. A
 submitted return without a Workflow link keeps its original submitter when
 completed under the company's current rule.
 
-## Upgrade notes for agents
-
-Replace `Purchasing::post_return` with `Purchasing::submit_return` and
-`supply_chain.purchasing.return.post` with `supply_chain.purchasing.return.submit`.
-Preview the submit operation and pass its `expected` value on commit.
-Remove handling for `Refusal::OwnReturn`. To require independent approval,
-publish a purchase return rule before resuming submissions. Without a rule,
-submission posts directly, including for previously submitted returns without
-a Workflow request. Use Workflow to decide pending requests.
-
 ## Who is told about an approval
 
 Outcome notifications from Purchasing are recorded in the same transaction as
