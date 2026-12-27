@@ -1,6 +1,7 @@
 //! Purchasing operations shared by the browser and AI Connect. Each write
 //! runs on the plan's audited transaction.
 mod catalog;
+pub(crate) mod email;
 pub(super) mod guard;
 pub(crate) mod orders;
 mod reads;

@@ -28,6 +28,7 @@ mod enhancements;
 mod fine_prices;
 mod opening_orders;
 mod opening_receipts;
+pub mod order_email;
 mod order_events;
 mod order_review;
 mod overdue_orders;

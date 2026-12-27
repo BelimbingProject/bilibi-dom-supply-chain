@@ -609,11 +609,25 @@ pub(crate) async fn send(
     scope: &Scope,
     company_id: i64,
     order_id: i64,
+    emailed: bool,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(check_send(&order));
+    if emailed {
+        refuse!(check_send(&order));
+    } else {
+        refuse!(crate::order_email::check_manual_send(tx.sql(), scope.tenant(), &order).await?);
+    }
     let to = OrderStatus::Sent;
-    transition(tx, scope, company_id, order, to, Stamps::Sent, None).await
+    transition(
+        tx,
+        scope,
+        company_id,
+        order,
+        to,
+        Stamps::Sent,
+        emailed.then(|| "Emailed to supplier".into()),
+    )
+    .await
 }
 
 pub(crate) fn check_close(
@@ -640,13 +654,18 @@ pub(crate) async fn close(
 }
 
 pub(crate) async fn check_cancel(
-    client: &dyn bilibi_tenancy::ProofClient,
+    client: &dyn bilibi_agent_api::OperationClient,
     scope: &Scope,
     company_id: i64,
     order: &Order,
     reason_text: &str,
 ) -> Result<std::result::Result<Option<String>, Refusal>> {
     if let Err(refusal) = check_cancellation(client, scope, company_id, order).await? {
+        return Ok(Err(refusal));
+    }
+    if let Err(refusal) =
+        crate::order_email::check_not_leaving(client, scope.tenant(), order).await?
+    {
         return Ok(Err(refusal));
     }
     Ok(reason(reason_text, true).map_err(|e| Refusal::Invalid(vec![e])))

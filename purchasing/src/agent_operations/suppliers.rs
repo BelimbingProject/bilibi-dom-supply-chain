@@ -133,6 +133,10 @@ async fn preview_supplier_update(
     };
     let update = sql_refusal(scope, prepared.map_err(db)?)?;
     review["supplier_id"] = json!(supplier_id);
+    if let Some(email) = &changes.email {
+        check_email(input, update.previous_email())?;
+        review["email"] = json!(email);
+    }
     if let Some(active) = changes.active {
         review["active"] = json!(active);
     }
@@ -156,6 +160,19 @@ async fn commit_supplier_update(
     let company_id = id(input, "company_id")?;
     let supplier_id = id(input, "supplier_id")?;
     let changes = supplier_changes(input)?;
+    if changes.email.is_some() {
+        if !super::guard::open(tx, scope, company_id, CONFIGURE)
+            .await
+            .map_err(db)?
+        {
+            return Err(super::support::archived());
+        }
+        let supplier = suppliers::get(tx.sql(), scope.tenant(), company_id, supplier_id)
+            .await
+            .map_err(db)?
+            .ok_or(bilibi_agent_api::Error::NotFound)?;
+        check_email(input, supplier.email.as_deref())?;
+    }
     company_write!(
         tx,
         scope,
@@ -174,7 +191,34 @@ async fn commit_supplier_update(
     )
 }
 
+fn check_email(input: &Value, previous: Option<&str>) -> Result<()> {
+    if input["expected_email"].as_str() != Some(previous.unwrap_or_default()) {
+        return Err(db(bilibi_database::Error::Conflict));
+    }
+    Ok(())
+}
+
 fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
+    if let Some(email) = input.get("email") {
+        if let Some(other) = ["active", "party_kind", "party_id"]
+            .into_iter()
+            .find(|field| input.get(*field).is_some())
+        {
+            return Err(bilibi_agent_api::invalid(
+                other,
+                "Change the email on its own, then make the other change.",
+            ));
+        }
+        let email = bilibi_mail::Address::new(None, email.as_str().unwrap_or_default())
+            .map_err(|_| {
+                bilibi_agent_api::invalid("email", "Enter a valid supplier email address.")
+            })?
+            .email;
+        return Ok(SupplierChanges {
+            email: Some(email),
+            ..SupplierChanges::default()
+        });
+    }
     let linking = input.get("party_kind").is_some() || input.get("party_id").is_some();
     let party = if linking {
         let kind = input["party_kind"]
@@ -319,7 +363,9 @@ pub(crate) fn supplier_update_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","supplier_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
-        "active":{"type":"boolean","description":"Required unless linking."},
+        "active":{"type":"boolean","description":"Required unless linking or changing email."},
+        "email":{"type":"string","maxLength":255,"description":"New supplier email. Send it with expected_email and no other change."},
+        "expected_email":{"type":"string","description":"Current supplier email or an empty string if missing."},
         "party_kind":{"type":"string","enum":["company","person"],"description":"Link an unlinked supplier; send with party_id."},
         "party_id":{"type":"integer","minimum":1,"description":"A current Core vendor of this company. A supplier with no records that holds it is deactivated and gives it up."}
     }})

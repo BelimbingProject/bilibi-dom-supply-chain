@@ -71,40 +71,45 @@ impl OrderPage {
             .map(|reference| ("Opening reference", Html::text(reference)));
         render(&Facts {
             id: "order-facts",
-            items: [
-                ("Supplier", Html::text(supplier(o))),
-                (
-                    "Supplier reference",
-                    Html::text(o.reference.as_deref().unwrap_or("—")),
-                ),
-                (
-                    "Expected delivery",
-                    super::super::lists::expected_delivery(&self.display, o, self.today)?,
-                ),
-                (
-                    "From request",
-                    Html::text(
-                        &o.purchase_request_number
-                            .map_or("—".into(), |v| format!("PR #{v}")),
+            // First, beside the button it is about, also on a phone.
+            items: self
+                .email
+                .label()
+                .map(|label| ("Email", Html::text(label)))
+                .into_iter()
+                .chain([
+                    ("Supplier", Html::text(supplier(o))),
+                    (
+                        "Supplier reference",
+                        Html::text(o.reference.as_deref().unwrap_or("—")),
                     ),
-                ),
-                ("Subtotal", Html::text(&money(o.subtotal))),
-                ("Tax", Html::text(&money(o.tax_total))),
-                ("Total", Html::text(&money(o.total))),
-                ("Expected charges", Html::text(&charges_line)),
-                ("Amendments", Html::text(&o.amendment_count.to_string())),
-                ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
-                ("Custom fields", Html::text(&self.custom_line)),
-            ]
-            .into_iter()
-            .chain(approval_fact)
-            .chain(opening)
-            .map(|(title, value)| Fact {
-                title,
-                value,
-                ..Fact::default()
-            })
-            .collect(),
+                    (
+                        "Expected delivery",
+                        super::super::lists::expected_delivery(&self.display, o, self.today)?,
+                    ),
+                    (
+                        "From request",
+                        Html::text(
+                            &o.purchase_request_number
+                                .map_or("—".into(), |v| format!("PR #{v}")),
+                        ),
+                    ),
+                    ("Subtotal", Html::text(&money(o.subtotal))),
+                    ("Tax", Html::text(&money(o.tax_total))),
+                    ("Total", Html::text(&money(o.total))),
+                    ("Expected charges", Html::text(&charges_line)),
+                    ("Amendments", Html::text(&o.amendment_count.to_string())),
+                    ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
+                    ("Custom fields", Html::text(&self.custom_line)),
+                ])
+                .chain(approval_fact)
+                .chain(opening)
+                .map(|(title, value)| Fact {
+                    title,
+                    value,
+                    ..Fact::default()
+                })
+                .collect(),
         })
     }
 
@@ -143,12 +148,38 @@ impl OrderPage {
                 }
             }
         }
-        if self.can_manage && o.status == OrderStatus::Approved {
+        let mut contact = None;
+        if self.can_manage && o.status == OrderStatus::Approved && !self.email.pending {
+            match crate::order_email::recipient(o) {
+                Ok(_) => {} // Primary action lives in the header.
+                Err(crate::Refusal::SupplierEmail) if self.can_configure => {
+                    contact = Some((
+                        Field::named("email")
+                            .id("supplier-email")
+                            .wrapper_class("min-w-0")
+                            .label("Supplier email")
+                            .kind(InputKind::Email)
+                            .required()
+                            .attr("maxlength", "255"),
+                        render(&Button {
+                            button_type: "submit",
+                            body: Html::text("Save and email supplier"),
+                            ..Button::default()
+                        })?,
+                    ));
+                }
+                Err(crate::Refusal::SupplierEmail) => buttons.push(Html::text(
+                    "Ask a purchasing manager to add the supplier’s email.",
+                )),
+                Err(_) => buttons.push(Html::text(
+                    "Activate the supplier in Suppliers to email this order.",
+                )),
+            }
             buttons.push(button(
                 "order-send",
                 "Mark as sent",
                 Action::Send,
-                ButtonVariant::Primary,
+                ButtonVariant::Secondary,
             )?);
         }
         let amendable = !o.opening
@@ -224,6 +255,7 @@ impl OrderPage {
             return Ok(Html::EMPTY);
         }
         render(&Actions {
+            contact,
             buttons,
             forms,
             final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),

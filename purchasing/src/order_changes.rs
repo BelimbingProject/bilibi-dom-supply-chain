@@ -63,6 +63,9 @@ pub(crate) async fn prepare_amendment(
             target: "amended",
         }));
     }
+    if let Err(refusal) = crate::order_email::check_not_leaving(client, tenant, current).await? {
+        return Ok(Err(refusal));
+    }
     if input.lines.is_empty() {
         return Ok(Err(Refusal::NoLines));
     }

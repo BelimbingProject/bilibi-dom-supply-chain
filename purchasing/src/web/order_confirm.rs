@@ -6,6 +6,11 @@ use crate::Order;
 use bilibi_database::Result;
 use bilibi_ui::{ConfirmDialog, Html};
 
+/// The confirmation of an email, worded from its preview alone.
+pub(super) fn email(question: &str, detail: &str) -> Result<Html> {
+    confirmation(question, detail, "Send email", "Sending…")
+}
+
 pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
     let subject = format!("Purchase order #{}", order.order_number);
     let total = format!(
@@ -36,9 +41,11 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
             "Send for approval",
             "Sending…",
         ),
+        // Only a preview can word it; see `email`.
+        Action::Email => return Ok(Html::EMPTY),
         Action::Send => (
             format!("Mark {subject} as sent to {}?", supplier(order)),
-            "Receipts can be recorded against it after this.".into(),
+            "Use this for an order you already sent outside Bilibi.".into(),
             "Mark sent",
             "Marking…",
         ),
@@ -55,10 +62,14 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
             "Cancelling…",
         ),
     };
+    confirmation(&consequence, &detail, confirm, working)
+}
+
+fn confirmation(consequence: &str, detail: &str, confirm: &str, working: &str) -> Result<Html> {
     render(&ConfirmDialog {
         id: "order-confirm",
-        consequence: &consequence,
-        detail: &detail,
+        consequence,
+        detail,
         confirm,
         working,
         confirm_event: "confirm",

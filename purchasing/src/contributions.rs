@@ -84,7 +84,7 @@ inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Domains,
-        dependencies: &["base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/principal_directory", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party", "core/user"],
+        dependencies: &["base/mail","base/queue","base/templates","base/party_ids","base/records","base/watchers","base/grid","core/activity","base/agent_api", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/media", "base/notifications", "base/ports", "base/principal_directory", "base/search", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/currency", "core/party", "core/user"],
         migrations: &[
 
 
@@ -112,8 +112,22 @@ inventory::submit! {
         ("supply-chain-purchasing-016-order-workflow-approval", include_str!("../migrations/016-order-workflow-approval.sql")),
         ("supply-chain-purchasing-017-request-workflow-approval", include_str!("../migrations/017-request-workflow-approval.sql")),
         ("supply-chain-purchasing-018-return-workflow-approval", include_str!("../migrations/018-return-workflow-approval.sql")),
+        ("supply-chain-purchasing-019-order-emails",include_str!("../migrations/019-order-emails.sql")),
 ],
         services: &[
+            Service {
+                id: crate::order_email::HANDLER,
+                factory: |services| {
+                    let delivery=Arc::new(crate::order_email::Delivery{
+                        queue:services.get(bilibi_queue::SERVICE)?,
+                        mailer:services.get(bilibi_mail::SERVICE)?,
+                        templates:services.get(bilibi_templates::SERVICE)?,
+                        events:services.get(bilibi_events::SERVICE)?,
+                    });
+                    crate::order_email::DELIVERY.set(delivery.clone()).map_err(|_|bilibi_module_registry::RegistryError::Service("duplicate order email binding".into()))?;
+                    Ok(Arc::new(bilibi_queue::HandlerService(delivery)))
+                }
+            },
             Service {
                 id: SERVICE,
                 factory: |services| {
@@ -280,6 +294,8 @@ inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
         service: PAGES,
         contracts: &[
+            ("supplier_email", crate::agent_operations::suppliers::UPDATE),
+            ("transition", crate::agent_operations::email::KEY),
             ("save_supplier", crate::agent_operations::suppliers::CREATE),
             ("toggle_supplier", crate::agent_operations::suppliers::UPDATE),
             ("save_link", crate::agent_operations::suppliers::UPDATE),
@@ -290,6 +306,7 @@ inventory::submit! {
             ("confirm", crate::agent_operations::requests::CANCEL),
             ("confirm", crate::agent_operations::orders::SUBMIT),
             ("confirm", crate::agent_operations::orders::SEND),
+            ("confirm", crate::agent_operations::email::KEY),
             ("confirm", crate::agent_operations::orders::CLOSE),
             ("confirm", crate::agent_operations::orders::CANCEL),
             ("create_order", crate::agent_operations::orders::CREATE_FROM_REQUEST),
