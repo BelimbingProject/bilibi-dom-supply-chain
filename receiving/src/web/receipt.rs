@@ -73,6 +73,7 @@ pub(super) struct ReceiptPage {
     id: i64,
     receipt: Option<Receipt>,
     landed_summaries: Vec<ReceiptLineLandedSummary>,
+    can_allocate: bool,
     can_manage: bool,
     can_post: bool,
     can_receive: bool,
@@ -98,6 +99,7 @@ impl ReceiptPage {
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             receipt: None,
             landed_summaries: Vec::new(),
+            can_allocate: false,
             can_manage: false,
             can_post: false,
             can_receive: false,
@@ -149,6 +151,8 @@ impl ReceiptPage {
     async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let grants = capabilities(db, scope).await?;
         self.can_manage = grants.contains(MANAGE_RECEIPTS);
+        self.can_allocate =
+            grants.contains(crate::MANAGE_COSTS) && grants.contains(crate::VIEW_COSTS);
         self.can_post = grants.contains(POST_RECEIPTS);
         self.can_receive = grants.contains(bilibi_supply_chain_purchasing::RECEIVE_ORDERS);
         Ok(())
@@ -247,7 +251,7 @@ impl ReceiptPage {
                             let order = match self
                                 .core
                                 .purchasing
-                                .get_order(db, scope, receipt.company_id, receipt.order_id)
+                                .receipt_source(db, scope, receipt.order_id)
                                 .await
                             {
                                 Ok(Some(order)) => order,
@@ -531,7 +535,7 @@ impl ReceiptPage {
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
         if let Some(r) = &self.receipt {
-            if self.can_manage
+            if self.can_allocate
                 && r.status == ReceiptStatus::Posted
                 && r.kind == ReceiptKind::Receipt
                 && !r.opening

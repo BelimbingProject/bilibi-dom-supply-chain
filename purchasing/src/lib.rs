@@ -5,16 +5,14 @@
 //! [`Purchasing`], resolved from the registry as [`SERVICE`]; the schema, SQL
 //! and validation stay private. Every call takes the sealed
 //! [`Scope`] it was handed and an explicit company ID. Reads authorize
-//! [`VIEW`] and writes their own capability for the scope's actor and the
-//! target company at the moment they run, through
+//! [`VIEW_REQUESTS`] (requests), [`VIEW`] or [`RECEIVE_ORDERS`] (receipt
+//! sources), or [`VIEW`]; writes authorize their own capability through
 //! `bilibi_company::authorize_work_target`. A current company is not
-//! required. The role reaches the tenant's operating companies; a trading
-//! partner is refused by that check. A missing grant is `Error::Forbidden`.
-//! Company 0 and a company that is not live in the tenant are `Error::NotFound`. A write
-//! then holds the
-//! company's writable lock inside its audited mutation transaction, so an
-//! archived company is [`Outcome::CompanyArchived`] and one company's
-//! purchasing writes run one at a time. See `README.md`.
+//! required; a missing desk, missing grant or trading partner is
+//! `Error::Forbidden`. Company 0 or an unlive company is `Error::NotFound`. A
+//! write then holds the company's writable lock inside its audited mutation
+//! transaction, so an archived company is [`Outcome::CompanyArchived`] and one
+//! company's purchasing writes run one at a time. See `README.md`.
 mod agent_contracts;
 mod agent_operations;
 mod approvals;
@@ -41,6 +39,8 @@ mod orders;
 mod party_sync;
 mod port;
 mod prices;
+mod receipt_source;
+pub use receipt_source::{ReceiptSource, ReceiptSourceLine};
 mod request_approval;
 mod request_guard;
 mod requests;
@@ -55,8 +55,9 @@ mod web;
 pub(crate) use browse::prove_companies;
 pub use browse::{browse_bounds, ListBrowse, ListPage, ReceivableOrder};
 pub use contributions::{
-    APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_APPROVAL_RULES,
-    MANAGE_ORDERS, MANAGE_REQUESTS, RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
+    APPROVE_ORDERS, APPROVE_REQUESTS, CANCEL_ORDERS, CAPABILITIES, CONFIGURE, CONFIRM_DIRECT,
+    MANAGE_APPROVAL_RULES, MANAGE_ORDERS, MANAGE_REQUESTS, MANAGE_SUPPLIERS, RECEIVE_ORDERS,
+    RECORD_OPENING_ORDERS, VIEW, VIEW_REQUESTS,
 };
 pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
@@ -643,7 +644,7 @@ impl Purchasing {
     }
 
     /// Adds a supplier: `code` (unique in the company, fixed for good), `name`,
-    /// and optional contact and address facts. Capability [`CONFIGURE`].
+    /// and optional contact and address facts. Capability [`MANAGE_SUPPLIERS`].
     pub async fn create_supplier(
         &self,
         db: &mut Db,
@@ -656,7 +657,7 @@ impl Purchasing {
             db,
             scope,
             company_id,
-            CONFIGURE,
+            MANAGE_SUPPLIERS,
             "supply_chain.purchasing.supplier.create",
             |tx| suppliers::create(
                 &mut tx,
@@ -673,7 +674,7 @@ impl Purchasing {
     /// Adds a supplier for a Core company that already exists: `party_id` is
     /// the company the supplier is, and no Core company is created. When the
     /// buying company already has a supplier for that party, returns it
-    /// unchanged. Capability [`CONFIGURE`].
+    /// unchanged. Capability [`MANAGE_SUPPLIERS`].
     pub async fn create_supplier_for_party(
         &self,
         db: &mut Db,
@@ -688,7 +689,7 @@ impl Purchasing {
                 client,
                 scope,
                 company_id,
-                CONFIGURE,
+                MANAGE_SUPPLIERS,
                 "supply_chain.purchasing.supplier.create_for_party",
             )
             .await?
@@ -730,7 +731,7 @@ impl Purchasing {
     }
 
     /// The same authorized supplier read on the caller's client, including its
-    /// uncommitted writes. Receiving uses this inside its company lock.
+    /// uncommitted writes. Receiving uses [`Purchasing::receipt_source_on`] for receipt snapshots.
     pub async fn get_supplier_on(
         &self,
         client: &(impl GenericClient + Sync),
@@ -748,7 +749,7 @@ impl Purchasing {
     /// Changes a supplier's details or `active` flag, or links its missing Core
     /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
-    /// Capability [`CONFIGURE`].
+    /// Capability [`MANAGE_SUPPLIERS`].
     pub async fn update_supplier(
         &self,
         db: &mut Db,
@@ -762,7 +763,7 @@ impl Purchasing {
             db,
             scope,
             company_id,
-            CONFIGURE,
+            MANAGE_SUPPLIERS,
             "supply_chain.purchasing.supplier.update",
             |tx| suppliers::update(
                 &mut tx,
@@ -853,7 +854,7 @@ impl Purchasing {
 
     /// The company's purchase requests with their lines (no history), newest
     /// number first. A `limit` outside 1 to [`MAX_LIMIT`] is
-    /// `Error::Invalid`. Capability [`VIEW`].
+    /// `Error::Invalid`. Capability [`VIEW_REQUESTS`].
     pub async fn list_requests(
         &self,
         db: &Db,
@@ -865,13 +866,13 @@ impl Purchasing {
             return Err(Error::Invalid);
         }
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        authorize(&**client, scope, company_id, VIEW_REQUESTS).await?;
         requests::list(&**client, scope, company_id, query).await
     }
 
     /// Purchase requests in each company of `companies`. An empty slice returns
     /// no rows. Company 0 is not found. Every id must be an operating company
-    /// where the actor holds [`VIEW`]. A current company is not required.
+    /// where the actor holds [`VIEW_REQUESTS`]. A current company is not required.
     pub async fn list_requests_in(
         &self,
         db: &Db,
@@ -886,12 +887,12 @@ impl Purchasing {
             return Ok(Vec::new());
         }
         let client = db.get().await?;
-        prove_companies(&**client, scope, companies, VIEW).await?;
+        prove_companies(&**client, scope, companies, VIEW_REQUESTS).await?;
         requests::list_in(&**client, scope, companies, query).await
     }
 
     /// One purchase request with its lines and its status history, oldest
-    /// event first. Capability [`VIEW`].
+    /// event first. Capability [`VIEW_REQUESTS`].
     pub async fn get_request(
         &self,
         db: &Db,
@@ -900,12 +901,12 @@ impl Purchasing {
         request_id: i64,
     ) -> Result<Option<Request>> {
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        authorize(&**client, scope, company_id, VIEW_REQUESTS).await?;
         requests::get(&**client, scope, company_id, request_id).await
     }
 
     /// One purchase request in the tenant, authorized against the company that
-    /// owns it. A missing request is `Ok(None)`. A desk is not required.
+    /// owns it. A missing request is `Ok(None)`. A current company is not required.
     pub async fn get_request_in_tenant(
         &self,
         db: &Db,
@@ -921,7 +922,7 @@ impl Purchasing {
         else {
             return Ok(None);
         };
-        authorize(&**client, scope, company, VIEW).await?;
+        authorize(&**client, scope, company, VIEW_REQUESTS).await?;
         requests::get(&**client, scope, company, request_id).await
     }
 
@@ -969,10 +970,9 @@ impl Purchasing {
         )
     }
 
-    /// Confirms a draft, or a submitted request that is not yet in Workflow,
-    /// directly when the company has no published purchase-request approval
-    /// rule, or submits it to Base Workflow when a rule is published. It needs
-    /// at least one line. Capability [`MANAGE_REQUESTS`].
+    /// Confirms a draft (or unlinked submitted request) directly when no rule is
+    /// published (requiring [`CONFIRM_DIRECT`]), or submits it to Base Workflow
+    /// when a rule is published. Needs a line. Capability [`MANAGE_REQUESTS`].
     pub async fn submit_request(
         &self,
         db: &mut Db,
@@ -1145,7 +1145,7 @@ impl Purchasing {
     }
 
     /// The same authorized read on the caller's client, including its
-    /// uncommitted writes. Receiving uses this inside its company lock.
+    /// uncommitted writes. Receiving uses [`Purchasing::receipt_source_on`] for receipt snapshots.
     pub async fn get_order_on(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1287,10 +1287,9 @@ impl Purchasing {
         )
     }
 
-    /// Confirms a draft purchase order directly when the company has no
-    /// published purchase-order approval rule, or submits it into Workflow when
-    /// a rule is published. Needs at least one line and an active supplier.
-    /// Capability [`MANAGE_ORDERS`].
+    /// Confirms a draft order directly when no approval rule is published
+    /// (requiring [`CONFIRM_DIRECT`]), or submits it to Workflow when a rule is
+    /// published. Needs a line and an active supplier. Capability [`MANAGE_ORDERS`].
     pub async fn submit_order(
         &self,
         db: &mut Db,
@@ -1355,12 +1354,8 @@ impl Purchasing {
         )
     }
 
-    /// Cancels an order that is not closed or cancelled; a `reason` is
-    /// required. An order an approver approved also needs [`APPROVE_ORDERS`]
-    /// (`Error::Forbidden` without it). A direct confirmation has no approver
-    /// decision, so [`MANAGE_ORDERS`] alone can cancel it before goods are
-    /// received. Goods on a current line are refused as `GoodsReceived`.
-    /// Capability [`MANAGE_ORDERS`].
+    /// Cancels an open order before receipt. Requires a reason, [`CANCEL_ORDERS`]
+    /// and either [`APPROVE_ORDERS`] for a reviewed order or [`MANAGE_ORDERS`] otherwise.
     pub async fn cancel_order(
         &self,
         db: &mut Db,
@@ -1375,7 +1370,7 @@ impl Purchasing {
             scope,
             company_id,
             order_id,
-            MANAGE_ORDERS,
+            CANCEL_ORDERS,
             "supply_chain.purchasing.order.cancel",
             |tx| order_lifecycle::cancel(&mut tx, scope, company_id, order_id, reason)
         )
@@ -1385,10 +1380,9 @@ impl Purchasing {
     /// amendment with its `reason`, replaces the current lines (at least one;
     /// the superseded ones stay, marked with the amendment) and applies any
     /// `reference`, `notes` or `expected_on` given. A line change clears any
-    /// sending date. With a published rule it routes through Workflow for
-    /// approval; with no published rule it confirms directly to approved and
-    /// leaves `approved_by_user_id` empty. Header facts alone keep the status.
-    /// Capability [`MANAGE_ORDERS`].
+    /// sending date. With a published rule it routes through Workflow; without
+    /// one it confirms directly (requiring [`CONFIRM_DIRECT`]) with no approver.
+    /// Header facts alone keep the status. Capability [`MANAGE_ORDERS`].
     pub async fn amend_order(
         &self,
         db: &mut Db,
@@ -2018,9 +2012,9 @@ impl Purchasing {
 }
 
 /// The capability in `company_id`, audited, plus Core Company's work-target
-/// proof: an operating company of the tenant where the role holds the
-/// capability. A desk is not required. Company 0 is `Error::NotFound`.
-/// A missing grant or a trading partner is `Error::Forbidden`.
+/// proof: desk access and the role capability in an operating company. A
+/// current company is not required. Company 0 is `Error::NotFound`; a missing
+/// desk, missing grant or trading partner is `Error::Forbidden`.
 pub(crate) async fn authorize(
     client: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,

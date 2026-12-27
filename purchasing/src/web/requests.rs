@@ -3,7 +3,7 @@
 //! tab in a FlexTable, the draft form with five line rows, and per row the
 //! actions its status allows: confirm or send for approval, cancel, and create
 //! a draft order from an approved request. Viewing needs
-//! `supply-chain.purchasing.view`; each write needs its own capability,
+//! `supply-chain.purchasing.requests.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
 //! shared operation checks it once more. Confirming, sending for approval and
 //! cancelling wait for the shared confirmation dialog, which acts on the
@@ -27,7 +27,7 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -193,7 +193,7 @@ impl Requests {
             purchasing,
             db,
             scope,
-            crate::VIEW,
+            crate::VIEW_REQUESTS,
             self.company_query.is_some(),
             self.company_query.as_deref().unwrap_or(""),
         )
@@ -223,19 +223,15 @@ impl Requests {
         }
         self.total = page.total;
         self.requests = page.rows;
-        let owners: BTreeSet<i64> = self.requests.iter().map(|r| r.company_id).collect();
         self.actions
-            .grant(db, scope, owners, &mut self.flash)
+            .grant(db, scope, &self.requests, &mut self.flash)
             .await?;
-        let orders = self
-            .requests
-            .iter()
-            .any(|r| self.actions.holds(r.company_id, MANAGE_ORDERS));
-        self.suppliers = if orders {
-            or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
-        } else {
-            Vec::new()
-        };
+        // A buyer may only be a requester at another desk on the same page.
+        let buyers: Vec<_> = listed
+            .into_iter()
+            .filter(|&company| self.actions.holds(company, MANAGE_ORDERS))
+            .collect();
+        self.suppliers = or_empty(purchasing.list_suppliers_in(db, scope, &buyers, true).await)?;
         self.columns
             .load(&self.requests, |request| request.id.to_string());
         Ok(())

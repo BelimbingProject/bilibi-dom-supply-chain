@@ -74,7 +74,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         let held = bilibi_authz::effective_capabilities(&**db.get().await?, &scope).await?;
         check(
             held.contains(RULES) == manages
-                && held.contains(CONFIGURE) != manages
+                && !held.contains(CONFIGURE)
                 && held.contains("workflow.approvals.view"),
             code,
         )?;

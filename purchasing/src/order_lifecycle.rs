@@ -673,8 +673,7 @@ pub(crate) async fn check_cancel(
 
 /// Any open order cancelled with a reason, never with goods received
 /// against it. Cancelling an order an approver approved undoes that
-/// decision, so it also takes `orders.approve`. A direct confirmation
-/// has no approver decision, so `orders.manage` alone can cancel it.
+/// decision. The reviewer can do that without becoming a buyer.
 pub(crate) async fn cancel(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -721,9 +720,12 @@ pub(crate) async fn check_cancellation(
     {
         return Ok(Err(Refusal::GoodsReceived));
     }
-    if had_approver_decision_recorded(client, order).await? {
-        crate::authorize(client, scope, company_id, APPROVE_ORDERS).await?;
-    }
+    let key = if had_approver_decision_recorded(client, order).await? {
+        APPROVE_ORDERS
+    } else {
+        crate::MANAGE_ORDERS
+    };
+    crate::authorize(client, scope, company_id, key).await?;
     Ok(Ok(()))
 }
 

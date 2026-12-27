@@ -4,7 +4,7 @@ A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi
 
 ## Facade
 
-Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a sealed `Scope` and explicit company ID. Reads require `supply-chain.receiving.view`. Writes return `Outcome::Saved`, `Outcome::Refused` (with Bilimbi's sentence in `Refusal::text()`) or `Outcome::CompanyArchived`; missing capability/company remains `Error::Forbidden`/`NotFound`, as in Purchasing. Schema, SQL, validation and lifecycle helpers are private.
+Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a sealed `Scope` and explicit company ID. Receipt reads require `supply-chain.receiving.view`. Writes return `Outcome::Saved`, `Outcome::Refused` (with Bilimbi's sentence in `Refusal::text()`) or `Outcome::CompanyArchived`; missing capability/company remains `Error::Forbidden`/`NotFound`, as in Purchasing. Schema, SQL, validation and lifecycle helpers are private.
 
 | Operations | Capability suffix under `supply-chain.receiving` |
 | --- | --- |
@@ -14,7 +14,12 @@ Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a se
 | `post_receipt`, `reverse_receipt` | `receipts.post-receipt` |
 | `record_opening_receipt` | `opening-receipts.record` |
 
-Tenant Owner holds all five. The Staff role holds all except `opening-receipts.record`. Creation and line replacement also require Purchasing `view`. Posting always reads Purchasing and requires its `view`; accepted quantities additionally require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
+Tenant Owner holds all five receipt capabilities and the three
+[landed cost](#landed-costs) capabilities. Staff receives none. Assign [Warehouse](../purchasing/README.md#upgrade-and-assignment)
+for receipt viewing, drafting, posting and reversal. It includes Purchasing
+`orders.receive` to look up sent and partially received orders. Creation, line
+replacement and posting use that lookup or purchasing `view`. Accepted quantities
+require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
 
 `NewReceipt` takes order ID, optional ISO `received_on` (omitted = today where the company is), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
 
@@ -31,7 +36,7 @@ A company that moves from another system may have goods receipts that already ha
 - **On the order.** The accepted quantities count as received, under the same order status and line rules as a normal receipt. A normal order keeps the company over-receipt tolerance (`over_receipt_tolerance_percent`), and Purchasing publishes the usual [order event](../purchasing/README.md#order-events-v1) with the new `received_quantity` and any [`already_billed_quantity`](../purchasing/README.md#orders-already-partly-billed), which Finance Payables matches bills on. An opening order takes up to twice its ordered quantity, the most Purchasing records, and publishes no order event.
 - **Opening orders take only opening receipts.** A normal receipt on an opening order is refused, because it would add stock that the opening balance already holds.
 - **No stock and no posting.** Receiving records no `goods_received` event, and no `receipt_reversed` event when the receipt is reversed. `list_postings` leaves both out. Any other reader of `Receipt` or `LineReceipt` must check `opening` before it treats a receipt as a goods movement.
-- **Own capability.** Receiving without stock can let a bill be matched and paid, so the write needs `supply-chain.receiving.opening-receipts.record`. Recording a new receipt also reads Purchasing (`supply-chain.purchasing.view`), and accepted quantities also need `supply-chain.purchasing.orders.receive`. Reversal needs the same capabilities as any other receipt.
+- **Own capability.** Receiving without stock can let a bill be matched and paid, so the write needs `supply-chain.receiving.opening-receipts.record`. Recording a new receipt also reads Purchasing (`supply-chain.purchasing.view`, or `supply-chain.purchasing.orders.receive` for a non-opening order), and accepted quantities also need `supply-chain.purchasing.orders.receive`. Reversal needs the same capabilities as any other receipt.
 - **Safe to rerun.** `reference` is required and names the receipt in the previous system (at most 100 characters, unique in the company). The same reference with the same facts returns the first receipt with `already_recorded: true`, even after a reversal. The same reference with other facts is refused. To correct a receipt, reverse it and record it again under a new reference.
 - **Date.** `received_on` is required and may be any past date, up to today where the company is.
 - **Landed costs.** An opening receipt takes none, because Inventory holds no receipt to revalue.
@@ -41,7 +46,7 @@ Migration `supply-chain-receiving-003-opening-receipts` adds `opening` and `open
 
 ## Transactions and retention
 
-Receiving holds Core Company's writable lock before reading settings/receipt/order state. It owns one `MutationTransaction`; Purchasing's `get_order_on`, `order_receipt_state_on`, `record_receipt_in` and `reverse_receipt_in` participate on that transaction, reauthorize and verify attribution. Receipt rows, order quantities/status/history, audit and outbox events commit together. A refusal or error rolls everything back, including a provisional reversal number. No sibling's private table is read or written.
+Receiving holds Core Company's writable lock before reading settings/receipt/order state. It owns one `MutationTransaction`; Purchasing's `receipt_source_on`, `order_receipt_state_on`, `record_receipt_in` and `reverse_receipt_in` participate on that transaction, reauthorize and verify attribution. Receipt rows, order quantities/status/history, audit and outbox events commit together. A refusal or error rolls everything back, including a provisional reversal number. No sibling's private table is read or written.
 
 Migration `supply-chain-receiving-001-receipts` creates receipts, receipt lines, receipt events and append-only settings. Receiving owns all six trigger functions. Company receipt numbers are gapless under the company lock. PostgreSQL freezes posted/cancelled receipts and their lines, keeps all receipt headers, prevents history/settings rewrites and truncation, allows only draft→posted/cancelled, and defers creation/transition-history enforcement until commit. Composite foreign keys reference only Receiving tables; order and supplier references are data, not schema dependencies. Tolerance and current Purchasing line membership are facade rules, not SQL constraints.
 
@@ -73,19 +78,19 @@ Each posting, except an [opening receipt](#opening-receipts) or its reversal, re
 The Goods receipts (`supply_chain.receipts`, order 25) and Landed costs
 (`supply_chain.landed_costs`, order 27, company-scoped) menu items sit under
 Purchasing's Supply chain root. Service `supply_chain/receiving.pages` serves
-five pages for accounts with `supply-chain.receiving.view`. The pages use
+receipt pages with `supply-chain.receiving.view` and cost pages with `supply-chain.receiving.landed-costs.view`. The pages use
 the selected workplace and show a refusal or lost grant as a flash with
 Bilimbi's wording.
 
 In AI Connect, use `supply_chain.receiving.receipt.list` to find receipts
 and `supply_chain.receiving.receipt.get` to open one with its lines,
-history and reversal links. Both require `supply-chain.receiving.view`.
+history and reversal links. The receipt operations omit acquisition prices from line responses and posting previews. Internal receipt snapshots retain exact prices. Both reads require `supply-chain.receiving.view`.
 Reading the tolerance and who set it through
 `supply_chain.receiving.settings.get` also requires
 `supply-chain.receiving.configuration.manage`.
 
 When saving a draft in AI Connect, omit `received_on` to use today's date
-where the company is. To post, open the draft receipt with Purchasing view access and copy
+where the company is. To post, open the draft receipt with Purchasing `orders.receive` or `view` and copy
 `posting_revision` into `expected_revision`. If the draft, order or
 tolerance version for accepted quantities changes before you commit,
 open the draft again and review the current revision. See the
@@ -98,7 +103,7 @@ open the draft again and review the current revision. See the
 | Goods receipt | `/supply-chain/receipts/{id}` | `ReceiptLive` | header, facts (order, original and reversal links, actors, posted time), the lines and history FlexTables (`lines_`/`history_` sort names), and Post (draft, `post-receipt`; accepted quantity also needs `orders.receive`), Cancel with a reason (draft, `manage`) and Reverse with a reason (unreversed posted original, `post-receipt`; accepted quantity also needs `orders.receive`), plus any registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/receiving.receipt" }` admitted for the viewer (`Access`): `slot: "record.receiving_receipt.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the history section via `LivePanelStack` (receiving `id`, `company_id`, `kind`, `status`, and `panel` in `request.path`) |
 
 - The goods receipts list is a FlexTable with column settings, row height, compact rows, search and SQL paging. A compact row drops the quieter second line. Detail grids on one receipt still sort in memory.
-- Choosing an order patches the address; the receive page reads Purchasing's facade under the same scope, so listing orders needs `supply-chain.purchasing.view`. A refused draft says why and keeps the values entered; a saved one navigates to its page with "Goods receipt N saved as a draft.".
+- Choosing an order patches the address; the receive page reads Purchasing's facade under the same scope, so listing receivable orders needs Purchasing `orders.receive` or `view`. A refused draft says why and keeps the values entered; a saved one navigates to its page with "Goods receipt N saved as a draft.".
 - Post, Cancel and Reverse wait for the shared confirmation dialog, which holds the action and reason on the server and rechecks the capability when confirmed. A refusal keeps that dialog and the typed reason. Posting or reversing accepted quantity without `orders.receive` explains the missing permission and hides Post or Reverse. A reversal navigates to the new reversal receipt with Bilimbi's flash. Final receipts show the final-status sentence; readers holding neither write capability see the withheld-control sentence; a missing or other-company receipt shows the unavailable state.
 
 ## Proof
@@ -116,11 +121,11 @@ All routes and menu pages declare company scope. Switching desks reloads their l
 Landed costs allocate freight, handling and similar charges onto one or more posted, unreversed normal goods receipts (excluding [opening receipts](#opening-receipts)) so item valuation and downstream accounting include them.
 
 - **Receipt snapshots (migration `002-landed-cost`):** Receipts snapshot the order's `currency_code` on the header and each line's `unit_price` and optional `unit_weight` (overridable on the receipt line).
-- **Facade:** `list_landed_costs` (`LandedCostQuery` with `status`, `receipt_id`, `limit`), `get_landed_cost`, `receipt_landed_summaries` (`view`); `create_landed_cost`, `cancel_landed_cost` (`receipts.manage`); `post_landed_cost`, `reverse_landed_cost` (`receipts.post-receipt`). `create_landed_cost` validates any header or charge `supplier_id` against the company via `Purchasing::get_supplier_on`, matching the composite foreign key to `supply_chain_purchasing_suppliers` in migration `002-landed-cost`.
+- **Facade:** `list_landed_costs` (`LandedCostQuery` with `status`, `receipt_id`, `limit`), `get_landed_cost`, `receipt_landed_summaries` (`landed-costs.view`), `create_landed_cost`, `cancel_landed_cost` (`landed-costs.manage`), `post_landed_cost`, `reverse_landed_cost` (`landed-costs.post-receipt`). On upgrade assign these separate grants to cost specialists. Include receipt `view` to select receipts and purchasing `view` to validate suppliers. `create_landed_cost` validates any header or charge `supplier_id` against the company via `Purchasing::get_supplier_on`, matching the composite foreign key to `supply_chain_purchasing_suppliers` in migration `002-landed-cost`.
 - **Allocation & multi-currency:** Each charge carries its own `currency_code`, `amount` (> 0, with no more decimals than its currency) and `allocation_method` (`value`, `quantity`, or `weight`). The allocation currency must have at most 4 `minor_units` (matching `numeric(20, 4)`). Posting converts every charge (and any foreign-currency receipt line value for `value` allocation, which is received quantity times unit price rounded to the receipt currency first) into the landed cost's allocation currency on `effective_on` via Core Currency (`bilibi_currency::Currencies::convert`, refusing `NoRate` cleanly). Allocations round to the allocation currency's minor units using the largest-remainder (Hamilton) method (tie-broken by largest basis, then lowest `receipt_line_id`) so every allocated line amount is non-negative and sums exactly to each converted charge.
 - **Immutability & reversal:** Posted landed costs and their allocations are immutable (enforced by PostgreSQL triggers). A posted receipt with active landed costs cannot be reversed (`Refusal::ReceiptHasLandedCosts`) until those landed costs are reversed. Reversing a landed cost posts a numbered reversal record once (`Refusal::LandedCostAlreadyReversed` on repeat; `Refusal::LandedCostReversalNotReversible` if reversing a reversal).
 - **Durable events v1:**
   - `supply_chain/receiving.landed_cost_posted` (version 1)
   - `supply_chain/receiving.landed_cost_reversed` (version 1)
   - Emitted one event per allocated receipt line on subject `order:<order_id>` in the same `MutationTransaction`, with key `landed_cost_posting:<posting_id>:receipt_line:<receipt_line_id>` and payload carrying `company_id`, `posting_id`, `posted_at`, `landed_cost_id`, `landed_cost_number`, `kind`, `reverses_landed_cost_id`, `reason`, `effective_on`, `currency_code`, `supplier_id`, `reference`, `receipt_id`, `receipt_number`, `order_id`, `order_number`, `order_line_id`, `receipt_line_id`, `received_quantity`, `allocated_amount`, `unit_cost_delta`, `charges` breakdown, `part_index`, and `part_count`.
-- **Pages & AI Connect:** **Landed costs** (`/supply-chain/landed-costs`) and `/supply-chain/landed-costs/{id}` share the reviewed operations `supply_chain.receiving.landed_cost.list`, `.get`, `.create`, `.post`, `.cancel` and `.reverse`. Posted, unreversed normal goods receipts link directly to `/supply-chain/landed-costs?receipt={id}` (opening the draft modal with that receipt pre-selected) and display net allocated landed costs in their Details card.
+- **Pages & AI Connect:** **Landed costs** (`/supply-chain/landed-costs`) and `/supply-chain/landed-costs/{id}` share the reviewed operations `supply_chain.receiving.landed_cost.list`, `.get`, `.create`, `.post`, `.cancel` and `.reverse`. Posted, unreversed normal goods receipts link directly to `/supply-chain/landed-costs?receipt={id}` (opening the draft modal with that receipt pre-selected, when the viewer holds `landed-costs.view` and `landed-costs.manage`) and display net allocated landed costs in their Details card (when the viewer holds `landed-costs.view`).

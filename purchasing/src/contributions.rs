@@ -19,9 +19,17 @@ use std::sync::Arc;
 
 // The Authz domain is "supply-chain": a capability segment may not carry an
 // underscore, while the container ID and table prefix stay "supply_chain".
-/// Reads every purchasing page and facade read ask for.
+/// Reads orders, agreements and the rest of the purchasing portfolio.
 pub const VIEW: &str = "supply-chain.purchasing.view";
-/// Maintains suppliers and tax codes.
+/// Reads purchase requests. Without purchasing view this is personal work.
+pub const VIEW_REQUESTS: &str = "supply-chain.purchasing.requests.view";
+/// Maintains suppliers and their links to Core parties.
+pub const MANAGE_SUPPLIERS: &str = "supply-chain.purchasing.suppliers.manage";
+/// Opens cancellation. The order history determines who can confirm it.
+pub const CANCEL_ORDERS: &str = "supply-chain.purchasing.orders.cancel";
+/// Explicit exception for companies that confirm without Workflow.
+pub const CONFIRM_DIRECT: &str = "supply-chain.purchasing.direct.approve";
+/// Maintains tax codes, price agreements and forwarders.
 pub const CONFIGURE: &str = "supply-chain.purchasing.configuration.manage";
 /// Publishes and withdraws approval rules for requests, orders and returns.
 pub const MANAGE_APPROVAL_RULES: &str = "supply-chain.purchasing.approval.manage";
@@ -29,7 +37,8 @@ pub const MANAGE_APPROVAL_RULES: &str = "supply-chain.purchasing.approval.manage
 pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
 /// Decides a purchase request that is in Workflow approval.
 pub const APPROVE_REQUESTS: &str = "supply-chain.purchasing.requests.approve";
-/// Creates, submits, sends, amends, closes and cancels purchase orders.
+/// Creates, submits, sends, amends, closes and (with [`CANCEL_ORDERS`]) cancels
+/// unreviewed purchase orders.
 pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
 /// Decides a purchase order or purchase return that is in Workflow approval.
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
@@ -47,7 +56,11 @@ pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarde
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
 /// All non-portal Purchasing capabilities granted to the Tenant Owner role.
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 14] = [
+    VIEW_REQUESTS,
+    MANAGE_SUPPLIERS,
+    CANCEL_ORDERS,
+    CONFIRM_DIRECT,
     crate::follow_up::MANAGE,
     VIEW,
     CONFIGURE,
@@ -59,17 +72,6 @@ pub const CAPABILITIES: [&str; 10] = [
     RECEIVE_ORDERS,
     RECORD_OPENING_ORDERS,
 ];
-const STAFF_CAPABILITIES: [&str; 8] = [
-    crate::follow_up::MANAGE,
-    VIEW,
-    CONFIGURE,
-    MANAGE_REQUESTS,
-    APPROVE_REQUESTS,
-    MANAGE_ORDERS,
-    APPROVE_ORDERS,
-    RECEIVE_ORDERS,
-];
-
 macro_rules! provenance {
     () => {
         Provenance {
@@ -219,8 +221,9 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/purchasing.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["supply-chain"],
-        verbs: &["approve", "receive", "record"],
+        verbs: &["cancel", "approve", "receive", "record"],
         capabilities: &[C::company(crate::follow_up::MANAGE),
+            C::company(VIEW_REQUESTS), C::company(MANAGE_SUPPLIERS), C::company(CANCEL_ORDERS), C::company(CONFIRM_DIRECT),
             C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
             C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
             C::company(RECORD_OPENING_ORDERS), C::company(MANAGE_APPROVAL_RULES),
@@ -234,7 +237,24 @@ inventory::submit! {
             grant_all: false,
             capabilities: &CAPABILITIES,
         }, RoleDefinition::extension("tenant_admin", &[MANAGE_APPROVAL_RULES, "workflow.approvals.view"]),
-        RoleDefinition::staff(&STAFF_CAPABILITIES),
+        RoleDefinition {
+            code: "purchase_requester", name: "Purchase requester",
+            description: "Prepare and submit personal purchase requests.",
+            grant_all: false, capabilities: &[VIEW_REQUESTS, MANAGE_REQUESTS],
+        },
+        RoleDefinition {
+            code: "purchasing_buyer", name: "Buyer",
+            description: "Maintain suppliers, turn requests into orders and follow up deliveries.",
+            grant_all: false,
+            capabilities: &[VIEW, VIEW_REQUESTS, MANAGE_SUPPLIERS, MANAGE_ORDERS, CANCEL_ORDERS, crate::follow_up::MANAGE],
+        },
+        RoleDefinition {
+            code: "purchasing_approver", name: "Purchasing approver",
+            description: "Decide purchase requests, orders and returns and cancel reviewed orders.",
+            grant_all: false,
+            capabilities: &[VIEW, VIEW_REQUESTS, APPROVE_REQUESTS, APPROVE_ORDERS, CANCEL_ORDERS],
+        },
+        RoleDefinition::extension("warehouse", &[RECEIVE_ORDERS]),
         RoleDefinition {
             code: "supplier_portal",
             name: "Supplier portal",
@@ -356,7 +376,7 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.requests", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: REQUESTS_PATH, service: PAGES, operation: "requests",
-        access: Access::Capability(VIEW), framed: true,
+        access: Access::Capability(VIEW_REQUESTS), framed: true,
     })
 }
 
@@ -376,7 +396,7 @@ bilibi_menu::contribute!(
     )
     .company_scoped()
     .under("supply_chain")
-    .requires(Requirement::Capability(VIEW))
+    .requires(Requirement::Capability(VIEW_REQUESTS))
     .order(10)
 );
 bilibi_menu::contribute!(
@@ -438,7 +458,7 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.request", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: "/supply-chain/purchase-requests/{id}", service: PAGES, operation: "request",
-        access: Access::Capability(VIEW), framed: true,
+        access: Access::Capability(VIEW_REQUESTS), framed: true,
     })
 }
 inventory::submit! {

@@ -169,9 +169,14 @@ pub(crate) async fn review(
     summary: &str,
 ) -> AgentResult<Value> {
     let company_id = id(input, "company_id")?;
-    crate::authorize(client, scope, company_id, crate::VIEW)
-        .await
-        .map_err(db)?;
+    crate::authorize(
+        client,
+        scope,
+        company_id,
+        super::guard::read_key(capability),
+    )
+    .await
+    .map_err(db)?;
     crate::authorize(client, scope, company_id, capability)
         .await
         .map_err(db)?;

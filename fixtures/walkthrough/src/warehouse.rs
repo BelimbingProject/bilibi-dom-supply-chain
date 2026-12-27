@@ -230,7 +230,7 @@ pub(crate) async fn run(
     // 3. Configure company default in-transit location.
     let configured = kept(
         warehouse
-            .configure_in_transit_location(db, manager, COMPANY, Some("in-transit"))
+            .configure_in_transit_location(db, admin, COMPANY, Some("in-transit"))
             .await?,
     )?;
     check(

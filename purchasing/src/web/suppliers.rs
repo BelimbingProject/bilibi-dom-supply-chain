@@ -2,9 +2,8 @@
 //! company's suppliers and tax codes, each in a FlexTable, with the add
 //! forms, the Deactivate/Activate toggle and Link vendor on a supplier with
 //! no Core party. Viewing needs
-//! `supply-chain.purchasing.view`; adding, toggling and linking need
-//! `supply-chain.purchasing.configuration.manage`, read again on every
-//! write event and checked by the shared operation once more.
+//! `supply-chain.purchasing.view`. Each event and its shared operation
+//! recheck suppliers.manage for suppliers or configuration.manage for tax.
 //!
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
@@ -99,6 +98,7 @@ struct LinkForm<'a> {
 
 pub(super) struct Suppliers {
     core: Arc<Core>,
+    can_manage_suppliers: bool,
     can_configure: bool,
     supplier_open: bool,
     tax_open: bool,
@@ -159,6 +159,7 @@ impl Suppliers {
         .map_err(|_| Error::Internal)?;
         Ok(Self {
             core,
+            can_manage_suppliers: false,
             can_configure: false,
             supplier_open: false,
             tax_open: false,
@@ -192,7 +193,11 @@ impl Suppliers {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        let grants = super::capabilities(db, &self.core, scope).await?;
+        self.can_configure = grants.contains(CONFIGURE);
+        self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
+        self.supplier_open &= self.can_manage_suppliers;
+        self.tax_open &= self.can_configure;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
             purchasing,
@@ -253,7 +258,7 @@ impl Suppliers {
         };
         let linking = self
             .linking_supplier()
-            .filter(|_| self.can_configure)
+            .filter(|_| self.can_manage_suppliers)
             .map(|supplier| (supplier.id, supplier.company_id));
         self.linking = linking.map(|(id, _)| id);
         self.candidates = match linking {
@@ -282,6 +287,11 @@ impl Suppliers {
             .get("type")
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?;
+        let key = if kind.ends_with("tax_code") {
+            CONFIGURE
+        } else {
+            crate::MANAGE_SUPPLIERS
+        };
         match kind {
             "suppliers_grid" => {
                 let outcome = self.supplier_columns.handle(
@@ -317,38 +327,23 @@ impl Suppliers {
             }
             "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code"
             | "open_link" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 self.rows_changed = false;
-                if !self.can_configure {
+                if !can(db, &self.core, scope, key).await? {
                     self.supplier_open = false;
                     self.tax_open = false;
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
                 } else {
-                    match kind {
-                        "open_supplier" => {
-                            self.supplier_open = true;
-                            self.tax_open = false;
-                        }
-                        "close_supplier" => self.supplier_open = false,
-                        "open_tax_code" => {
-                            self.tax_open = true;
-                            self.supplier_open = false;
-                        }
-                        "close_tax_code" => self.tax_open = false,
-                        "open_link" => {
-                            self.linking = id(payload, "id");
-                            self.supplier_open = false;
-                            self.tax_open = false;
-                        }
-                        _ => {}
+                    self.supplier_open = kind == "open_supplier";
+                    self.tax_open = kind == "open_tax_code";
+                    if kind == "open_link" {
+                        self.linking = id(payload, "id");
                     }
                 }
             }
             "save_supplier" | "toggle_supplier" | "save_link" | "save_tax_code"
             | "toggle_tax_code" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
-                if self.can_configure {
+                if can(db, &self.core, scope, key).await? {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {
                     self.flash.forbidden("configure purchasing");
@@ -572,18 +567,21 @@ impl Suppliers {
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
         )?;
-        let actions = if self.can_configure {
-            let mut actions =
-                super::lists::create_action("open-supplier", "Supplier", "open_supplier")?;
+        let mut actions = Html::EMPTY;
+        if self.can_manage_suppliers {
+            actions.push(&super::lists::create_action(
+                "open-supplier",
+                "Supplier",
+                "open_supplier",
+            )?);
+        }
+        if self.can_configure {
             actions.push(&super::lists::create_action(
                 "open-tax-code",
                 "Tax code",
                 "open_tax_code",
             )?);
-            actions
-        } else {
-            Html::EMPTY
-        };
+        }
         let link = self.linking_supplier().map(|supplier| LinkForm {
             supplier: &supplier.name,
             party: (!self.candidates.is_empty()).then(|| {
@@ -663,7 +661,7 @@ impl Suppliers {
                     Html::text(&crate::suppliers::location(supplier)),
                 )
                 .slot("state", bilibi_ui::active_badge(supplier.active));
-            if self.can_configure {
+            if self.can_manage_suppliers {
                 row.actions = toggle(
                     &format!("supplier-toggle-{}", supplier.id),
                     "toggle_supplier",
@@ -713,7 +711,7 @@ impl Suppliers {
                     .slot("state", Html::text("—")),
             );
         }
-        let reason = if self.can_configure {
+        let reason = if self.can_manage_suppliers {
             "Add the first supplier above."
         } else {
             "Ask your administrator to add suppliers."
@@ -725,7 +723,7 @@ impl Suppliers {
             &self.supplier_columns,
             &self.supplier_list,
             rows,
-            self.can_configure,
+            self.can_manage_suppliers,
             EmptyState::missing("No suppliers yet", reason),
         )
     }

@@ -7,7 +7,7 @@
 use crate::agent::Browser;
 use crate::overdue_orders::render_page;
 mod stale_form;
-mod workflow;
+pub(crate) mod workflow;
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;

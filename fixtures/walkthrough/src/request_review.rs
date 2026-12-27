@@ -51,7 +51,7 @@ fn line(qty: &str, price: &str) -> NewRequestLine {
     }
 }
 
-async fn publish_rule(
+pub(crate) async fn publish_rule(
     db: &mut Db,
     services: &Services,
     actor: &Scope,
@@ -172,7 +172,7 @@ async fn park_unlinked_submitted(
     )
 }
 
-async fn decide(
+pub(crate) async fn decide(
     db: &mut Db,
     services: &Services,
     actor: &Scope,

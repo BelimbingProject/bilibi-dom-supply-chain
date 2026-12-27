@@ -50,30 +50,45 @@ pub(super) struct RequestActions {
 }
 
 impl RequestActions {
-    /// Takes the reader's capabilities and active request-approval policy IDs
-    /// in `companies`.
+    fn submittable(request: &Request) -> bool {
+        request.status == RequestStatus::Draft
+            || (request.status == RequestStatus::Submitted && request.approval_request_id.is_none())
+    }
+
+    /// Takes the reader's capabilities for every company shown and the active
+    /// request-approval policy IDs for companies with a submittable request.
     pub(super) async fn grant(
         &mut self,
         db: &mut Db,
         scope: &Scope,
-        companies: BTreeSet<i64>,
+        requests: &[Request],
         flash: &mut Flash,
     ) -> Result<()> {
+        let mut companies = BTreeSet::new();
+        let mut submittable = BTreeSet::new();
+        for request in requests {
+            companies.insert(request.company_id);
+            if Self::submittable(request) {
+                submittable.insert(request.company_id);
+            }
+        }
         self.grants.clear();
         self.policies.clear();
         for &company in &companies {
             let granted = capabilities_in(db, scope, company).await?;
             self.grants.insert(company, granted);
         }
-        if !companies.is_empty() {
+        submittable.retain(|&company| self.holds(company, MANAGE_REQUESTS));
+        if !submittable.is_empty() {
             let c = db.get_mut_to_read().await?;
             let tx = c.transaction().await?;
             let mut failed_policy = false;
-            for company in companies {
+            for company in submittable {
                 match crate::request_approval::policy_on(&tx, scope, company).await {
                     Ok(policy_id) => {
                         self.policies.insert(company, policy_id);
                     }
+                    Err(Error::Forbidden) => {}
                     Err(_) => {
                         failed_policy = true;
                     }
@@ -141,8 +156,9 @@ impl RequestActions {
             flash.error(GONE);
             return Ok(None);
         };
-        self.grant(db, scope, BTreeSet::from([request.company_id]), flash)
-            .await?;
+        let granted = capabilities_in(db, scope, request.company_id).await?;
+        self.grants.clear();
+        self.grants.insert(request.company_id, granted);
         if !self.permitted(kind, request.company_id) {
             flash.forbidden("work on purchase requests");
             return Ok(None);
@@ -255,8 +271,7 @@ impl RequestActions {
         let in_workflow = status == Submitted && request.approval_request_id.is_some();
         let can_manage = self.holds(request.company_id, MANAGE_REQUESTS);
         let can_order = self.holds(request.company_id, MANAGE_ORDERS);
-        let can_submit = can_manage
-            && (status == Draft || (status == Submitted && request.approval_request_id.is_none()));
+        let can_submit = can_manage && Self::submittable(request);
         let submit = if can_submit {
             if let Some(&policy_id) = self.policies.get(&request.company_id) {
                 let requires_approval = policy_id != 0;

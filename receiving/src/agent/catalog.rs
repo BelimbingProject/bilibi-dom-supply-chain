@@ -121,7 +121,7 @@ static OPERATIONS: &[Operation] = &[
         "List landed costs",
         "List this company's landed cost allocations.",
         &["landed cost", "freight", "receiving"],
-        crate::VIEW,
+        crate::VIEW_COSTS,
         landed_costs::list_schema,
         &landed_costs::LANDED_COST_LIST
     ),
@@ -130,7 +130,7 @@ static OPERATIONS: &[Operation] = &[
         "Open a landed cost",
         "Read one landed cost with its charges, per-line allocations and history.",
         &["landed cost", "freight", "allocation"],
-        crate::VIEW,
+        crate::VIEW_COSTS,
         landed_costs::get_schema,
         &landed_costs::LANDED_COST_GET
     ),
@@ -139,7 +139,7 @@ static OPERATIONS: &[Operation] = &[
         "Save a landed cost",
         "Save a draft landed cost allocating freight or handling charges onto posted receipts.",
         &["landed cost", "freight", "receiving"],
-        crate::MANAGE_RECEIPTS,
+        crate::MANAGE_COSTS,
         landed_costs::create_schema,
         &landed_costs::CREATE_OP
     ),
@@ -148,7 +148,7 @@ static OPERATIONS: &[Operation] = &[
         "Post a landed cost",
         "Convert charges, allocate across received lines and publish landed-cost events.",
         &["landed cost", "freight", "receiving"],
-        crate::POST_RECEIPTS,
+        crate::POST_COSTS,
         landed_costs::get_schema,
         &landed_costs::POST_OP
     ),
@@ -157,7 +157,7 @@ static OPERATIONS: &[Operation] = &[
         "Cancel a landed cost",
         "Cancel a draft landed cost.",
         &["landed cost", "freight", "receiving"],
-        crate::MANAGE_RECEIPTS,
+        crate::MANAGE_COSTS,
         landed_costs::reason_schema,
         &landed_costs::CANCEL_OP
     ),
@@ -166,7 +166,7 @@ static OPERATIONS: &[Operation] = &[
         "Reverse a landed cost",
         "Reverse a posted landed cost allocation.",
         &["landed cost", "freight", "receiving"],
-        crate::POST_RECEIPTS,
+        crate::POST_COSTS,
         landed_costs::reason_schema,
         &landed_costs::REVERSE_OP
     ),

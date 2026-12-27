@@ -1,6 +1,5 @@
-//! No current company: reach follows the role, not a desk. The manager's
-//! tenant-wide role reaches every operating company of the tenant, so another
-//! operating company is a work target without a desk. A trading partner is
+//! Without a selected company, the manager reaches both assigned desks
+//! through a tenant-wide role. A trading partner is
 //! refused, another tenant's company and a soft-deleted one are not found, and
 //! a missing company is never company 0.
 use bilibi_database::{Error, Result};

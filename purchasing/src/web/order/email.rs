@@ -36,7 +36,7 @@ impl OrderPage {
                 ..Button::default()
             }),
             // The address is asked for below, with the other actions.
-            Err(crate::Refusal::SupplierEmail) if self.can_configure => render(&Button {
+            Err(crate::Refusal::SupplierEmail) if self.can_manage_suppliers => render(&Button {
                 id: "order-email-address",
                 variant: ButtonVariant::Primary,
                 href: "#supplier-email",
@@ -103,7 +103,7 @@ impl OrderPage {
         email: &str,
     ) -> Result<()> {
         self.pending = None;
-        if !self.can_configure || !self.can_manage {
+        if !self.can_manage_suppliers || !self.can_manage {
             self.flash.forbidden("change the supplier’s email");
             return Ok(());
         }

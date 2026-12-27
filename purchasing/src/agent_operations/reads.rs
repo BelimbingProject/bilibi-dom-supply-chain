@@ -177,7 +177,7 @@ impl ReadHandler for RequestList {
                         .ok_or_else(|| bilibi_agent_api::invalid("status", "is invalid"))?,
                 ),
             };
-            crate::authorize(client, scope, company_id, VIEW)
+            crate::authorize(client, scope, company_id, crate::VIEW_REQUESTS)
                 .await
                 .map_err(db)?;
             let query = RequestQuery {

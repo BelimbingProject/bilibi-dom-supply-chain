@@ -6,7 +6,7 @@ use crate::contributions::RECEIPTS_PATH;
 use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_supply_chain_purchasing::{Order, OrderStatus, ReceivableOrder};
+use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -33,7 +33,7 @@ struct View<'a> {
     picker: Html,
     no_orders: bool,
     no_match: bool,
-    order: Option<&'a Order>,
+    order: Option<&'a ReceiptSource>,
     received_on: Field,
     supplier_reference: Field,
     notes: Field,
@@ -55,7 +55,7 @@ struct LineRow<'a> {
 pub(super) struct Receive {
     core: Arc<Core>,
     order_id: Option<i64>,
-    order: Option<Order>,
+    order: Option<ReceiptSource>,
     orders: Vec<ReceivableOrder>,
     has_matches: bool,
     order_search: String,
@@ -89,10 +89,28 @@ impl Receive {
         let p = &self.core.purchasing;
         let companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
         let ids: Vec<i64> = companies.iter().map(|company| company.id).collect();
-        let order_companies = super::purchasing_view_companies(p, db, scope, &ids).await?;
+        let order_companies = {
+            let c = db.get().await?;
+            bilibi_authz::companies_reaching(
+                &**c,
+                scope,
+                &ids,
+                &[
+                    bilibi_supply_chain_purchasing::VIEW,
+                    bilibi_supply_chain_purchasing::RECEIVE_ORDERS,
+                ],
+            )
+            .await?
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
         self.order = match self.order_id {
-            Some(id) => match p.get_order_in_tenant(db, scope, id).await {
-                Ok(order) => order.filter(|o| RECEIVABLE.contains(&o.status) && !o.opening),
+            Some(id) => match p.receipt_source(db, scope, id).await {
+                Ok(order) => order.filter(|o| {
+                    order_companies.contains(&o.company_id)
+                        && RECEIVABLE.contains(&o.status)
+                        && !o.opening
+                }),
                 Err(Error::Forbidden | Error::NotFound) => None,
                 Err(e) => return Err(e),
             },
@@ -129,11 +147,7 @@ impl Receive {
                         order_number: order.order_number,
                         reference: order.reference.clone(),
                         status: order.status,
-                        supplier_name: order
-                            .supplier
-                            .as_ref()
-                            .map(|supplier| supplier.name.clone())
-                            .unwrap_or_default(),
+                        supplier_name: order.supplier_name.clone(),
                     },
                 );
             }

@@ -660,7 +660,7 @@ impl Purchasing {
     }
 
     /// One return in the tenant, authorized against the company that owns it.
-    /// A missing return is `Ok(None)`. A desk is not required.
+    /// A missing return is `Ok(None)`. A current company is not required.
     pub async fn get_return_in_tenant(
         &self,
         db: &Db,
@@ -716,10 +716,11 @@ impl Purchasing {
     }
 
     /// Posts a draft (or unlinked submitted) purchase return directly when the
-    /// company has no published purchase-return approval rule, reducing
-    /// received quantities, reopening a closed order and publishing the updated
-    /// order snapshot in one transaction. When a rule is published, routes the
-    /// return into a `base/workflow` approval round instead.
+    /// company has no published purchase-return approval rule (also requiring
+    /// [`crate::CONFIRM_DIRECT`]), reducing received quantities, reopening a
+    /// closed order and publishing the updated order snapshot in one
+    /// transaction. When a rule is published, routes the return into a
+    /// `base/workflow` approval round instead.
     pub async fn submit_return(
         &self,
         db: &mut Db,

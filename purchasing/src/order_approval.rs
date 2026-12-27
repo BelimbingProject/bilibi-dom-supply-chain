@@ -138,10 +138,7 @@ pub(crate) async fn policy_on(
     scope: &Scope,
     company_id: i64,
 ) -> Result<i64> {
-    Ok(crate::request_approval::engine()?
-        .optional_approval_submission_policy_on(sql, scope, CASE, company_id)
-        .await?
-        .map_or(0, |(id, _)| id))
+    crate::approvals::submission_policy(sql, scope, company_id, CASE).await
 }
 
 pub(crate) struct SubmitReview {

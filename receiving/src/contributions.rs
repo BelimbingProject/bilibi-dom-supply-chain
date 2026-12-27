@@ -23,14 +23,20 @@ pub const POST_RECEIPTS: &str = "supply-chain.receiving.receipts.post-receipt";
 /// Receiving without stock can let a bill be matched and paid, so this is
 /// never part of the everyday Staff role.
 pub const RECORD_OPENING: &str = "supply-chain.receiving.opening-receipts.record";
-pub const CAPABILITIES: [&str; 5] = [
+pub const VIEW_COSTS: &str = "supply-chain.receiving.landed-costs.view";
+pub const MANAGE_COSTS: &str = "supply-chain.receiving.landed-costs.manage";
+pub const POST_COSTS: &str = "supply-chain.receiving.landed-costs.post-receipt";
+pub const CAPABILITIES: [&str; 8] = [
+    VIEW_COSTS,
+    MANAGE_COSTS,
+    POST_COSTS,
     VIEW,
     CONFIGURE,
     MANAGE_RECEIPTS,
     POST_RECEIPTS,
     RECORD_OPENING,
 ];
-const STAFF_CAPABILITIES: [&str; 4] = [VIEW, CONFIGURE, MANAGE_RECEIPTS, POST_RECEIPTS];
+
 pub const GOODS_RECEIVED: &str = "supply_chain/receiving.goods_received";
 pub const RECEIPT_REVERSED: &str = "supply_chain/receiving.receipt_reversed";
 
@@ -74,11 +80,11 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(VOCABULARY, "supply_chain/receiving.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["supply-chain"], verbs: &["post-receipt", "record"],
-        capabilities: &[C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_RECEIPTS), C::company(POST_RECEIPTS), C::company(RECORD_OPENING)],
+        capabilities: &[C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_RECEIPTS), C::company(POST_RECEIPTS), C::company(RECORD_OPENING), C::company(VIEW_COSTS), C::company(MANAGE_COSTS), C::company(POST_COSTS)],
         roles: &[RoleDefinition {
             code: "tenant_owner", name: "Tenant Owner",
             description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&STAFF_CAPABILITIES)], system_principals: &[],
+        }, RoleDefinition::extension("warehouse", &[VIEW, MANAGE_RECEIPTS, POST_RECEIPTS])], system_principals: &[],
     })
 }
 inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &EventType { version: 1 }) }
@@ -134,13 +140,13 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/receiving.landed_costs", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: LANDED_COSTS_PATH, service: PAGES, operation: "landed_costs",
-        access: Access::Capability(VIEW), framed: true,
+        access: Access::Capability(VIEW_COSTS), framed: true,
     })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/receiving.landed_cost", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: "/supply-chain/landed-costs/{id}", service: PAGES, operation: "landed_cost",
-        access: Access::Capability(VIEW), framed: true,
+        access: Access::Capability(VIEW_COSTS), framed: true,
     })
 }
 
@@ -161,7 +167,7 @@ bilibi_menu::contribute!(
     )
     .company_scoped()
     .under("supply_chain")
-    .requires(Requirement::Capability(VIEW))
+    .requires(Requirement::Capability(VIEW_COSTS))
     .order(27)
 );
 

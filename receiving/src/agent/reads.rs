@@ -32,7 +32,7 @@ pub(super) fn receipt_json(receipt: &Receipt) -> Value {
     value["lines"] = json!(receipt
         .lines
         .iter()
-        .map(records::line_json)
+        .map(records::physical_line_json)
         .collect::<Vec<_>>());
     value
 }
@@ -109,7 +109,7 @@ async fn receipt_detail(
     if receipt.status == ReceiptStatus::Draft {
         match super::service()?
             .purchasing
-            .get_order_on(client, scope, company, receipt.order_id)
+            .receipt_source_on(client, scope, company, receipt.order_id)
             .await
         {
             Ok(Some(order)) => {

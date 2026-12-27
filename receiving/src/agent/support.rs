@@ -110,13 +110,20 @@ pub(crate) fn saved<T>(
     }
 }
 
+fn read_key(capability: &str) -> &'static str {
+    match capability {
+        crate::MANAGE_COSTS | crate::POST_COSTS => crate::VIEW_COSTS,
+        _ => crate::VIEW,
+    }
+}
+
 pub(crate) async fn open(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     capability: &str,
 ) -> Result<bool> {
-    authorize(tx.sql(), scope, company_id, crate::VIEW).await?;
+    authorize(tx.sql(), scope, company_id, read_key(capability)).await?;
     authorize(tx.sql(), scope, company_id, capability).await?;
     match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
         Ok(_) => Ok(true),
@@ -135,7 +142,7 @@ pub(crate) async fn review(
     summary: &str,
 ) -> AgentResult<Value> {
     let company_id = id(input, "company_id")?;
-    crate::authorize(client, scope, company_id, crate::VIEW)
+    crate::authorize(client, scope, company_id, read_key(capability))
         .await
         .map_err(db)?;
     crate::authorize(client, scope, company_id, capability)

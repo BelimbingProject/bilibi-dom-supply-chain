@@ -10,7 +10,7 @@ use crate::{
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
-use bilibi_supply_chain_purchasing::Order;
+use bilibi_supply_chain_purchasing::ReceiptSource;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -171,7 +171,7 @@ pub(crate) async fn post_revision(
     tenant: i64,
     company: i64,
     receipt: &Receipt,
-    order: &Order,
+    order: &ReceiptSource,
 ) -> bilibi_database::Result<String> {
     let settings_version = if lifecycle::accepted(receipt).next().is_some() {
         records::settings_version(sql, tenant, company).await?
@@ -236,7 +236,7 @@ async fn post_facts(
     let order = service()
         .map_err(|_| bilibi_database::Error::Internal)?
         .purchasing
-        .get_order_on(sql, scope, company, receipt.order_id)
+        .receipt_source_on(sql, scope, company, receipt.order_id)
         .await?
         .ok_or(bilibi_database::Error::NotFound)?;
     let revision = post_revision(sql, scope.tenant(), company, &receipt, &order).await?;

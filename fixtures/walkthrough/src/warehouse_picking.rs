@@ -171,6 +171,13 @@ pub(crate) async fn exercise_picking_and_packing(
             input: LiveInput::Event(&open_modal),
         })
         .await?;
+    let can_configure = bilibi_company::work_keys(
+        &**db.get().await?,
+        manager,
+        &[bilibi_supply_chain_warehouse::CONFIGURE],
+    )
+    .await?
+    .contains(bilibi_supply_chain_warehouse::CONFIGURE);
     check(
         modal_body.redirect.is_none()
             && modal_body.html.contains("picking-so-location-modal")
@@ -179,8 +186,9 @@ pub(crate) async fn exercise_picking_and_packing(
             && modal_body.html.contains("picking-so-location-options")
             && modal_body
                 .html
-                .contains(&format!("/system/settings?company={COMPANY}")),
-        "missing default picking location opens chooser modal with suggestions and settings link",
+                .contains(&format!("/system/settings?company={COMPANY}"))
+                == can_configure,
+        "location chooser offers suggestions and only setup staff can change the default",
     )?;
     let submit_modal = json!({
         "type": "confirm_create_from_sales_order",

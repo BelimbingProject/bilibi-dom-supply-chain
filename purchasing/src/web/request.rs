@@ -15,10 +15,7 @@ use bilibi_ui::{
     params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
     ListSpec, ListState, RecordLink,
 };
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
 
@@ -84,7 +81,7 @@ impl RequestPage {
             let dec_imp = shown.as_ref().and_then(|shown| shown.impersonator_id);
             let is_approved = request.status == RequestStatus::Approved;
             self.actions
-                .grant(db, scope, BTreeSet::from([company]), &mut self.flash)
+                .grant(db, scope, std::slice::from_ref(request), &mut self.flash)
                 .await?;
             if self.actions.holds(company, MANAGE_ORDERS) && is_approved {
                 let purchasing = &self.core.purchasing;

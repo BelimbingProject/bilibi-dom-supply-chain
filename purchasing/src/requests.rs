@@ -5,7 +5,10 @@
 //! requests without gaps, and freezes a request and its lines once it leaves
 //! draft (migration 002). Private to the facade.
 mod decisions;
+mod visibility;
 pub(crate) use decisions::{apply_workflow_outcome, cancel, prepare_cancel};
+use visibility::header;
+pub(crate) use visibility::{full_view, require_visible, visible_rows};
 
 use crate::validate::{
     date, optional_currency, optional_non_negative, optional_text, quantity, required_text, Checks,
@@ -176,30 +179,7 @@ pub(crate) async fn list(
     company_id: i64,
     query: RequestQuery,
 ) -> Result<Vec<Request>> {
-    let status = query.status.map(RequestStatus::as_str);
-    let mut requests = client
-        .query(
-            &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests \
-                 WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY request_number DESC LIMIT $4"
-            ),
-            &[&scope.tenant(), &company_id, &status, &query.limit],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect::<Result<Vec<_>>>()?;
-    let ids: Vec<i64> = requests.iter().map(|request| request.id).collect();
-    let rows = client
-        .query(
-            &format!("SELECT request_id,{LINE_COLUMNS} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number"),
-            &[&ids],
-        )
-        .await?;
-    attach_lines(&mut requests, &rows)?;
-    money::price_requests(client, scope, &mut requests).await?;
-    Ok(requests)
+    list_in(client, scope, &[company_id], query).await
 }
 
 /// Requests in every positive `companies` id, newest first. An empty slice
@@ -216,16 +196,25 @@ pub(crate) async fn list_in(
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
+    let full = full_view(client, scope, companies).await?;
+    let visible = visible_rows();
     let status = query.status.map(RequestStatus::as_str);
     let mut requests = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests \
-                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
-                 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY inserted_at DESC, id DESC LIMIT $4"
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests r \
+                 WHERE tenant_id=$1 AND {visible} AND company_id = ANY($4) AND company_id > 0 \
+                 AND ($5::text IS NULL OR status=$5) \
+                 ORDER BY inserted_at DESC, id DESC LIMIT $6"
             ),
-            &[&scope.tenant(), &companies, &status, &query.limit],
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &full,
+                &companies,
+                &status,
+                &query.limit,
+            ],
         )
         .await?
         .iter()
@@ -246,37 +235,13 @@ pub(crate) async fn list_in(
     Ok(requests)
 }
 
-/// The header only, `FOR UPDATE` when `lock`: a write reads its request
-/// locked, so a transition is judged on the status it will change.
-async fn header(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    company_id: i64,
-    request_id: i64,
-    lock: bool,
-) -> Result<Option<Request>> {
-    client
-        .query_opt(
-            &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3{}",
-                if lock { " FOR UPDATE" } else { "" }
-            ),
-            &[&tenant, &company_id, &request_id],
-        )
-        .await?
-        .as_ref()
-        .map(from_row)
-        .transpose()
-}
-
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     request_id: i64,
 ) -> Result<Option<Request>> {
-    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, false).await?
-    else {
+    let Some(mut request) = header(client, scope, company_id, request_id, false).await? else {
         return Ok(None);
     };
     request.lines = lines(client, request.id).await?;
@@ -355,8 +320,7 @@ async fn load_request(
     request_id: i64,
     lock: bool,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, lock).await?
-    else {
+    let Some(mut request) = header(client, scope, company_id, request_id, lock).await? else {
         return Ok(Err(Refusal::RequestNotFound));
     };
     request.lines = lines(client, request.id).await?;

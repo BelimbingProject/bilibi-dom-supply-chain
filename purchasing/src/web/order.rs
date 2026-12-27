@@ -105,11 +105,12 @@ pub(super) struct OrderPage {
     core: Arc<Core>,
     id: i64,
     order: Option<Order>,
+    can_cancel: bool,
     can_manage: bool,
     can_approve: bool,
     policy: Option<i64>,
     email: crate::order_email::Last,
-    can_configure: bool,
+    can_manage_suppliers: bool,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -132,11 +133,12 @@ impl OrderPage {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             order: None,
+            can_cancel: false,
             can_manage: false,
             can_approve: false,
             policy: None,
             email: Default::default(),
-            can_configure: false,
+            can_manage_suppliers: false,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -201,9 +203,17 @@ impl OrderPage {
             Some(order) => capabilities_in(db, scope, order.company_id).await?,
             None => Default::default(),
         };
-        self.can_configure = grants.contains(crate::CONFIGURE);
+        self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.can_cancel = grants.contains(crate::CANCEL_ORDERS)
+            && self.order.as_ref().is_some_and(|o| {
+                if crate::order_lifecycle::had_approver_decision(o) {
+                    self.can_approve
+                } else {
+                    self.can_manage
+                }
+            });
         Ok(())
     }
     pub(super) fn submittable(o: &Order) -> bool {
@@ -290,6 +300,7 @@ impl OrderPage {
             let tx = c.transaction().await?;
             match crate::order_approval::policy_on(&tx, scope, company_id).await {
                 Ok(id) => self.policy = Some(id),
+                Err(Error::Forbidden) => {}
                 Err(_) => self
                     .flash
                     .error("Check this company’s purchase order approval rule before continuing."),
@@ -344,7 +355,11 @@ impl OrderPage {
                     }
                     return Ok(true);
                 };
-                if !self.can_manage {
+                let permitted = match action {
+                    Action::Cancel => self.can_cancel,
+                    _ => self.can_manage,
+                };
+                if !permitted {
                     self.flash.forbidden("change purchase orders");
                 } else if text(payload, "type") == "transition" {
                     let Some(order) = self.order.clone() else {

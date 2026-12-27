@@ -127,17 +127,30 @@ pub(crate) async fn prove_companies(
     companies: &[i64],
     key: &str,
 ) -> Result<()> {
+    prove_companies_any(client, scope, companies, &[key]).await
+}
+
+async fn prove_companies_any(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<()> {
+    let Some(&audit_key) = keys.first() else {
+        return Err(Error::Forbidden);
+    };
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
-    let reached = bilibi_company::work_companies(client, scope, &[key]).await?;
+    let reached = bilibi_company::work_companies(client, scope, keys).await?;
     let held: BTreeSet<i64> = reached.iter().map(|company| company.id.get()).collect();
     if let Some(missing) = companies
         .iter()
         .copied()
         .find(|company| !held.contains(company))
     {
-        return crate::authorize(client, scope, missing, key).await;
+        crate::authorize(client, scope, missing, audit_key).await?;
+        return Err(Error::Forbidden);
     }
     Ok(())
 }
@@ -226,21 +239,32 @@ async fn browse_requests(
     }
     let (pattern, offset, limit) = prepare(browse)?;
     let status = status.map(RequestStatus::as_str);
-    let from = r#"FROM supply_chain_purchasing_requests r
+    let full = requests::full_view(client, scope, companies).await?;
+    let visible = requests::visible_rows();
+    let from = format!(
+        r#"FROM supply_chain_purchasing_requests r
         LEFT JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id
-        WHERE r.tenant_id=$1 AND r.company_id = ANY($2) AND r.company_id > 0
-          AND ($3::text IS NULL OR r.status=$3)
-          AND ($4::text IS NULL OR r.request_number::text ILIKE $4 ESCAPE '\'
-               OR r.title ILIKE $4 ESCAPE '\'
-               OR COALESCE(r.category, '') ILIKE $4 ESCAPE '\'
+        WHERE r.tenant_id=$1 AND {visible} AND r.company_id = ANY($4) AND r.company_id > 0
+          AND ($5::text IS NULL OR r.status=$5)
+          AND ($6::text IS NULL OR r.request_number::text ILIKE $6 ESCAPE '\'
+               OR r.title ILIKE $6 ESCAPE '\'
+               OR COALESCE(r.category, '') ILIKE $6 ESCAPE '\'
                OR EXISTS (
                     SELECT 1 FROM supply_chain_purchasing_request_lines l
-                    WHERE l.request_id=r.id AND l.tenant_id=r.tenant_id AND l.description ILIKE $4 ESCAPE '\'
-               ))"#;
+                    WHERE l.request_id=r.id AND l.tenant_id=r.tenant_id AND l.description ILIKE $6 ESCAPE '\'
+               ))"#
+    );
     let total: i64 = client
         .query_one(
             &format!("SELECT COUNT(*)::bigint {from}"),
-            &[&scope.tenant(), &companies, &status, &pattern],
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &full,
+                &companies,
+                &status,
+                &pattern,
+            ],
         )
         .await?
         .get(0);
@@ -248,11 +272,13 @@ async fn browse_requests(
     let mut list = client
         .query(
             &format!(
-                "SELECT {columns} {from} ORDER BY {} LIMIT $5 OFFSET $6",
+                "SELECT {columns} {from} ORDER BY {} LIMIT $7 OFFSET $8",
                 request_sort(browse)
             ),
             &[
                 &scope.tenant(),
+                &scope.user(),
+                &full,
                 &companies,
                 &status,
                 &pattern,
@@ -312,7 +338,7 @@ impl Purchasing {
     /// Non-opening sent and partially received orders for the receive form. A
     /// blank search returns the newest `limit` (1 to 50). A search matches
     /// order number, reference, supplier name or supplier code across every
-    /// such order, still at most `limit` rows. Capability [`VIEW`].
+    /// such order, still at most `limit` rows. Requires purchasing view or receipt authority.
     pub async fn receivable_orders(
         &self,
         db: &Db,
@@ -328,7 +354,7 @@ impl Purchasing {
             return Ok(Vec::new());
         }
         let client = db.get().await?;
-        crate::prove_companies(&**client, scope, companies, VIEW).await?;
+        prove_companies_any(&**client, scope, companies, &[crate::RECEIVE_ORDERS, VIEW]).await?;
         orders::receivable(&**client, scope, companies, &like_pattern(search), limit).await
     }
 
@@ -354,7 +380,7 @@ impl Purchasing {
     }
 
     /// Purchase requests matching number, title, category or a line
-    /// description. `status` `None` is every status. Capability [`VIEW`].
+    /// description. `status` `None` is every status. Capability [`crate::VIEW_REQUESTS`].
     pub async fn browse_requests(
         &self,
         db: &Db,
@@ -371,7 +397,7 @@ impl Purchasing {
             });
         }
         let client = db.get().await?;
-        prove_companies(&**client, scope, companies, VIEW).await?;
+        prove_companies(&**client, scope, companies, crate::VIEW_REQUESTS).await?;
         browse_requests(&**client, scope, companies, status, browse).await
     }
 

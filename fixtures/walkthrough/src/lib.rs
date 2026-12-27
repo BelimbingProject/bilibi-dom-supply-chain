@@ -72,6 +72,7 @@ use std::fmt::Debug;
 const TENANT: i64 = 1;
 const COMPANY: i64 = 1;
 const OTHER_COMPANY: i64 = 2;
+const ARCHIVED: i64 = 62;
 const MANAGER: i64 = 1;
 const VIEWER: i64 = 2;
 const ADMIN: i64 = 4;
@@ -472,6 +473,12 @@ async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    for user in [MANAGER, ADMIN] {
+        users
+            .set_desk(db, &admin, OTHER_COMPANY, user, true)
+            .await?;
+    }
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
         .await?;
@@ -635,11 +642,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await?
     {
         Outcome::Saved(_) => {
-            println!("manager reaches company {OTHER_COMPANY} without a desk there: supplier saved")
+            println!("manager reaches company {OTHER_COMPANY} at the second desk: supplier saved")
         }
         Outcome::Refused(refusal) => {
             eprintln!(
-                "manager was refused at company {OTHER_COMPANY} without a desk: {}",
+                "manager was refused at company {OTHER_COMPANY} at the second desk: {}",
                 refusal.text()
             );
             return Err(Error::Internal);
@@ -1731,7 +1738,7 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_walkthrough_fixture::PASSWORD
     );
     portal::run(db, &client, &services, &admin, &manager).await?;
-    supplier_links::run(db, &services, &manager, &viewer, &client).await?;
+    supplier_links::run(db, &services, &manager, &admin, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
@@ -1746,4 +1753,11 @@ pub fn zone() -> jiff::tz::TimeZone {
         .ok()
         .and_then(|zone| jiff::tz::TimeZone::get(&zone).ok())
         .unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
+mod job_roles;
+
+pub async fn run_job_roles(url: &str) -> Result<()> {
+    let ctx = bootstrap(url).await?;
+    job_roles::run(&ctx, &mut ctx.pool.open()).await
 }

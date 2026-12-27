@@ -39,11 +39,12 @@ remount replays nothing. The mount rules are in Bilibi's
 Platform's `apps/domains/Cargo.toml`, `apps/domains/src/lib.rs` and
 `Cargo.lock` change while mounted and are never committed there.
 
-After migrating, the Supply chain menu offers Purchase requests, Purchase
-orders, Price agreements, Purchase returns, Suppliers and Delivery notices to accounts holding
-`supply-chain.purchasing.view`, and Transfer orders, Picking lists and Packing
-lists to accounts holding `supply-chain.warehouse.view`; the Tenant Owner role
-holds every staff Purchasing, Receiving and Warehouse capability, while the
+After migration and role reconciliation, assign [Supply Chain jobs](purchasing/README.md#upgrade-and-assignment)
+to the people who need them. Staff grants no Supply Chain access. The menu
+uses `supply-chain.purchasing.requests.view` for Purchase requests and
+`supply-chain.purchasing.view` for other Purchasing pages. Goods receipts,
+Landed costs and Warehouse pages have separate read grants. Tenant Owner
+holds every staff Purchasing, Receiving and Warehouse capability. The
 portal roles hold the portal-audience ones.
 
 Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal).

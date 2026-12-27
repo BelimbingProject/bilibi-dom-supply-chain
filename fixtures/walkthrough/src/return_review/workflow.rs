@@ -16,7 +16,7 @@ use bilibi_workflow::{
 };
 use serde_json::{json, Value};
 
-pub(super) async fn publish_rule(
+pub(crate) async fn publish_rule(
     db: &mut Db,
     services: &Services,
     actor: &Scope,
@@ -137,7 +137,7 @@ pub(super) async fn withdraw_rule(
     submitted.map(|_| ())
 }
 
-pub(super) async fn vote(
+pub(crate) async fn vote(
     db: &mut Db,
     services: &Services,
     actor: &Scope,
