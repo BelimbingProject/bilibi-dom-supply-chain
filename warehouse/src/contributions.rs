@@ -370,7 +370,7 @@ static TRANSFER_ORDER_GRID: GridContribution = GridContribution {
              WHERE tenant_id=$1 AND company_id=$3 \
              AND ($2::bigint=0 OR company_id IN (\
                SELECT d.company_id FROM user_desks d \
-               JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id \
+               JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id \
                WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL\
              ))",
         ),

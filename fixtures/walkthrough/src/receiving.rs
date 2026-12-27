@@ -920,13 +920,7 @@ pub(super) async fn run(
     let companies = services.get::<bilibi_company::CompanyService>("core/company.companies")?;
     services
         .get::<bilibi_user::UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            admin,
-            62,
-            admin.actor().person().ok_or(Error::Internal)?.get(),
-            true,
-        )
+        .set_desk(db, admin, 62, admin.user(), true)
         .await?;
     companies
         .archive_company(db, admin, 62, Some("Receiving read-only proof"))
