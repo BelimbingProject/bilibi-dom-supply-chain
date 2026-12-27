@@ -747,7 +747,7 @@ pub(super) async fn run(
     )?;
     check(
         matches!(r.get_receipt(db, manager, 2, posted.id).await, Ok(None)),
-        "a sibling company is reached without a desk there, but the receipt stays in its own company",
+        "a second desk reaches a sibling company, but the receipt stays in its own company",
     )?;
 
     let page1 = r

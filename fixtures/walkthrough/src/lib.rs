@@ -472,6 +472,12 @@ async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    for user in [MANAGER, ADMIN] {
+        users
+            .set_desk(db, &admin, OTHER_COMPANY, user, true)
+            .await?;
+    }
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
         .await?;
@@ -635,11 +641,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await?
     {
         Outcome::Saved(_) => {
-            println!("manager reaches company {OTHER_COMPANY} without a desk there: supplier saved")
+            println!("manager reaches company {OTHER_COMPANY} at the second desk: supplier saved")
         }
         Outcome::Refused(refusal) => {
             eprintln!(
-                "manager was refused at company {OTHER_COMPANY} without a desk: {}",
+                "manager was refused at company {OTHER_COMPANY} at the second desk: {}",
                 refusal.text()
             );
             return Err(Error::Internal);

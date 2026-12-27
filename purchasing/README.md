@@ -89,7 +89,7 @@ missing grant is `Error::Forbidden`; a company the scope cannot see is
 Staff loses all 19 Supply Chain permissions when built-in roles reconcile.
 No account receives a replacement automatically. Keep Staff for ordinary work
 and assign each job in Authz for the companies where the person works.
-A desk alone grants no job. Give reviewers and submitters access to Workflow
+Assign a desk in each permitted company. A desk alone grants no job. Give reviewers and submitters access to Workflow
 (`workflow.approvals.view`, currently included in Staff) and a linked Person.
 
 | Assign | To people who | Limits |
@@ -141,7 +141,7 @@ second desk, approval, cancellation, receipt posting, transfers, picking and pac
 
 Every call authorizes its capability for the scope's signed-in actor and the
 target company when it runs, through Core Company's
-`bilibi_company::authorize_work_target` (Bilimbi `authorize_company_target/3`): an operating company of the tenant where the role holds the capability. A desk is not a grant, and a trading partner is refused. Writes then take `bilibi_company::require_writable` with the row lock
+`bilibi_company::authorize_work_target` (Bilimbi `authorize_company_target/3`): an operating company of the tenant where the person has desk access and the role holds the capability. A desk is not a grant, and a trading partner is refused. Writes then take `bilibi_company::require_writable` with the row lock
 inside their mutation transaction, so an archived company is refused and one
 company's purchasing writes run one at a time; that lock is also what makes
 a code unique without a race and, later, keeps a supplier from being
@@ -751,7 +751,7 @@ amendment, price agreement and purchase return writes name the operation
 the page and AI Connect share. Search opens one purchase request at
 `/supply-chain/purchase-requests/{id}` and one purchase order at
 `/supply-chain/purchase-orders/{id}`; neither address is a second menu item.
-The pages list every operating company the role reaches. The current desk
+The pages list each operating company covered by both desk access and the role. The current desk
 sets the default company for filtering and creating records. See
 [Authorization and company scope](#authorization-and-company-scope) for
 access to **Approval rules**. A request's row and page controls
@@ -808,7 +808,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 
-Lists show every operating company the role reaches, with a Company column and a filter whose empty choice is All companies. A current desk only pre-selects that filter and a new record. Creating a supplier, tax code, purchase request, price agreement or purchase return asks for a company. Every operation rechecks that company and its capability.
+Lists show each operating company covered by both desk access and the role, with a Company column and a filter whose empty choice is All companies. A current desk only pre-selects that filter and a new record. Creating a supplier, tax code, purchase request, price agreement or purchase return asks for a company. Every operation rechecks that company and its capability.
 
 ### Amend an order on its record page
 
