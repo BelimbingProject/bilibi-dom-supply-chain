@@ -67,7 +67,14 @@ async fn preview_supplier_create(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let mut review = review(client, scope, input, CONFIGURE, "Add supplier").await?;
+    let mut review = review(
+        client,
+        scope,
+        input,
+        crate::MANAGE_SUPPLIERS,
+        "Add supplier",
+    )
+    .await?;
     let company_id = id(input, "company_id")?;
     let supplier = new_supplier(input);
     let prepared = if let Some(tx) = client.transaction() {
@@ -94,7 +101,7 @@ async fn commit_supplier_create(
         tx,
         scope,
         company_id,
-        CONFIGURE,
+        crate::MANAGE_SUPPLIERS,
         suppliers::create(
             tx,
             scope,
@@ -113,7 +120,14 @@ async fn preview_supplier_update(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let mut review = review(client, scope, input, CONFIGURE, "Change supplier").await?;
+    let mut review = review(
+        client,
+        scope,
+        input,
+        crate::MANAGE_SUPPLIERS,
+        "Change supplier",
+    )
+    .await?;
     let company_id = id(input, "company_id")?;
     let supplier_id = id(input, "supplier_id")?;
     let changes = supplier_changes(input)?;
@@ -161,7 +175,7 @@ async fn commit_supplier_update(
     let supplier_id = id(input, "supplier_id")?;
     let changes = supplier_changes(input)?;
     if changes.email.is_some() {
-        if !super::guard::open(tx, scope, company_id, CONFIGURE)
+        if !super::guard::open(tx, scope, company_id, crate::MANAGE_SUPPLIERS)
             .await
             .map_err(db)?
         {
@@ -177,7 +191,7 @@ async fn commit_supplier_update(
         tx,
         scope,
         company_id,
-        CONFIGURE,
+        crate::MANAGE_SUPPLIERS,
         suppliers::update(
             tx,
             scope,

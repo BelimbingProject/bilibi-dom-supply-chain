@@ -6,7 +6,7 @@ use crate::*;
 use bilibi_events::NewEvent;
 use bilibi_supply_chain_purchasing::{
     FieldError as PurchaseFieldError, Order, OrderStatus, Outcome as PurchaseOutcome,
-    Refusal as PurchaseRefusal,
+    ReceiptSource, Refusal as PurchaseRefusal,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -50,7 +50,7 @@ async fn order(
     scope: &Scope,
     company: i64,
     id: i64,
-) -> Result<std::result::Result<Order, Refusal>> {
+) -> Result<std::result::Result<ReceiptSource, Refusal>> {
     Ok(
         match receivable(service, client, scope, company, id).await? {
             Ok(order) if order.opening => Err(Refusal::OpeningOrder),
@@ -66,11 +66,11 @@ pub(crate) async fn receivable(
     scope: &Scope,
     company: i64,
     id: i64,
-) -> Result<std::result::Result<Order, Refusal>> {
+) -> Result<std::result::Result<ReceiptSource, Refusal>> {
     Ok(
         match service
             .purchasing
-            .get_order_on(client, scope, company, id)
+            .receipt_source_on(client, scope, company, id)
             .await?
         {
             None => Err(Refusal::OrderNotFound),

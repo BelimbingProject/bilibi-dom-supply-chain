@@ -6,7 +6,7 @@ use super::{capabilities, company_id, label, render, text, Core, Flash};
 use crate::contributions::LANDED_COSTS_PATH;
 use crate::{
     LandedCost, LandedCostKind, LandedCostQuery, LandedCostStatus, Receipt, ReceiptKind,
-    ReceiptQuery, ReceiptStatus, MANAGE_RECEIPTS,
+    ReceiptQuery, ReceiptStatus, MANAGE_COSTS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -137,7 +137,7 @@ impl LandedCosts {
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let granted = capabilities(db, scope).await?;
-        self.can_manage = granted.contains(MANAGE_RECEIPTS);
+        self.can_manage = granted.contains(MANAGE_COSTS);
         self.display = self.core.display_context(db, scope).await?;
         let company = company_id(scope)?;
         let query = LandedCostQuery {
@@ -208,7 +208,7 @@ impl LandedCosts {
         payload: &Value,
     ) -> Result<()> {
         let granted = capabilities(db, scope).await?;
-        if !granted.contains(MANAGE_RECEIPTS) {
+        if !granted.contains(MANAGE_COSTS) {
             self.flash.forbidden("create landed costs");
             return Ok(());
         }

@@ -4,7 +4,7 @@
 use super::lists::{sort, Grid};
 use super::{capabilities, company_id, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
-use crate::{LandedCost, LandedCostKind, LandedCostStatus, MANAGE_RECEIPTS, POST_RECEIPTS};
+use crate::{LandedCost, LandedCostKind, LandedCostStatus, MANAGE_COSTS, POST_COSTS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -150,8 +150,8 @@ impl LandedCostPage {
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
         let granted = capabilities(db, scope).await?;
-        self.can_manage = granted.contains(MANAGE_RECEIPTS);
-        self.can_post = granted.contains(POST_RECEIPTS);
+        self.can_manage = granted.contains(MANAGE_COSTS);
+        self.can_post = granted.contains(POST_COSTS);
         self.display = self.core.display_context(db, scope).await?;
         if !rows_changed {
             return Ok(());
@@ -186,10 +186,10 @@ impl LandedCostPage {
         pending: Pending,
     ) -> Result<()> {
         let granted = capabilities(db, scope).await?;
-        if !pending.action.permitted(
-            granted.contains(MANAGE_RECEIPTS),
-            granted.contains(POST_RECEIPTS),
-        ) {
+        if !pending
+            .action
+            .permitted(granted.contains(MANAGE_COSTS), granted.contains(POST_COSTS))
+        {
             self.flash.forbidden("change landed costs");
             return Ok(());
         }
@@ -673,10 +673,9 @@ impl LiveState<Scope, Error> for LandedCostPage {
                             return Err(Error::Invalid);
                         };
                         let granted = capabilities(request.db, request.scope).await?;
-                        if !action.permitted(
-                            granted.contains(MANAGE_RECEIPTS),
-                            granted.contains(POST_RECEIPTS),
-                        ) {
+                        if !action
+                            .permitted(granted.contains(MANAGE_COSTS), granted.contains(POST_COSTS))
+                        {
                             self.flash.forbidden("change landed costs");
                         } else {
                             self.pending = Some(Pending {

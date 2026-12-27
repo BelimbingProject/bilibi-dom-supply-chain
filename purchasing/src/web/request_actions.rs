@@ -70,6 +70,9 @@ impl RequestActions {
             let tx = c.transaction().await?;
             let mut failed_policy = false;
             for company in companies {
+                if !self.holds(company, MANAGE_REQUESTS) {
+                    continue;
+                }
                 match crate::request_approval::policy_on(&tx, scope, company).await {
                     Ok(policy_id) => {
                         self.policies.insert(company, policy_id);

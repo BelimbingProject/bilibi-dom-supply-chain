@@ -176,30 +176,28 @@ pub(crate) async fn list(
     company_id: i64,
     query: RequestQuery,
 ) -> Result<Vec<Request>> {
-    let status = query.status.map(RequestStatus::as_str);
-    let mut requests = client
-        .query(
-            &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests \
-                 WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY request_number DESC LIMIT $4"
-            ),
-            &[&scope.tenant(), &company_id, &status, &query.limit],
-        )
-        .await?
-        .iter()
-        .map(from_row)
-        .collect::<Result<Vec<_>>>()?;
-    let ids: Vec<i64> = requests.iter().map(|request| request.id).collect();
-    let rows = client
-        .query(
-            &format!("SELECT request_id,{LINE_COLUMNS} FROM supply_chain_purchasing_request_lines WHERE request_id = ANY($1) ORDER BY request_id,line_number"),
-            &[&ids],
-        )
-        .await?;
-    attach_lines(&mut requests, &rows)?;
-    money::price_requests(client, scope, &mut requests).await?;
-    Ok(requests)
+    list_in(client, scope, &[company_id], query).await
+}
+
+/// A built-in role cannot seed a narrowed grant. Use Authz's Mine predicate
+/// as a ceiling unless purchasing view is held in the record's company.
+/// All request queries bind tenant and reader first, before paging or counting.
+pub(crate) fn visible_rows() -> String {
+    let mine = bilibi_authz::Reach::Own.predicate("r.created_by_user_id", None);
+    format!("({mine} OR r.company_id = ANY($3))")
+}
+
+pub(crate) async fn full_view(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<Vec<i64>> {
+    Ok(
+        bilibi_authz::companies_reaching(client, scope, companies, &[crate::VIEW])
+            .await?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Requests in every positive `companies` id, newest first. An empty slice
@@ -216,16 +214,25 @@ pub(crate) async fn list_in(
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
+    let full = full_view(client, scope, companies).await?;
+    let visible = visible_rows();
     let status = query.status.map(RequestStatus::as_str);
     let mut requests = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests \
-                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
-                 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY inserted_at DESC, id DESC LIMIT $4"
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests r \
+                 WHERE tenant_id=$1 AND {visible} AND company_id = ANY($4) AND company_id > 0 \
+                 AND ($5::text IS NULL OR status=$5) \
+                 ORDER BY inserted_at DESC, id DESC LIMIT $6"
             ),
-            &[&scope.tenant(), &companies, &status, &query.limit],
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &full,
+                &companies,
+                &status,
+                &query.limit,
+            ],
         )
         .await?
         .iter()
@@ -250,23 +257,37 @@ pub(crate) async fn list_in(
 /// locked, so a transition is judged on the status it will change.
 async fn header(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     request_id: i64,
     lock: bool,
 ) -> Result<Option<Request>> {
+    let full = full_view(client, scope, &[company_id]).await?;
+    let visible = visible_rows();
     client
         .query_opt(
             &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3{}",
+                "SELECT {COLUMNS} FROM supply_chain_purchasing_requests r WHERE tenant_id=$1 AND {visible} AND company_id=$4 AND id=$5{}",
                 if lock { " FOR UPDATE" } else { "" }
             ),
-            &[&tenant, &company_id, &request_id],
+            &[&scope.tenant(), &scope.user(), &full, &company_id, &request_id],
         )
         .await?
         .as_ref()
         .map(from_row)
         .transpose()
+}
+
+pub(crate) async fn require_visible(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    request_id: i64,
+) -> Result<()> {
+    header(client, scope, company_id, request_id, false)
+        .await?
+        .map(|_| ())
+        .ok_or(Error::NotFound)
 }
 
 pub(crate) async fn get(
@@ -275,8 +296,7 @@ pub(crate) async fn get(
     company_id: i64,
     request_id: i64,
 ) -> Result<Option<Request>> {
-    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, false).await?
-    else {
+    let Some(mut request) = header(client, scope, company_id, request_id, false).await? else {
         return Ok(None);
     };
     request.lines = lines(client, request.id).await?;
@@ -355,8 +375,7 @@ async fn load_request(
     request_id: i64,
     lock: bool,
 ) -> Result<std::result::Result<Request, Refusal>> {
-    let Some(mut request) = header(client, scope.tenant(), company_id, request_id, lock).await?
-    else {
+    let Some(mut request) = header(client, scope, company_id, request_id, lock).await? else {
         return Ok(Err(Refusal::RequestNotFound));
     };
     request.lines = lines(client, request.id).await?;

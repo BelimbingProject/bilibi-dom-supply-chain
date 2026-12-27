@@ -105,6 +105,7 @@ pub(super) struct OrderPage {
     core: Arc<Core>,
     id: i64,
     order: Option<Order>,
+    can_cancel: bool,
     can_manage: bool,
     can_approve: bool,
     policy: Option<i64>,
@@ -132,6 +133,7 @@ impl OrderPage {
             core,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
             order: None,
+            can_cancel: false,
             can_manage: false,
             can_approve: false,
             policy: None,
@@ -204,6 +206,14 @@ impl OrderPage {
         self.can_configure = grants.contains(crate::CONFIGURE);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.can_cancel = grants.contains(crate::CANCEL_ORDERS)
+            && self.order.as_ref().is_some_and(|o| {
+                if crate::order_lifecycle::had_approver_decision(o) {
+                    self.can_approve
+                } else {
+                    self.can_manage
+                }
+            });
         Ok(())
     }
     pub(super) fn submittable(o: &Order) -> bool {
@@ -344,7 +354,11 @@ impl OrderPage {
                     }
                     return Ok(true);
                 };
-                if !self.can_manage {
+                let permitted = match action {
+                    Action::Cancel => self.can_cancel,
+                    _ => self.can_manage,
+                };
+                if !permitted {
                     self.flash.forbidden("change purchase orders");
                 } else if text(payload, "type") == "transition" {
                     let Some(order) = self.order.clone() else {

@@ -38,7 +38,6 @@ pub const CAPABILITIES: [&str; 8] = [
     PICK,
     PACK,
 ];
-const STAFF_CAPABILITIES: [&str; 7] = [VIEW, MANAGE, SHIP, RECEIVE, PICKING_MANAGE, PICK, PACK];
 
 pub const IN_TRANSIT_LOCATION_KEY: &str = "supply_chain.warehouse.in_transit_location_code";
 pub const DEFAULT_PICKING_LOCATION_KEY: &str =
@@ -202,7 +201,13 @@ inventory::submit! {
                     grant_all: false,
                     capabilities: &CAPABILITIES,
                 },
-                RoleDefinition::staff(&STAFF_CAPABILITIES),
+                RoleDefinition {
+                    code: "warehouse",
+                    name: "Warehouse",
+                    description: "Receive goods, transfer stock, pick and pack shipments.",
+                    grant_all: false,
+                    capabilities: &[VIEW, MANAGE, SHIP, RECEIVE, PICKING_MANAGE, PICK, PACK],
+                },
             ],
             system_principals: &[],
         },

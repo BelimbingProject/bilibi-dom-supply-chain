@@ -56,14 +56,17 @@ static OPERATIONS: &[Operation] = &[
         reads::company_schema,
         &reads::TAX_LIST
     ),
-    read_op!(
+    Operation {
+        capability: crate::VIEW_REQUESTS,
+        ..read_op!(
         reads::REQUESTS,
         "List purchase requests",
         "List this company's purchase requests and their lines.",
         &["request", "purchasing"],
         reads::request_schema,
         &reads::REQUEST_LIST
-    ),
+        )
+    },
     read_op!(
         reads::ORDERS,
         "List purchase orders",
@@ -131,7 +134,7 @@ static OPERATIONS: &[Operation] = &[
         "Add a supplier",
         "Add a supplier for this company.",
         &["supplier", "purchasing"],
-        crate::CONFIGURE,
+        crate::MANAGE_SUPPLIERS,
         suppliers::supplier_create_schema,
         &suppliers::SUPPLIER_CREATE
     ),
@@ -140,7 +143,7 @@ static OPERATIONS: &[Operation] = &[
         "Change a supplier",
         "Activate or deactivate a supplier, or link an unlinked supplier to its Core vendor.",
         &["supplier", "purchasing", "link vendor"],
-        crate::CONFIGURE,
+        crate::MANAGE_SUPPLIERS,
         suppliers::supplier_update_schema,
         &suppliers::SUPPLIER_UPDATE
     ),
@@ -259,7 +262,7 @@ static OPERATIONS: &[Operation] = &[
         "Cancel a purchase order",
         "Cancel an open purchase order.",
         &["order", "purchasing"],
-        crate::MANAGE_ORDERS,
+        crate::CANCEL_ORDERS,
         orders::decision_schema,
         &orders::ORDER_CANCEL
     ),

@@ -13,8 +13,8 @@ mod validate;
 mod web;
 
 pub use contributions::{
-    CAPABILITIES, CONFIGURE, GOODS_RECEIVED, MANAGE_RECEIPTS, POST_RECEIPTS, RECEIPT_REVERSED,
-    RECORD_OPENING, VIEW,
+    CAPABILITIES, CONFIGURE, GOODS_RECEIVED, MANAGE_COSTS, MANAGE_RECEIPTS, POST_COSTS,
+    POST_RECEIPTS, RECEIPT_REVERSED, RECORD_OPENING, VIEW, VIEW_COSTS,
 };
 pub use landed_cost::types::*;
 pub use landed_cost::{LANDED_COST_POSTED, LANDED_COST_REVERSED};
@@ -499,7 +499,7 @@ impl Receiving {
         query: LandedCostQuery,
     ) -> Result<Vec<LandedCost>> {
         let c = db.get().await?;
-        authorize(&**c, scope, company_id, VIEW).await?;
+        authorize(&**c, scope, company_id, VIEW_COSTS).await?;
         limit(query.limit)?;
         if query.receipt_id.is_some_and(|id| id < 1) {
             return Err(Error::Invalid);
@@ -517,7 +517,7 @@ impl Receiving {
         landed_cost_id: i64,
     ) -> Result<Option<LandedCost>> {
         let c = db.get().await?;
-        authorize(&**c, scope, company_id, VIEW).await?;
+        authorize(&**c, scope, company_id, VIEW_COSTS).await?;
         let mut found = landed_cost::get(&**c, scope.tenant(), company_id, landed_cost_id).await?;
         self.show_units(&**c, scope, found.as_mut_slice()).await?;
         Ok(found)
@@ -531,7 +531,7 @@ impl Receiving {
         receipt_id: i64,
     ) -> Result<Vec<ReceiptLineLandedSummary>> {
         let c = db.get().await?;
-        authorize(&**c, scope, company_id, VIEW).await?;
+        authorize(&**c, scope, company_id, VIEW_COSTS).await?;
         let mut summaries =
             landed_cost::receipt_line_summaries(&**c, scope.tenant(), company_id, receipt_id)
                 .await?;
@@ -555,7 +555,7 @@ impl Receiving {
             db,
             scope,
             company_id,
-            MANAGE_RECEIPTS,
+            MANAGE_COSTS,
             "supply_chain.receiving.landed_cost.create",
             |tx| async {
                 let outcome = landed_cost::create(self, &mut tx, scope, company_id, input).await;
@@ -576,7 +576,7 @@ impl Receiving {
             db,
             scope,
             company_id,
-            POST_RECEIPTS,
+            POST_COSTS,
             "supply_chain.receiving.landed_cost.post",
             |tx| async {
                 let outcome =
@@ -599,7 +599,7 @@ impl Receiving {
             db,
             scope,
             company_id,
-            MANAGE_RECEIPTS,
+            MANAGE_COSTS,
             "supply_chain.receiving.landed_cost.cancel",
             |tx| async {
                 let outcome =
@@ -622,7 +622,7 @@ impl Receiving {
             db,
             scope,
             company_id,
-            POST_RECEIPTS,
+            POST_COSTS,
             "supply_chain.receiving.landed_cost.reverse",
             |tx| async {
                 let outcome =

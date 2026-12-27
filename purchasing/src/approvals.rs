@@ -205,3 +205,22 @@ pub(crate) async fn approvers(
     }
     Ok(people)
 }
+
+/// A missing rule used to let every preparer confirm spend. Keep direct
+/// confirmation available only by explicit grant. Preview, submission and
+/// line amendments all resolve their policy here on their own transaction.
+pub(crate) async fn submission_policy(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    company: i64,
+    case: &str,
+) -> bilibi_database::Result<i64> {
+    if let Some((id, _)) = crate::request_approval::engine()?
+        .optional_approval_submission_policy_on(sql, scope, case, company)
+        .await?
+    {
+        return Ok(id);
+    }
+    crate::authorize(sql, scope, company, crate::CONFIRM_DIRECT).await?;
+    Ok(0)
+}

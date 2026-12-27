@@ -41,6 +41,8 @@ mod orders;
 mod party_sync;
 mod port;
 mod prices;
+mod receipt_source;
+pub use receipt_source::{ReceiptSource, ReceiptSourceLine};
 mod request_approval;
 mod request_guard;
 mod requests;
@@ -55,8 +57,9 @@ mod web;
 pub(crate) use browse::prove_companies;
 pub use browse::{browse_bounds, ListBrowse, ListPage, ReceivableOrder};
 pub use contributions::{
-    APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_APPROVAL_RULES,
-    MANAGE_ORDERS, MANAGE_REQUESTS, RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
+    APPROVE_ORDERS, APPROVE_REQUESTS, CANCEL_ORDERS, CAPABILITIES, CONFIGURE, CONFIRM_DIRECT,
+    MANAGE_APPROVAL_RULES, MANAGE_ORDERS, MANAGE_REQUESTS, MANAGE_SUPPLIERS, RECEIVE_ORDERS,
+    RECORD_OPENING_ORDERS, VIEW, VIEW_REQUESTS,
 };
 pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
@@ -643,7 +646,7 @@ impl Purchasing {
     }
 
     /// Adds a supplier: `code` (unique in the company, fixed for good), `name`,
-    /// and optional contact and address facts. Capability [`CONFIGURE`].
+    /// and optional contact and address facts. Capability [`MANAGE_SUPPLIERS`].
     pub async fn create_supplier(
         &self,
         db: &mut Db,
@@ -656,7 +659,7 @@ impl Purchasing {
             db,
             scope,
             company_id,
-            CONFIGURE,
+            MANAGE_SUPPLIERS,
             "supply_chain.purchasing.supplier.create",
             |tx| suppliers::create(
                 &mut tx,
@@ -673,7 +676,7 @@ impl Purchasing {
     /// Adds a supplier for a Core company that already exists: `party_id` is
     /// the company the supplier is, and no Core company is created. When the
     /// buying company already has a supplier for that party, returns it
-    /// unchanged. Capability [`CONFIGURE`].
+    /// unchanged. Capability [`MANAGE_SUPPLIERS`].
     pub async fn create_supplier_for_party(
         &self,
         db: &mut Db,
@@ -688,7 +691,7 @@ impl Purchasing {
                 client,
                 scope,
                 company_id,
-                CONFIGURE,
+                MANAGE_SUPPLIERS,
                 "supply_chain.purchasing.supplier.create_for_party",
             )
             .await?
@@ -748,7 +751,7 @@ impl Purchasing {
     /// Changes a supplier's details or `active` flag, or links its missing Core
     /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
-    /// Capability [`CONFIGURE`].
+    /// Capability [`MANAGE_SUPPLIERS`].
     pub async fn update_supplier(
         &self,
         db: &mut Db,
@@ -762,7 +765,7 @@ impl Purchasing {
             db,
             scope,
             company_id,
-            CONFIGURE,
+            MANAGE_SUPPLIERS,
             "supply_chain.purchasing.supplier.update",
             |tx| suppliers::update(
                 &mut tx,
@@ -853,7 +856,7 @@ impl Purchasing {
 
     /// The company's purchase requests with their lines (no history), newest
     /// number first. A `limit` outside 1 to [`MAX_LIMIT`] is
-    /// `Error::Invalid`. Capability [`VIEW`].
+    /// `Error::Invalid`. Capability [`VIEW_REQUESTS`].
     pub async fn list_requests(
         &self,
         db: &Db,
@@ -865,13 +868,13 @@ impl Purchasing {
             return Err(Error::Invalid);
         }
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        authorize(&**client, scope, company_id, VIEW_REQUESTS).await?;
         requests::list(&**client, scope, company_id, query).await
     }
 
     /// Purchase requests in each company of `companies`. An empty slice returns
     /// no rows. Company 0 is not found. Every id must be an operating company
-    /// where the actor holds [`VIEW`]. A current company is not required.
+    /// where the actor holds [`VIEW_REQUESTS`]. A current company is not required.
     pub async fn list_requests_in(
         &self,
         db: &Db,
@@ -886,12 +889,12 @@ impl Purchasing {
             return Ok(Vec::new());
         }
         let client = db.get().await?;
-        prove_companies(&**client, scope, companies, VIEW).await?;
+        prove_companies(&**client, scope, companies, VIEW_REQUESTS).await?;
         requests::list_in(&**client, scope, companies, query).await
     }
 
     /// One purchase request with its lines and its status history, oldest
-    /// event first. Capability [`VIEW`].
+    /// event first. Capability [`VIEW_REQUESTS`].
     pub async fn get_request(
         &self,
         db: &Db,
@@ -900,7 +903,7 @@ impl Purchasing {
         request_id: i64,
     ) -> Result<Option<Request>> {
         let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        authorize(&**client, scope, company_id, VIEW_REQUESTS).await?;
         requests::get(&**client, scope, company_id, request_id).await
     }
 
@@ -921,7 +924,7 @@ impl Purchasing {
         else {
             return Ok(None);
         };
-        authorize(&**client, scope, company, VIEW).await?;
+        authorize(&**client, scope, company, VIEW_REQUESTS).await?;
         requests::get(&**client, scope, company, request_id).await
     }
 
@@ -1355,12 +1358,8 @@ impl Purchasing {
         )
     }
 
-    /// Cancels an order that is not closed or cancelled; a `reason` is
-    /// required. An order an approver approved also needs [`APPROVE_ORDERS`]
-    /// (`Error::Forbidden` without it). A direct confirmation has no approver
-    /// decision, so [`MANAGE_ORDERS`] alone can cancel it before goods are
-    /// received. Goods on a current line are refused as `GoodsReceived`.
-    /// Capability [`MANAGE_ORDERS`].
+    /// Cancels an open order before receipt. Requires a reason, [`CANCEL_ORDERS`]
+    /// and either [`APPROVE_ORDERS`] for a reviewed order or [`MANAGE_ORDERS`] otherwise.
     pub async fn cancel_order(
         &self,
         db: &mut Db,
@@ -1375,7 +1374,7 @@ impl Purchasing {
             scope,
             company_id,
             order_id,
-            MANAGE_ORDERS,
+            CANCEL_ORDERS,
             "supply_chain.purchasing.order.cancel",
             |tx| order_lifecycle::cancel(&mut tx, scope, company_id, order_id, reason)
         )

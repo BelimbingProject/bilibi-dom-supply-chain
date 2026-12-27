@@ -10,7 +10,7 @@
 //! inside Workflow's own mutation transaction.
 use crate::{
     requests, FieldError, Refusal, Request, RequestStatus, APPROVE_REQUESTS, CONFIGURE,
-    MANAGE_REQUESTS, MODULE, VIEW,
+    MANAGE_REQUESTS, MODULE, VIEW_REQUESTS,
 };
 use bilibi_authz::SystemAuthentication;
 use bilibi_currency::Currencies;
@@ -247,7 +247,9 @@ impl SubjectAdapter for RequestSubject {
                 | Operation::ReadRun
                 | Operation::ReconcileRun
                 | Operation::CompleteWork => {
-                    bilibi_company::authorize_work_target(tx, scope, company_id, VIEW).await?;
+                    bilibi_company::authorize_work_target(tx, scope, company_id, VIEW_REQUESTS)
+                        .await?;
+                    requests::require_visible(tx, scope, company_id, subject.id).await?;
                     Ok(())
                 }
                 _ => Err(Error::Forbidden),
@@ -294,7 +296,7 @@ struct RequestApprovalOwner {
 
 fn capability(access: ApprovalAccess) -> &'static str {
     match access {
-        ApprovalAccess::Read => VIEW,
+        ApprovalAccess::Read => VIEW_REQUESTS,
         ApprovalAccess::Submit | ApprovalAccess::Recall => MANAGE_REQUESTS,
         ApprovalAccess::Decide | ApprovalAccess::Delegate => APPROVE_REQUESTS,
         ApprovalAccess::Policy => PURCHASE_REQUEST_CASE.policy_capability,
@@ -343,10 +345,7 @@ pub(crate) async fn policy_on(
     scope: &Scope,
     company_id: i64,
 ) -> Result<i64> {
-    engine()?
-        .optional_approval_submission_policy_on(sql, scope, CASE, company_id)
-        .await
-        .map(|policy| policy.map_or(0, |(id, _)| id))
+    crate::approvals::submission_policy(sql, scope, company_id, CASE).await
 }
 
 pub(crate) fn submit_expected(
@@ -553,6 +552,12 @@ impl ApprovalAdapter for RequestApprovalOwner {
                     .ok_or(Error::NotFound)?;
             self.authorize_company(sql, scope, company_id, access)
                 .await?;
+            if matches!(
+                access,
+                ApprovalAccess::Read | ApprovalAccess::Recall | ApprovalAccess::Submit
+            ) {
+                requests::require_visible(sql, scope, company_id, subject.id).await?;
+            }
             match access {
                 ApprovalAccess::Submit
                     if request.status != RequestStatus::Submitted

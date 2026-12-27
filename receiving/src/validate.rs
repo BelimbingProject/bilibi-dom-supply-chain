@@ -1,6 +1,6 @@
 //! Bilimbi Receipt/ReceiptLine/Setting changeset rules, private to Receiving.
 use crate::{FieldError, NewReceiptLine, ReceiptLine, Refusal};
-use bilibi_supply_chain_purchasing::Order;
+use bilibi_supply_chain_purchasing::ReceiptSource;
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 
@@ -147,7 +147,7 @@ impl Checks {
 }
 
 pub(crate) fn lines(
-    order: &Order,
+    order: &ReceiptSource,
     inputs: &[NewReceiptLine],
     tolerance: Decimal,
 ) -> std::result::Result<Vec<ReceiptLine>, Refusal> {

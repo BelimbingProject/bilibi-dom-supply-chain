@@ -518,8 +518,14 @@ async fn preview_cancel(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let mut reviewed =
-        preview_transition(client, scope, input, MANAGE_ORDERS, "Cancel purchase order").await?;
+    let mut reviewed = preview_transition(
+        client,
+        scope,
+        input,
+        crate::CANCEL_ORDERS,
+        "Cancel purchase order",
+    )
+    .await?;
     let company = id(input, "company_id")?;
     let current = current_order(client, scope, company, id(input, "order_id")?).await?;
     check_revision(input, &revision(&current))?;
@@ -545,7 +551,7 @@ async fn commit_cancel(
         scope,
         company_id,
         order_id,
-        MANAGE_ORDERS,
+        crate::CANCEL_ORDERS,
         order_lifecycle::cancel(tx, scope, company_id, order_id, &reason),
         input
     )

@@ -4,7 +4,7 @@ use super::support::{agent_handler, company_write, db, id, review, review_record
 use crate::landed_cost;
 use crate::{
     authorize, LandedCost, LandedCostQuery, LandedCostReversal, LandedCostStatus, NewLandedCost,
-    NewLandedCostCharge, MANAGE_RECEIPTS, POST_RECEIPTS, VIEW,
+    NewLandedCostCharge, MANAGE_COSTS, POST_COSTS, VIEW_COSTS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, OperationFuture, ReadHandler, Result};
 use bilibi_database::MutationTransaction;
@@ -96,13 +96,17 @@ impl ReadHandler for LandedCostList {
                 ..LandedCostQuery::default()
             };
             let rows = if let Some(tx) = client.transaction() {
-                authorize(tx, scope, company_id, VIEW).await.map_err(db)?;
+                authorize(tx, scope, company_id, VIEW_COSTS)
+                    .await
+                    .map_err(db)?;
                 landed_cost::list(tx, scope.tenant(), company_id, query)
                     .await
                     .map_err(db)?
             } else {
                 let conn = client.sql_client().await.map_err(db)?;
-                authorize(conn, scope, company_id, VIEW).await.map_err(db)?;
+                authorize(conn, scope, company_id, VIEW_COSTS)
+                    .await
+                    .map_err(db)?;
                 landed_cost::list(conn, scope.tenant(), company_id, query)
                     .await
                     .map_err(db)?
@@ -126,13 +130,17 @@ impl ReadHandler for LandedCostGet {
             let company_id = id(input, "company_id")?;
             let landed_cost_id = id(input, "landed_cost_id")?;
             let item = if let Some(tx) = client.transaction() {
-                authorize(tx, scope, company_id, VIEW).await.map_err(db)?;
+                authorize(tx, scope, company_id, VIEW_COSTS)
+                    .await
+                    .map_err(db)?;
                 landed_cost::get(tx, scope.tenant(), company_id, landed_cost_id)
                     .await
                     .map_err(db)?
             } else {
                 let conn = client.sql_client().await.map_err(db)?;
-                authorize(conn, scope, company_id, VIEW).await.map_err(db)?;
+                authorize(conn, scope, company_id, VIEW_COSTS)
+                    .await
+                    .map_err(db)?;
                 landed_cost::get(conn, scope.tenant(), company_id, landed_cost_id)
                     .await
                     .map_err(db)?
@@ -186,14 +194,7 @@ async fn preview_create(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let mut reviewed = review(
-        client,
-        scope,
-        input,
-        MANAGE_RECEIPTS,
-        "Save draft landed cost",
-    )
-    .await?;
+    let mut reviewed = review(client, scope, input, MANAGE_COSTS, "Save draft landed cost").await?;
     reviewed["currency_code"] = json!(bilibi_agent_api::text_field(input, "currency_code"));
     reviewed["receipt_ids"] = input["receipt_ids"].clone();
     Ok(reviewed)
@@ -211,7 +212,7 @@ async fn commit_create(
         tx,
         scope,
         company_id,
-        MANAGE_RECEIPTS,
+        MANAGE_COSTS,
         landed_cost::create(svc, tx, scope, company_id, &draft),
         |lc| record_json(&lc)
     )
@@ -222,7 +223,7 @@ async fn preview_post(client: &dyn OperationClient, scope: &Scope, input: &Value
         client,
         scope,
         input,
-        POST_RECEIPTS,
+        POST_COSTS,
         "Post landed cost allocation",
         "landed_cost_id",
     )
@@ -241,7 +242,7 @@ async fn commit_post(
         tx,
         scope,
         company_id,
-        POST_RECEIPTS,
+        POST_COSTS,
         landed_cost::post(svc, tx, scope, company_id, landed_cost_id),
         |lc| record_json(&lc)
     )
@@ -256,7 +257,7 @@ async fn preview_cancel(
         client,
         scope,
         input,
-        MANAGE_RECEIPTS,
+        MANAGE_COSTS,
         "Cancel draft landed cost",
         "landed_cost_id",
     )
@@ -275,7 +276,7 @@ async fn commit_cancel(
         tx,
         scope,
         company_id,
-        MANAGE_RECEIPTS,
+        MANAGE_COSTS,
         landed_cost::cancel(tx, scope, company_id, landed_cost_id, &reason),
         |lc| record_json(&lc)
     )
@@ -290,7 +291,7 @@ async fn preview_reverse(
         client,
         scope,
         input,
-        POST_RECEIPTS,
+        POST_COSTS,
         "Reverse posted landed cost",
         "landed_cost_id",
     )
@@ -314,7 +315,7 @@ async fn commit_reverse(
         tx,
         scope,
         company_id,
-        POST_RECEIPTS,
+        POST_COSTS,
         landed_cost::reverse(svc, tx, scope, company_id, landed_cost_id, &rev),
         |lc| record_json(&lc)
     )
