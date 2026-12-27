@@ -76,6 +76,7 @@ authorization a page names: `Invalid` (one `FieldError` per field, in
 Bilimbi's words: "can't be blank", "has already been taken", "has invalid
 format", "has more than 4 decimal places", "is invalid"; a line's field
 carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
+`SupplierEmail`, `MailUnavailable`, `EmailPending`, `EmailTotals`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`,
 `RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
@@ -256,7 +257,7 @@ request an order was made from; a request may be ordered more than once.
 | draft | approved or submitted | `submit_order` (a line, an active supplier; direct to approved when no rule is published, or submitted to Workflow under a published rule) | orders.manage |
 | submitted | approved | Workflow `supply_chain.purchasing.order.approval.decide` | orders.approve, independent of preparer |
 | submitted | draft or submitted | Workflow reject or `supply_chain.purchasing.order.approval.recall` (initial orders return to draft; amended orders release the pending round for amendment, resubmission or cancellation) | orders.approve or orders.manage |
-| approved | sent | `send_order` | orders.manage |
+| approved | sent | `send_order`, or [emailing the order](#email-an-approved-order) | orders.manage |
 | approved, sent, returned submitted | same, approved or submitted | `amend_order` (reason) | orders.manage |
 | sent | partially received or closed | `record_receipt` | orders.receive |
 | partially received | closed | `record_receipt`, `close_order` (reason) | orders.receive, orders.manage |
@@ -321,7 +322,8 @@ packaged, so the email sent is the one reviewed. When an order still has the
 total saved by migration 010 and its lines add up to a different figure, a
 **Rounding** line shows the difference and the approved total stays.
 
-The order stays approved while Base Queue waits to deliver the email. Check
+The order stays approved while Base Queue waits to deliver the email, and
+another email or **Mark as sent** is refused until it finishes. Check
 **Email** on the order or `email_status` in `order.get`. Base Mail acceptance
 moves the order to sent and records the transition in History. This does not
 prove receipt.
@@ -336,7 +338,7 @@ prove receipt.
   an email was already tried, and a later email that fails does not hide that.
   Check with the supplier, then email it again or use **Mark as sent**.
 
-Migration 019 adds an attempt record without changing existing orders.
+Migration `supply-chain-purchasing-019-order-emails` adds an attempt record without changing existing orders.
 
 ### Purchase returns
 
@@ -713,7 +715,8 @@ Use `request.approval.*`, `order.approval.*` and `return.approval.*`
 (`.decide`, `.recall` and `.rules`) for Workflow review and company rules. See
 [Authorization and company scope](#authorization-and-company-scope) for rule permissions.
 `order.get` returns a purchase order's lines, totals, `revision`, status
-history (`events`) and `amendments`. To send, close or cancel an order, use
+history (`events`), `amendments`, and `email_status` while approved. To
+[email](#email-an-approved-order), mark sent, close or cancel an order, use
 `revision` from `order.list` or `order.get` as `expected_revision`. For
 `order.create` and `order.amend`, pass `pricing_revision` from preview as
 `expected_pricing` to fence tax rates, agreement prices and the approval rule. If the revision or pricing is stale, review the current
