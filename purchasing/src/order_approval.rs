@@ -62,7 +62,7 @@ pub(crate) const PURCHASE_ORDER_CASE: ApprovalCase = ApprovalCase {
     default_policy,
     recall_capability: MANAGE_ORDERS,
     delegation_capability: APPROVE_ORDERS,
-    policy_capability: CONFIGURE,
+    policy_capability: crate::MANAGE_APPROVAL_RULES,
     review_capability: CONFIGURE,
     policy_contract: POLICY_CONTRACT,
     recall_contract: RECALL_CONTRACT,
@@ -440,7 +440,8 @@ fn capability(access: ApprovalAccess) -> &'static str {
         ApprovalAccess::Read => VIEW,
         ApprovalAccess::Submit | ApprovalAccess::Recall => MANAGE_ORDERS,
         ApprovalAccess::Decide | ApprovalAccess::Delegate => APPROVE_ORDERS,
-        ApprovalAccess::Policy | ApprovalAccess::Review => CONFIGURE,
+        ApprovalAccess::Policy => PURCHASE_ORDER_CASE.policy_capability,
+        ApprovalAccess::Review => CONFIGURE,
     }
 }
 

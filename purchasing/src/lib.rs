@@ -54,8 +54,8 @@ mod web;
 pub(crate) use browse::prove_companies;
 pub use browse::{browse_bounds, ListBrowse, ListPage, ReceivableOrder};
 pub use contributions::{
-    APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
-    RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
+    APPROVE_ORDERS, APPROVE_REQUESTS, CAPABILITIES, CONFIGURE, MANAGE_APPROVAL_RULES,
+    MANAGE_ORDERS, MANAGE_REQUESTS, RECEIVE_ORDERS, RECORD_OPENING_ORDERS, VIEW,
 };
 pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,

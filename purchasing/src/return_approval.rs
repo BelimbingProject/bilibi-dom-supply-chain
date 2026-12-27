@@ -61,7 +61,7 @@ pub(crate) const PURCHASE_RETURN_CASE: ApprovalCase = ApprovalCase {
     default_policy,
     recall_capability: MANAGE_ORDERS,
     delegation_capability: APPROVE_ORDERS,
-    policy_capability: CONFIGURE,
+    policy_capability: crate::MANAGE_APPROVAL_RULES,
     review_capability: CONFIGURE,
     policy_contract: POLICY_CONTRACT,
     recall_contract: RECALL_CONTRACT,
@@ -416,7 +416,8 @@ fn capability(access: ApprovalAccess) -> Result<&'static str> {
         ApprovalAccess::Read => Ok(VIEW),
         ApprovalAccess::Submit | ApprovalAccess::Recall => Ok(MANAGE_ORDERS),
         ApprovalAccess::Decide => Ok(APPROVE_ORDERS),
-        ApprovalAccess::Policy | ApprovalAccess::Review => Ok(CONFIGURE),
+        ApprovalAccess::Policy => Ok(PURCHASE_RETURN_CASE.policy_capability),
+        ApprovalAccess::Review => Ok(CONFIGURE),
         ApprovalAccess::Delegate => Err(Error::Forbidden),
     }
 }

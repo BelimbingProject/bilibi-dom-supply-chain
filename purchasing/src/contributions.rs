@@ -23,6 +23,8 @@ use std::sync::Arc;
 pub const VIEW: &str = "supply-chain.purchasing.view";
 /// Maintains suppliers and tax codes.
 pub const CONFIGURE: &str = "supply-chain.purchasing.configuration.manage";
+/// Publishes and withdraws approval rules for requests, orders and returns.
+pub const MANAGE_APPROVAL_RULES: &str = "supply-chain.purchasing.approval.manage";
 /// Creates, submits and cancels purchase requests.
 pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
 /// Decides a purchase request that is in Workflow approval.
@@ -45,10 +47,11 @@ pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarde
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
 /// Every staff Purchasing capability; the Tenant Owner role holds them all.
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 10] = [
     crate::follow_up::MANAGE,
     VIEW,
     CONFIGURE,
+    MANAGE_APPROVAL_RULES,
     MANAGE_REQUESTS,
     APPROVE_REQUESTS,
     MANAGE_ORDERS,
@@ -206,7 +209,7 @@ inventory::submit! {
         capabilities: &[C::company(crate::follow_up::MANAGE),
             C::company(VIEW), C::company(CONFIGURE), C::company(MANAGE_REQUESTS), C::company(APPROVE_REQUESTS),
             C::company(MANAGE_ORDERS), C::company(APPROVE_ORDERS), C::company(RECEIVE_ORDERS),
-            C::company(RECORD_OPENING_ORDERS),
+            C::company(RECORD_OPENING_ORDERS), C::company(MANAGE_APPROVAL_RULES),
             C::portal(PORTAL_SUPPLIER_VIEW), C::portal(PORTAL_SUPPLIER_MANAGE),
             C::portal(PORTAL_FORWARDER_VIEW), C::portal(PORTAL_FORWARDER_MANAGE),
         ],
@@ -216,7 +219,8 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&STAFF_CAPABILITIES),
+        }, RoleDefinition::extension("tenant_admin", &[MANAGE_APPROVAL_RULES]),
+        RoleDefinition::staff(&STAFF_CAPABILITIES),
         RoleDefinition {
             code: "supplier_portal",
             name: "Supplier portal",
@@ -504,3 +508,26 @@ bilibi_menu::contribute!(
         .requires(Requirement::Capability(PORTAL_FORWARDER_VIEW))
         .order(100)
 );
+
+#[test]
+fn purchasing_approval_rule_grants() {
+    let vocabulary = bilibi_authz::Vocabulary::from_inventory().unwrap();
+    for case in [
+        crate::request_approval::PURCHASE_REQUEST_CASE,
+        crate::order_approval::PURCHASE_ORDER_CASE,
+        crate::return_approval::PURCHASE_RETURN_CASE,
+    ] {
+        assert_eq!(case.policy_capability, MANAGE_APPROVAL_RULES);
+        assert_eq!(case.review_capability, CONFIGURE);
+    }
+    let managers: Vec<_> = vocabulary
+        .roles
+        .iter()
+        .filter(|(_, role)| role.capabilities.contains(MANAGE_APPROVAL_RULES))
+        .map(|(code, _)| *code)
+        .collect();
+    assert_eq!(managers, ["tenant_admin", "tenant_owner"]);
+    assert!(vocabulary.roles[bilibi_authz::STAFF_ROLE]
+        .capabilities
+        .contains(CONFIGURE));
+}
