@@ -1,8 +1,8 @@
 //! Outcome notifications for purchase requests and orders, and the company
 //! approver lookup shared with the delivery portal.
 //!
-//! Neither purchase requests nor purchase orders use a Purchasing bell queue:
-//! with no published rule they confirm in one step and notify nobody; with a
+//! Requests and orders share the Workflow inbox:
+//! with no published rule they complete in one step and notify nobody; with a
 //! published rule Base Workflow owns approver notifications and `/workflow/approvals`.
 //! Purchasing notifies the submitter when someone else rejects, returns or
 //! cancels a submitted document, and notifies order approvers when a supplier

@@ -12,16 +12,11 @@
 {% call forms::form(id="return-form", event="return_form", submit_event="save_return", change=true) %}
 {{ company }}
 {% call forms::field_row(fields=fields) %}{% endcall %}
-<div id="return-form-lines" class="space-y-2">
-{%- for row in lines %}
-{% let heading_id = "return-form-line-{}"|format(loop.index) %}
-{% let heading_text = "Line {}"|format(loop.index) %}
-{% call forms::section(labelledby=heading_id, heading=heading_text) %}
-{% call forms::field_row(fields=row, columns=2) %}{% endcall %}
+{% if !lines.is_empty() %}
+{% call forms::section(labelledby="return-form-lines", heading="Quantities to return") %}
+{% for field in lines %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 {% endcall %}
-{%- endfor %}
-</div>
-<p class="text-xs text-ink-muted">Rows without a line are ignored.</p>
+{% endif %}
 <div class="flex flex-wrap items-center gap-2 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
 {% call ui::button(button_type="button", event="close_return") %}Cancel{% endcall %}

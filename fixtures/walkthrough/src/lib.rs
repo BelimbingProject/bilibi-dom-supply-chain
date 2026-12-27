@@ -35,6 +35,7 @@ mod portal;
 mod price_limits;
 mod receiving;
 mod request_review;
+mod return_review;
 mod rounding;
 mod rules_source;
 mod scm_pr2;
@@ -1694,7 +1695,7 @@ pub async fn run(url: &str) -> Result<()> {
         eprintln!("parity walkthrough failed: {error}");
         Error::Internal
     })?;
-    enhancements::run(db, &services, &purchasing, &manager, &admin).await?;
+    enhancements::run(db, &services, &purchasing, &manager).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
     fine_prices::run(db, &services, &admin)
         .await
@@ -1731,6 +1732,7 @@ pub async fn run(url: &str) -> Result<()> {
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
+    return_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     Ok(())
 }
 

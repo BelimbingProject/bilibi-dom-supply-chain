@@ -84,7 +84,6 @@ pub async fn run(
     services: &Services,
     purchasing: &Purchasing,
     manager: &Scope,
-    admin: &Scope,
 ) -> Result<()> {
     let supplier = purchasing
         .list_suppliers(db, manager, COMPANY, true)
@@ -338,19 +337,11 @@ pub async fn run(
             )
             .await,
     ))?;
-    saved(show(
-        "manager submits the return",
+    let posted = saved(show(
+        "manager posts the return directly",
         purchasing
             .submit_return(db, manager, COMPANY, goods.id)
             .await,
-    ))?;
-    show(
-        "manager posts their own return",
-        purchasing.post_return(db, manager, COMPANY, goods.id).await,
-    );
-    let posted = saved(show(
-        "admin posts the return",
-        purchasing.post_return(db, admin, COMPANY, goods.id).await,
     ))?;
     let reopened = purchasing
         .get_order(db, manager, COMPANY, filled.id)

@@ -29,7 +29,7 @@ pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
 pub const APPROVE_REQUESTS: &str = "supply-chain.purchasing.requests.approve";
 /// Creates, submits, sends, amends, closes and cancels purchase orders.
 pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
-/// Independently approves or rejects a purchase order or posts a purchase return.
+/// Decides a purchase order or purchase return that is in Workflow approval.
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";
 /// Records or reverses goods received against a sent order; Receiving's seam.
 pub const RECEIVE_ORDERS: &str = "supply-chain.purchasing.orders.receive";
@@ -108,6 +108,7 @@ inventory::submit! {
         ("supply-chain-purchasing-015-delivery-notice-line-versions", include_str!("../migrations/015-delivery-notice-line-versions.sql")),
         ("supply-chain-purchasing-016-order-workflow-approval", include_str!("../migrations/016-order-workflow-approval.sql")),
         ("supply-chain-purchasing-017-request-workflow-approval", include_str!("../migrations/017-request-workflow-approval.sql")),
+        ("supply-chain-purchasing-018-return-workflow-approval", include_str!("../migrations/018-return-workflow-approval.sql")),
 ],
         services: &[
             Service {
@@ -125,6 +126,11 @@ inventory::submit! {
                         authentication.clone(),
                     )?;
                     crate::order_approval::bind(
+                        workflow.clone(),
+                        events.clone(),
+                        authentication.clone(),
+                    )?;
+                    crate::return_approval::bind(
                         workflow,
                         events.clone(),
                         authentication.clone(),
@@ -290,7 +296,6 @@ inventory::submit! {
             ("toggle_agreement", crate::agent_contracts::PRICE_SAVE),
             ("save_return", crate::agent_contracts::RETURN_SAVE),
             ("submit_return", crate::agent_contracts::RETURN_SUBMIT),
-            ("post_return", crate::agent_contracts::RETURN_POST),
             ("cancel_return", crate::agent_contracts::RETURN_CANCEL),
         ],
         pending: Pending::Temporary {
