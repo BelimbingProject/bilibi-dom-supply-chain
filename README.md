@@ -57,7 +57,7 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Suppliers | `/supply-chain/suppliers` | the company's suppliers and tax codes in FlexTables, the add forms, Deactivate/Activate, Link vendor for a supplier with no Core party |
 | Purchase requests | `/supply-chain/purchase-requests` | status tabs, the five-line draft form, confirm or send for approval, cancel (each confirmed) and Create order |
 | Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; confirm or send for approval, cancel and Create order; search, the request number and a notification open this page |
-| Purchase orders | `/supply-chain/purchase-orders` | status tabs, the five-line draft form and the orders FlexTable |
+| Purchase orders | `/supply-chain/purchase-orders` | status tabs, the draft form (up to 200 lines) and the orders FlexTable |
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, email supplier, mark sent, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
 | Purchase returns | `/supply-chain/purchase-returns` | [return received goods](purchasing/README.md#pages-and-menu) |
