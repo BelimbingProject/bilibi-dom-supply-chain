@@ -141,9 +141,8 @@ bilibi_workflow::declare_approval_case!(
     )]
 );
 
-/// Default single-stage approval policy for purchase requests. Published only
-/// when an administrator saves rules on `/workflow/approval-rules` or via the
-/// `supply_chain.purchasing.request.approval.rules` operation.
+/// Returns the default single-stage policy for purchase requests. Workflow
+/// publishes it only when a user explicitly saves the rules.
 pub fn default_request_approval_rules() -> ApprovalPolicy {
     default_policy(&PURCHASE_REQUEST_CASE)
 }

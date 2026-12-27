@@ -103,9 +103,8 @@ bilibi_workflow::declare_approval_case!(
     )]
 );
 
-/// Default single-stage approval policy for purchase returns. Published only
-/// when an administrator saves rules on `/workflow/approval-rules` or via the
-/// `supply_chain.purchasing.return.approval.rules` operation.
+/// Returns the default single-stage policy for purchase returns. Workflow
+/// publishes it only when a user explicitly saves the rules.
 pub fn default_return_approval_rules() -> ApprovalPolicy {
     default_policy(&PURCHASE_RETURN_CASE)
 }
