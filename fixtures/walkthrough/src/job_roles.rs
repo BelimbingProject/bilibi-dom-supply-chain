@@ -12,6 +12,7 @@ use bilibi_supply_chain_warehouse as stock;
 use bilibi_tenancy::{Authentication, Scope};
 
 const REQUESTER: i64 = 3;
+const BUYER: i64 = 7;
 
 async fn job(
     db: &mut Db,
@@ -85,6 +86,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     let w = services.get::<stock::Warehouse>(stock::SERVICE)?;
     for (user, old) in [
         (MANAGER, "manager"),
+        (BUYER, "clerk"),
         (VIEWER, "viewer"),
         (REQUESTER, "clerk"),
     ] {
@@ -205,12 +207,10 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     );
     println!("Requester sees only personal requests. A separate approver decided the request");
 
-    job(db, ctx, MANAGER, "purchasing_buyer", true).await?;
-    let buyer = actor(db, ctx, MANAGER).await?;
+    job(db, ctx, BUYER, "purchasing_buyer", true).await?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
-    users
-        .set_desk(db, admin, OTHER_COMPANY, MANAGER, true)
-        .await?;
+    users.set_desk(db, admin, COMPANY, BUYER, true).await?;
+    let buyer = actor(db, ctx, BUYER).await?;
     forbidden(
         p.list_orders(db, &buyer, OTHER_COMPANY, Default::default())
             .await,
@@ -295,7 +295,6 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "Buyer maintained the supplier and ordered. Only the reviewer cancelled reviewed spend"
     );
 
-    job(db, ctx, MANAGER, "purchasing_buyer", false).await?;
     job(db, ctx, MANAGER, "warehouse", true).await?;
     let worker = actor(db, ctx, MANAGER).await?;
     forbidden(
@@ -347,5 +346,40 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         .ok_or(Error::NotFound)?;
     assert_eq!(order.lines[0].received_quantity, crate::decimal("1"));
     println!("Warehouse received the goods without general purchasing or configuration access");
+    let returned = saved(
+        p.create_return(
+            db,
+            &buyer,
+            COMPANY,
+            &buy::NewGoodsReturn {
+                order_id: Some(sent.id),
+                reason: "Damaged fitting".into(),
+                lines: vec![buy::ReturnLineInput {
+                    order_line_id: sent.lines[0].id,
+                    quantity: "0.5".into(),
+                }],
+            },
+        )
+        .await?,
+    );
+    forbidden(
+        p.submit_return(db, &buyer, COMPANY, returned.id).await,
+        "buyer posting a return without a rule",
+    );
+    crate::return_review::workflow::publish_rule(db, services, admin, COMPANY).await?;
+    let pending = saved(p.submit_return(db, &buyer, COMPANY, returned.id).await?);
+    assert!(pending.approval_pending);
+    let posted = crate::return_review::workflow::vote(
+        db,
+        services,
+        &reviewer,
+        COMPANY,
+        returned.id,
+        true,
+        "",
+    )
+    .await?;
+    assert_eq!(posted.status, buy::ReturnStatus::Posted);
+    println!("A separate approval released the purchase return");
     warehouse::run(services, db, &worker, admin, &requester).await
 }
