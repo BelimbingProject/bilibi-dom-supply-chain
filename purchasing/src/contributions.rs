@@ -46,7 +46,7 @@ pub const PORTAL_SUPPLIER_MANAGE: &str = "supply-chain.purchasing.portal.supplie
 pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarder.view";
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
-/// Every staff Purchasing capability; the Tenant Owner role holds them all.
+/// All non-portal Purchasing capabilities granted to the Tenant Owner role.
 pub const CAPABILITIES: [&str; 10] = [
     crate::follow_up::MANAGE,
     VIEW,

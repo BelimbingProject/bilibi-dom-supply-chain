@@ -114,14 +114,14 @@ underscore); the module declares the verbs `approve`, `receive` and `record`. Th
 role holds every staff capability except `opening-orders.record` and
 `approval.manage`.
 
-Publishing or withdrawing approval rules for purchase requests, orders and
-returns requires `supply-chain.purchasing.approval.manage` in the target
-company. Only Tenant Owner and Tenant Admin receive it by default. The three
-lists show **Approval rules** when the reader has the grant at the current
-desk. The button opens the matching case at `/workflow/approval-rules` and
-passes the company filter when a company is selected. Workflow checks the
-grant in the target company. Approval exception reviews require
-`supply-chain.purchasing.configuration.manage`.
+Workflow checks `supply-chain.purchasing.approval.manage` in the target company
+when someone publishes or withdraws purchase request, order or return approval
+rules, whether from the Workflow page or through AI Connect. Only Tenant Owner
+and Tenant Admin receive this grant by default. The purchase request, order and
+return lists show **Approval rules** when the reader has the grant at the
+current desk. The button opens the matching case at `/workflow/approval-rules`
+and passes the company filter when a company is selected. Approval exception
+reviews require `supply-chain.purchasing.configuration.manage`.
 
 ## Suppliers and tax codes
 
