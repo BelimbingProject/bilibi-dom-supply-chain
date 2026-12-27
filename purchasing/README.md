@@ -361,8 +361,9 @@ request an order was made from; a request may be ordered more than once.
 ### Email an approved order
 
 Choose **Email supplier** and check the address and total before **Send email**.
-If the address is missing, someone with permission to configure suppliers can
-save it on the order. **Mark as sent** records an order sent outside Bilibi.
+If the address is missing, someone with permission to manage suppliers
+(`supply-chain.purchasing.suppliers.manage`) can save it on the order.
+**Mark as sent** records an order sent outside Bilibi.
 
 In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
 `order_id` and `expected_revision` from `order.get`. Review `to`, `subject` and
@@ -625,8 +626,10 @@ open, so rounding changes neither; both tables refuse later writes.
   depends on this module through the descriptor and the Cargo manifest, as
   Bilimbi does, and calls the facade's `record_receipt_in`/`reverse_receipt_in`
   under `supply-chain.purchasing.orders.receive` in its own posting
-  transaction. `get_order_on` reads on that transaction under Purchasing
-  `view`, and `order_receipt_state_on` reads order status and current lines'
+  transaction. `receipt_source_on` (and `receipt_source`) reads the order
+  snapshot under Purchasing `view` or, for non-opening sent and partially
+  received orders, `supply-chain.purchasing.orders.receive`, and
+  `order_receipt_state_on` reads order status and current lines'
   received quantities under `supply-chain.purchasing.orders.receive` for
   reversal previews. The write methods verify that the transaction's tenant, actor and
   impersonator match the sealed scope, reauthorize and lock the writable
@@ -726,7 +729,7 @@ For an upgrade, run `supply_chain.purchasing.order.refresh_suppliers` with `comp
 
 Required input is `company_id`, `order_id`, `expected_amendment_count` (the order's current count, initially 0), `reason` and the complete replacement `lines`. Each line requires `description`, `quantity`, `unit` and `unit_price`, with optional `external_item_ref`, `unit_weight` and `tax_code_id`. A blank `unit_price` is filled from an active price agreement, as on a draft line. Decimals are strings, not JSON numbers; the facade validates precision and bounds. Omitted line tax means no tax. Optional `reference`, `notes` and `expected_on` preserve current values when omitted and clear them when blank; dates are `YYYY-MM-DD`. Optional `expected_pricing` takes `pricing_revision` from a prior preview to fence tax rates and agreement prices. Unknown fields and `null` inputs are refused. Supplier, currency, request link, actors, line identities, received quantities and already-billed quantities cannot be supplied.
 
-Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, matched `price_agreement_id`, `pricing_revision`, existing line identities, and whether Workflow approval and sending again are required. Approved, sent and returned amended orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes confirm the new revision directly when no purchase-order rule is published, or submit it to Workflow when a rule is published; header-only changes on approved or sent orders preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
+Preview validates the same rules as write without business mutations and shows normalized replacement facts, resolved tax rates, matched `price_agreement_id`, `pricing_revision`, existing line identities, and whether Workflow approval and sending again are required. Approved, sent and returned amended orders qualify. Every amendment replaces the current line identities, even if their business values are numerically unchanged. Line changes require `supply-chain.purchasing.direct.approve` to confirm the new revision directly when no purchase-order rule is published, or submit it to Workflow when a rule is published; header-only changes on approved or sent orders preserve status. Obtain the person's consent to the review, then write the identical ordered inputs. The result contains `record` with the saved header, current lines, exact decimal totals and lifecycle actors. The result carries record data; the order is available at `/supply-chain/purchase-orders/{id}`.
 
 Preview and commit authorize through Core Company and take the writable company lock on the plan connection. Commit also locks the order and captures changes through the facade on the plan's transaction. The write resolves current tax rates under the lock. If a rate changes after preview, review the amendment again to see the current totals.
 

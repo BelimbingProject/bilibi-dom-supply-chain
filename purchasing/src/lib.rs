@@ -5,16 +5,14 @@
 //! [`Purchasing`], resolved from the registry as [`SERVICE`]; the schema, SQL
 //! and validation stay private. Every call takes the sealed
 //! [`Scope`] it was handed and an explicit company ID. Reads authorize
-//! [`VIEW`] and writes their own capability for the scope's actor and the
-//! target company at the moment they run, through
+//! [`VIEW_REQUESTS`] (requests), [`VIEW`] or [`RECEIVE_ORDERS`] (receipt
+//! sources), or [`VIEW`]; writes authorize their own capability through
 //! `bilibi_company::authorize_work_target`. A current company is not
-//! required. The role reaches the tenant's operating companies; a trading
-//! partner is refused by that check. A missing grant is `Error::Forbidden`.
-//! Company 0 and a company that is not live in the tenant are `Error::NotFound`. A write
-//! then holds the
-//! company's writable lock inside its audited mutation transaction, so an
-//! archived company is [`Outcome::CompanyArchived`] and one company's
-//! purchasing writes run one at a time. See `README.md`.
+//! required; a missing desk, missing grant or trading partner is
+//! `Error::Forbidden`. Company 0 or an unlive company is `Error::NotFound`. A
+//! write then holds the company's writable lock inside its audited mutation
+//! transaction, so an archived company is [`Outcome::CompanyArchived`] and one
+//! company's purchasing writes run one at a time. See `README.md`.
 mod agent_contracts;
 mod agent_operations;
 mod approvals;
@@ -908,7 +906,7 @@ impl Purchasing {
     }
 
     /// One purchase request in the tenant, authorized against the company that
-    /// owns it. A missing request is `Ok(None)`. A desk is not required.
+    /// owns it. A missing request is `Ok(None)`. A current company is not required.
     pub async fn get_request_in_tenant(
         &self,
         db: &Db,
@@ -972,10 +970,9 @@ impl Purchasing {
         )
     }
 
-    /// Confirms a draft, or a submitted request that is not yet in Workflow,
-    /// directly when the company has no published purchase-request approval
-    /// rule, or submits it to Base Workflow when a rule is published. It needs
-    /// at least one line. Capability [`MANAGE_REQUESTS`].
+    /// Confirms a draft (or unlinked submitted request) directly when no rule is
+    /// published (requiring [`CONFIRM_DIRECT`]), or submits it to Base Workflow
+    /// when a rule is published. Needs a line. Capability [`MANAGE_REQUESTS`].
     pub async fn submit_request(
         &self,
         db: &mut Db,
@@ -1290,10 +1287,9 @@ impl Purchasing {
         )
     }
 
-    /// Confirms a draft purchase order directly when the company has no
-    /// published purchase-order approval rule, or submits it into Workflow when
-    /// a rule is published. Needs at least one line and an active supplier.
-    /// Capability [`MANAGE_ORDERS`].
+    /// Confirms a draft order directly when no approval rule is published
+    /// (requiring [`CONFIRM_DIRECT`]), or submits it to Workflow when a rule is
+    /// published. Needs a line and an active supplier. Capability [`MANAGE_ORDERS`].
     pub async fn submit_order(
         &self,
         db: &mut Db,
@@ -1384,10 +1380,9 @@ impl Purchasing {
     /// amendment with its `reason`, replaces the current lines (at least one;
     /// the superseded ones stay, marked with the amendment) and applies any
     /// `reference`, `notes` or `expected_on` given. A line change clears any
-    /// sending date. With a published rule it routes through Workflow for
-    /// approval; with no published rule it confirms directly to approved and
-    /// leaves `approved_by_user_id` empty. Header facts alone keep the status.
-    /// Capability [`MANAGE_ORDERS`].
+    /// sending date. With a published rule it routes through Workflow; without
+    /// one it confirms directly (requiring [`CONFIRM_DIRECT`]) with no approver.
+    /// Header facts alone keep the status. Capability [`MANAGE_ORDERS`].
     pub async fn amend_order(
         &self,
         db: &mut Db,
@@ -2017,9 +2012,9 @@ impl Purchasing {
 }
 
 /// The capability in `company_id`, audited, plus Core Company's work-target
-/// proof: an operating company of the tenant where the role holds the
-/// capability. A desk is not required. Company 0 is `Error::NotFound`.
-/// A missing grant or a trading partner is `Error::Forbidden`.
+/// proof: desk access and the role capability in an operating company. A
+/// current company is not required. Company 0 is `Error::NotFound`; a missing
+/// desk, missing grant or trading partner is `Error::Forbidden`.
 pub(crate) async fn authorize(
     client: &dyn bilibi_tenancy::ProofClient,
     scope: &Scope,

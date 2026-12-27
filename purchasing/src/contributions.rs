@@ -37,7 +37,8 @@ pub const MANAGE_APPROVAL_RULES: &str = "supply-chain.purchasing.approval.manage
 pub const MANAGE_REQUESTS: &str = "supply-chain.purchasing.requests.manage";
 /// Decides a purchase request that is in Workflow approval.
 pub const APPROVE_REQUESTS: &str = "supply-chain.purchasing.requests.approve";
-/// Creates, submits, sends, amends, closes and cancels purchase orders.
+/// Creates, submits, sends, amends, closes and (with [`CANCEL_ORDERS`]) cancels
+/// unreviewed purchase orders.
 pub const MANAGE_ORDERS: &str = "supply-chain.purchasing.orders.manage";
 /// Decides a purchase order or purchase return that is in Workflow approval.
 pub const APPROVE_ORDERS: &str = "supply-chain.purchasing.orders.approve";

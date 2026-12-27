@@ -1,6 +1,7 @@
 //! The Purchasing pages. Paths, the menu and what each page offers are in
-//! `README.md` under Pages and menu. A page lists every operating company the
-//! role reaches. The current desk only pre-selects a filter and a new record.
+//! `README.md` under Pages and menu. A page lists every operating company
+//! covered by both desk access and the role. The current desk only pre-selects
+//! a filter and a new record.
 //! Each page checks the capability of every write-shaped event again before
 //! acting, and the operation checks it once more inside the write. A refusal
 //! or a lost grant is a flash, never a page-clearing error. The shared
