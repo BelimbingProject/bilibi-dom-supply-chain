@@ -115,10 +115,11 @@ role holds every staff capability except `opening-orders.record` and
 `approval.manage`.
 
 Workflow checks `supply-chain.purchasing.approval.manage` in the target company
-when someone publishes or withdraws purchase request, order or return approval
-rules, whether from the Workflow page or through AI Connect. Only Tenant Owner
-and Tenant Admin receive this grant by default. Purchasing also grants Tenant
-Admin `workflow.approvals.view` to open the Workflow page directly.
+to read published rules or to publish or withdraw rules for purchase requests,
+orders and returns. The write check applies from the Workflow page and through
+AI Connect. Only Tenant Owner and Tenant Admin receive this grant by default.
+Purchasing also grants Tenant Admin `workflow.approvals.view` to open the
+Workflow page directly.
 The purchase request, order and return lists show **Approval rules** when the
 reader holds both `supply-chain.purchasing.approval.manage` and
 `workflow.approvals.view` at the current desk.
