@@ -381,5 +381,10 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     .await?;
     assert_eq!(posted.status, buy::ReturnStatus::Posted);
     println!("A separate approval released the purchase return");
+    forbidden(
+        w.configure_default_picking_location(db, &worker, COMPANY, Some("MAIN"))
+            .await,
+        "warehouse worker changing company defaults",
+    );
     warehouse::run(services, db, &worker, admin, &requester).await
 }
