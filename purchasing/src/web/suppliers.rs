@@ -2,9 +2,8 @@
 //! company's suppliers and tax codes, each in a FlexTable, with the add
 //! forms, the Deactivate/Activate toggle and Link vendor on a supplier with
 //! no Core party. Viewing needs
-//! `supply-chain.purchasing.view`; adding, toggling and linking need
-//! `supply-chain.purchasing.configuration.manage`, read again on every
-//! write event and checked by the shared operation once more.
+//! `supply-chain.purchasing.view`. Each event and its shared operation
+//! recheck suppliers.manage for suppliers or configuration.manage for tax.
 //!
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.

@@ -20,14 +20,14 @@ records; the schema is private.
 | --- | --- | --- |
 | `list_suppliers` | `supply-chain.purchasing.view` | The company's suppliers by code; `active_only` keeps active ones |
 | `get_supplier` | `supply-chain.purchasing.view` | One supplier, or `None` |
-| `create_supplier` | `supply-chain.purchasing.configuration.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
-| `create_supplier_for_party` | `supply-chain.purchasing.configuration.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
-| `update_supplier` | `supply-chain.purchasing.configuration.manage` | Changes the given details or `active` flag, or links an unlinked supplier to a Core vendor (`SupplierChanges`); the code never changes |
+| `create_supplier` | `supply-chain.purchasing.suppliers.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
+| `create_supplier_for_party` | `supply-chain.purchasing.suppliers.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
+| `update_supplier` | `supply-chain.purchasing.suppliers.manage` | Changes the given details or `active` flag, or links an unlinked supplier to a Core vendor (`SupplierChanges`); the code never changes |
 | `list_tax_codes` | `supply-chain.purchasing.view` | The company's tax codes by code: `code`, `name`, `rate` (a percentage), `active` |
 | `create_tax_code` | `supply-chain.purchasing.configuration.manage` | Adds a tax code |
 | `update_tax_code` | `supply-chain.purchasing.configuration.manage` | Changes the given `name`, `rate` or `active` flag (`TaxCodeChanges`) |
-| `list_requests` | `supply-chain.purchasing.view` | Requests with their lines, newest number first; `RequestQuery` takes a status and a `limit` (1 to 500, default 100; outside is `Error::Invalid`) |
-| `get_request` | `supply-chain.purchasing.view` | One request with its lines and history (oldest first), or `None` |
+| `list_requests` | `supply-chain.purchasing.requests.view` | Requests with their lines, newest number first; `RequestQuery` takes a status and a `limit` (1 to 500, default 100; outside is `Error::Invalid`) |
+| `get_request` | `supply-chain.purchasing.requests.view` | One request with its lines and history (oldest first), or `None` |
 | `create_request` | `supply-chain.purchasing.requests.manage` | A draft: `title`, optional `justification`, `needed_on`, `currency_code`, `category`, lines (with optional `estimated_unit_price`), and an optional `custom_fields` patch for `purchase_request` |
 | `update_request` | `supply-chain.purchasing.requests.manage` | Changes a draft's given fields (`RequestChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_request` | `supply-chain.purchasing.requests.manage` | Confirms a draft, or a submitted request not yet in Workflow, directly when the company has no published purchase-request approval rule, or submits it to `base/workflow` when a rule is published; needs a line |
@@ -43,7 +43,7 @@ records; the schema is private.
 | `submit_order` | `supply-chain.purchasing.orders.manage` | Confirms a draft directly when the company has no published purchase-order approval rule, or submits it to Workflow when a rule is published; needs a line and an active supplier |
 | `send_order` | `supply-chain.purchasing.orders.manage` | Approved to sent |
 | `close_order` | `supply-chain.purchasing.orders.manage` | Sent or partially received to closed, reason required |
-| `cancel_order` | `supply-chain.purchasing.orders.manage` (and `orders.approve` when an approver approved it) | Any open order not waiting in Workflow approval to cancelled, reason required; never with goods received. A direct confirmation has no approver, so `orders.manage` alone can cancel it |
+| `cancel_order` | `orders.cancel` with `orders.approve` after an approver decision, otherwise with `orders.manage` | Cancel an open order with a reason. Pending Workflow decisions and received goods prevent cancellation. |
 | `amend_order` | `supply-chain.purchasing.orders.manage` | An approved, sent or returned amended order's amendment: reason, replacement lines, header facts |
 | `record_receipt` | `supply-chain.purchasing.orders.receive` | Goods received against current lines, within a stated tolerance |
 | `reverse_receipt` | `supply-chain.purchasing.orders.receive` | Goods taken back from current lines, reason required |
@@ -55,9 +55,9 @@ records; the schema is private.
 | `update_price_agreement` | `supply-chain.purchasing.configuration.manage` | Changes the given minimum quantity, maximum quantity (blank removes it), unit price, dates or `active` flag. Supplier, item and currency stay. A missing agreement is an invalid `price_agreement_id`. The same overlap rule as create |
 | `list_returns` | `supply-chain.purchasing.view` | Returns with their lines, newest number first. `ReturnQuery` takes a status, an `order_id` and a `limit` (clamped to 1 to 500; the default query uses 100) |
 | `browse_orders` | `supply-chain.purchasing.view` | One page of orders plus the count of every match. Optional `overdue_before` keeps only non-opening `sent` or `partially_received` orders with `expected_on` strictly before that date. `ListBrowse` carries search (number, reference, opening reference, supplier name or code), a column id, direction, offset (0 to 100,000,000) and limit (1 to 100). A limit or offset outside those bounds is `Error::Invalid`. `list_orders` stays capped |
-| `receivable_orders` | `supply-chain.purchasing.view` | Non-opening sent and partially received orders for the receive form, newest number first, at most `limit` (1 to 50). Search matches number, reference, supplier name or code across every such order |
+| `receivable_orders` | `supply-chain.purchasing.view` or `orders.receive` | Non-opening sent and partially received orders for the receive form, newest number first, at most `limit` (1 to 50). Search matches number, reference, supplier name or code across every such order |
 | `browse_price_agreements` | `supply-chain.purchasing.view` | One page of agreements plus the count. Search matches supplier name, supplier code or item reference. `list_price_agreements` stays capped |
-| `browse_requests` | `supply-chain.purchasing.view` | One page of requests with lines plus the count. Search matches number, title, category or a line description. `list_requests` stays capped |
+| `browse_requests` | `supply-chain.purchasing.requests.view` | One page of requests with lines plus the count. Search matches number, title, category or a line description. `list_requests` stays capped |
 | `browse_returns` | `supply-chain.purchasing.view` | One page of returns with lines plus the count. Search matches return number, order number or reason. `list_returns` stays capped |
 | `browse_delivery_notices` | `supply-chain.purchasing.view` | One page of notices for one company plus the count. Search matches notice number, order number, supplier, reference or forwarder. `list_delivery_notices` stays capped |
 | `get_delivery_notice` | `supply-chain.purchasing.view` | One notice with lines, history and freight bills, or `None` |
@@ -84,6 +84,59 @@ each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.
 
+## Upgrade and assignment
+
+Staff loses all 19 Supply Chain permissions when built-in roles reconcile.
+No account receives a replacement automatically. Keep Staff for ordinary work
+and assign each job in Authz for the companies where the person works.
+A desk alone grants no job. Give reviewers and submitters access to Workflow
+(`workflow.approvals.view`, currently included in Staff) and a linked Person.
+
+| Assign | To people who | Limits |
+| --- | --- | --- |
+| Purchase requester (`purchase_requester`) | Prepare, submit and cancel their requests | The request form accepts estimates. No orders, supplier list or agreement prices. |
+| Buyer (`purchasing_buyer`) | Maintain suppliers, convert approved requests to orders, send and follow up orders and prepare returns | No approval, receipt posting, tax or price setup. |
+| Purchasing approver (`purchasing_approver`) | Decide requests, orders and returns in Workflow and cancel previously approved orders with a reason | No drafting, sending, receipt posting or rule changes. |
+| Warehouse (`warehouse`) | Receive and reverse goods, transfer, pick and pack | No general Purchasing view, landed costs, opening balances or setup. |
+
+1. Before upgrading, list the holders of Staff, their companies, open orders,
+   requests, returns and pending reviewers. Review custom roles, direct overrides,
+   group assignments and agent permissions separately. They can still grant access.
+2. Publish Workflow rules for requests, orders and returns in each buying company
+   through Tenant Admin or Tenant Owner. Make sure another eligible person can
+   decide each stage. **Every direct confirmation described below requires
+   `supply-chain.purchasing.direct.approve`** when no rule is published. This
+   includes line amendments and posting returns. Only Tenant Owner receives the
+   exception by default. Without it, no rule means the preparer cannot submit.
+3. Run the normal upgrade and built-in role reconciliation (`seed-production`).
+   Check reported code and name collisions. Assign jobs to the people identified
+   above and verify each desk before resuming work. Reconciliation preserves
+   records and existing assignments. Test a pending approval and a partial receipt.
+4. Update custom roles as needed. Grant `requests.view` for request pages and
+   operations, `suppliers.manage` for supplier writes and `orders.cancel` for
+   cancellation alongside the applicable decision or management right. Give
+   `configuration.manage` separately for tax, agreements and forwarders.
+   See [Receiving](../receiving/README.md) for the separate landed cost grants.
+
+Built-in grants cannot specify Mine. Request reads and changes use the Authz
+Mine predicate on the creator unless the person also holds purchasing `view`
+in that company. General search and reports still require purchasing `view`.
+Combining jobs can therefore widen visibility. Keep approval and receipt work
+separate from preparation. The approved order history determines cancellation
+authority even after an amendment.
+
+Buyer supplies the Domain grants while the Platform has no `supply_chain`
+role. When it becomes available, extend that role by code with the Buyer
+grants and review assignments before moving buyers. Core still checks company
+creation and vendor links as the acting user. Check the [supplier requirements](#suppliers-and-tax-codes)
+before removing any Core grants. Do not give broad company administration
+just to edit a supplier.
+
+Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin job-roles`
+with the [walkthrough environment](../README.md#walkthrough) on an empty
+disposable database. It exercises Staff, the four company-limited jobs, a
+second desk, approval, cancellation, receipt posting, transfers, picking and packing.
+
 ## Authorization and company scope
 
 Every call authorizes its capability for the scope's signed-in actor and the
@@ -101,6 +154,11 @@ portal roles described under [Delivery portal](#delivery-portal):
 | Capability | Verb |
 | --- | --- |
 | `supply-chain.purchasing.view` | view |
+| `supply-chain.purchasing.requests.view` | view |
+| `supply-chain.purchasing.suppliers.manage` | manage |
+| `supply-chain.purchasing.orders.cancel` | cancel |
+| `supply-chain.purchasing.direct.approve` | approve |
+| `supply-chain.purchasing.followup.manage` | manage |
 | `supply-chain.purchasing.configuration.manage` | manage |
 | `supply-chain.purchasing.approval.manage` | manage |
 | `supply-chain.purchasing.requests.manage` | manage |
@@ -111,9 +169,7 @@ portal roles described under [Delivery portal](#delivery-portal):
 | `supply-chain.purchasing.opening-orders.record` | record |
 
 The Authz domain is `supply-chain` (a capability segment may not carry an
-underscore); the module declares the verbs `approve`, `receive` and `record`. The Staff
-role holds every staff capability except `opening-orders.record` and
-`approval.manage`.
+underscore). Staff receives no Supply Chain grants. See [Upgrade and assignment](#upgrade-and-assignment).
 
 Workflow checks `supply-chain.purchasing.approval.manage` in the target company
 to read published rules or to publish or withdraw rules for purchase requests,
@@ -147,7 +203,7 @@ also includes current vendor-relationship targets that have no purchasing row
 yet. A `finance/payables.vendor_registered` event inserts the purchasing row
 when one is missing. The create needs `admin.company.view`,
 `admin.company.create` and `admin.company.update` as well as
-`supply-chain.purchasing.configuration.manage`.
+`supply-chain.purchasing.suppliers.manage`.
 
 When the vendor already exists in Core, `create_supplier_for_party` links it
 instead: `party_id` is proven through Core as a live, available company
@@ -161,7 +217,7 @@ before it checks the input; a missing, non-positive, archived or unavailable
 `party_id`, or a code already used by another supplier of the buying
 company, is refused as usual. It needs `admin.company.view` and
 `admin.company.update` as well as
-`supply-chain.purchasing.configuration.manage`.
+`supply-chain.purchasing.suppliers.manage`.
 
 `update_supplier` edits a linked supplier the same way as any other: only the
 fields in `SupplierChanges` change (`name`, contact facts, address, `active`),
@@ -263,7 +319,7 @@ request an order was made from; a request may be ordered more than once.
 | partially received | closed | `record_receipt`, `close_order` (reason) | orders.receive, orders.manage |
 | partially received, closed | partially received | `reverse_receipt` (reason) | orders.receive |
 | closed | partially received | [Posting a purchase return](#purchase-returns) | See return handling |
-| draft, unlinked/returned submitted, approved, sent, partially received | cancelled | `cancel_order` (reason; nothing received; refused while waiting in Workflow) | orders.manage, plus orders.approve when an approver approved it. A direct confirmation needs only orders.manage |
+| draft, unlinked/returned submitted, approved, sent, partially received | cancelled | `cancel_order` (reason; nothing received; refused while waiting in Workflow) | orders.cancel and either orders.approve after reviewer approval or orders.manage otherwise |
 
 - **History and optional approval.** Every creation and transition appends an `OrderEvent` (actor,
   any impersonator, reason, database time) in the same mutation as the
@@ -686,11 +742,11 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/price-agreements`), Purchase returns
 (`/supply-chain/purchase-returns`), Suppliers (`/supply-chain/suppliers`)
 and Delivery notices (`/supply-chain/delivery-notices`) to accounts holding
-`supply-chain.purchasing.view`; the root stays hidden from everyone else. Approved and sent orders offer **Amend** on the order
+the corresponding read grant. Purchase requests uses `supply-chain.purchasing.requests.view`.
+The other Purchasing pages use `supply-chain.purchasing.view`. Approved and sent orders offer **Amend** on the order
 detail. A partially received or closed order offers **Return goods**, which
 opens the purchase-return form for that order. The module contributes these
-pages through service `supply_chain/purchasing.pages`, each behind
-`supply-chain.purchasing.view`. Supplier, tax code, request, order,
+pages through service `supply_chain/purchasing.pages`. Supplier, tax code, request, order,
 amendment, price agreement and purchase return writes name the operation
 the page and AI Connect share. Search opens one purchase request at
 `/supply-chain/purchase-requests/{id}` and one purchase order at
@@ -705,7 +761,7 @@ once more; a refusal or a lost grant is a flash with Bilimbi's sentence,
 never a cleared page.
 
 In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
-They require `supply-chain.purchasing.view`. Purchase requests show the
+They use the same read grants as the pages. Purchase requests show the
 summary fields from the browser list; `request.submit` and `request.cancel`
 return those same summary fields. Preview `request.submit`, `order.submit` or `return.submit`
 and commit with `expected` from the preview to complete the record directly or
@@ -727,7 +783,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
   column in memory over the facade's bounded list; the tax codes' sort
   query names carry a `tax_` prefix), the New supplier and New tax code
   forms, Deactivate/Activate per row, and Link vendor on a supplier with no
-  Core party, all under
+  Core party. Supplier changes require `suppliers.manage`. Tax changes require
   `configuration.manage`. A toggle names its row and sets the opposite of
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
@@ -748,7 +804,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
 
   **Open approval** links to the Workflow round wherever a link is recorded, including after a decision. A posted return shows **Posted by** for direct posting or **Approved by** for Workflow approval. See [return handling](#purchase-returns) for status and quantity effects.
 - **Purchase request**: opened from record search, the request number or a notification. It offers the same actions as the list's row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
-- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Email supplier** and **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** when the reader holds `orders.manage`, and `orders.approve` as well when an approver approved the order. A direct confirmation needs only `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
+- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Email supplier** and **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** with `orders.cancel` and the authority that matches the history. A reviewed order needs `orders.approve`. Other orders need `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 

@@ -16,7 +16,7 @@ Resolve `Warehouse` at `supply_chain/warehouse.warehouse` (`bilibi_supply_chain_
 | `ship_transfer_order` | `transfers.ship` |
 | `receive_transfer_order` | `transfers.receive` |
 
-`tenant_owner` holds all eight capabilities (transfer orders plus [picking and packing](#capabilities--settings)); `RoleDefinition::staff` holds all seven operational capabilities (`view`, `transfers.manage`, `transfers.ship`, `transfers.receive`, `picking.manage`, `picking.pick`, `packing.pack`), excluding `configuration.manage`.
+`tenant_owner` holds all eight capabilities (transfer orders plus [picking and packing](#capabilities--settings)); the [Warehouse role](../purchasing/README.md#upgrade-and-assignment) holds all seven operational capabilities (`view`, `transfers.manage`, `transfers.ship`, `transfers.receive`, `picking.manage`, `picking.pick`, `packing.pack`), excluding `configuration.manage`.
 
 ## Lifecycle and lot traceability
 

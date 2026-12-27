@@ -733,7 +733,7 @@ impl Purchasing {
     }
 
     /// The same authorized supplier read on the caller's client, including its
-    /// uncommitted writes. Receiving uses this inside its company lock.
+    /// uncommitted writes. Receiving uses [`Purchasing::receipt_source_on`] for receipt snapshots.
     pub async fn get_supplier_on(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1148,7 +1148,7 @@ impl Purchasing {
     }
 
     /// The same authorized read on the caller's client, including its
-    /// uncommitted writes. Receiving uses this inside its company lock.
+    /// uncommitted writes. Receiving uses [`Purchasing::receipt_source_on`] for receipt snapshots.
     pub async fn get_order_on(
         &self,
         client: &(impl GenericClient + Sync),

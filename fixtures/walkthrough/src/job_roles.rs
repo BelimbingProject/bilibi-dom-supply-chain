@@ -79,6 +79,7 @@ async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Result<Scope> {
 pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     let services = &ctx.services;
     let admin = &ctx.admin;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let p = services.get::<buy::Purchasing>(buy::SERVICE)?;
     let r = services.get::<goods::Receiving>(goods::SERVICE)?;
     let w = services.get::<stock::Warehouse>(stock::SERVICE)?;
@@ -157,6 +158,20 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
             .len(),
         1
     );
+    let listed = registry
+        .read(
+            db,
+            &requester,
+            "supply_chain.purchasing.request.list",
+            &serde_json::json!({"company_id": COMPANY}),
+        )
+        .await
+        .expect("list personal requests");
+    let rows = listed["result"]["records"]
+        .as_array()
+        .expect("request list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], mine.id);
     assert!(p
         .get_request_in_tenant(db, &requester, another.id)
         .await?
@@ -304,6 +319,23 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     else {
         panic!("receipt draft")
     };
+    let detail = registry
+        .read(
+            db,
+            &worker,
+            "supply_chain.receiving.receipt.get",
+            &serde_json::json!({"company_id":COMPANY, "receipt_id":receipt.id}),
+        )
+        .await
+        .expect("read draft");
+    let record = &detail["result"]["record"];
+    assert!(record["posting_revision"].is_string());
+    let physical = &record["lines"][0];
+    assert_eq!(physical["order_line_id"], sent.lines[0].id);
+    assert!(
+        physical.get("unit_price").is_none(),
+        "warehouse operation exposed acquisition prices"
+    );
     let goods::Outcome::Saved(posted) = r.post_receipt(db, &worker, COMPANY, receipt.id).await?
     else {
         panic!("receipt posting")

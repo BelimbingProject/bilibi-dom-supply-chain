@@ -285,7 +285,7 @@ async fn browse_requests(
                     "SELECT request_id,{} FROM supply_chain_purchasing_request_lines WHERE tenant_id=$1 AND request_id = ANY($2) ORDER BY request_id,line_number",
                     requests::LINE_COLUMNS
                 ),
-                &[&scope.tenant(), &scope.user(), &full, &ids],
+                &[&scope.tenant(), &ids],
             )
             .await?;
         requests::attach_lines(&mut list, &rows)?;
