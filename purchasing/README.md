@@ -119,9 +119,10 @@ when someone publishes or withdraws purchase request, order or return approval
 rules, whether from the Workflow page or through AI Connect. Only Tenant Owner
 and Tenant Admin receive this grant by default. Purchasing also grants Tenant
 Admin `workflow.approvals.view` to open the Workflow page directly.
-The purchase request, order and
-return lists show **Approval rules** when the reader has the grant at the
-current desk. The button opens the matching case at `/workflow/approval-rules`
+The purchase request, order and return lists show **Approval rules** when the
+reader holds both `supply-chain.purchasing.approval.manage` and
+`workflow.approvals.view` at the current desk.
+The button opens the matching case at `/workflow/approval-rules`
 and passes the company filter when a company is selected. Approval exception
 reviews require `supply-chain.purchasing.configuration.manage`.
 

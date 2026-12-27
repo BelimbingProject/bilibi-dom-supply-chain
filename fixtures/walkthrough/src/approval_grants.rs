@@ -15,6 +15,12 @@ use serde_json::json;
 const ACCOUNT: i64 = 3;
 const RULES: &str = "supply-chain.purchasing.approval.manage";
 
+enum RuleCheck {
+    Publish,
+    StaffDenials,
+    Withdraw,
+}
+
 fn check(ok: bool, what: &str) -> Result<()> {
     if !ok {
         eprintln!("Purchasing approval grants: {what}");
@@ -43,18 +49,11 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     staff_admin(db, services, &actor, "Purchasing rule administrator").await?;
     let accounts = services.get::<UserService>("core/user.accounts")?;
     let sessions = services.get::<Sessions>("base/session.sessions")?;
-    let admin_login = accounts
-        .login(
-            db,
-            "admin@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
-    let logged_admin = sessions
-        .check(&**db.get().await?, &admin_login.token)
-        .await?;
-    for code in ["tenant_admin", bilibi_authz::STAFF_ROLE] {
+    for (code, rule_check) in [
+        ("tenant_admin", RuleCheck::Publish),
+        (bilibi_authz::STAFF_ROLE, RuleCheck::StaffDenials),
+        ("tenant_admin", RuleCheck::Withdraw),
+    ] {
         let role = roles
             .iter()
             .find(|role| role.code == code)
@@ -79,7 +78,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
                 && held.contains("workflow.approvals.view"),
             code,
         )?;
-        if manages {
+        if matches!(rule_check, RuleCheck::Publish) {
             let tax = NewTaxCode {
                 code: "RULE".into(),
                 name: "Rule proof".into(),
@@ -97,24 +96,12 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
                 "rule management does not grant purchasing setup",
             )?;
         }
-        check_cases(
-            db,
-            services,
-            &logged_admin,
-            &admin_login.token,
-            &scope,
-            &login.token,
-            manages,
-        )
-        .await?;
+        check_cases(db, services, admin, &scope, &login.token, rule_check).await?;
         accounts.logout(db, &login.token, &login.csrf).await?;
         grants
             .assign_role(db, admin, ACCOUNT, role.id, false)
             .await?;
     }
-    accounts
-        .logout(db, &admin_login.token, &admin_login.csrf)
-        .await?;
     Ok(())
 }
 
@@ -122,10 +109,9 @@ async fn check_cases(
     db: &mut Db,
     services: &Services,
     admin: &Scope,
-    admin_token: &str,
     scope: &Scope,
     token: &str,
-    manages: bool,
+    rule_check: RuleCheck,
 ) -> Result<()> {
     let engine = services.get::<Engine>(bilibi_workflow::SERVICE)?;
     let pages = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
@@ -147,15 +133,17 @@ async fn check_cases(
             key,
         )?;
         let read = engine.approval_policy(db, scope, key, COMPANY).await;
-        let expected = if manages {
-            match read {
+        let expected = match rule_check {
+            RuleCheck::Publish => match read {
                 Ok((id, _)) => id,
                 Err(Error::NotFound) => 0,
                 Err(error) => return Err(error),
+            },
+            RuleCheck::StaffDenials => {
+                check(matches!(read, Err(Error::Forbidden)), key)?;
+                engine.approval_policy(db, admin, key, COMPANY).await?.0
             }
-        } else {
-            check(matches!(read, Err(Error::Forbidden)), key)?;
-            engine.approval_policy(db, admin, key, COMPANY).await?.0
+            RuleCheck::Withdraw => read?.0,
         };
         let call = Call {
             scope,
@@ -164,6 +152,24 @@ async fn check_cases(
             event: &format!("approval.{}", case.policy_contract),
             contract: case.policy_contract,
         };
+        let withdrawal = json!({
+            "company": COMPANY, "expected": expected,
+            "reason": "End the approval requirement", "withdraw": true,
+        });
+        if matches!(rule_check, RuleCheck::Withdraw) {
+            pages
+                .submit(db, &call, withdrawal)
+                .await
+                .map_err(|_| Error::Internal)?;
+            check(
+                matches!(
+                    engine.approval_policy(db, scope, key, COMPANY).await,
+                    Err(Error::NotFound)
+                ),
+                key,
+            )?;
+            continue;
+        }
         let policy =
             serde_json::to_string(&(case.default_policy)(case)).map_err(|_| Error::Invalid)?;
         let publish = pages
@@ -176,19 +182,8 @@ async fn check_cases(
                 }),
             )
             .await;
-        if manages {
-            publish.map_err(|_| Error::Internal)?;
-            check(
-                engine.approval_policy(db, scope, key, COMPANY).await?.0 != expected,
-                key,
-            )?;
-        } else {
-            let withdrawal = json!({
-                "company": COMPANY, "expected": expected,
-                "reason": "End the approval requirement", "withdraw": true,
-            });
-            let withdraw = pages.submit(db, &call, withdrawal.clone()).await;
-            for result in [publish, withdraw] {
+        if matches!(rule_check, RuleCheck::StaffDenials) {
+            for result in [publish, pages.submit(db, &call, withdrawal).await] {
                 check(
                     matches!(
                         result,
@@ -202,18 +197,12 @@ async fn check_cases(
                 engine.approval_policy(db, admin, key, COMPANY).await?.0 == expected,
                 key,
             )?;
-            pages
-                .submit(
-                    db,
-                    &Call {
-                        scope: admin,
-                        credential: admin_token,
-                        ..call
-                    },
-                    withdrawal,
-                )
-                .await
-                .map_err(|_| Error::Internal)?;
+        } else {
+            publish.map_err(|_| Error::Internal)?;
+            check(
+                engine.approval_policy(db, scope, key, COMPANY).await?.0 != expected,
+                key,
+            )?;
         }
     }
     Ok(())
