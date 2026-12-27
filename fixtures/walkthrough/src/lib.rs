@@ -1697,6 +1697,7 @@ pub async fn run(url: &str) -> Result<()> {
         Error::Internal
     })?;
     enhancements::run(db, &services, &purchasing, &manager).await?;
+    approval_grants::run(db, &services, &admin).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
     fine_prices::run(db, &services, &admin)
         .await
@@ -1731,7 +1732,6 @@ pub async fn run(url: &str) -> Result<()> {
     portal::run(db, &client, &services, &admin, &manager).await?;
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
-    approval_grants::run(db, &services, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     return_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;

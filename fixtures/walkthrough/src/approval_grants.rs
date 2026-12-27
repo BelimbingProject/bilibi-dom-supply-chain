@@ -135,7 +135,10 @@ async fn check_cases(
         let read = engine.approval_policy(db, scope, key, COMPANY).await;
         let expected = match rule_check {
             RuleCheck::Publish => match read {
-                Ok((id, _)) => id,
+                Ok(_) => {
+                    eprintln!("Purchasing approval grants: {key} already has a rule");
+                    return Err(Error::Internal);
+                }
                 Err(Error::NotFound) => 0,
                 Err(error) => return Err(error),
             },
