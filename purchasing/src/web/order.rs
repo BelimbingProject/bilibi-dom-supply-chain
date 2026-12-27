@@ -479,40 +479,7 @@ impl OrderPage {
     }
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
-        if self.email.pending {
-            back.push(&render(&Button {
-                id: "order-email-refresh",
-                event: "refresh_email",
-                body: Html::text("Check email status"),
-                ..Button::default()
-            })?);
-        } else if let Some(order) = self
-            .order
-            .as_ref()
-            .filter(|order| self.can_manage && order.status == OrderStatus::Approved)
-        {
-            let to = crate::order_email::recipient(order);
-            if matches!(to, Err(crate::Refusal::SupplierEmail)) && self.can_configure {
-                // The address is asked for below, with the other actions.
-                back.push(&render(&Button {
-                    id: "order-email-address",
-                    variant: bilibi_ui::ButtonVariant::Primary,
-                    href: "#supplier-email",
-                    body: Html::text("Email supplier"),
-                    ..Button::default()
-                })?);
-            } else if to.is_ok() {
-                back.push(&render(&Button {
-                    id: "order-email",
-                    variant: bilibi_ui::ButtonVariant::Primary,
-                    event: "transition",
-                    name: "action",
-                    value: Action::Email.key(),
-                    body: Html::text("Email supplier"),
-                    ..Button::default()
-                })?);
-            }
-        }
+        back.push(&self.email_button()?);
         if let Some(approval_id) = self.order.as_ref().and_then(|o| o.approval_request_id) {
             back.push(&render(&Button {
                 id: "order-open-approval",

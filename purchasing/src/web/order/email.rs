@@ -1,10 +1,52 @@
 //! Keep the reviewed address and fingerprint server-side through confirmation.
+use super::super::render;
 use super::{Action, Db, Error, Order, OrderPage, Pending, Result, Scope};
 use crate::agent_operations::{email, orders, suppliers};
 use bilibi_agent_api::page::Call;
+use bilibi_ui::{Button, ButtonVariant, Html};
 use serde_json::{json, Value};
 
 impl OrderPage {
+    /// The header's email action: send, give the missing address, or check
+    /// on an email already on its way.
+    pub(super) fn email_button(&self) -> Result<Html> {
+        if self.email.pending {
+            return render(&Button {
+                id: "order-email-refresh",
+                event: "refresh_email",
+                body: Html::text("Check email status"),
+                ..Button::default()
+            });
+        }
+        let Some(order) = self
+            .order
+            .as_ref()
+            .filter(|order| self.can_manage && order.status == crate::OrderStatus::Approved)
+        else {
+            return Ok(Html::EMPTY);
+        };
+        match crate::order_email::recipient(order) {
+            Ok(_) => render(&Button {
+                id: "order-email",
+                variant: ButtonVariant::Primary,
+                event: "transition",
+                name: "action",
+                value: Action::Email.key(),
+                body: Html::text("Email supplier"),
+                ..Button::default()
+            }),
+            // The address is asked for below, with the other actions.
+            Err(crate::Refusal::SupplierEmail) if self.can_configure => render(&Button {
+                id: "order-email-address",
+                variant: ButtonVariant::Primary,
+                href: "#supplier-email",
+                body: Html::text("Email supplier"),
+                ..Button::default()
+            }),
+            Err(_) => Ok(Html::EMPTY),
+        }
+    }
+
     pub(super) async fn review_email(
         &mut self,
         db: &mut Db,
