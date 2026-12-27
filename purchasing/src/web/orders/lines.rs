@@ -1,10 +1,12 @@
 //! The draft purchase order's line editor: the rows drawn from the server-kept
 //! draft (`line_draft.rs`), and the Remove and Paste events that change it.
-use super::super::line_draft::{self, MAX_LINES};
+use super::super::line_draft::{self, LineDraft, MAX_LINES};
+use super::super::Flash;
 use super::Orders;
+use crate::TaxCode;
 use bilibi_database::Result;
 use bilibi_ui::{Choice, Field, Html, IconButton, InputKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// One row of the draft's lines: its stable identity, its inputs and the
 /// button that removes it (none while it is the only row).
@@ -34,43 +36,129 @@ pub(super) fn too_many_lines() -> String {
     )
 }
 
-/// The sentence for a refused save. The operation numbers a line's errors from
-/// its own list; with many lines a person needs the number the dialog shows, so
-/// each line error names its line. Anything else keeps the operation's sentence.
+fn format_error(label: &str, message: &str) -> String {
+    if label.is_empty() {
+        message.to_owned()
+    } else if message.ends_with(['.', '!', '?']) {
+        format!("{label}: {message}")
+    } else {
+        format!("{label} {message}.")
+    }
+}
+
+fn field_label(field: &str) -> String {
+    let words = field.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The sentence for a refused save. Line errors name the 1-based line the
+/// dialog shows, in line order; header and custom-field errors keep their
+/// field names, and a record-level refusal keeps the operation's sentence.
 pub(super) fn refusal_text(fields: &BTreeMap<String, Vec<String>>) -> String {
+    let mut header = Vec::new();
     let mut numbered: Vec<(usize, String)> = Vec::new();
     for (field, messages) in fields {
-        let Some((index, name)) = field
+        if field == "record" {
+            continue;
+        }
+        if let Some((number, name)) = field
             .strip_prefix("lines.")
             .and_then(|rest| rest.split_once('.'))
-            .and_then(|(index, name)| Some((index.parse::<usize>().ok()?, name)))
-        else {
-            continue;
-        };
-        for message in messages {
-            let label = format!("Line {} {}", index + 1, name.replace('_', " "));
-            numbered.push((
-                index,
-                if message.ends_with(['.', '!', '?']) {
-                    format!("{label}: {message}")
-                } else {
-                    format!("{label} {message}.")
-                },
-            ));
+            .and_then(|(index, name)| Some((index.parse::<usize>().ok()?.checked_add(1)?, name)))
+        {
+            let label = format!("Line {number} {}", name.replace('_', " "));
+            for message in messages {
+                numbered.push((number, format_error(&label, message)));
+            }
+        } else {
+            let label = field_label(field);
+            for message in messages {
+                header.push(format_error(&label, message));
+            }
         }
     }
-    if numbered.is_empty() {
-        return fields.get("record").map_or_else(
-            || "Check the values entered.".to_owned(),
-            |messages| messages.join(" "),
-        );
+    if header.is_empty() && numbered.is_empty() {
+        return fields
+            .get("record")
+            .filter(|messages| !messages.is_empty())
+            .map_or_else(
+                || "Check the values entered.".to_owned(),
+                |messages| messages.join(" "),
+            );
     }
-    numbered.sort_by_key(|(index, _)| *index);
-    numbered
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect::<Vec<_>>()
-        .join(" ")
+    numbered.sort_by_key(|(number, _)| *number);
+    header.extend(numbered.into_iter().map(|(_, text)| text));
+    header.join(" ")
+}
+
+fn row_blank(form: &HashMap<String, String>, row: u32) -> bool {
+    LINE_FIELDS.iter().all(|field| {
+        form.get(&line_name(row, field))
+            .is_none_or(|value| value.trim().is_empty())
+    })
+}
+
+fn apply_paste(
+    draft: &mut LineDraft,
+    form: &mut HashMap<String, String>,
+    taxes: &[TaxCode],
+    flash: &mut Flash,
+) {
+    let sheet = line_draft::parse_paste(form.get("order[paste]").map_or("", String::as_str));
+    if sheet.is_empty() {
+        flash.error(
+            "There are no rows to add. Paste at least one row from a spreadsheet, then choose Add pasted lines.",
+        );
+        return;
+    }
+    let mut values = Vec::with_capacity(sheet.len());
+    for (index, cells) in sheet.iter().enumerate() {
+        if cells.len() > LINE_FIELDS.len() {
+            flash.error(format!(
+                "Pasted row {} has {} columns, so nothing was added. Remove the extra columns to leave at most 6: description, item reference, quantity, unit, unit price and tax code.",
+                index + 1,
+                cells.len()
+            ));
+            return;
+        }
+        let mut row: Vec<String> = cells.clone();
+        if let Some(code) = row.get(5).filter(|code| !code.is_empty()) {
+            let Some(tax) = taxes.iter().find(|tax| tax.code.eq_ignore_ascii_case(code)) else {
+                flash.error(format!(
+                    "Tax code {code} on pasted row {} is not active for this company, so nothing was added. Change or clear that code, or check the active tax codes in Suppliers.",
+                    index + 1
+                ));
+                return;
+            };
+            row[5] = tax.id.to_string();
+        }
+        values.push(row);
+    }
+    let blank: Vec<u32> = draft
+        .rows()
+        .iter()
+        .copied()
+        .filter(|row| row_blank(form, *row))
+        .collect();
+    if draft.rows().len() - blank.len() + values.len() > line_draft::MAX_LINES {
+        flash.error(too_many_lines());
+        return;
+    }
+    draft.drop_blank(|row| blank.contains(&row));
+    for cells in values {
+        if let Some(row) = draft.add() {
+            for (field, cell) in LINE_FIELDS.iter().zip(cells) {
+                form.insert(line_name(row, field), cell);
+            }
+        }
+    }
+    form.remove("order[paste]");
+    line_draft::keep_known(form, "order", draft);
+    *flash = Default::default();
 }
 
 impl Orders {
@@ -161,13 +249,9 @@ impl Orders {
             })
             .collect()
     }
-    /// A row with nothing typed in any of its text inputs is not a line.
+    /// A row with nothing entered in any of its fields is not a line.
     pub(super) fn line_blank(&self, row: u32) -> bool {
-        LINE_FIELDS[..5].iter().all(|field| {
-            self.form
-                .get(&line_name(row, field))
-                .is_none_or(|value| value.trim().is_empty())
-        })
+        row_blank(&self.form, row)
     }
     pub(super) fn remove_line(&mut self, row: u32) {
         if !self.draft.contains(row) {
@@ -183,63 +267,126 @@ impl Orders {
     /// Adds the rows pasted from a spreadsheet after the lines already typed.
     /// A refusal leaves the draft and the pasted text as they were.
     pub(super) fn paste_lines(&mut self) {
-        let sheet =
-            line_draft::parse_paste(self.form.get("order[paste]").map_or("", String::as_str));
-        if sheet.is_empty() {
-            // TODO(copy): no existing sentence for an empty paste.
-            self.flash
-                .error("Paste rows copied from a spreadsheet first.");
-            return;
+        apply_paste(
+            &mut self.draft,
+            &mut self.form,
+            &self.taxes,
+            &mut self.flash,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::Decimal;
+
+    fn tax(id: i64, code: &str) -> TaxCode {
+        TaxCode {
+            id,
+            code: code.to_owned(),
+            name: code.to_owned(),
+            rate: Decimal::ZERO,
+            active: true,
+            company_id: 1,
         }
-        let mut values = Vec::with_capacity(sheet.len());
-        for (index, cells) in sheet.iter().enumerate() {
-            if cells.len() > LINE_FIELDS.len() {
-                // TODO(copy): no existing sentence for a pasted row with extra columns.
-                self.flash.error(format!(
-                    "Pasted line {} has {} columns. Use at most six: description, item reference, quantity, unit, unit price and tax code.",
-                    index + 1,
-                    cells.len()
-                ));
-                return;
-            }
-            let mut row: Vec<String> = cells.clone();
-            if let Some(code) = row.get(5).filter(|code| !code.is_empty()) {
-                let Some(tax) = self
-                    .taxes
-                    .iter()
-                    .find(|tax| tax.code.eq_ignore_ascii_case(code))
-                else {
-                    // TODO(copy): no existing sentence for an unknown pasted tax code.
-                    self.flash.error(format!(
-                        "Pasted line {}: tax code {code} is not set up for this company.",
-                        index + 1
-                    ));
-                    return;
-                };
-                row[5] = tax.id.to_string();
-            }
-            values.push(row);
-        }
-        let blank: Vec<u32> = self
-            .draft
-            .rows()
-            .iter()
-            .copied()
-            .filter(|row| self.line_blank(*row))
-            .collect();
-        if self.draft.rows().len() - blank.len() + values.len() > line_draft::MAX_LINES {
-            self.flash.error(too_many_lines());
-            return;
-        }
-        self.draft.drop_blank(|row| blank.contains(&row));
-        for cells in values {
-            if let Some(row) = self.draft.add() {
-                for (field, cell) in LINE_FIELDS.iter().zip(cells) {
-                    self.form.insert(line_name(row, field), cell);
-                }
-            }
-        }
-        self.form.remove("order[paste]");
-        line_draft::keep_known(&mut self.form, "order", &self.draft);
+    }
+
+    #[test]
+    fn refusal_text_includes_header_custom_and_sorted_line_errors() {
+        let header_only = BTreeMap::from([
+            ("currency_code".into(), vec!["has invalid format".into()]),
+            ("supplier_id".into(), vec!["can't be blank".into()]),
+        ]);
+        assert_eq!(
+            refusal_text(&header_only),
+            "Currency code has invalid format. Supplier id can't be blank."
+        );
+
+        let combined = BTreeMap::from([
+            (
+                "custom_fields".into(),
+                vec!["cost_center can't be blank".into()],
+            ),
+            ("lines.1.description".into(), vec!["can't be blank".into()]),
+            ("lines.9.unit".into(), vec!["can't be blank".into()]),
+            (
+                "lines.0.unit_price".into(),
+                vec!["No active price agreement matched.".into()],
+            ),
+            ("record".into(), vec!["ignored summary".into()]),
+            ("supplier_id".into(), vec!["can't be blank".into()]),
+        ]);
+        assert_eq!(
+            refusal_text(&combined),
+            "Custom fields cost_center can't be blank. Supplier id can't be blank. \
+             Line 1 unit price: No active price agreement matched. \
+             Line 2 description can't be blank. Line 10 unit can't be blank."
+        );
+
+        let record_only =
+            BTreeMap::from([("record".into(), vec!["Choose an active supplier.".into()])]);
+        assert_eq!(refusal_text(&record_only), "Choose an active supplier.");
+        assert_eq!(refusal_text(&BTreeMap::new()), "Check the values entered.");
+    }
+
+    #[test]
+    fn row_blank_treats_chosen_tax_code_as_non_blank() {
+        let mut form = HashMap::new();
+        assert!(row_blank(&form, 0));
+
+        form.insert(line_name(0, "description"), "   ".into());
+        assert!(row_blank(&form, 0));
+
+        form.insert(line_name(0, "tax_code_id"), "7".into());
+        assert!(!row_blank(&form, 0));
+    }
+
+    #[test]
+    fn apply_paste_clears_prior_error_and_keeps_tax_only_row() {
+        let mut draft = LineDraft::default();
+        let mut form = HashMap::from([(line_name(0, "tax_code_id"), "7".into())]);
+        let taxes = vec![tax(7, "VAT")];
+        let mut flash = Flash::default();
+
+        apply_paste(&mut draft, &mut form, &taxes, &mut flash);
+        assert_eq!(
+            flash.map().error,
+            "There are no rows to add. Paste at least one row from a spreadsheet, then choose Add pasted lines."
+        );
+
+        form.insert(
+            "order[paste]".into(),
+            "Bolt\tB-1\t5\tea\t2.00\tVAT\textra".into(),
+        );
+        apply_paste(&mut draft, &mut form, &taxes, &mut flash);
+        assert!(flash.map().error.contains("Pasted row 1 has 7 columns"));
+        assert_eq!(draft.rows(), &[0]);
+
+        form.insert("order[paste]".into(), "Bolt\tB-1\t5\tea\t2.00\tNOPE".into());
+        apply_paste(&mut draft, &mut form, &taxes, &mut flash);
+        assert!(flash
+            .map()
+            .error
+            .contains("Tax code NOPE on pasted row 1 is not active for this company"));
+        assert_eq!(draft.rows(), &[0]);
+
+        form.insert("order[paste]".into(), "Bolt\tB-1\t5\tea\t2.00\tvat".into());
+        apply_paste(&mut draft, &mut form, &taxes, &mut flash);
+        assert_eq!(flash.map().error, "");
+        assert!(!form.contains_key("order[paste]"));
+        assert_eq!(draft.rows(), &[0, 1]);
+        assert_eq!(
+            form.get(&line_name(0, "tax_code_id")).map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            form.get(&line_name(1, "description")).map(String::as_str),
+            Some("Bolt")
+        );
+        assert_eq!(
+            form.get(&line_name(1, "tax_code_id")).map(String::as_str),
+            Some("7")
+        );
     }
 }
