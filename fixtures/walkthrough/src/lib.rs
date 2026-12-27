@@ -72,6 +72,7 @@ use std::fmt::Debug;
 const TENANT: i64 = 1;
 const COMPANY: i64 = 1;
 const OTHER_COMPANY: i64 = 2;
+const ARCHIVED: i64 = 62;
 const MANAGER: i64 = 1;
 const VIEWER: i64 = 2;
 const ADMIN: i64 = 4;
@@ -1737,7 +1738,7 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_walkthrough_fixture::PASSWORD
     );
     portal::run(db, &client, &services, &admin, &manager).await?;
-    supplier_links::run(db, &services, &manager, &viewer, &client).await?;
+    supplier_links::run(db, &services, &manager, &admin, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;

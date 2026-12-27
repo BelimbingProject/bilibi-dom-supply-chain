@@ -386,5 +386,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
             .await,
         "warehouse worker changing company defaults",
     );
-    warehouse::run(services, db, &worker, admin, &requester).await
+    warehouse::run(services, db, &worker, admin, &requester).await?;
+    println!("Warehouse transferred stock, picked goods and completed packing");
+    Ok(())
 }

@@ -1,6 +1,6 @@
 //! Running-stack S5 walkthrough, not unit tests. Business records use public
 //! facades; SQL inspects evidence and probes refusals in this disposable DB.
-use super::{decimal, order_line, saved, show, supplier, COMPANY};
+use super::{decimal, order_line, saved, show, supplier, ARCHIVED, COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
@@ -918,19 +918,23 @@ pub(super) async fn run(
         "impersonated accepted post and reversal preserve actor and impersonator attribution",
     )?;
     let companies = services.get::<bilibi_company::CompanyService>("core/company.companies")?;
-    services
-        .get::<bilibi_user::UserService>("core/user.accounts")?
-        .set_desk(db, admin, 62, admin.user(), true)
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    users
+        .set_desk(db, admin, ARCHIVED, admin.user(), true)
         .await?;
     companies
-        .archive_company(db, admin, 62, Some("Receiving read-only proof"))
+        .archive_company(db, admin, ARCHIVED, Some("Receiving read-only proof"))
         .await
         .map_err(|_| Error::Internal)?;
     check(
         matches!(
-            r.configure(db, admin, 62, "1").await?,
+            r.configure(db, admin, ARCHIVED, "1").await?,
             Outcome::CompanyArchived
-        ) && r.get_settings(db, admin, 62).await?.occurred_at.is_none(),
+        ) && r
+            .get_settings(db, admin, ARCHIVED)
+            .await?
+            .occurred_at
+            .is_none(),
         "archived company refuses writes but preserves reads",
     )?;
     println!(

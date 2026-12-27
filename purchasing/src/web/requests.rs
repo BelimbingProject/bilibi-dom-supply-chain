@@ -227,15 +227,12 @@ impl Requests {
         self.actions
             .grant(db, scope, owners, &mut self.flash)
             .await?;
-        let orders = self
-            .requests
-            .iter()
-            .any(|r| self.actions.holds(r.company_id, MANAGE_ORDERS));
-        self.suppliers = if orders {
-            or_empty(purchasing.list_suppliers_in(db, scope, &listed, true).await)?
-        } else {
-            Vec::new()
-        };
+        // A buyer may only be a requester at another desk on the same page.
+        let buyers: Vec<_> = listed
+            .into_iter()
+            .filter(|&company| self.actions.holds(company, MANAGE_ORDERS))
+            .collect();
+        self.suppliers = or_empty(purchasing.list_suppliers_in(db, scope, &buyers, true).await)?;
         self.columns
             .load(&self.requests, |request| request.id.to_string());
         Ok(())

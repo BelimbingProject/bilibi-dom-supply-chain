@@ -58,6 +58,7 @@ pub async fn run(
     db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
+    admin: &Scope,
     viewer: &Scope,
     client: &tokio_postgres::Client,
 ) -> Result<()> {
@@ -193,30 +194,24 @@ pub async fn run(
         }
     }
 
-    // A read-only buying company refuses the link.
-    let archived: i64 = client
-        .query_one(
-            "INSERT INTO companies (tenant_id,name,code,status) \
-             VALUES ($1,'Archived buying company','archived-link-proof','archived') RETURNING id",
-            &[&TENANT],
-        )
-        .await?
-        .get(0);
+    // Receiving archived this company after assigning the administrator a desk.
     match purchasing
         .create_supplier_for_party(
             db,
-            manager,
-            archived,
+            admin,
+            crate::ARCHIVED,
             party,
             &supplier("ARCHIVED-LINK", "Archived link"),
         )
         .await?
     {
         Outcome::CompanyArchived => {
-            println!("manager links a supplier in an archived company: refused (company archived)")
+            println!(
+                "administrator links a supplier in an archived company: refused (company archived)"
+            )
         }
         other => {
-            eprintln!("manager links a supplier in an archived company: {other:?}");
+            eprintln!("administrator links a supplier in an archived company: {other:?}");
             return Err(Error::Internal);
         }
     }
