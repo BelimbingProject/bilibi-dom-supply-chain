@@ -10,7 +10,8 @@ use bilibi_agent_api::{
 };
 use bilibi_base::queue::{Config, Executor};
 use bilibi_core::agent::{AgentAccess, Decision, CLIENT_ID};
-use bilibi_supply_chain_purchasing::OrderStatus;
+use bilibi_database::Db;
+use bilibi_supply_chain_purchasing::{OrderAmendment, OrderStatus, Refusal};
 use serde_json::json;
 use std::time::Duration;
 
@@ -21,6 +22,26 @@ fn saved<T>(outcome: Outcome<T>) -> Result<T> {
         Outcome::Refused(reason) => Err(reason.text().into()),
         Outcome::CompanyArchived => Err("archived".into()),
     }
+}
+
+/// Runs the real Queue until `done`, or for ten seconds.
+async fn work(
+    ctx: &crate::WalkthroughContext,
+    db: &mut Db,
+    done: impl AsyncFn(&mut Db) -> Result<bool>,
+) -> Result<()> {
+    let executor = Executor::from_services(&ctx.services, &ctx.pool, Config::default())?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(executor.run(rx));
+    for _ in 0..100 {
+        if done(db).await? {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.send(true)?;
+    task.await??;
+    Ok(())
 }
 
 pub async fn run(url: &str) -> Result<()> {
@@ -107,6 +128,7 @@ pub async fn run(url: &str) -> Result<()> {
         })
     };
     let before = mailbox_count()?;
+    assert_eq!(before, 0, "Use an empty development mailbox");
     for address in ["old@example.test", "orders@example.test"] {
         saved(
             purchasing
@@ -137,53 +159,92 @@ pub async fn run(url: &str) -> Result<()> {
     let queued = plans.commit(db, &scope, &agent, &ops).await?;
     assert_eq!(
         queued["results"][0]["result"]["result"]["record"]["email_status"],
-        "Queued"
+        "Being sent"
     );
     assert!(plans.commit(db, &scope, &agent, &ops).await.is_err());
-    assert_eq!(mailbox_count()?, before);
-    let executor = Executor::from_services(services, &ctx.pool, Config::default())?;
-    let (stop, rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(executor.run(rx));
-    for _ in 0..100 {
-        if purchasing
-            .get_order(db, manager, COMPANY, order.id)
-            .await?
-            .unwrap()
-            .status
-            == OrderStatus::Sent
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    stop.send(true)?;
-    task.await??;
-    assert_eq!(
+    // A duplicate order: marking it sent by hand is refused in the review too.
+    let by_hand = [PlannedOperation {
+        key: "supply_chain.purchasing.order.send".into(),
+        input: json!({"company_id":COMPANY,"order_id":order.id,"expected_revision":ops[0].input["expected_revision"]}),
+    }];
+    assert_eq!(plans.preview(db, &agent, &by_hand).await?["valid"], false);
+
+    // The worker stopped after handing the email over: nobody knows whether
+    // the supplier has it. Until its job ends the order stays as reviewed.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE supply_chain_purchasing_order_emails SET attempted=true WHERE order_id=$1",
+            &[&order.id],
+        )
+        .await?;
+    let refused = |outcome: Outcome<_>| matches!(outcome, Outcome::Refused(Refusal::EmailPending));
+    assert!(refused(
         purchasing
-            .get_order(db, manager, COMPANY, order.id)
+            .cancel_order(db, manager, COMPANY, order.id, "No longer needed")
             .await?
-            .unwrap()
-            .status,
-        OrderStatus::Sent
-    );
-    let entries = mailbox.entries()?;
+    ));
+    let amendment = OrderAmendment {
+        reason: "More hinges".into(),
+        lines: input.lines.clone(),
+        ..Default::default()
+    };
+    assert!(refused(
+        purchasing
+            .amend_order(db, manager, COMPANY, order.id, &amendment)
+            .await?
+    ));
+    let moved = SupplierChanges {
+        email: Some("elsewhere@example.test".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        purchasing
+            .update_supplier(db, manager, COMPANY, vendor.id, &moved)
+            .await?,
+        Outcome::Refused(Refusal::EmailPending)
+    ));
+    let get = json!({"company_id":COMPANY,"order_id":order.id});
+    let key = "supply_chain.purchasing.order.get";
+    work(&ctx, db, async |db| {
+        let found = registry.read(db, &scope, key, &get).await?;
+        Ok(found["result"]["record"]["email_status"] != "Being sent")
+    })
+    .await?;
+    // No second copy by itself; the buyer decides, and is told why to check.
+    assert_eq!(mailbox_count()?, before);
+    let found = registry.read(db, &scope, key, &get).await?;
+    let warning = "An email was already tried, so check with the supplier before sending again.";
+    assert_eq!(found["result"]["record"]["email_status"], warning);
+    assert_eq!(found["result"]["record"]["status"], "approved");
+    ops[0].input.as_object_mut().unwrap().remove("expected");
+    let review = plans.preview(db, &agent, &ops).await?;
+    let mail = &review["results"][0]["preview"]["result"];
+    assert_eq!(mail["warning"], warning);
+    ops[0].input["expected"] = mail["expected"].clone();
+    plans.commit(db, &scope, &agent, &ops).await?;
+    assert_eq!(mailbox_count()?, before);
+    work(&ctx, db, async |db| {
+        let found = purchasing.get_order(db, manager, COMPANY, order.id).await?;
+        Ok(found.unwrap().status == OrderStatus::Sent)
+    })
+    .await?;
+    let sent = purchasing
+        .get_order(db, manager, COMPANY, order.id)
+        .await?
+        .unwrap();
+    assert_eq!(sent.status, OrderStatus::Sent);
+    // The mailbox started empty, so every message in it is one we sent.
+    let [entry] = &mailbox.entries()?[..] else {
+        return Err("the supplier must get exactly one email".into());
+    };
     let limits = mailer.parse_limits(db).await?;
-    let mut matched = 0;
-    for entry in entries {
-        let raw = mailbox.read(&entry.id)?;
-        let mail = bilibi_mail::parse(raw.as_bytes(), &limits)?;
-        if mail.to.iter().any(|a| a.email == "orders@example.test")
-            && mail
-                .text
-                .as_deref()
-                .is_some_and(|body| body.contains("Door hinges"))
-        {
-            assert_eq!(mail.to.len(), 1);
-            assert!(!mail.text.unwrap().contains("Internal margin"));
-            matched += 1;
-        }
-    }
-    assert_eq!(matched, 1);
+    let mail = bilibi_mail::parse(mailbox.read(&entry.id)?.as_bytes(), &limits)?;
+    let to: Vec<_> = mail.to.iter().map(|a| a.email.as_str()).collect();
+    assert_eq!(to, ["orders@example.test"]);
+    assert!(mail.cc.is_empty());
+    let body = mail.text.unwrap_or_default();
+    assert!(body.contains("Door hinges") && !body.contains("Internal margin"));
     println!("AI Connect approved one order email, Queue delivered one copy and Purchasing recorded Sent.");
     for _ in 0..2 {
         let draft = saved(

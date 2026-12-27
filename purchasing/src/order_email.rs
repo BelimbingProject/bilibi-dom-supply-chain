@@ -11,6 +11,7 @@ use bilibi_templates::{
     Audience, DefaultText, Output, Slot, Template, Templates, Value as Fact, Variable,
 };
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
@@ -27,7 +28,7 @@ const SOURCE: Provenance = Provenance {
 
 inventory::submit! { Contribution::new(WORKERS, WORKER, SOURCE, &Worker {max_attempts: 3, validate: arguments}) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, SOURCE, &HandlerBinding {service:HANDLER, capability: MANAGE_ORDERS}) }
-inventory::submit! { Contribution::new(bilibi_templates::CATALOGUE, TEMPLATE, SOURCE, &Template {
+inventory::submit! { Contribution::new(bilibi_templates::PLATFORM_CATALOGUE, TEMPLATE, SOURCE, &Template {
     key:TEMPLATE, label:"Purchase order email", audience:Audience::Anyone, outputs:&[Output::PlainText],
     slots:&[Slot::subject(),Slot::text("intro","Opening line")],
     variables:&[
@@ -37,7 +38,7 @@ inventory::submit! { Contribution::new(bilibi_templates::CATALOGUE, TEMPLATE, SO
     ],
     base_language:"en",defaults:&[DefaultText{language:"en",version:"1",slots:&[
         ("subject","Purchase order #{{number}} from {{buyer}}"),
-        ("intro","{{supplier}}, please confirm purchase order #{{number}} from {{buyer}}."),
+        ("intro","{{buyer}} has placed purchase order #{{number}} with {{supplier}}."),
     ]}],
 }) }
 
@@ -63,9 +64,16 @@ pub(crate) static DELIVERY: OnceLock<Arc<Delivery>> = OnceLock::new();
 
 pub(crate) struct Review {
     pub message: Message,
+    pub total: String,
     pub expected: String,
+    /// An earlier email may have reached the supplier.
+    pub tried: bool,
     fingerprint: String,
 }
+
+pub(crate) const TRIED: &str =
+    "An email was already tried, so check with the supplier before sending again.";
+pub(crate) const PENDING: &str = "Being sent";
 
 pub(crate) fn recipient(order: &Order) -> std::result::Result<Address, Refusal> {
     let supplier = order.supplier.as_ref().ok_or(Refusal::SupplierNotFound)?;
@@ -76,8 +84,37 @@ pub(crate) fn recipient(order: &Order) -> std::result::Result<Address, Refusal> 
         .map_err(|_| Refusal::SupplierEmail)
 }
 
-fn details(o: &Order) -> String {
+/// What the lines add up to, and the difference from the approved total. An
+/// order approved before lines were rounded keeps the total people saw then
+/// (`money.rs`), so its lines can add up to a little more or less. `None`
+/// when a figure is too large to work out exactly.
+struct Figures {
+    subtotal: Decimal,
+    tax: Decimal,
+    rounding: Decimal,
+}
+fn figures(o: &Order) -> Option<Figures> {
+    let (mut subtotal, mut tax) = (Decimal::ZERO, Decimal::ZERO);
+    for line in &o.lines {
+        // `money.rs` saturates; an amount that did must never leave Bilibi.
+        line.quantity.checked_mul(line.unit_price)?;
+        line.line_total
+            .checked_mul(line.tax_rate.unwrap_or_default())?;
+        subtotal = subtotal.checked_add(line.line_total)?;
+        tax = tax.checked_add(line.tax_amount)?;
+    }
+    let rounding = o.total.checked_sub(subtotal.checked_add(tax)?)?;
+    Some(Figures {
+        subtotal,
+        tax,
+        rounding,
+    })
+}
+
+fn details(o: &Order) -> std::result::Result<String, Refusal> {
     use std::fmt::Write;
+    let sums = figures(o).ok_or(Refusal::EmailTotals)?;
+    let money = |amount| bilibi_locale::money(amount, o.minor_units);
     let mut text = format!("Purchase order #{} · {}\n", o.order_number, o.currency_code);
     if o.amendment_count > 0 {
         let _ = writeln!(text, "Amendment {}", o.amendment_count);
@@ -93,33 +130,49 @@ fn details(o: &Order) -> String {
             l.description,
             l.quantity.normalize(),
             l.unit,
-            l.unit_price.normalize(),
-            l.line_total,
-            l.tax_amount
+            bilibi_locale::unit_price(l.unit_price, o.minor_units),
+            money(l.line_total),
+            money(l.tax_amount)
         );
     }
     let _ = write!(
         text,
-        "\nSubtotal: {}\nTax: {}\nTotal: {} {}",
-        o.subtotal, o.tax_total, o.total, o.currency_code
+        "\nSubtotal: {}\nTax: {}",
+        money(sums.subtotal),
+        money(sums.tax)
     );
-    text
+    if !sums.rounding.is_zero() {
+        let _ = write!(text, "\nRounding: {}", money(sums.rounding));
+    }
+    let _ = write!(text, "\nTotal: {}", total(o));
+    Ok(text)
 }
 
+fn total(o: &Order) -> String {
+    format!(
+        "{} {}",
+        bilibi_locale::money(o.total, o.minor_units),
+        o.currency_code
+    )
+}
+
+/// The latest email of this version of the order, and whether any of them
+/// may have reached the supplier: a later email that never left must not hide
+/// an earlier one that might have.
 #[derive(Default)]
 pub(crate) struct Last {
     id: i64,
     pub pending: bool,
-    attempted: bool,
+    pub tried: bool,
 }
 impl Last {
     pub fn label(&self) -> Option<&'static str> {
         if self.pending {
-            Some("Queued")
-        } else if self.attempted {
-            Some("Check with the supplier before sending again.")
+            Some(PENDING)
+        } else if self.tried {
+            Some(TRIED)
         } else if self.id > 0 {
-            Some("Review the order to retry the failed email.")
+            Some("The email was not sent, so review it and send it again.")
         } else {
             None
         }
@@ -128,7 +181,7 @@ impl Last {
 pub(crate) async fn last(sql: &impl GenericClient, tenant: i64, o: &Order) -> Result<Last> {
     let Some(row) = sql
         .query_opt(
-            "SELECT job_id, attempted FROM supply_chain_purchasing_order_emails
+            "SELECT job_id, bool_or(attempted) OVER () FROM supply_chain_purchasing_order_emails
          WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND amendment_count=$4
          ORDER BY job_id DESC LIMIT 1",
             &[&tenant, &o.company_id, &o.id, &o.amendment_count],
@@ -137,16 +190,90 @@ pub(crate) async fn last(sql: &impl GenericClient, tenant: i64, o: &Order) -> Re
     else {
         return Ok(Last::default());
     };
-    let id = row.get(0);
-    let pending = bilibi_queue::states(sql, tenant, &[id])
-        .await?
-        .first()
-        .is_some_and(|s| !s.state.terminal());
+    let id = row.try_get(0)?;
     Ok(Last {
         id,
-        pending,
-        attempted: row.get(1),
+        pending: unfinished(sql, tenant, &[id]).await?,
+        tried: row.try_get(1)?,
     })
+}
+
+async fn unfinished(sql: &impl GenericClient, tenant: i64, jobs: &[i64]) -> Result<bool> {
+    Ok(bilibi_queue::states(sql, tenant, jobs)
+        .await?
+        .iter()
+        .any(|job| !job.state.terminal()))
+}
+
+/// Whether the order may be marked as sent by hand, for the review and the
+/// write alike.
+pub(crate) async fn check_manual_send(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    o: &Order,
+) -> Result<std::result::Result<(), Refusal>> {
+    if let Err(refusal) = crate::order_lifecycle::check_send(o) {
+        return Ok(Err(refusal));
+    }
+    let last = match client.transaction() {
+        Some(tx) => last(tx, tenant, o).await?,
+        None => last(client.sql_client().await?, tenant, o).await?,
+    };
+    Ok(if last.pending {
+        Err(Refusal::EmailPending)
+    } else {
+        Ok(())
+    })
+}
+
+/// Refuses a change to an order that is leaving Bilibi at this moment. The
+/// worker marks the attempt under the company lock, then calls the relay
+/// without holding a connection (Queue and Mail both require that), so the
+/// mark is what keeps the order as reviewed until it is recorded as sent.
+pub(crate) async fn check_not_leaving(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    o: &Order,
+) -> Result<std::result::Result<(), Refusal>> {
+    if o.status != crate::OrderStatus::Approved {
+        return Ok(Ok(()));
+    }
+    let (company, order) = (o.company_id, Some(o.id));
+    let leaving = match client.transaction() {
+        Some(tx) => leaving(tx, tenant, company, order, None).await?,
+        None => leaving(client.sql_client().await?, tenant, company, order, None).await?,
+    };
+    Ok(if leaving {
+        Err(Refusal::EmailPending)
+    } else {
+        Ok(())
+    })
+}
+
+/// Whether an email of this order, or of any order of this supplier, was
+/// handed to the relay and has not been answered yet.
+pub(crate) async fn leaving(
+    sql: &impl GenericClient,
+    tenant: i64,
+    company: i64,
+    order: Option<i64>,
+    supplier: Option<i64>,
+) -> Result<bool> {
+    let jobs: Vec<i64> = sql
+        .query(
+            "SELECT e.job_id FROM supply_chain_purchasing_order_emails e
+             JOIN supply_chain_purchasing_orders o
+               ON o.id=e.order_id AND o.tenant_id=e.tenant_id AND o.company_id=e.company_id
+             WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.attempted AND o.status='approved'
+               AND ($3::bigint IS NULL OR o.id=$3) AND ($4::bigint IS NULL OR o.supplier_id=$4)
+             ORDER BY e.job_id DESC LIMIT 1000",
+            &[&tenant, &company, &order, &supplier],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok(row.try_get(0)?))
+        .collect::<Result<_>>()?;
+    unfinished(sql, tenant, &jobs).await
 }
 
 impl Delivery {
@@ -155,36 +282,33 @@ impl Delivery {
         sql: &Transaction<'_>,
         scope: &Scope,
         o: &Order,
-        to: Address,
-        prior: i64,
-    ) -> Result<Review> {
+        prior: &Last,
+    ) -> Result<std::result::Result<Review, Refusal>> {
+        let to = match recipient(o) {
+            Ok(to) => to,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let lines = match details(o) {
+            Ok(lines) => lines,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let buyer = bilibi_company::identity(sql, scope, o.company_id)
             .await?
             .ok_or(Error::NotFound)?;
         let supplier = o.supplier.as_ref().ok_or(Error::NotFound)?;
-        let number = o.order_number.to_string();
-        let words = self
-            .templates
-            .wording(
-                sql,
-                scope,
-                TEMPLATE,
-                Some(buyer.id),
-                "en",
-                (
-                    &[
-                        ("buyer", Fact::Text(&buyer.display_name)),
-                        ("supplier", Fact::Text(&supplier.name)),
-                        ("number", Fact::Text(&number)),
-                    ],
-                    &[],
-                ),
-            )
-            .await?;
+        // Packaged wording: what was reviewed is what is sent.
+        let words = self.templates.platform_wording(
+            TEMPLATE,
+            &[
+                ("buyer", Fact::Text(&buyer.display_name)),
+                ("supplier", Fact::Text(&supplier.name)),
+                ("number", Fact::Text(&o.order_number.to_string())),
+            ],
+        )?;
         let message = Message::text(
             to,
             words["subject"].clone(),
-            format!("{}\n\n{}", words["intro"], details(o)),
+            format!("{}\n\n{lines}", words["intro"]),
         );
         let facts = json!([
             o.company_id,
@@ -204,12 +328,14 @@ impl Delivery {
                 .collect()
         };
         let fingerprint = digest(facts.to_string());
-        let expected = digest(format!("{prior}:{fingerprint}"));
-        Ok(Review {
+        let expected = digest(format!("{}:{fingerprint}", prior.id));
+        Ok(Ok(Review {
             message,
+            total: total(o),
             expected,
+            tried: prior.tried,
             fingerprint,
-        })
+        }))
     }
     pub async fn review(
         &self,
@@ -217,13 +343,9 @@ impl Delivery {
         scope: &Scope,
         o: &Order,
     ) -> Result<std::result::Result<Review, Refusal>> {
-        if let Err(r) = crate::order_lifecycle::check_send(o) {
-            return Ok(Err(r));
+        if let Err(refusal) = crate::order_lifecycle::check_send(o) {
+            return Ok(Err(refusal));
         }
-        let to = match recipient(o) {
-            Ok(to) => to,
-            Err(r) => return Ok(Err(r)),
-        };
         if self.mailer.ready_on(sql.client()).await.is_err() {
             return Ok(Err(Refusal::MailUnavailable));
         }
@@ -231,7 +353,7 @@ impl Delivery {
         if prior.pending {
             return Ok(Err(Refusal::EmailPending));
         }
-        Ok(Ok(self.compose(sql, scope, o, to, prior.id).await?))
+        self.compose(sql, scope, o, &prior).await
     }
     pub async fn enqueue(
         &self,
@@ -310,18 +432,26 @@ impl Delivery {
         if !crate::agent_operations::guard::open(&mut tx, scope, company, MANAGE_ORDERS).await? {
             return Err(Error::Forbidden);
         }
+        // The lock can be a long wait: a permission taken away meanwhile
+        // stops the email.
+        crate::authorize(tx.sql(), scope, company, crate::VIEW).await?;
+        crate::authorize(tx.sql(), scope, company, MANAGE_ORDERS).await?;
         let order = crate::orders::get(tx.sql(), scope, company, id)
             .await?
             .ok_or(Error::NotFound)?;
         crate::order_lifecycle::check_send(&order).map_err(|_| Error::Conflict)?;
         let prior = last(tx.sql(), tenant, &order).await?;
-        if prior.id != job || prior.attempted {
+        if prior.id != job || self.mailer.ready_on(tx.sql().client()).await.is_err() {
             return Err(Error::Conflict);
         }
-        let address = recipient(&order).map_err(|_| Error::Conflict)?;
-        let review = self.compose(tx.sql(), scope, &order, address, job).await?;
+        let review = self
+            .compose(tx.sql(), scope, &order, &prior)
+            .await?
+            .map_err(|_| Error::Conflict)?;
         // Claim once *before* SMTP. A crash after handoff is ambiguous, so
         // even an operator retry of this job must not send another copy.
+        // From this commit until the job ends, `leaving` keeps the order and
+        // the supplier's address as they are.
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let count = sql
@@ -348,8 +478,23 @@ impl Delivery {
         })
         .await?;
         tx.commit().await?;
+        // Nothing after the claim may be retried.
+        self.hand_over(db, execution, &order, &review.message)
+            .await
+            .map_err(|_| Error::Conflict)
+    }
+
+    async fn hand_over(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        order: &Order,
+        message: &Message,
+    ) -> Result<()> {
+        let scope = execution.scope().ok_or(Error::Unauthorized)?;
+        let (company, id) = (order.company_id, order.id);
         self.mailer
-            .deliver_for(db, tenant, &review.message)
+            .deliver_for(db, scope.tenant(), message)
             .await
             .map_err(|_| Error::Conflict)?;
 
@@ -363,7 +508,7 @@ impl Delivery {
         let current = crate::orders::get(tx.sql(), scope, company, id)
             .await?
             .ok_or(Error::NotFound)?;
-        if revision(&current) != revision(&order) {
+        if current.amendment_count != order.amendment_count {
             return Err(Error::Conflict);
         }
         let before = crate::order_events::before(&tx, company, id).await?;

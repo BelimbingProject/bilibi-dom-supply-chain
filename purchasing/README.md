@@ -312,19 +312,31 @@ In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
 `body`. Include the preview’s `expected` value when committing. The recipient
 always comes from that buying company's supplier. To correct it, use
 `supply_chain.purchasing.supplier.update` with `email` and `expected_email`
-(the saved address, or an empty string for a missing address).
+(the saved address, or an empty string for a missing address) and no other
+change.
 
 The email includes current lines, prices, tax, totals and expected delivery.
-Internal notes, custom fields and freight estimates stay out. The order stays
-approved while Base Queue waits to deliver the email. Check **Email** on the
-order or `email_status` in `order.get`. Base Mail acceptance moves the order
-to sent and records the transition in History. This does not prove receipt.
+Internal notes, custom fields and freight estimates stay out. Its wording is
+packaged, so the email sent is the one reviewed. When an order still has the
+total saved by migration 010 and its lines add up to a different figure, a
+**Rounding** line shows the difference and the approved total stays.
+
+The order stays approved while Base Queue waits to deliver the email. Check
+**Email** on the order or `email_status` in `order.get`. Base Mail acceptance
+moves the order to sent and records the transition in History. This does not
+prove receipt.
+
+- **Before it leaves**: Queue takes the company lock and checks the
+  permissions, approved order, supplier address and rendered message again. A
+  changed address or order cancels the email and needs a new review.
+- **While it leaves**: amending or cancelling the order, and changing the
+  supplier's email or active state, are refused until the email is answered.
+  This normally takes a few seconds.
+- **If the outcome is uncertain**: no retry sends another copy. The order says
+  an email was already tried, and a later email that fails does not hide that.
+  Check with the supplier, then email it again or use **Mark as sent**.
 
 Migration 019 adds an attempt record without changing existing orders.
-Queue checks the live permissions, approved revision, supplier and rendered
-message before dispatch. A changed destination or order needs a new review.
-Once dispatch starts, retries cannot send another copy. If the outcome is
-uncertain, check with the supplier before sending again.
 
 ### Purchase returns
 

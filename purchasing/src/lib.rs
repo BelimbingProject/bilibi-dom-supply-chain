@@ -139,7 +139,10 @@ pub enum Refusal {
     SupplierInactive,
     SupplierEmail,
     MailUnavailable,
+    /// An email of the order is queued or on its way to the supplier.
     EmailPending,
+    /// The order's amounts are too large to add up exactly.
+    EmailTotals,
     TaxCodeNotFound,
     RequestNotFound,
     OrderNotFound,
@@ -191,7 +194,10 @@ impl Refusal {
             Self::SupplierNotFound => "That supplier is no longer available.".into(),
             Self::MailUnavailable => "Ask your administrator to set up outgoing email.".into(),
             Self::SupplierEmail => "Add a valid supplier email on the purchase order.".into(),
-            Self::EmailPending => "Refresh the order to check the queued email.".into(),
+            Self::EmailPending => {
+                "An order is being emailed to this supplier. Try again in a moment.".into()
+            }
+            Self::EmailTotals => "Amend the order with smaller amounts to email it.".into(),
             Self::SupplierInactive => "Choose an active supplier.".into(),
             Self::TaxCodeNotFound => "That tax code is no longer available.".into(),
             Self::RequestNotFound => "That purchase request is no longer available.".into(),

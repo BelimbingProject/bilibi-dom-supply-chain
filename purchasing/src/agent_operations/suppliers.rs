@@ -199,6 +199,26 @@ fn check_email(input: &Value, previous: Option<&str>) -> Result<()> {
 }
 
 fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
+    if let Some(email) = input.get("email") {
+        if let Some(other) = ["active", "party_kind", "party_id"]
+            .into_iter()
+            .find(|field| input.get(*field).is_some())
+        {
+            return Err(bilibi_agent_api::invalid(
+                other,
+                "Change the email on its own, then make the other change.",
+            ));
+        }
+        let email = bilibi_mail::Address::new(None, email.as_str().unwrap_or_default())
+            .map_err(|_| {
+                bilibi_agent_api::invalid("email", "Enter a valid supplier email address.")
+            })?
+            .email;
+        return Ok(SupplierChanges {
+            email: Some(email),
+            ..SupplierChanges::default()
+        });
+    }
     let linking = input.get("party_kind").is_some() || input.get("party_id").is_some();
     let party = if linking {
         let kind = input["party_kind"]
@@ -209,23 +229,12 @@ fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
     } else {
         None
     };
-    let email = input
-        .get("email")
-        .map(|e| {
-            bilibi_mail::Address::new(None, e.as_str().unwrap_or_default())
-                .map(|a| a.email)
-                .map_err(|_| {
-                    bilibi_agent_api::invalid("email", "Enter a valid supplier email address.")
-                })
-        })
-        .transpose()?;
-    let active = if (linking || email.is_some()) && input.get("active").is_none() {
+    let active = if linking && input.get("active").is_none() {
         None
     } else {
         Some(active(input)?)
     };
     Ok(SupplierChanges {
-        email,
         active,
         party,
         ..SupplierChanges::default()
@@ -355,7 +364,7 @@ pub(crate) fn supplier_update_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "active":{"type":"boolean","description":"Required unless linking or changing email."},
-        "email":{"type":"string","maxLength":255,"description":"New supplier email. Include expected_email."},
+        "email":{"type":"string","maxLength":255,"description":"New supplier email. Send it with expected_email and no other change."},
         "expected_email":{"type":"string","description":"Current supplier email or an empty string if missing."},
         "party_kind":{"type":"string","enum":["company","person"],"description":"Link an unlinked supplier; send with party_id."},
         "party_id":{"type":"integer","minimum":1,"description":"A current Core vendor of this company. A supplier with no records that holds it is deactivated and gives it up."}

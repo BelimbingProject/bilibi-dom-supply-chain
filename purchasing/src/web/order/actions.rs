@@ -71,41 +71,45 @@ impl OrderPage {
             .map(|reference| ("Opening reference", Html::text(reference)));
         render(&Facts {
             id: "order-facts",
-            items: [
-                ("Supplier", Html::text(supplier(o))),
-                (
-                    "Supplier reference",
-                    Html::text(o.reference.as_deref().unwrap_or("—")),
-                ),
-                (
-                    "Expected delivery",
-                    super::super::lists::expected_delivery(&self.display, o, self.today)?,
-                ),
-                (
-                    "From request",
-                    Html::text(
-                        &o.purchase_request_number
-                            .map_or("—".into(), |v| format!("PR #{v}")),
+            // First, beside the button it is about, also on a phone.
+            items: self
+                .email
+                .label()
+                .map(|label| ("Email", Html::text(label)))
+                .into_iter()
+                .chain([
+                    ("Supplier", Html::text(supplier(o))),
+                    (
+                        "Supplier reference",
+                        Html::text(o.reference.as_deref().unwrap_or("—")),
                     ),
-                ),
-                ("Subtotal", Html::text(&money(o.subtotal))),
-                ("Tax", Html::text(&money(o.tax_total))),
-                ("Total", Html::text(&money(o.total))),
-                ("Expected charges", Html::text(&charges_line)),
-                ("Amendments", Html::text(&o.amendment_count.to_string())),
-                ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
-                ("Custom fields", Html::text(&self.custom_line)),
-            ]
-            .into_iter()
-            .chain(self.email.label().map(|label| ("Email", Html::text(label))))
-            .chain(approval_fact)
-            .chain(opening)
-            .map(|(title, value)| Fact {
-                title,
-                value,
-                ..Fact::default()
-            })
-            .collect(),
+                    (
+                        "Expected delivery",
+                        super::super::lists::expected_delivery(&self.display, o, self.today)?,
+                    ),
+                    (
+                        "From request",
+                        Html::text(
+                            &o.purchase_request_number
+                                .map_or("—".into(), |v| format!("PR #{v}")),
+                        ),
+                    ),
+                    ("Subtotal", Html::text(&money(o.subtotal))),
+                    ("Tax", Html::text(&money(o.tax_total))),
+                    ("Total", Html::text(&money(o.total))),
+                    ("Expected charges", Html::text(&charges_line)),
+                    ("Amendments", Html::text(&o.amendment_count.to_string())),
+                    ("Notes", Html::text(o.notes.as_deref().unwrap_or("—"))),
+                    ("Custom fields", Html::text(&self.custom_line)),
+                ])
+                .chain(approval_fact)
+                .chain(opening)
+                .map(|(title, value)| Fact {
+                    title,
+                    value,
+                    ..Fact::default()
+                })
+                .collect(),
         })
     }
 
@@ -159,7 +163,7 @@ impl OrderPage {
                             .attr("maxlength", "255"),
                         render(&Button {
                             button_type: "submit",
-                            body: Html::text("Save email and review"),
+                            body: Html::text("Save and email supplier"),
                             ..Button::default()
                         })?,
                     ));

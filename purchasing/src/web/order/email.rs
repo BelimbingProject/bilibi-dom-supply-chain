@@ -2,7 +2,7 @@
 use super::{Action, Db, Error, Order, OrderPage, Pending, Result, Scope};
 use crate::agent_operations::{email, orders, suppliers};
 use bilibi_agent_api::page::Call;
-use serde_json::json;
+use serde_json::{json, Value};
 
 impl OrderPage {
     pub(super) async fn review_email(
@@ -31,7 +31,8 @@ impl OrderPage {
                     action: Action::Email,
                     revision: Some(revision),
                     expected: Some(preview["expected"].as_str().ok_or(Error::Internal)?.into()),
-                    reason: preview["to"].as_str().ok_or(Error::Internal)?.into(),
+                    email: Some(question(preview).ok_or(Error::Internal)?),
+                    reason: String::new(),
                 });
             }
             Ok(response) => {
@@ -97,4 +98,21 @@ impl OrderPage {
         }
         Ok(())
     }
+}
+
+/// Every fact of the confirmation comes from the one preview it will commit.
+fn question(preview: &Value) -> Option<(String, String)> {
+    let to = preview["to"].as_str()?;
+    Some((
+        format!(
+            "Email purchase order #{} for {} to {}?",
+            preview["order_number"].as_i64()?,
+            preview["total"].as_str()?,
+            preview["supplier"].as_str()?,
+        ),
+        match preview["warning"].as_str() {
+            Some(warning) => format!("{to}. {warning}"),
+            None => to.to_owned(),
+        },
+    ))
 }

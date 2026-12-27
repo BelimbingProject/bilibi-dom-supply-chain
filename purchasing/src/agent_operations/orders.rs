@@ -440,15 +440,23 @@ async fn preview_decision(
 }
 
 async fn preview_send(client: &dyn OperationClient, scope: &Scope, input: &Value) -> Result<Value> {
-    preview_decision(
+    let mut reviewed = preview_transition(
         client,
         scope,
         input,
         MANAGE_ORDERS,
         "Mark purchase order as sent without emailing",
-        order_lifecycle::check_send,
     )
-    .await
+    .await?;
+    let company = id(input, "company_id")?;
+    let current = current_order(client, scope, company, id(input, "order_id")?).await?;
+    check_revision(input, &revision(&current))?;
+    let checked = crate::order_email::check_manual_send(client, scope.tenant(), &current)
+        .await
+        .map_err(db)?;
+    sql_refusal(scope, checked)?;
+    reviewed["record"] = order_record(&current);
+    Ok(reviewed)
 }
 
 async fn commit_send(

@@ -4,7 +4,7 @@ use super::{
     support::{archived, check_revision, db, id, review_record, sql_refusal},
 };
 use crate::{
-    order_email::{Delivery, Review, DELIVERY},
+    order_email::{Delivery, Review, DELIVERY, PENDING, TRIED},
     Order, MANAGE_ORDERS,
 };
 use bilibi_agent_api::{json::Output, OperationClient, Result};
@@ -132,7 +132,12 @@ async fn preview(client: &dyn OperationClient, scope: &Scope, input: &Value) -> 
         input,
     )
     .await?;
+    result["order_number"] = json!(order.order_number);
     result["supplier"] = json!(order.supplier.map(|s| s.name));
+    result["total"] = json!(mail.total);
+    if mail.tried {
+        result["warning"] = json!(TRIED);
+    }
     result["to"] = json!(mail.message.to[0].email);
     result["subject"] = json!(mail.message.subject);
     result["body"] = json!(mail.message.text);
@@ -154,7 +159,7 @@ async fn commit(tx: &mut MutationTransaction<'_>, scope: &Scope, input: &Value) 
             "Review the email before sending it.",
         ));
     }
-    let result = json!({"record":{"order_id":order.id,"to":mail.message.to[0].email,"email_status":"Queued"}});
+    let result = json!({"record":{"order_id":order.id,"to":mail.message.to[0].email,"email_status":PENDING}});
     delivery()?
         .enqueue(tx, scope, &order, mail)
         .await

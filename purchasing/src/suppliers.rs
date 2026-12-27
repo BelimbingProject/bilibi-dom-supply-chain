@@ -747,6 +747,12 @@ pub(crate) async fn prepare_update(
         Ok(next) => next,
         Err(errors) => return Ok(Err(Refusal::Invalid(errors))),
     };
+    if (next.email != current.email || next.active != current.active)
+        && crate::order_email::leaving(client, scope.tenant(), company_id, None, Some(supplier_id))
+            .await?
+    {
+        return Ok(Err(Refusal::EmailPending));
+    }
     let link = match &changes.party {
         None => None,
         Some((kind, id)) => match linkable(client, scope, parties, &current, kind, *id).await? {

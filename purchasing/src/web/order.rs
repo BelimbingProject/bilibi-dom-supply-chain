@@ -55,6 +55,9 @@ impl Action {
 struct Pending {
     action: Action,
     reason: String,
+    /// The question and detail of the email that was previewed, never read
+    /// again from the page's own copy of the order.
+    email: Option<(String, String)>,
     revision: Option<String>,
     expected: Option<String>,
 }
@@ -390,6 +393,7 @@ impl OrderPage {
                         action,
                         revision,
                         expected,
+                        email: None,
                         reason: text(payload, "reason").chars().take(4096).collect(),
                     });
                 } else if let Some(pending) = self.pending.take() {
@@ -428,7 +432,7 @@ impl OrderPage {
             Action::Email => (
                 crate::agent_operations::email::KEY,
                 None,
-                "Order queued for email.",
+                "The order is being emailed.",
             ),
             Action::Send => (
                 crate::agent_operations::orders::SEND,
@@ -482,21 +486,32 @@ impl OrderPage {
                 body: Html::text("Check email status"),
                 ..Button::default()
             })?);
-        } else if self.can_manage
-            && self.order.as_ref().is_some_and(|order| {
-                order.status == OrderStatus::Approved
-                    && crate::order_email::recipient(order).is_ok()
-            })
+        } else if let Some(order) = self
+            .order
+            .as_ref()
+            .filter(|order| self.can_manage && order.status == OrderStatus::Approved)
         {
-            back.push(&render(&Button {
-                id: "order-email",
-                variant: bilibi_ui::ButtonVariant::Primary,
-                event: "transition",
-                name: "action",
-                value: Action::Email.key(),
-                body: Html::text("Email supplier"),
-                ..Button::default()
-            })?);
+            let to = crate::order_email::recipient(order);
+            if matches!(to, Err(crate::Refusal::SupplierEmail)) && self.can_configure {
+                // The address is asked for below, with the other actions.
+                back.push(&render(&Button {
+                    id: "order-email-address",
+                    variant: bilibi_ui::ButtonVariant::Primary,
+                    href: "#supplier-email",
+                    body: Html::text("Email supplier"),
+                    ..Button::default()
+                })?);
+            } else if to.is_ok() {
+                back.push(&render(&Button {
+                    id: "order-email",
+                    variant: bilibi_ui::ButtonVariant::Primary,
+                    event: "transition",
+                    name: "action",
+                    value: Action::Email.key(),
+                    body: Html::text("Email supplier"),
+                    ..Button::default()
+                })?);
+            }
         }
         if let Some(approval_id) = self.order.as_ref().and_then(|o| o.approval_request_id) {
             back.push(&render(&Button {
@@ -707,7 +722,11 @@ impl OrderPage {
                 )?;
             }
             view.dialog = match self.pending.as_ref() {
-                Some(pending) => super::order_confirm::dialog(o, pending.action, &pending.reason)?,
+                Some(Pending {
+                    email: Some((question, detail)),
+                    ..
+                }) => super::order_confirm::email(question, detail)?,
+                Some(pending) => super::order_confirm::dialog(o, pending.action)?,
                 None => Html::EMPTY,
             };
         }
