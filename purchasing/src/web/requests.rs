@@ -10,11 +10,11 @@
 //! action held on the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
-use super::{can, capabilities, or_empty, render, Core, Flash};
+use super::{can, can_open_approval_rules, capabilities, or_empty, render, Core, Flash};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, CONFIGURE,
-    MANAGE_ORDERS, MANAGE_REQUESTS,
+    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, MANAGE_ORDERS,
+    MANAGE_REQUESTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -103,7 +103,7 @@ pub(super) struct Requests {
     list: ListState,
     columns: ListColumns,
     rows_changed: bool,
-    can_configure: bool,
+    can_manage_rules: bool,
     can_manage: bool,
     creating: bool,
     actions: RequestActions,
@@ -155,7 +155,7 @@ impl Requests {
             list: parse(query)?,
             columns,
             rows_changed: true,
-            can_configure: false,
+            can_manage_rules: false,
             can_manage: false,
             creating: false,
             actions: RequestActions::default(),
@@ -184,7 +184,7 @@ impl Requests {
     pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         let granted = capabilities(db, &self.core, scope).await?;
-        self.can_configure = granted.contains(CONFIGURE);
+        self.can_manage_rules = can_open_approval_rules(&granted);
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         (self.definitions, self.custom_controls) =
             crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
@@ -468,7 +468,7 @@ impl Requests {
             .collect();
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;
-        if self.can_configure {
+        if self.can_manage_rules {
             let mut rules_query =
                 HashMap::from([("case".to_owned(), crate::REQUEST_APPROVAL_CASE.to_owned())]);
             if !selected.is_empty() {

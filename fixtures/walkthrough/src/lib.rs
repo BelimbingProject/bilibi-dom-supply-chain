@@ -22,6 +22,7 @@
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
+mod approval_grants;
 mod companies;
 mod enhancements;
 mod fine_prices;
@@ -1696,6 +1697,7 @@ pub async fn run(url: &str) -> Result<()> {
         Error::Internal
     })?;
     enhancements::run(db, &services, &purchasing, &manager).await?;
+    approval_grants::run(db, &services, &admin).await?;
     scm_pr2::run(db, &services, &purchasing, &manager, &admin).await?;
     fine_prices::run(db, &services, &admin)
         .await

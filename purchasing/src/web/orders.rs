@@ -1,10 +1,10 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
-use super::{can, id, or_empty, render, text, Core, Flash};
+use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
-    CONFIGURE, MANAGE_ORDERS,
+    MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -106,7 +106,7 @@ pub(super) struct Orders {
     columns: ListColumns,
     rows_changed: bool,
     can_manage: bool,
-    can_configure: bool,
+    can_manage_rules: bool,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -155,7 +155,7 @@ impl Orders {
             .map_err(|_| Error::Internal)?,
             rows_changed: true,
             can_manage: false,
-            can_configure: false,
+            can_manage_rules: false,
             creating: false,
             framed,
             form: HashMap::new(),
@@ -188,8 +188,9 @@ impl Orders {
             .is_some_and(|value| value == "overdue")
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
-        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        let granted = capabilities(db, &self.core, scope).await?;
+        self.can_manage = granted.contains(MANAGE_ORDERS);
+        self.can_manage_rules = can_open_approval_rules(&granted);
         self.display = self.core.display_context(db, scope).await?;
         let current = scope.current_company().map(|id| id.get());
         self.today = super::today(db, scope.tenant(), current).await?;
@@ -661,7 +662,7 @@ impl Orders {
         )?;
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;
-        if self.can_configure {
+        if self.can_manage_rules {
             let mut rules_query =
                 HashMap::from([("case".to_owned(), crate::ORDER_APPROVAL_CASE.to_owned())]);
             if !selected.is_empty() {

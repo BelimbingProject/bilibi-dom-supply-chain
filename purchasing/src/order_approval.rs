@@ -62,7 +62,7 @@ pub(crate) const PURCHASE_ORDER_CASE: ApprovalCase = ApprovalCase {
     default_policy,
     recall_capability: MANAGE_ORDERS,
     delegation_capability: APPROVE_ORDERS,
-    policy_capability: CONFIGURE,
+    policy_capability: crate::MANAGE_APPROVAL_RULES,
     review_capability: CONFIGURE,
     policy_contract: POLICY_CONTRACT,
     recall_contract: RECALL_CONTRACT,
@@ -101,9 +101,8 @@ bilibi_workflow::declare_approval_case!(
     )]
 );
 
-/// Default single-stage approval policy for purchase orders. Published only
-/// when an administrator saves rules on `/workflow/approval-rules` or via the
-/// `supply_chain.purchasing.order.approval.rules` operation.
+/// Returns the default single-stage policy for purchase orders. Workflow
+/// publishes it only when a user explicitly saves the rules.
 pub fn default_order_approval_rules() -> ApprovalPolicy {
     default_policy(&PURCHASE_ORDER_CASE)
 }
@@ -440,7 +439,8 @@ fn capability(access: ApprovalAccess) -> &'static str {
         ApprovalAccess::Read => VIEW,
         ApprovalAccess::Submit | ApprovalAccess::Recall => MANAGE_ORDERS,
         ApprovalAccess::Decide | ApprovalAccess::Delegate => APPROVE_ORDERS,
-        ApprovalAccess::Policy | ApprovalAccess::Review => CONFIGURE,
+        ApprovalAccess::Policy => PURCHASE_ORDER_CASE.policy_capability,
+        ApprovalAccess::Review => CONFIGURE,
     }
 }
 

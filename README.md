@@ -157,8 +157,11 @@ APP_ORIGIN=http://localhost:3000 cargo run -p bilibi-web -- run
 Sign in at <http://localhost:3000> as `manager@example.test` (password
 `bilibi-dev`): the sidebar shows the Supply chain menu with Purchase requests, Purchase orders, Price agreements, Purchase returns, Delivery notices, Transfer orders, Picking lists, Packing lists and Suppliers.
 On Suppliers, add a supplier or tax code, repeat a code (refused), and
-deactivate one. On Purchase requests, save a draft with lines and confirm it. With no purchase-request approval rule published, that approves the request. Draft an order from an approved
-request, including Forklift service or Pallet wrap, with an active supplier and a currency, and cancel one; switch the
+deactivate one. On Purchase requests, save a draft with lines in Company 001
+and choose **Send for approval**. Open the Workflow approval to see the stages
+that apply under the walkthrough's published rule. To try **Create order**,
+use the already approved Forklift service or Pallet wrap request. Draft the
+order with an active supplier and a currency. Cancel a draft order, switch the
 status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and confirm it. With no purchase-order approval rule published, that confirms the order. Then mark it sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
 `viewer@example.test` holds no Supply Chain capability: no Supply chain menu,
 and every Purchasing and Warehouse page answers 403.

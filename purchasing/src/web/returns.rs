@@ -2,8 +2,8 @@
 //! The single-return page at `/supply-chain/purchase-returns/{id}` lives in
 //! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
-use super::{can, id, render, text, Core, Flash};
-use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, CONFIGURE, MANAGE_ORDERS};
+use super::{can, can_open_approval_rules, id, render, text, Core, Flash};
+use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -66,7 +66,7 @@ pub(super) struct Returns {
     core: Arc<Core>,
     framed: bool,
     can_manage: bool,
-    can_configure: bool,
+    can_manage_rules: bool,
     creating: bool,
     form: HashMap<String, String>,
     order: Option<Order>,
@@ -96,7 +96,7 @@ impl Returns {
             core,
             framed,
             can_manage: false,
-            can_configure: false,
+            can_manage_rules: false,
             creating: form.contains_key("return[order_id]"),
             form,
             order: None,
@@ -130,7 +130,7 @@ impl Returns {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let capabilities = super::capabilities(db, &self.core, scope).await?;
         self.can_manage = capabilities.contains(MANAGE_ORDERS);
-        self.can_configure = capabilities.contains(CONFIGURE);
+        self.can_manage_rules = can_open_approval_rules(&capabilities);
         self.creating &= self.can_manage;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
@@ -536,7 +536,7 @@ impl Returns {
         )?;
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;
-        if self.can_configure {
+        if self.can_manage_rules {
             let mut rules_query =
                 HashMap::from([("case".to_owned(), crate::RETURN_APPROVAL_CASE.to_owned())]);
             if !selected.is_empty() {
