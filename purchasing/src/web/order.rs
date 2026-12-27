@@ -354,7 +354,7 @@ impl OrderPage {
                     };
                     if matches!(action, Action::Email) {
                         self.review_email(db, scope, credential, &order).await?;
-                        return Ok(false);
+                        return Ok(true);
                     }
                     let (action, revision, expected) = if matches!(action, Action::Submit { .. }) {
                         let c = db.get_mut_to_read().await?;
