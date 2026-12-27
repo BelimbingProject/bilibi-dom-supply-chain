@@ -116,7 +116,7 @@ pub async fn run(
             .await
             .map_err(|_| Error::Invalid)?;
         users
-            .set_desk(db, admin, COMPANY, person.id.get(), true)
+            .set_desk(db, admin, COMPANY, executive_id, true)
             .await?;
         let auth = services
             .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")

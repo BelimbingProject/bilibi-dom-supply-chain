@@ -340,7 +340,7 @@ async fn staff_admin(
         .await
         .map_err(|_| bilibi_database::Error::Invalid)?;
     users
-        .set_desk(db, &operator, COMPANY, person.id.get(), true)
+        .set_desk(db, &operator, COMPANY, admin.user(), true)
         .await?;
     Ok(())
 }
