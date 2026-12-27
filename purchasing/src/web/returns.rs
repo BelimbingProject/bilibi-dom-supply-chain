@@ -187,21 +187,14 @@ impl Returns {
             );
             let number =
                 params::positive_id(self.form.get("return[order_number]").map(String::as_str));
-            // Keep the fields the buyer saw until they change orders. A receipt
-            // reversal during a refresh must not remove a quantity from the
-            // next submit. The shared write checks every line under lock.
-            if !self.order.as_ref().is_some_and(|order| {
-                Some(order.company_id) == company && Some(order.order_number) == number
-            }) {
-                self.order = match (company, number) {
-                    (Some(company), Some(number)) => {
-                        purchasing
-                            .find_order_by_number(db, scope, company, number)
-                            .await?
-                    }
-                    _ => None,
-                };
-            }
+            self.order = match (company, number) {
+                (Some(company), Some(number)) => {
+                    purchasing
+                        .find_order_by_number(db, scope, company, number)
+                        .await?
+                }
+                _ => None,
+            };
         } else {
             self.order = None;
         }
@@ -398,15 +391,22 @@ impl Returns {
         let lines: Vec<Field> = self
             .order
             .iter()
-            .filter(|o| {
-                !o.opening
+            .filter(|order| {
+                !order.opening
                     && matches!(
-                        o.status,
+                        order.status,
                         OrderStatus::PartiallyReceived | OrderStatus::Closed
                     )
             })
             .flat_map(|order| order.lines.iter())
-            .filter(|line| line.received_quantity > Decimal::ZERO)
+            // Keep an entered quantity visible even if its receipt was reversed.
+            .filter(|line| {
+                line.received_quantity > Decimal::ZERO
+                    || self
+                        .form
+                        .get(&format!("return[quantity][{}]", line.id))
+                        .is_some_and(|qty| !qty.trim().is_empty())
+            })
             .map(|line| {
                 let name = format!("return[quantity][{}]", line.id);
                 Field::named(&name)

@@ -16,7 +16,15 @@ pub(crate) async fn open(
 ) -> Result<bool> {
     authorize(tx.sql(), scope, company_id, crate::VIEW).await?;
     authorize(tx.sql(), scope, company_id, capability).await?;
-    match bilibi_company::require_writable(tx.sql(), scope, company_id, true).await {
+    lock_company(tx.sql(), scope, company_id).await
+}
+
+pub(crate) async fn lock_company(
+    sql: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<bool> {
+    match bilibi_company::require_writable(sql, scope, company_id, true).await {
         Ok(_) => Ok(true),
         Err(WriteError::Archived) => Ok(false),
         Err(WriteError::NotFound) => Err(Error::NotFound),

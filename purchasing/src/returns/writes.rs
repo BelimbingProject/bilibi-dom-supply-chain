@@ -178,8 +178,9 @@ async fn reload(
         .ok_or(Error::Internal)
 }
 
-async fn check_returnable_order(
+pub(crate) async fn check_returnable_order(
     client: &(impl GenericClient + Sync),
+    scope: &Scope,
     goods: &GoodsReturn,
     order: &Order,
 ) -> Result<std::result::Result<Vec<(OrderLine, Decimal)>, Refusal>> {
@@ -198,6 +199,15 @@ async fn check_returnable_order(
     if goods.lines.is_empty() {
         return Ok(Err(Refusal::NoLines));
     }
+    let reservations = reserved(
+        client,
+        scope,
+        goods.company_id,
+        goods.order_id,
+        goods.id,
+        !goods.approval_pending,
+    )
+    .await?;
     let mut applied = Vec::with_capacity(goods.lines.len());
     for line in &goods.lines {
         let Some(order_line) = order
@@ -210,11 +220,19 @@ async fn check_returnable_order(
                 "is not a current line of this order",
             )])));
         };
-        let held = reserved(client, goods.company_id, order_line.id, goods.id).await?;
+        let held = reservations
+            .get(&order_line.id)
+            .copied()
+            .unwrap_or_default();
         if line.quantity + held > order_line.received_quantity {
             return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "quantity",
-                "is more than the received quantity still available to return",
+                format!(
+                    "Check the receipts and other returns for order line {} ({} available, {} requested).",
+                    order_line.line_number,
+                    (order_line.received_quantity - held).max(Decimal::ZERO).normalize(),
+                    line.quantity.normalize()
+                ),
             )])));
         }
         applied.push((
@@ -248,7 +266,7 @@ pub(crate) async fn check_submit(
     let Some(order) = orders::get(client, scope, company_id, goods.order_id).await? else {
         return Ok(Err(Refusal::OrderNotFound));
     };
-    if let Err(refusal) = check_returnable_order(client, &goods, &order).await? {
+    if let Err(refusal) = check_returnable_order(client, scope, &goods, &order).await? {
         return Ok(Err(refusal));
     }
     Ok(Ok((goods, order)))
@@ -388,7 +406,7 @@ pub(crate) async fn submit(
         Ok(order) => order,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let applied = match check_returnable_order(tx.sql(), &current, &order).await? {
+    let applied = match check_returnable_order(tx.sql(), scope, &current, &order).await? {
         Ok(applied) => applied,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
@@ -479,9 +497,9 @@ pub(crate) async fn apply_workflow_outcome(
             let order = locked(tx, scope, company_id, current.order_id)
                 .await?
                 .map_err(|_| Error::Conflict)?;
-            let applied = check_returnable_order(tx.sql(), &current, &order)
+            let applied = check_returnable_order(tx.sql(), scope, &current, &order)
                 .await?
-                .map_err(|_| Error::Conflict)?;
+                .map_err(|why| Error::refused(why.text()))?;
             post_locked(
                 events,
                 tx,

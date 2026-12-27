@@ -668,6 +668,108 @@ pub(crate) async fn run_proofs(
         ),
         "direct posting refuses to consume the pending return's five units",
     )?;
+    let blocked = render_page(
+        db,
+        services,
+        &logged_manager,
+        "return",
+        HashMap::from([("id".into(), after_withdraw_direct.id.to_string())]),
+        HashMap::new(),
+    )
+    .await?;
+    check(
+        blocked.contains("0 available, 1 requested")
+            && !blocked.contains("return-submit")
+            && blocked.contains("return-cancel"),
+        "show the shortage instead of offering an impossible post",
+    )?;
+
+    let one = [ReceiptLine {
+        line_id: closed_line_id,
+        quantity: Decimal::ONE,
+    }];
+    saved(
+        purchasing
+            .reverse_receipt(
+                db,
+                manager,
+                co,
+                closed_order_id,
+                &one,
+                "Correct one more unit",
+            )
+            .await?,
+        "reduce below pending quantity",
+    )?;
+    let detail = workflow
+        .approval_detail(
+            db,
+            admin,
+            pending_across_withdraw
+                .approval_request_id
+                .ok_or(Error::Invalid)?,
+        )
+        .await?;
+    check(
+        detail
+            .summary
+            .iter()
+            .any(|item| item.value.contains("4 available, 5 requested")),
+        "reviewer sees the shortage",
+    )?;
+    check(
+        matches!(vote(db, services, admin, co, pending_across_withdraw.id, true, "Verify stock").await, Err(Error::Refused(why)) if why.contains("4 available, 5 requested")),
+        "real shortage refuses approval without consuming the vote",
+    )?;
+    saved(
+        purchasing
+            .record_receipt(db, manager, co, closed_order_id, &one, Decimal::ZERO)
+            .await?,
+        "restore exactly the pending quantity",
+    )?;
+
+    // Approve while the competing draft is still open.
+    let snaps_before_approve = outbox_snapshots(db, closed_order_id).await?.len();
+    let approved_return = vote(
+        db,
+        services,
+        admin,
+        co,
+        pending_across_withdraw.id,
+        true,
+        "Verified warehouse return slip",
+    )
+    .await?;
+    let order_after_approve = purchasing
+        .get_order(db, &logged_manager, co, closed_order_id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let snaps_after_approve = outbox_snapshots(db, closed_order_id).await?;
+    let return_snap_key = format!("return:{}", pending_across_withdraw.id);
+    check(
+        approved_return.status == ReturnStatus::Posted
+            && !approved_return.approval_pending
+            && approved_return.posted_by_user_id == Some(admin.user())
+            && approved_return.approval_request_id.is_some()
+            && order_after_approve.lines[0].received_quantity == Decimal::ZERO
+            && snaps_after_approve.len() == snaps_before_approve + 1
+            && snaps_after_approve.last().unwrap()["snapshot_key"] == return_snap_key,
+        "Workflow approval posts return, decrements received quantity and publishes snapshot",
+    )?;
+    let approved_html = render_page(
+        db,
+        services,
+        &logged_manager,
+        "return",
+        HashMap::from([("id".into(), approved_return.id.to_string())]),
+        HashMap::new(),
+    )
+    .await?;
+    check(
+        approved_html.contains("Approved by") && !approved_html.contains("Posted by"),
+        "Workflow-approved return page labels Approved by",
+    )?;
+
     saved(
         purchasing
             .record_receipt(
@@ -691,48 +793,6 @@ pub(crate) async fn run_proofs(
         after_withdraw_direct.status == ReturnStatus::Posted
             && after_withdraw_direct.approval_request_id.is_none(),
         "new return after rule withdrawal posts directly in one step",
-    )?;
-
-    // Admin approves the still-pending Workflow return and it posts atomically with snapshot!
-    let snaps_before_approve = outbox_snapshots(db, closed_order_id).await?.len();
-    let approved_return = vote(
-        db,
-        services,
-        admin,
-        co,
-        pending_across_withdraw.id,
-        true,
-        "Verified warehouse return slip",
-    )
-    .await?;
-    let order_after_approve = purchasing
-        .get_order(db, &logged_manager, co, closed_order_id)
-        .await?
-        .ok_or(Error::NotFound)?;
-    let snaps_after_approve = outbox_snapshots(db, closed_order_id).await?;
-    let return_snap_key = format!("return:{}", pending_across_withdraw.id);
-    check(
-        approved_return.status == ReturnStatus::Posted
-            && !approved_return.approval_pending
-            && approved_return.posted_by_user_id == Some(admin.user())
-            && approved_return.approval_request_id.is_some()
-            && order_after_approve.lines[0].received_quantity == Decimal::new(1, 0)
-            && snaps_after_approve.len() == snaps_before_approve + 1
-            && snaps_after_approve.last().unwrap()["snapshot_key"] == return_snap_key,
-        "Workflow approval posts return, decrements received quantity and publishes snapshot",
-    )?;
-    let approved_html = render_page(
-        db,
-        services,
-        &logged_manager,
-        "return",
-        HashMap::from([("id".into(), approved_return.id.to_string())]),
-        HashMap::new(),
-    )
-    .await?;
-    check(
-        approved_html.contains("Approved by") && !approved_html.contains("Posted by"),
-        "Workflow-approved return page labels Approved by",
     )?;
 
     // 4. Unlinked submitted return (no Workflow round) completes directly with no rule
