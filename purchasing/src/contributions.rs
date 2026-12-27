@@ -219,7 +219,7 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &CAPABILITIES,
-        }, RoleDefinition::extension("tenant_admin", &[MANAGE_APPROVAL_RULES]),
+        }, RoleDefinition::extension("tenant_admin", &[MANAGE_APPROVAL_RULES, "workflow.approvals.view"]),
         RoleDefinition::staff(&STAFF_CAPABILITIES),
         RoleDefinition {
             code: "supplier_portal",

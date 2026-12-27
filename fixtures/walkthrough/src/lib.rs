@@ -22,6 +22,7 @@
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
+mod approval_grants;
 mod companies;
 mod enhancements;
 mod fine_prices;
@@ -1730,6 +1731,7 @@ pub async fn run(url: &str) -> Result<()> {
     portal::run(db, &client, &services, &admin, &manager).await?;
     supplier_links::run(db, &services, &manager, &viewer, &client).await?;
     overdue_orders::run(db, &services, &purchasing, &manager, &admin).await?;
+    approval_grants::run(db, &services, &admin).await?;
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     return_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
