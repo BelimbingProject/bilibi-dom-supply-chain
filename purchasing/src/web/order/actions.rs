@@ -97,6 +97,7 @@ impl OrderPage {
                 ("Custom fields", Html::text(&self.custom_line)),
             ]
             .into_iter()
+            .chain(self.email.label().map(|label| ("Email", Html::text(label))))
             .chain(approval_fact)
             .chain(opening)
             .map(|(title, value)| Fact {
@@ -143,12 +144,38 @@ impl OrderPage {
                 }
             }
         }
-        if self.can_manage && o.status == OrderStatus::Approved {
+        let mut contact = None;
+        if self.can_manage && o.status == OrderStatus::Approved && !self.email.pending {
+            match crate::order_email::recipient(o) {
+                Ok(_) => {} // Primary action lives in the header.
+                Err(crate::Refusal::SupplierEmail) if self.can_configure => {
+                    contact = Some((
+                        Field::named("email")
+                            .id("supplier-email")
+                            .wrapper_class("min-w-0")
+                            .label("Supplier email")
+                            .kind(InputKind::Email)
+                            .required()
+                            .attr("maxlength", "255"),
+                        render(&Button {
+                            button_type: "submit",
+                            body: Html::text("Save email and review"),
+                            ..Button::default()
+                        })?,
+                    ));
+                }
+                Err(crate::Refusal::SupplierEmail) => buttons.push(Html::text(
+                    "Ask a purchasing manager to add the supplier’s email.",
+                )),
+                Err(_) => buttons.push(Html::text(
+                    "Activate the supplier in Suppliers to email this order.",
+                )),
+            }
             buttons.push(button(
                 "order-send",
                 "Mark as sent",
                 Action::Send,
-                ButtonVariant::Primary,
+                ButtonVariant::Secondary,
             )?);
         }
         let amendable = !o.opening
@@ -224,6 +251,7 @@ impl OrderPage {
             return Ok(Html::EMPTY);
         }
         render(&Actions {
+            contact,
             buttons,
             forms,
             final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),

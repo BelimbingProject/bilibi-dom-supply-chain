@@ -17,7 +17,7 @@ use tokio_postgres::Transaction;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const KEY: &str = "supply_chain.purchasing.supplier.create";
 const CONFIGURE: &str = "supply_chain.receiving.configure";
-const CONNECTION_NAME: &str = "Supply Chain parity walkthrough";
+pub(super) const CONNECTION_NAME: &str = "Supply Chain parity walkthrough";
 const BROWSER_NAME: &str = "Parity browser";
 const AGENT_NAME: &str = "Parity agent";
 const PAGES: &str = "supply_chain/purchasing.pages";
@@ -37,9 +37,9 @@ impl PlanAuthority for Session<'_> {
     }
 }
 
-struct Agent<'a> {
-    access: &'a AgentAccess,
-    claims: AgentClaims,
+pub(super) struct Agent<'a> {
+    pub(super) access: &'a AgentAccess,
+    pub(super) claims: AgentClaims,
 }
 
 impl PlanAuthority for Agent<'_> {

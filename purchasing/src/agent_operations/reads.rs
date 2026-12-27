@@ -268,7 +268,16 @@ impl ReadHandler for OrderGet {
             let Some(row) = row else {
                 return Err(bilibi_agent_api::Error::NotFound);
             };
-            Ok(json!({"record": order_detail(&row)}).into())
+            let mut record = order_detail(&row);
+            if row.status == crate::OrderStatus::Approved {
+                let last = match held {
+                    Client::Tx(tx) => crate::order_email::last(tx, scope.tenant(), &row).await,
+                    Client::Pool(sql) => crate::order_email::last(sql, scope.tenant(), &row).await,
+                }
+                .map_err(db)?;
+                record["email_status"] = json!(last.label());
+            }
+            Ok(json!({"record":record}).into())
         })
     }
 }

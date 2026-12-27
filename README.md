@@ -131,6 +131,8 @@ from an unused duplicate, and checks that the supplier's open order is sent the
 party and stays unchanged. A missing capability, an already linked supplier and
 a vendor on a supplier with orders or a landed cost are refused.
 
+Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin order-email` on a fresh disposable database with a private empty `BILIBI_MAIL_DIR` and no SMTP configuration. It checks an AI Connect preview, a changed address, duplicate submission, the development mailbox and the sent order. It leaves approved orders for browser checks.
+
 The four-decimal price proof (`fixtures/walkthrough/src/fine_prices.rs`) takes a unit price of 0.0125 through a price agreement, a request, an order created and amended by the agent operations, the order event, a posted receipt and a return, and checks that each keeps it exactly and that a fifth decimal is refused.
 
 The rounded money proof (`fixtures/walkthrough/src/rounding.rs`) checks that line, tax and total figures follow each currency's decimals on an order, the order-line port, an amendment preview, a request's approval estimate and a landed cost's value basis, and that a typed amount with too many decimals is refused.
@@ -162,7 +164,7 @@ and choose **Send for approval**. Open the Workflow approval to see the stages
 that apply under the walkthrough's published rule. To try **Create order**,
 use the already approved Forklift service or Pallet wrap request. Draft the
 order with an active supplier and a currency. Cancel a draft order, switch the
-status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and confirm it. With no purchase-order approval rule published, that confirms the order. Then mark it sent, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
+status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and confirm it. With no purchase-order approval rule published, that confirms the order. Then email it to the supplier, mark it sent if sent outside Bilibi, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
 `viewer@example.test` holds no Supply Chain capability: no Supply chain menu,
 and every Purchasing and Warehouse page answers 403.
 

@@ -33,6 +33,7 @@ mod money;
 mod opening_orders;
 mod order_approval;
 mod order_changes;
+mod order_email;
 mod order_events;
 mod order_lifecycle;
 mod order_types;
@@ -136,6 +137,9 @@ pub enum Refusal {
     SupplierNotFound,
     /// The order names a supplier that has been deactivated.
     SupplierInactive,
+    SupplierEmail,
+    MailUnavailable,
+    EmailPending,
     TaxCodeNotFound,
     RequestNotFound,
     OrderNotFound,
@@ -185,6 +189,9 @@ impl Refusal {
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::SupplierNotFound => "That supplier is no longer available.".into(),
+            Self::MailUnavailable => "Ask your administrator to set up outgoing email.".into(),
+            Self::SupplierEmail => "Add a valid supplier email on the purchase order.".into(),
+            Self::EmailPending => "Refresh the order to check the queued email.".into(),
             Self::SupplierInactive => "Choose an active supplier.".into(),
             Self::TaxCodeNotFound => "That tax code is no longer available.".into(),
             Self::RequestNotFound => "That purchase request is no longer available.".into(),
@@ -1314,7 +1321,7 @@ impl Purchasing {
             order_id,
             MANAGE_ORDERS,
             "supply_chain.purchasing.order.send",
-            |tx| order_lifecycle::send(&mut tx, scope, company_id, order_id)
+            |tx| order_lifecycle::send(&mut tx, scope, company_id, order_id, false)
         )
     }
 

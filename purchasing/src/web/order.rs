@@ -18,11 +18,13 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 mod actions;
+mod email;
 
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Submit { requires_approval: bool },
+    Email,
     Send,
     Close,
     Cancel,
@@ -33,6 +35,7 @@ impl Action {
             "submit" => Self::Submit {
                 requires_approval: false,
             },
+            "email" => Self::Email,
             "send" => Self::Send,
             "close" => Self::Close,
             "cancel" => Self::Cancel,
@@ -42,6 +45,7 @@ impl Action {
     fn key(self) -> &'static str {
         match self {
             Self::Submit { .. } => "submit",
+            Self::Email => "email",
             Self::Send => "send",
             Self::Close => "close",
             Self::Cancel => "cancel",
@@ -101,6 +105,8 @@ pub(super) struct OrderPage {
     can_manage: bool,
     can_approve: bool,
     policy: Option<i64>,
+    email: crate::order_email::Last,
+    can_configure: bool,
     pending: Option<Pending>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
@@ -126,6 +132,8 @@ impl OrderPage {
             can_manage: false,
             can_approve: false,
             policy: None,
+            email: Default::default(),
+            can_configure: false,
             pending: None,
             amendment: None,
             flash: Flash::default(),
@@ -190,6 +198,7 @@ impl OrderPage {
             Some(order) => capabilities_in(db, scope, order.company_id).await?,
             None => Default::default(),
         };
+        self.can_configure = grants.contains(crate::CONFIGURE);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
         Ok(())
@@ -234,6 +243,11 @@ impl OrderPage {
             .filter(|o| self.can_manage && Self::submittable(o))
             .map(|o| o.company_id);
         if let Some(o) = &self.order {
+            self.email = if o.status == OrderStatus::Approved {
+                crate::order_email::last(&**db.get().await?, scope.tenant(), o).await?
+            } else {
+                Default::default()
+            };
             self.panels = resolve_panels(db, scope, &self.core.panels, o).await?;
             let ids = o
                 .events
@@ -302,6 +316,16 @@ impl OrderPage {
                     editor.clear_flash(payload);
                 }
             }
+            "supplier_email" => {
+                self.grant(db, scope).await?;
+                self.save_email(db, scope, credential, text(payload, "email"))
+                    .await?;
+                return Ok(true);
+            }
+            "refresh_email" => {
+                self.flash = Flash::default();
+                return Ok(true);
+            }
             "dismiss" => self.pending = None,
             "transition" | "confirm" => {
                 self.grant(db, scope).await?;
@@ -325,6 +349,10 @@ impl OrderPage {
                             .error("That purchase order is no longer available.");
                         return Ok(true);
                     };
+                    if matches!(action, Action::Email) {
+                        self.review_email(db, scope, credential, &order).await?;
+                        return Ok(false);
+                    }
                     let (action, revision, expected) = if matches!(action, Action::Submit { .. }) {
                         let c = db.get_mut_to_read().await?;
                         let tx = c.transaction().await?;
@@ -397,6 +425,11 @@ impl OrderPage {
                     "Order confirmed."
                 },
             ),
+            Action::Email => (
+                crate::agent_operations::email::KEY,
+                None,
+                "Order queued for email.",
+            ),
             Action::Send => (
                 crate::agent_operations::orders::SEND,
                 None,
@@ -442,6 +475,29 @@ impl OrderPage {
     }
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
+        if self.email.pending {
+            back.push(&render(&Button {
+                id: "order-email-refresh",
+                event: "refresh_email",
+                body: Html::text("Check email status"),
+                ..Button::default()
+            })?);
+        } else if self.can_manage
+            && self.order.as_ref().is_some_and(|order| {
+                order.status == OrderStatus::Approved
+                    && crate::order_email::recipient(order).is_ok()
+            })
+        {
+            back.push(&render(&Button {
+                id: "order-email",
+                variant: bilibi_ui::ButtonVariant::Primary,
+                event: "transition",
+                name: "action",
+                value: Action::Email.key(),
+                body: Html::text("Email supplier"),
+                ..Button::default()
+            })?);
+        }
         if let Some(approval_id) = self.order.as_ref().and_then(|o| o.approval_request_id) {
             back.push(&render(&Button {
                 id: "order-open-approval",
@@ -651,7 +707,7 @@ impl OrderPage {
                 )?;
             }
             view.dialog = match self.pending.as_ref() {
-                Some(pending) => super::order_confirm::dialog(o, pending.action)?,
+                Some(pending) => super::order_confirm::dialog(o, pending.action, &pending.reason)?,
                 None => Html::EMPTY,
             };
         }

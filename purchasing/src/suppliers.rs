@@ -726,6 +726,12 @@ pub(crate) struct Update {
     pub(crate) link: Option<SharedParty>,
 }
 
+impl Update {
+    pub(crate) fn previous_email(&self) -> Option<&str> {
+        self.current.email.as_deref()
+    }
+}
+
 pub(crate) async fn prepare_update(
     client: &(impl GenericClient + Sync),
     scope: &bilibi_tenancy::Scope,

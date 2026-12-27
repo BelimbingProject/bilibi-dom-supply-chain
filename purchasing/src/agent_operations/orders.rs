@@ -445,7 +445,7 @@ async fn preview_send(client: &dyn OperationClient, scope: &Scope, input: &Value
         scope,
         input,
         MANAGE_ORDERS,
-        "Send purchase order",
+        "Mark purchase order as sent without emailing",
         order_lifecycle::check_send,
     )
     .await
@@ -464,7 +464,7 @@ async fn commit_send(
         company_id,
         order_id,
         MANAGE_ORDERS,
-        order_lifecycle::send(tx, scope, company_id, order_id),
+        order_lifecycle::send(tx, scope, company_id, order_id, false),
         input
     )
 }

@@ -609,11 +609,28 @@ pub(crate) async fn send(
     scope: &Scope,
     company_id: i64,
     order_id: i64,
+    emailed: bool,
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     refuse!(check_send(&order));
+    if !emailed
+        && crate::order_email::last(tx.sql(), scope.tenant(), &order)
+            .await?
+            .pending
+    {
+        return Ok(Outcome::Refused(Refusal::EmailPending));
+    }
     let to = OrderStatus::Sent;
-    transition(tx, scope, company_id, order, to, Stamps::Sent, None).await
+    transition(
+        tx,
+        scope,
+        company_id,
+        order,
+        to,
+        Stamps::Sent,
+        emailed.then(|| "Emailed to supplier".into()),
+    )
+    .await
 }
 
 pub(crate) fn check_close(

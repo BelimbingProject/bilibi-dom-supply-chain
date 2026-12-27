@@ -301,6 +301,31 @@ request an order was made from; a request may be ordered more than once.
 - **Amounts people type.** Expected charges and freight bills are refused,
   never rounded, when they have more decimals than their currency.
 
+### Email an approved order
+
+Choose **Email supplier** and check the address and total before **Send email**.
+If the address is missing, someone with permission to configure suppliers can
+save it on the order. **Mark as sent** records an order sent outside Bilibi.
+
+In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
+`order_id` and `expected_revision` from `order.get`. Review `to`, `subject` and
+`body`. Include the preview’s `expected` value when committing. The recipient
+always comes from that buying company's supplier. To correct it, use
+`supply_chain.purchasing.supplier.update` with `email` and `expected_email`
+(the saved address, or an empty string for a missing address).
+
+The email includes current lines, prices, tax, totals and expected delivery.
+Internal notes, custom fields and freight estimates stay out. The order stays
+approved while Base Queue waits to deliver the email. Check **Email** on the
+order or `email_status` in `order.get`. Base Mail acceptance moves the order
+to sent and records the transition in History. This does not prove receipt.
+
+Migration 019 adds an attempt record without changing existing orders.
+Queue checks the live permissions, approved revision, supplier and rendered
+message before dispatch. A changed destination or order needs a new review.
+Once dispatch starts, retries cannot send another copy. If the outcome is
+uncertain, check with the supplier before sending again.
+
 ### Purchase returns
 
 `submit_return` posts a draft or unlinked submitted return in one step when the
@@ -708,7 +733,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
 
   **Open approval** links to the Workflow round wherever a link is recorded, including after a decision. A posted return shows **Posted by** for direct posting or **Approved by** for Workflow approval. See [return handling](#purchase-returns) for status and quantity effects.
 - **Purchase request**: opened from record search, the request number or a notification. It offers the same actions as the list's row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
-- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** when the reader holds `orders.manage`, and `orders.approve` as well when an approver approved the order. A direct confirmation needs only `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
+- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Email supplier** and **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** when the reader holds `orders.manage`, and `orders.approve` as well when an approver approved the order. A direct confirmation needs only `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 

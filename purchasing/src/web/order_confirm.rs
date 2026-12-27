@@ -6,7 +6,7 @@ use crate::Order;
 use bilibi_database::Result;
 use bilibi_ui::{ConfirmDialog, Html};
 
-pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
+pub(super) fn dialog(order: &Order, action: Action, recipient: &str) -> Result<Html> {
     let subject = format!("Purchase order #{}", order.order_number);
     let total = format!(
         "{} {}",
@@ -36,9 +36,19 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
             "Send for approval",
             "Sending…",
         ),
+        Action::Email => (
+            format!(
+                "Email purchase order #{} for {total} to {}?",
+                order.order_number,
+                supplier(order)
+            ),
+            recipient.to_owned(),
+            "Send email",
+            "Sending…",
+        ),
         Action::Send => (
             format!("Mark {subject} as sent to {}?", supplier(order)),
-            "Receipts can be recorded against it after this.".into(),
+            "Use this for an order you already sent outside Bilibi.".into(),
             "Mark sent",
             "Marking…",
         ),
