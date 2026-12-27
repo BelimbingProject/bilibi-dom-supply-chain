@@ -2,8 +2,8 @@
 //! The single-return page at `/supply-chain/purchase-returns/{id}` lives in
 //! `return_detail.rs`.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
-use super::{can, id, render, text, Core, Flash};
-use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, MANAGE_APPROVAL_RULES, MANAGE_ORDERS};
+use super::{can, can_open_approval_rules, id, render, text, Core, Flash};
+use crate::{GoodsReturn, Order, OrderStatus, ReturnStatus, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -130,7 +130,7 @@ impl Returns {
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let capabilities = super::capabilities(db, &self.core, scope).await?;
         self.can_manage = capabilities.contains(MANAGE_ORDERS);
-        self.can_manage_rules = capabilities.contains(MANAGE_APPROVAL_RULES);
+        self.can_manage_rules = can_open_approval_rules(&capabilities);
         self.creating &= self.can_manage;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(

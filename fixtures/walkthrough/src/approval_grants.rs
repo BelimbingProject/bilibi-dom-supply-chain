@@ -1,5 +1,4 @@
-//! Exercise the rules page contracts before the three case walkthroughs
-//! withdraw their rules and demonstrate the no-rule path.
+//! Exercise the rules page contracts before the three case walkthroughs.
 use crate::{staff_admin, Grants, Services, COMPANY, TENANT};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
@@ -44,6 +43,17 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     staff_admin(db, services, &actor, "Purchasing rule administrator").await?;
     let accounts = services.get::<UserService>("core/user.accounts")?;
     let sessions = services.get::<Sessions>("base/session.sessions")?;
+    let admin_login = accounts
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let logged_admin = sessions
+        .check(&**db.get().await?, &admin_login.token)
+        .await?;
     for code in ["tenant_admin", bilibi_authz::STAFF_ROLE] {
         let role = roles
             .iter()
@@ -87,12 +97,24 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
                 "rule management does not grant purchasing setup",
             )?;
         }
-        check_cases(db, services, admin, &scope, &login.token, manages).await?;
+        check_cases(
+            db,
+            services,
+            &logged_admin,
+            &admin_login.token,
+            &scope,
+            &login.token,
+            manages,
+        )
+        .await?;
         accounts.logout(db, &login.token, &login.csrf).await?;
         grants
             .assign_role(db, admin, ACCOUNT, role.id, false)
             .await?;
     }
+    accounts
+        .logout(db, &admin_login.token, &admin_login.csrf)
+        .await?;
     Ok(())
 }
 
@@ -100,6 +122,7 @@ async fn check_cases(
     db: &mut Db,
     services: &Services,
     admin: &Scope,
+    admin_token: &str,
     scope: &Scope,
     token: &str,
     manages: bool,
@@ -160,16 +183,11 @@ async fn check_cases(
                 key,
             )?;
         } else {
-            let withdraw = pages
-                .submit(
-                    db,
-                    &call,
-                    json!({
-                        "company": COMPANY, "expected": expected,
-                        "reason": "End the approval requirement", "withdraw": true,
-                    }),
-                )
-                .await;
+            let withdrawal = json!({
+                "company": COMPANY, "expected": expected,
+                "reason": "End the approval requirement", "withdraw": true,
+            });
+            let withdraw = pages.submit(db, &call, withdrawal.clone()).await;
             for result in [publish, withdraw] {
                 check(
                     matches!(
@@ -184,6 +202,18 @@ async fn check_cases(
                 engine.approval_policy(db, admin, key, COMPANY).await?.0 == expected,
                 key,
             )?;
+            pages
+                .submit(
+                    db,
+                    &Call {
+                        scope: admin,
+                        credential: admin_token,
+                        ..call
+                    },
+                    withdrawal,
+                )
+                .await
+                .map_err(|_| Error::Internal)?;
         }
     }
     Ok(())

@@ -10,11 +10,11 @@
 //! action held on the server.
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
-use super::{can, capabilities, or_empty, render, Core, Flash};
+use super::{can, can_open_approval_rules, capabilities, or_empty, render, Core, Flash};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
-    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, MANAGE_APPROVAL_RULES,
-    MANAGE_ORDERS, MANAGE_REQUESTS,
+    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, MANAGE_ORDERS,
+    MANAGE_REQUESTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -184,7 +184,7 @@ impl Requests {
     pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
         let granted = capabilities(db, &self.core, scope).await?;
-        self.can_manage_rules = granted.contains(MANAGE_APPROVAL_RULES);
+        self.can_manage_rules = can_open_approval_rules(&granted);
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         (self.definitions, self.custom_controls) =
             crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;

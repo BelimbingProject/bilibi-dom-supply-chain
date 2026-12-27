@@ -1,10 +1,10 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
-use super::{can, id, or_empty, render, text, Core, Flash};
+use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
-    MANAGE_APPROVAL_RULES, MANAGE_ORDERS,
+    MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -188,8 +188,9 @@ impl Orders {
             .is_some_and(|value| value == "overdue")
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
-        self.can_manage_rules = can(db, &self.core, scope, MANAGE_APPROVAL_RULES).await?;
+        let granted = capabilities(db, &self.core, scope).await?;
+        self.can_manage = granted.contains(MANAGE_ORDERS);
+        self.can_manage_rules = can_open_approval_rules(&granted);
         self.display = self.core.display_context(db, scope).await?;
         let current = scope.current_company().map(|id| id.get());
         self.today = super::today(db, scope.tenant(), current).await?;

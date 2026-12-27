@@ -338,6 +338,10 @@ async fn capabilities_in(
     Ok(grants.allowed)
 }
 
+fn can_open_approval_rules(granted: &BTreeSet<&'static str>) -> bool {
+    granted.contains(crate::MANAGE_APPROVAL_RULES) && granted.contains("workflow.approvals.view")
+}
+
 /// A read the page shows as empty when the grant or the company went away
 /// since mount, as Bilimbi's `load/1` assigns `[]` on any error.
 fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
