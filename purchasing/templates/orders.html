@@ -17,25 +17,7 @@
 {%- if !item_ref_suggestions.is_empty() %}
 <datalist id="order-item-ref-suggestions">{% for item in item_ref_suggestions %}<option value="{{ item }}"></option>{% endfor %}</datalist>
 {%- endif %}
-{% call ui::fold(id="order-paste", title="Paste lines from a spreadsheet") %}
-{% call forms::input(field=paste) %}{% endcall %}
-{% call ui::button(button_type="button", event="paste_order_lines") %}Add pasted lines{% endcall %}
-{% endcall %}
-<div id="order-form-lines" class="space-y-2">
-{%- for line in lines %}
-<div id="order-line-{{ line.row }}">
-{% let heading_id = "order-form-line-{}"|format(line.row) %}
-{% call forms::section(labelledby=heading_id) %}
-<div class="mb-2 flex items-center justify-between gap-2"><h2 id="{{ heading_id }}" class="text-sm font-semibold text-ink">{{ line.heading }}</h2>{{ line.remove }}</div>
-{% call forms::field_row(fields=line.fields, columns=3) %}{% endcall %}
-{% endcall %}
-</div>
-{%- endfor %}
-</div>
-<div class="flex flex-wrap items-center gap-2">
-{% call ui::button(button_type="button", event="add_order_line", id="add-order-line") %}Add line{% endcall %}
-<p class="text-xs text-ink-muted">Blank lines are skipped.</p>
-</div>
+{{ lines }}
 <div class="flex flex-wrap items-center gap-2 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
 {% call ui::button(button_type="button", event="close_order") %}Cancel{% endcall %}
