@@ -1,11 +1,7 @@
 {%- import "components.html" as ui -%}
-{%- import "feedback.html" as feedback -%}
-{% call ui::section_heading(title="External shipments", id="external-shipments", description="Only confirmed sales orders can start a picking list.") %}{% endcall %}
-{% for warning in warnings %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}{{ warning }}{% endcall %}
-{% endfor %}
+{% call ui::section_heading(title="External shipments", id="external-shipments", description="You can’t create a picking list from an external shipment.") %}{% endcall %}
 {% for card in cards %}
-{% call ui::card(id=card.id, title=card.order.number) %}
+{% call ui::card(id=card.id, title=card.order.number, in_section=true) %}
 {% call ui::facts() %}
 {% call ui::fact(title="Company") %}{{ card.company }}{% endcall %}
 {% call ui::fact(title="Customer") %}{{ card.order.customer }}{% endcall %}

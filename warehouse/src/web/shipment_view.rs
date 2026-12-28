@@ -220,8 +220,34 @@ impl Shipments {
         Ok(found)
     }
 
+    pub fn warnings(&self) -> Vec<&'static str> {
+        self.matches
+            .warnings
+            .iter()
+            .map(|w| match w {
+                ShipmentWarning::Unavailable => {
+                    "The shipment comparison is unavailable. Try again later."
+                }
+                ShipmentWarning::Stale => "The shipment comparison may be out of date.",
+                ShipmentWarning::Incomplete => "The shipment comparison is incomplete.",
+            })
+            .collect()
+    }
+
+    pub fn jump(&self) -> Result<Html> {
+        if self.rows() == 0 {
+            return Ok(Html::EMPTY);
+        }
+        render(&bilibi_ui::Button {
+            id: "show-external-shipments",
+            href: "#external-shipments",
+            body: Html::text(&format!("External shipments ({})", self.matches.total)),
+            ..Default::default()
+        })
+    }
+
     pub fn render(&self, companies: &[CompanyName]) -> Result<Html> {
-        if self.rows() == 0 && !self.uncertain() {
+        if self.rows() == 0 {
             return Ok(Html::EMPTY);
         }
         let cards = self
@@ -283,21 +309,8 @@ impl Shipments {
         let mut pager = Pagination::new("external-pager", counts, SIZES);
         pager.page_event = "external_page";
         pager.filters_event = "external_size";
-        let warnings = self
-            .matches
-            .warnings
-            .iter()
-            .map(|w| match w {
-                ShipmentWarning::Unavailable => {
-                    "The shipment comparison is unavailable. Try again later."
-                }
-                ShipmentWarning::Stale => "The shipment comparison may be out of date.",
-                ShipmentWarning::Incomplete => "The shipment comparison is incomplete.",
-            })
-            .collect();
         render(&Section {
             cards,
-            warnings,
             pager: render(&pager)?,
         })
     }
@@ -307,7 +320,6 @@ impl Shipments {
 #[template(path = "external_shipments.html")]
 struct Section<'a> {
     cards: Vec<Card<'a>>,
-    warnings: Vec<&'static str>,
     pager: Html,
 }
 

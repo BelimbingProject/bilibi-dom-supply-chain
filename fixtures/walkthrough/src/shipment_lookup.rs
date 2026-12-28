@@ -86,6 +86,8 @@ pub async fn run_shipment_lookup(url: &str) -> Result<()> {
     assert!(first.html.contains("Showing 1 to 25 of 31 results"));
     assert!(first.html.contains("SO-0001") && !first.html.contains("SO-0026"));
     assert!(first.html.contains("Showing 1 to 5 of 8 results"));
+    assert!(first.html.contains("External shipments (8)"));
+    assert!(first.html.contains("href=\"#external-shipments\""));
     for value in [
         "EXT-01",
         "PO-01",
@@ -110,6 +112,18 @@ pub async fn run_shipment_lookup(url: &str) -> Result<()> {
     assert!(both.html.contains("SO-0031") && both.html.contains("EXT-06"));
     assert_eq!(both.query["external_page"], "2");
     assert_eq!(both.query["page"], "2");
+
+    let larger = json!({"type":"external_size","filters[perPage]":"10"});
+    let resized = update(live, db, scope, LiveInput::Event(&larger)).await?;
+    assert_eq!(resized.query["page"], "2");
+    assert!(!resized.query.contains_key("external_page"));
+    assert!(resized.html.contains("EXT-08") && resized.html.contains("SO-0031"));
+    let mut stale = both.query.clone();
+    stale.insert("page".into(), "900".into());
+    stale.insert("external_page".into(), "800".into());
+    let clamped = update(live, db, scope, LiveInput::Params(&stale)).await?;
+    assert_eq!(clamped.query, both.query);
+    assert!(clamped.html.contains("EXT-06") && clamped.html.contains("SO-0031"));
 
     let po = json!({"type":"filters","filters[search]":"po-07"});
     let only = update(live, db, scope, LiveInput::Event(&po)).await?;

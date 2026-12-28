@@ -76,7 +76,13 @@
 {%- endif %}
 {{ tabs|safe }}
 {{ toolbar|safe }}
+{% for warning in shipment_warnings %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}{{ warning }}{% endcall %}
+{% endfor %}
 {% if !table.is_empty() %}
+{% if !shipment_jump.is_empty() %}
+{% call ui::section_heading(title="Open orders", actions=shipment_jump) %}{% endcall %}
+{% endif %}
 {% call ui::card(id="picking-lists-card", inner_class="p-0") %}{{ table|safe }}{% endcall %}
 {% endif %}
 {{ shipments|safe }}

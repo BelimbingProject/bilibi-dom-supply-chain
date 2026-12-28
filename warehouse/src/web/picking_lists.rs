@@ -53,6 +53,8 @@ struct View<'a> {
     toolbar: Html,
     table: Html,
     shipments: Html,
+    shipment_warnings: Vec<&'static str>,
+    shipment_jump: Html,
 }
 
 pub(super) struct PickingLists {
@@ -415,6 +417,8 @@ impl PickingLists {
             tabs,
             toolbar,
             table,
+            shipment_warnings: self.shipments.warnings(),
+            shipment_jump: self.shipments.jump()?,
             shipments: if orders {
                 self.shipments.render(&self.companies)?
             } else {
