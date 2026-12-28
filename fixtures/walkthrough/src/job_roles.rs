@@ -79,6 +79,51 @@ pub(super) async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Resul
         .await
 }
 
+/// A Tenant Admin renames the holders of ordinary Supply Chain jobs and is
+/// refused for a holder of the approver job, which stays with the Owner.
+async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
+    use bilibi_user::{AccountError, AccountField};
+    const HELPER: i64 = 5;
+    let role = bilibi_authz::roles::coded_roles(&**db.get().await?, &ctx.admin)
+        .await?
+        .into_iter()
+        .find(|r| r.code == "tenant_admin")
+        .ok_or(Error::NotFound)?;
+    ctx.services
+        .get::<Grants>("base/authz.grants")?
+        .assign_role(db, &ctx.admin, HELPER, role.id, true)
+        .await?;
+    let helper = actor(db, ctx, HELPER).await?;
+    let users = ctx
+        .services
+        .get::<bilibi_user::UserService>("core/user.accounts")?;
+    for (user, job) in [
+        (REQUESTER, "Purchase requester"),
+        (BUYER, "Buyer"),
+        (MANAGER, "Warehouse"),
+    ] {
+        let account = users.account(db, &helper, user).await?;
+        let name = format!("{job} holder");
+        let renamed = users
+            .update_account(db, &helper, user, account.version, AccountField::Name, &name)
+            .await
+            .unwrap_or_else(|_| panic!("a Tenant Admin must be able to rename a {job} holder"));
+        assert_eq!(renamed.name, name);
+    }
+    let account = users.account(db, &helper, VIEWER).await?;
+    assert!(
+        matches!(
+            users
+                .update_account(db, &helper, VIEWER, account.version, AccountField::Name, "Renamed")
+                .await,
+            Err(AccountError::Outranked)
+        ),
+        "an approver account stays with the Owner"
+    );
+    println!("A Tenant Admin maintains ordinary job holders but not the approver");
+    Ok(())
+}
+
 pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     let services = &ctx.services;
     let admin = &ctx.admin;
@@ -244,6 +289,8 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     println!("Requester sees only personal requests. A separate approver decided the request");
 
     job(db, ctx, BUYER, "purchasing_buyer", true).await?;
+    job(db, ctx, MANAGER, "warehouse", true).await?;
+    account_help(db, ctx).await?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users.set_desk(db, admin, COMPANY, BUYER, true).await?;
     let buyer = actor(db, ctx, BUYER).await?;
