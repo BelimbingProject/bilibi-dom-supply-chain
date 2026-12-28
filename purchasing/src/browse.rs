@@ -302,6 +302,7 @@ async fn browse_requests(
             )
             .await?;
         requests::attach_lines(&mut list, &rows)?;
+        crate::request_files::attach_files(client, scope.tenant(), &mut list).await?;
         money::price_requests(client, scope, &mut list).await?;
     }
     Ok(ListPage { rows: list, total })

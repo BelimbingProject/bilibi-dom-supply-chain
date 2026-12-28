@@ -8,6 +8,7 @@
 //! shared operation checks it once more. Confirming, sending for approval and
 //! cancelling wait for the shared confirmation dialog, which acts on the
 //! action held on the server.
+use super::attachments::{uploads, UPLOAD_FILES};
 use super::line_editor::{refusal_text, FieldKind, LineEditor, LineField, LineKind};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
@@ -18,13 +19,14 @@ use crate::{
     MANAGE_REQUESTS,
 };
 use askama::Template;
+use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, Button, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
-    InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs,
+    InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs, Uploads,
 };
 use serde_json::Value;
 use std::{
@@ -119,6 +121,7 @@ struct View<'a> {
     justification: Field,
     custom: Vec<Html>,
     lines: Html,
+    files: Html,
     company: Html,
     company_filter: Html,
     tabs: Html,
@@ -139,6 +142,7 @@ pub(super) struct Requests {
     /// The draft form's header values and its line rows, as last posted.
     form: HashMap<String, String>,
     lines: LineEditor,
+    uploads: Uploads,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     requests: Vec<Request>,
@@ -191,6 +195,7 @@ impl Requests {
             actions: RequestActions::default(),
             form: HashMap::new(),
             lines: LineEditor::new(&LINES),
+            uploads: uploads(),
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             requests: Vec::new(),
@@ -335,6 +340,9 @@ impl Requests {
                     self.flash.forbidden("work on purchase requests");
                 } else {
                     self.creating = kind == "open_request";
+                    if !self.creating {
+                        let _ = self.uploads.consume(UPLOAD_FILES);
+                    }
                 }
             }
             "dismiss" => {
@@ -440,18 +448,24 @@ impl Requests {
             super::missing_company(&mut self.flash);
             return Ok(());
         };
-        match super::calls::submit_fields(
-            db,
-            &self.core,
-            scope,
-            credential,
-            "save_request",
-            crate::agent_operations::requests::CREATE,
-            super::calls::request(company, &request),
-        )
-        .await?
-        {
+        let outcome = {
+            let ready = self.uploads.ready(UPLOAD_FILES);
+            let refs: Vec<ContractFileRef<'_>> = ready.iter().copied().map(Into::into).collect();
+            super::calls::submit_fields_with_files(
+                db,
+                &self.core,
+                scope,
+                credential,
+                "save_request",
+                crate::agent_operations::requests::CREATE,
+                super::calls::request(company, &request),
+                &refs,
+            )
+            .await?
+        };
+        match outcome {
             Ok(saved) => {
+                let _ = self.uploads.consume(UPLOAD_FILES);
                 self.form.clear();
                 self.lines = LineEditor::new(&LINES);
                 self.creating = false;
@@ -544,6 +558,13 @@ impl Requests {
             justification,
             custom: self.custom_controls.clone(),
             lines,
+            files: render(
+                &self
+                    .uploads
+                    .input(UPLOAD_FILES, "request-files")
+                    .label("Photos or files")
+                    .wrapper_class("mt-4 mb-4"),
+            )?,
             company,
             company_filter,
             tabs: self.tabs()?,
@@ -706,6 +727,10 @@ impl LiveState<Scope, Error> for Requests {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn uploads(&mut self) -> Option<&mut Uploads> {
+        Some(&mut self.uploads)
     }
 }
 

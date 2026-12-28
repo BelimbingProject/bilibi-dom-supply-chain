@@ -1,17 +1,19 @@
 //! Receive goods against one sent purchase order and save a draft receipt
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
 //! page keeps it in its address (`?order=<id>`).
+use super::attachments::{uploads, UPLOAD_FILES};
 use super::{capabilities, label, render, text, Core, Flash};
 use crate::contributions::RECEIPTS_PATH;
 use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
 use askama::Template;
+use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
 use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Button, Choice, EmptyState, Field, FilterToolbar, FlashMap, Html, InputKind,
-    StatusKind, ToolbarControl,
+    StatusKind, ToolbarControl, Uploads,
 };
 use serde_json::Value;
 use std::{
@@ -41,6 +43,7 @@ struct View<'a> {
     supplier_reference: Field,
     notes: Field,
     lines: Vec<LineRow<'a>>,
+    files: Html,
     unavailable: Html,
     forbidden: Html,
 }
@@ -74,6 +77,7 @@ pub(super) struct Receive {
     /// Today where the order's company is, the receipt date the form starts on.
     today: String,
     rows: HashMap<i64, HashMap<String, String>>,
+    uploads: Uploads,
     flash: Flash,
     redirect: Option<(String, String)>,
 }
@@ -93,6 +97,7 @@ impl Receive {
             form: HashMap::new(),
             today: String::new(),
             rows: HashMap::new(),
+            uploads: uploads(),
             flash: Flash::default(),
             redirect: None,
         }
@@ -203,11 +208,13 @@ impl Receive {
                     let next = params::positive_id(Some(value.as_str()));
                     if next != self.order_id {
                         self.rows.clear();
+                        let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                     self.order_id = next;
                 }
             }
             "clear_search" => self.order_search.clear(),
+            "receipt_form" => self.read_form(payload),
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
                 if !self.can_manage {
@@ -232,18 +239,25 @@ impl Receive {
                     notes: value("notes"),
                     lines: self.lines(),
                 };
-                match super::calls::submit(
-                    db,
-                    &self.core,
-                    scope,
-                    credential,
-                    "save_receipt",
-                    crate::agent::CREATE,
-                    super::calls::receipt(company, &input),
-                )
-                .await?
-                {
+                let outcome = {
+                    let ready = self.uploads.ready(UPLOAD_FILES);
+                    let refs: Vec<ContractFileRef<'_>> =
+                        ready.iter().copied().map(Into::into).collect();
+                    super::calls::submit_with_files(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        "save_receipt",
+                        crate::agent::CREATE,
+                        super::calls::receipt(company, &input),
+                        &refs,
+                    )
+                    .await?
+                };
+                match outcome {
                     Ok(saved) => {
+                        let _ = self.uploads.consume(UPLOAD_FILES);
                         self.redirect = Some((
                             super::address(saved.number("id")?),
                             format!(
@@ -458,6 +472,13 @@ impl Receive {
             supplier_reference: field("supplier_reference", "Delivery note"),
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             lines,
+            files: render(
+                &self
+                    .uploads
+                    .input(UPLOAD_FILES, "receipt-files")
+                    .label("Photos or files")
+                    .wrapper_class("mt-4 mb-4"),
+            )?,
             unavailable: if self.order_id.is_some() && self.order.is_none() {
                 render(
                     &EmptyState::missing(
@@ -486,6 +507,7 @@ impl LiveState<Scope, Error> for Receive {
                     let next = chosen(q);
                     if next != self.order_id {
                         self.rows.clear();
+                        let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                     self.order_id = next;
                 }
@@ -512,6 +534,10 @@ impl LiveState<Scope, Error> for Receive {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn uploads(&mut self) -> Option<&mut Uploads> {
+        Some(&mut self.uploads)
     }
 }
 

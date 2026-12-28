@@ -9,6 +9,7 @@
 {% call ui::header(subtitle_html=status_line,actions=back) %}Goods receipt #{{ receipt.receipt_number }}{% endcall %}
 {% call ui::card(id="receipt-details",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="receipt-details-heading",title="Details") %}{% endcall %}{{ facts }}{% endcall %}
 {% call ui::card(id="receipt-lines",inner_class="p-0") %}{{ lines }}{% endcall %}
+{{ attachments }}
 {% call ui::card(id="receipt-actions",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="receipt-actions-heading",title="Actions") %}{% endcall %}{{ actions }}{% endcall %}
 {% call ui::card(id="receipt-history",inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="receipt-history-heading",title="History",count=Some(receipt.events.len())) %}{% endcall %}{{ history }}{% endcall %}
 {{ bottom_panels }}

@@ -1,5 +1,5 @@
 //! Receiving writes the pages and AI Connect share.
-use super::{landed_costs, reads, support, writes};
+use super::{files, landed_costs, reads, support, writes};
 use crate::MODULE;
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, DEFINITIONS};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -78,16 +78,28 @@ static OPERATIONS: &[Operation] = &[
     op!(
         writes::CREATE,
         "Save a goods receipt",
-        "Save a draft goods receipt against a sent order.",
+        "Save a draft goods receipt against a sent order, with optional photos or files.",
         &[
             "receipt",
             "receiving",
             "receive goods from a supplier",
-            "a delivery came in"
+            "a delivery came in",
+            "photo",
+            "file",
+            "attachment"
         ],
         crate::MANAGE_RECEIPTS,
         writes::create_schema,
-        &writes::CREATE_OP
+        &files::CREATE_OP
+    ),
+    op!(
+        files::ATTACH_FILES,
+        "Attach files to a goods receipt",
+        "Attach photos or files to a draft goods receipt.",
+        &["receipt", "receiving", "photo", "file", "attachment"],
+        crate::MANAGE_RECEIPTS,
+        files::attach_files_schema,
+        &files::ATTACH_FILES_OP
     ),
     op!(
         writes::POST,

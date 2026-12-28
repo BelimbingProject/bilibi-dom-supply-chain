@@ -1,11 +1,13 @@
 //! Reviewed Receiving operations. The pages and AI Connect commit through
 //! these handlers on the plan's transaction.
 mod catalog;
+mod files;
 pub(crate) mod landed_costs;
 mod reads;
 mod support;
 mod writes;
 
+pub(crate) use files::ATTACH_FILES;
 pub(crate) use writes::{post_revision, CANCEL, CONFIGURE_KEY, CREATE, POST, REVERSE};
 
 use crate::Receiving;

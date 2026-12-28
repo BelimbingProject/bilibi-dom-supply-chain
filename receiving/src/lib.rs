@@ -4,6 +4,7 @@
 //! Purchasing quantities, audit and durable domain events. See README.md.
 mod agent;
 mod contributions;
+mod files;
 mod landed_cost;
 mod lifecycle;
 mod opening;
@@ -65,6 +66,7 @@ pub struct Receiving {
     purchasing: Arc<Purchasing>,
     events: Arc<Events>,
     currencies: Arc<Currencies>,
+    pub(crate) media: Arc<bilibi_media::Media>,
 }
 impl Receiving {
     /// Sets the decimals each landed cost and its charges are shown with.

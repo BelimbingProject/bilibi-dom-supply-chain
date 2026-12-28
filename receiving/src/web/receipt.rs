@@ -2,6 +2,7 @@
 //! `Receiving.Web.ReceiptLive`). Every action waits for confirmation; the
 //! page keeps the action and its reason on the server until the dialog
 //! answers, and checks the action's capability again on both events.
+use super::attachments::{self, uploads};
 use super::lists::{sort, Grid, TwoLineCell};
 use super::receipt_panels::{
     accepts_quantity, action_allowed, confirm_dialog, render_actions, resolve_panels, Action,
@@ -9,6 +10,7 @@ use super::receipt_panels::{
 };
 use super::{address, badge, capabilities, label, render, text, Core, Flash};
 use crate::contributions::{LANDED_COSTS_PATH, RECEIPTS_PATH};
+use crate::files::{self, FileReadState};
 use crate::{
     Receipt, ReceiptKind, ReceiptLineLandedSummary, ReceiptStatus, MANAGE_RECEIPTS, POST_RECEIPTS,
 };
@@ -19,7 +21,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, LivePanelAnchor,
-    LivePanelStack, StatusKind,
+    LivePanelStack, StatusKind, Uploads,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
@@ -40,6 +42,7 @@ struct View<'a> {
     status_line: Html,
     facts: Html,
     lines: Html,
+    attachments: Html,
     actions: Html,
     history: Html,
     dialog: Html,
@@ -87,6 +90,8 @@ pub(super) struct ReceiptPage {
     display: DisplayContext,
     panels: Vec<ReceiptPanel>,
     actors: HashMap<i64, String>,
+    file_states: HashMap<String, FileReadState>,
+    uploads: Uploads,
 }
 impl ReceiptPage {
     pub(super) fn new(
@@ -141,6 +146,8 @@ impl ReceiptPage {
             display: DisplayContext::anonymous(),
             panels: Vec::new(),
             actors: HashMap::new(),
+            file_states: HashMap::new(),
+            uploads: uploads(),
         })
     }
     pub(super) fn title(&self) -> String {
@@ -205,9 +212,12 @@ impl ReceiptPage {
                 .unwrap_or_default();
             self.lines.columns.load(&r.lines, |l| l.id.to_string());
             self.history.columns.load(&r.events, |e| e.id.to_string());
+            self.file_states =
+                files::read_states(&self.core.receiving.media, db, scope, &r.files).await?;
         } else {
             self.actors.clear();
             self.landed_summaries.clear();
+            self.file_states.clear();
             self.pending = None;
         }
         Ok(())
@@ -224,6 +234,27 @@ impl ReceiptPage {
             "history_grid" => self.history.event(payload)?,
             "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
             "dismiss" => self.pending = None,
+            "attach_files" => {
+                self.grants(db, scope).await?;
+                if !self.can_manage {
+                    self.flash.forbidden("change goods receipts");
+                    return Ok(true);
+                }
+                let Some(receipt) = &self.receipt else {
+                    return Err(Error::NotFound);
+                };
+                return attachments::attach(
+                    db,
+                    &self.core,
+                    scope,
+                    credential,
+                    receipt.company_id,
+                    receipt.id,
+                    &mut self.uploads,
+                    &mut self.flash,
+                )
+                .await;
+            }
             kind @ ("transition" | "confirm") => {
                 self.grants(db, scope).await?;
                 let action = if kind == "transition" {
@@ -582,6 +613,7 @@ impl ReceiptPage {
             status_line: Html::EMPTY,
             facts: Html::EMPTY,
             lines: Html::EMPTY,
+            attachments: Html::EMPTY,
             actions: Html::EMPTY,
             history: Html::EMPTY,
             dialog: Html::EMPTY,
@@ -651,6 +683,14 @@ impl ReceiptPage {
             "Receipt lines",
             rows,
             EmptyState::missing("No lines", "A receipt records at least one line."),
+        )?;
+        let editable = r.status == ReceiptStatus::Draft && self.can_manage;
+        view.attachments = attachments::card(
+            "receipt",
+            &r.files,
+            &self.file_states,
+            &self.uploads,
+            editable,
         )?;
         view.actions = self.actions(r)?;
         let actor = |u, imp| super::actor_label(&self.actors, u, imp);
@@ -743,5 +783,9 @@ impl LiveState<Scope, Error> for ReceiptPage {
             return Vec::new();
         }
         self.panels.iter().map(|panel| panel.spec.clone()).collect()
+    }
+
+    fn uploads(&mut self) -> Option<&mut Uploads> {
+        Some(&mut self.uploads)
     }
 }

@@ -3,7 +3,7 @@
 use super::Core;
 use crate::contributions::PAGES;
 use crate::NewReceipt;
-use bilibi_agent_api::page::Call;
+use bilibi_agent_api::{page::Call, ContractFileRef};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -36,9 +36,22 @@ pub(crate) async fn submit(
     contract: &'static str,
     input: Value,
 ) -> Result<std::result::Result<Wrote, String>> {
+    submit_with_files(db, core, scope, credential, event, contract, input, &[]).await
+}
+
+pub(crate) async fn submit_with_files(
+    db: &mut Db,
+    core: &Core,
+    scope: &Scope,
+    credential: &str,
+    event: &str,
+    contract: &'static str,
+    input: Value,
+    files: &[ContractFileRef<'_>],
+) -> Result<std::result::Result<Wrote, String>> {
     match core
         .contracts
-        .submit(
+        .submit_with_files(
             db,
             &Call {
                 scope,
@@ -48,6 +61,7 @@ pub(crate) async fn submit(
                 contract,
             },
             input,
+            files,
         )
         .await
     {

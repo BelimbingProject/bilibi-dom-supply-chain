@@ -1,6 +1,15 @@
 //! Schema-free views and inputs of Bilimbi SupplyChain.Receiving.
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
+
+/// One private file attached to a goods receipt (served by Base Media at
+/// `/media/attachments/{public_id}` after live owner authorization).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptFile {
+    pub public_id: String,
+    pub name: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiptStatus {
@@ -73,6 +82,7 @@ pub struct Receipt {
     pub reversed_by_receipt_number: Option<i64>,
     pub lines: Vec<ReceiptLine>,
     pub events: Vec<ReceiptEvent>,
+    pub files: Vec<ReceiptFile>,
 }
 impl Receipt {
     /// The kind as the pages show it.

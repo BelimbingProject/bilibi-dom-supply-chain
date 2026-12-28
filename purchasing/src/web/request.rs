@@ -3,18 +3,22 @@
 //! notification open a request, so it offers the same
 //! actions as the list's row (`request_actions.rs`). The page contract is
 //! `README.md`.
+use super::attachments::{self, uploads, UPLOAD_FILES};
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;
 use super::{render, Core, Flash};
-use crate::{Request, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS};
+use crate::request_files::{self, FileReadState};
+use crate::{Request, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
 use askama::Template;
+use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Button, EmptyState, Fact, Facts, FlashMap, FlexRow, Html, ListColumns,
-    ListSpec, ListState, RecordLink,
+    ListSpec, ListState, RecordLink, Uploads,
 };
+use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
 
 const REQUESTS_PATH: &str = "/supply-chain/purchase-requests";
@@ -27,6 +31,7 @@ struct View<'a> {
     back: Html,
     facts: Html,
     lines: Html,
+    attachments: Html,
     actions: Html,
     dialog: Html,
     missing: Html,
@@ -40,6 +45,9 @@ pub(super) struct RequestPage {
     suppliers: Vec<Supplier>,
     people: HashMap<i64, String>,
     custom_line: String,
+    can_manage: bool,
+    file_states: HashMap<String, FileReadState>,
+    uploads: Uploads,
     display: bilibi_datetime::DisplayContext,
     flash: Flash,
 }
@@ -54,6 +62,9 @@ impl RequestPage {
             suppliers: Vec::new(),
             people: HashMap::new(),
             custom_line: String::new(),
+            can_manage: false,
+            file_states: HashMap::new(),
+            uploads: uploads(),
             display: bilibi_datetime::DisplayContext::anonymous(),
             flash: Flash::default(),
         }
@@ -72,6 +83,8 @@ impl RequestPage {
             Err(error) => return Err(error),
         };
         self.suppliers.clear();
+        self.can_manage = false;
+        self.file_states.clear();
         if let Some(request) = &self.request {
             let company = request.company_id;
             let created_by = request.created_by_user_id;
@@ -83,6 +96,10 @@ impl RequestPage {
             self.actions
                 .grant(db, scope, std::slice::from_ref(request), &mut self.flash)
                 .await?;
+            self.can_manage = self.actions.holds(company, MANAGE_REQUESTS);
+            self.file_states =
+                request_files::read_states(&self.core.purchasing.media, db, scope, &request.files)
+                    .await?;
             if self.actions.holds(company, MANAGE_ORDERS) && is_approved {
                 let purchasing = &self.core.purchasing;
                 self.suppliers =
@@ -142,6 +159,7 @@ impl RequestPage {
                 back: header_actions,
                 facts: Html::EMPTY,
                 lines: Html::EMPTY,
+                attachments: Html::EMPTY,
                 actions: Html::EMPTY,
                 dialog: Html::EMPTY,
                 missing,
@@ -264,12 +282,21 @@ impl RequestPage {
             false,
             EmptyState::missing("No lines yet", ""),
         )?;
+        let editable = request.status == RequestStatus::Draft && self.can_manage;
+        let attachments = attachments::card(
+            "request",
+            &request.files,
+            &self.file_states,
+            &self.uploads,
+            editable,
+        )?;
         View {
             flash: self.flash.map(),
             request: self.request.as_ref(),
             back: header_actions,
             facts,
             lines,
+            attachments,
             actions: self.actions.controls(request, &self.suppliers, true)?,
             dialog: self.actions.dialog(std::slice::from_ref(request))?,
             missing,
@@ -379,6 +406,52 @@ impl RequestPage {
                 .clear(payload.get("key").and_then(serde_json::Value::as_str)),
             "request_lines_grid" => {}
             "dismiss" => self.actions.dismiss(),
+            "attach_files" => {
+                let Some(request) = &self.request else {
+                    return Err(Error::NotFound);
+                };
+                self.actions
+                    .grant(db, scope, std::slice::from_ref(request), &mut self.flash)
+                    .await?;
+                let company = request.company_id;
+                let request_id = request.id;
+                if !self.actions.holds(company, MANAGE_REQUESTS) {
+                    self.flash.forbidden("work on purchase requests");
+                    return Ok(None);
+                }
+                let count = self.uploads.ready(UPLOAD_FILES).len();
+                if count == 0 {
+                    self.flash.error("Choose a photo or file first.");
+                    return Ok(None);
+                }
+                let outcome = {
+                    let ready = self.uploads.ready(UPLOAD_FILES);
+                    let refs: Vec<ContractFileRef<'_>> =
+                        ready.iter().copied().map(Into::into).collect();
+                    super::calls::submit_with_files(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        "attach_files",
+                        crate::agent_operations::requests::ATTACH_FILES,
+                        json!({"company_id": company, "request_id": request_id}),
+                        &refs,
+                    )
+                    .await?
+                };
+                match outcome {
+                    Ok(_) => {
+                        let _ = self.uploads.consume(UPLOAD_FILES);
+                        self.flash.success(if count == 1 {
+                            "1 file attached.".to_owned()
+                        } else {
+                            format!("{count} files attached.")
+                        });
+                    }
+                    Err(message) => self.flash.error(message),
+                }
+            }
             "submit" | "cancel" | "create_order" | "confirm" => {
                 let Some(request) = &self.request else {
                     return Err(Error::NotFound);
@@ -423,5 +496,9 @@ impl LiveState<Scope, Error> for RequestPage {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn uploads(&mut self) -> Option<&mut Uploads> {
+        Some(&mut self.uploads)
     }
 }

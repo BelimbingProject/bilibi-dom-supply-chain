@@ -168,16 +168,28 @@ static OPERATIONS: &[Operation] = &[
     op!(
         requests::CREATE,
         "Save a purchase request",
-        "Save a draft purchase request.",
+        "Save a draft purchase request, with optional photos or files.",
         &[
             "request",
             "purchasing",
             "ask to buy something",
-            "running low on stock"
+            "running low on stock",
+            "photo",
+            "file",
+            "attachment"
         ],
         crate::MANAGE_REQUESTS,
         requests::create_schema,
         &requests::REQUEST_CREATE
+    ),
+    op!(
+        requests::ATTACH_FILES,
+        "Attach files to a purchase request",
+        "Attach photos or files to a draft purchase request.",
+        &["request", "purchasing", "photo", "file", "attachment"],
+        crate::MANAGE_REQUESTS,
+        requests::attach_files_schema,
+        &requests::REQUEST_ATTACH_FILES
     ),
     op!(
         requests::SUBMIT,

@@ -34,16 +34,27 @@ pub(crate) const AMEND: &str = "supply_chain.purchasing.order.amend";
 
 static EVENTS: OnceLock<Arc<Events>> = OnceLock::new();
 static PARTIES: OnceLock<Arc<bilibi_tenancy::PartyProofs>> = OnceLock::new();
+static MEDIA: OnceLock<Arc<bilibi_media::Media>> = OnceLock::new();
 pub(crate) fn bind(
     events: Arc<Events>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
+    media: Arc<bilibi_media::Media>,
 ) -> bilibi_module_registry::Result<()> {
     EVENTS.set(events).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate purchasing agent binding".into())
     })?;
     PARTIES.set(parties).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate purchasing party binding".into())
+    })?;
+    MEDIA.set(media).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate purchasing media binding".into())
     })
+}
+
+pub(crate) fn media() -> bilibi_agent_api::Result<&'static Arc<bilibi_media::Media>> {
+    MEDIA
+        .get()
+        .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
 pub(crate) fn parties() -> bilibi_agent_api::Result<&'static Arc<bilibi_tenancy::PartyProofs>> {
