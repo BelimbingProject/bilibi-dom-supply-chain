@@ -16,7 +16,7 @@ use bilibi_supply_chain_receiving::{
     self as receiving, NewOpeningReceipt, NewReceipt, NewReceiptLine, Receiving,
 };
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -749,6 +749,162 @@ pub(super) async fn split_deliveries(
         reversed.outstanding_lines()[0].0.id == line_id && late(db).await?["total"] == 1,
         "reversing the receipt restores only the correct line",
     )?;
+    check_paste_dates(db, services, manager).await?;
     println!("Split delivery: /supply-chain/purchase-orders/{id}");
+    Ok(())
+}
+
+fn draft_lines_section(html: &str) -> Option<&str> {
+    html.split_once("id=\"order-form-lines\"")
+        .and_then(|(_, rest)| rest.split_once("id=\"add-order-line\""))
+        .map(|(section, _)| section)
+}
+
+fn line_section(draft: &str, row: u32) -> Option<&str> {
+    let start = format!("id=\"order-line-{row}\"");
+    let next = format!("id=\"order-line-{}\"", row + 1);
+    draft
+        .split_once(&start)
+        .map(|(_, rest)| rest.split_once(&next).map_or(rest, |(section, _)| section))
+}
+
+async fn send_live(
+    db: &mut Db,
+    live: &mut dyn LiveState<Scope, Error>,
+    scope: &Scope,
+    input: LiveInput<'_>,
+) -> Result<LiveBody> {
+    live.update(LiveRequest {
+        db,
+        scope,
+        credential: "walkthrough",
+        input,
+    })
+    .await
+    .map_err(Into::into)
+}
+
+async fn check_paste_dates(db: &mut Db, services: &Services, manager: &Scope) -> Result<()> {
+    use serde_json::json;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let tax = p
+        .list_tax_codes(db, manager, COMPANY, true)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no active tax code")?;
+    let pages = services.get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
+    let mut live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &HashMap::from([("company".into(), COMPANY.to_string())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("orders page did not mount")?;
+    send_live(db, live.as_mut(), manager, LiveInput::Refresh).await?;
+    let open = json!({"type": "open_order"});
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&open)).await?;
+
+    let bad_requested = format!(
+        "Steel rod\tSR-1\t10\tkg\t5.00\t{}\t2026-12-15\t2026-12-18\n\
+         Copper wire\tCW-2\t4\tm\t3.50\t\t15/12/2026\t2026-12-20",
+        tax.code
+    );
+    let form = json!({
+        "type": "order_form",
+        "order[company_id]": COMPANY.to_string(),
+        "order[lines][0][description]": "Existing line",
+        "order[paste]": bad_requested,
+    });
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+    let paste = json!({"type": "paste_order_lines"});
+    let refused = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+    let normalized = refused
+        .html
+        .replace("&#x2f;", "/")
+        .replace("&#x2F;", "/")
+        .replace("&#47;", "/");
+    let draft = draft_lines_section(&normalized).ok_or("no draft lines section")?;
+    check(
+        normalized.contains("Requested date")
+            && normalized.contains("15/12/2026")
+            && normalized.contains("pasted row 2")
+            && normalized.contains(&bad_requested)
+            && draft.contains("Existing line")
+            && !draft.contains("Steel rod")
+            && !draft.contains("Copper wire")
+            && !draft.contains("order-line-1"),
+        "paste refuses unreadable requested date, preserves paste text and leaves draft intact",
+    )?;
+
+    for bad in ["2026-02-30", "15-Dec-2026"] {
+        let pasted = format!("Valves\tVL-9\t2\tpcs\t12.00\t\t2026-02-20\t{bad}");
+        let form = json!({
+            "type": "order_form",
+            "order[company_id]": COMPANY.to_string(),
+            "order[paste]": pasted,
+        });
+        send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+        let refused = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+        let draft = draft_lines_section(&refused.html).ok_or("no draft lines section")?;
+        check(
+            refused.html.contains("Confirmed date")
+                && refused.html.contains(bad)
+                && refused.html.contains("pasted row 1")
+                && refused.html.contains(&pasted)
+                && !draft.contains("Valves")
+                && !draft.contains("order-line-1"),
+            &format!("paste refuses invalid confirmed date {bad} and preserves paste text"),
+        )?;
+    }
+
+    let good = format!(
+        "Steel rod\tSR-1\t10\tkg\t5.00\t{}\t2026-12-15\t2026-12-18\n\
+         Copper wire\tCW-2\t4\tm\t3.50\t\t\t2026-12-22\n\
+         Aluminium bar\tAB-4\t8\tm\t6.00\t\t2026-12-24\t\n\
+         Brass nut\tBN-3\t100\tpcs\t0.25",
+        tax.code
+    );
+    let form = json!({
+        "type": "order_form",
+        "order[company_id]": COMPANY.to_string(),
+        "order[paste]": good,
+    });
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+    let pasted = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+    let draft = draft_lines_section(&pasted.html).ok_or("no draft lines section")?;
+    let row1 = line_section(draft, 1).ok_or("missing pasted row 1")?;
+    let row2 = line_section(draft, 2).ok_or("missing pasted row 2")?;
+    let row3 = line_section(draft, 3).ok_or("missing pasted row 3")?;
+    let row4 = line_section(draft, 4).ok_or("missing pasted row 4")?;
+    let (row2_before_conf, row2_conf) = row2
+        .split_once("order_lines_2_confirmed_on")
+        .ok_or("missing row 2 confirmed_on input")?;
+    let (row3_before_conf, row3_conf) = row3
+        .split_once("order_lines_3_confirmed_on")
+        .ok_or("missing row 3 confirmed_on input")?;
+    check(
+        !pasted.html.contains("not a valid date")
+            && !pasted.html.contains(&good)
+            && !draft.contains("order-line-0")
+            && row1.contains("Steel rod")
+            && row1.contains("2026-12-15")
+            && row1.contains("2026-12-18")
+            && row2.contains("Copper wire")
+            && !row2_before_conf.contains("2026-12-")
+            && row2_conf.contains("2026-12-22")
+            && row3.contains("Aluminium bar")
+            && row3_before_conf.contains("2026-12-24")
+            && !row3_conf.contains("2026-12-")
+            && row4.contains("Brass nut")
+            && !row4.contains("2026-12-"),
+        "paste accepts ISO dates and keeps blank or omitted dates optional",
+    )?;
     Ok(())
 }
