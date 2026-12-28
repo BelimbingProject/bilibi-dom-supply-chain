@@ -44,6 +44,8 @@ pub use receipt_source::{ReceiptSource, ReceiptSourceLine};
 mod refusal;
 pub use refusal::Refusal;
 mod request_approval;
+mod request_files;
+pub use request_files::RecordFile;
 mod request_guard;
 mod requests;
 mod return_approval;
@@ -336,10 +338,10 @@ pub struct Request {
     pub custom_fields: serde_json::Map<String, serde_json::Value>,
     pub inserted_at: SystemTime,
     pub updated_at: SystemTime,
-    /// Operating company that owns this request. Never 0.
     pub company_id: i64,
     pub lines: Vec<RequestLine>,
     pub events: Vec<RequestEvent>,
+    pub files: Vec<RecordFile>,
 }
 impl Request {
     /// The sum of the priced lines, each rounded to the currency's decimals.
@@ -476,7 +478,7 @@ pub struct Purchasing {
     parties: Arc<bilibi_tenancy::PartyProofs>,
     authentication: Arc<bilibi_tenancy::Authentication>,
     notifications: Arc<bilibi_notifications::NotificationBoundary>,
-    media: Arc<bilibi_media::Media>,
+    pub(crate) media: Arc<bilibi_media::Media>,
 }
 impl Purchasing {
     pub(crate) fn new(

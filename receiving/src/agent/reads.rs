@@ -34,6 +34,11 @@ pub(super) fn receipt_json(receipt: &Receipt) -> Value {
         .iter()
         .map(records::physical_line_json)
         .collect::<Vec<_>>());
+    value["files"] = json!(receipt
+        .files
+        .iter()
+        .map(|file| json!({"public_id": file.public_id, "name": file.name}))
+        .collect::<Vec<_>>());
     value
 }
 

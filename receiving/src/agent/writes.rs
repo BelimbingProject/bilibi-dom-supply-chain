@@ -5,10 +5,10 @@ use super::support::{company_write, db, id, review, review_record};
 use super::{reads, service};
 use crate::{lifecycle, records, validate};
 use crate::{
-    NewReceipt, NewReceiptLine, Receipt, Refusal, Reversal, CONFIGURE, MANAGE_RECEIPTS,
-    POST_RECEIPTS,
+    NewReceipt, NewReceiptLine, Receipt, ReceiptFile, Refusal, Reversal, CONFIGURE,
+    MANAGE_RECEIPTS, POST_RECEIPTS,
 };
-use bilibi_agent_api::{json::Output, OperationClient, Result};
+use bilibi_agent_api::{inline_files_schema, json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_supply_chain_purchasing::ReceiptSource;
 use bilibi_tenancy::Scope;
@@ -21,7 +21,14 @@ pub(crate) const POST: &str = "supply_chain.receiving.receipt.post";
 pub(crate) const CANCEL: &str = "supply_chain.receiving.receipt.cancel";
 pub(crate) const REVERSE: &str = "supply_chain.receiving.receipt.reverse";
 
-fn receipt_record(receipt: Receipt) -> Value {
+pub(super) fn files_json(files: &[ReceiptFile]) -> Vec<Value> {
+    files
+        .iter()
+        .map(|file| json!({"public_id": file.public_id, "name": file.name}))
+        .collect()
+}
+
+pub(super) fn receipt_record(receipt: Receipt) -> Value {
     json!({
         "id": receipt.id,
         "receipt_number": receipt.receipt_number,
@@ -29,6 +36,7 @@ fn receipt_record(receipt: Receipt) -> Value {
         "status": receipt.status.as_str(),
         "order_id": receipt.order_id,
         "order_number": receipt.order_number,
+        "files": files_json(&receipt.files),
     })
 }
 
@@ -54,7 +62,7 @@ fn lines(input: &Value) -> Vec<NewReceiptLine> {
         .collect()
 }
 
-fn new_receipt(input: &Value, order_id: i64) -> NewReceipt {
+pub(super) fn new_receipt(input: &Value, order_id: i64) -> NewReceipt {
     NewReceipt {
         order_id,
         received_on: received_on(input),
@@ -112,57 +120,6 @@ async fn commit_configure(
         CONFIGURE,
         lifecycle::configure(tx, scope, company_id, &percent),
         reads::settings_record
-    )
-}
-
-async fn preview_create(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Value> {
-    let mut reviewed = review_record(
-        client,
-        scope,
-        input,
-        MANAGE_RECEIPTS,
-        "Save a goods receipt",
-        "order_id",
-    )
-    .await?;
-    let company_id = id(input, "company_id")?;
-    let order_id = id(input, "order_id")?;
-    let receipt = new_receipt(input, order_id);
-    let service = service()?;
-    let prepared = if let Some(tx) = client.transaction() {
-        lifecycle::prepare_create(service, tx, scope, company_id, &receipt).await
-    } else {
-        let sql = client.sql_client().await.map_err(db)?;
-        lifecycle::prepare_create(service, sql, scope, company_id, &receipt).await
-    }
-    .map_err(db)?;
-    if let Err(reason) = prepared {
-        return Err(super::support::refusal(scope, reason));
-    }
-    reviewed["lines"] = json!(input.get("lines").cloned().unwrap_or(json!([])));
-    Ok(reviewed)
-}
-
-async fn commit_create(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> Result<Output> {
-    let company_id = id(input, "company_id")?;
-    let order_id = id(input, "order_id")?;
-    let receipt = new_receipt(input, order_id);
-    let service = service()?;
-    company_write!(
-        tx,
-        scope,
-        company_id,
-        MANAGE_RECEIPTS,
-        lifecycle::create(service, tx, scope, company_id, &receipt),
-        receipt_record
     )
 }
 
@@ -414,13 +371,11 @@ async fn commit_reverse(
 }
 
 agent_handler!(Configure, preview_configure, commit_configure);
-agent_handler!(Create, preview_create, commit_create);
 agent_handler!(Post, preview_post, commit_post);
 agent_handler!(Cancel, preview_cancel, commit_cancel);
 agent_handler!(Reverse, preview_reverse, commit_reverse);
 
 pub(crate) static CONFIGURE_OP: Configure = Configure;
-pub(crate) static CREATE_OP: Create = Create;
 pub(crate) static POST_OP: Post = Post;
 pub(crate) static CANCEL_OP: Cancel = Cancel;
 pub(crate) static REVERSE_OP: Reverse = Reverse;
@@ -453,7 +408,8 @@ pub(crate) fn create_schema() -> Value {
         "received_on": text_prop(),
         "supplier_reference": text_prop(),
         "notes": text_prop(),
-        "lines":{"type":"array","items": line_schema()}
+        "lines":{"type":"array","items": line_schema()},
+        "files": inline_files_schema("Optional photos or files to attach to the draft goods receipt (at most 20 files, 8 MiB total decoded).")
     }})
 }
 

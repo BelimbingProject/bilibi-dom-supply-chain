@@ -54,6 +54,7 @@ pub(crate) fn header(row: &Row) -> Result<Receipt> {
         reversed_by_receipt_number: None,
         lines: Vec::new(),
         events: Vec::new(),
+        files: Vec::new(),
     })
 }
 fn line(row: &Row) -> Result<ReceiptLine> {
@@ -113,6 +114,7 @@ async fn load(
             receipts[*i].reversed_by_receipt_number = row.try_get(3)?;
         }
     }
+    crate::files::attach_files(c, tenant, company, &mut receipts).await?;
     if history {
         let events = c.query("SELECT id,from_status,to_status,actor_user_id,actor_impersonator_id,reason,occurred_at,receipt_id FROM supply_chain_receiving_receipt_events WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=ANY($3) ORDER BY id", &[&tenant, &company, &ids]).await?;
         for row in &events {

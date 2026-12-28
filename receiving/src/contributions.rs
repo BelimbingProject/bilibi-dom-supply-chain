@@ -52,11 +52,12 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/events", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/events", "base/locale", "base/media", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
         migrations: &[
             ("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql")),
             ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),
             ("supply-chain-receiving-003-opening-receipts", include_str!("../migrations/003-opening-receipts.sql")),
+            ("supply-chain-receiving-004-receipt-attachments", include_str!("../migrations/004-receipt-attachments.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |s| {
             let receiving = Arc::new(Receiving {
@@ -64,6 +65,7 @@ inventory::submit! {
                 purchasing: s.get::<Purchasing>(bilibi_supply_chain_purchasing::SERVICE)?,
                 events: s.get::<Events>(bilibi_events::SERVICE)?,
                 currencies: s.get::<bilibi_currency::Currencies>(bilibi_currency::SERVICE)?,
+                media: s.get(bilibi_media::SERVICE)?,
             });
             crate::agent::bind(receiving.clone())?;
             Ok(receiving)
@@ -112,6 +114,7 @@ inventory::submit! {
         contracts: &[
             ("save_settings", crate::agent::CONFIGURE_KEY),
             ("save_receipt", crate::agent::CREATE),
+            ("attach_files", crate::agent::ATTACH_FILES),
             ("confirm", crate::agent::POST),
             ("confirm", crate::agent::CANCEL),
             ("confirm", crate::agent::REVERSE),

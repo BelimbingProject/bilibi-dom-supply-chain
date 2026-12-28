@@ -7,6 +7,7 @@
 //! or a lost grant is a flash, never a page-clearing error. The shared
 //! operation returns Bilimbi's sentence (`Refusal::text`), so pages do not
 //! word refusals themselves.
+mod attachments;
 mod calls;
 mod deliveries;
 mod delivery_detail;

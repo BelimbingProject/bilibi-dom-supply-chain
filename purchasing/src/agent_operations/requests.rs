@@ -3,14 +3,23 @@
 //! the private request writes.
 use super::support::{company_write, db, id, review, review_record, sql_refusal};
 use crate::agent_handler;
+use crate::request_files::{self, StagedBatch, MAX_FILES};
 use crate::requests;
-use crate::{NewRequest, NewRequestLine, Request, RequestLine, MANAGE_REQUESTS};
-use bilibi_agent_api::{json::Output, OperationClient, Result};
-use bilibi_database::MutationTransaction;
-use bilibi_tenancy::Scope;
+use crate::{
+    NewRequest, NewRequestLine, RecordFile, Request, RequestLine, RequestStatus, MANAGE_REQUESTS,
+};
+use bilibi_agent_api::{
+    decode_inline_files, has_inline_files, inline_files_len, inline_files_schema, json::Output,
+    plans::PlanAuthority, refuse_review_files, ContractFileRef, OperationClient, OperationFuture,
+    PrepareFuture, Result, WriteHandler,
+};
+use bilibi_database::{Db, MutationTransaction};
+use bilibi_media::UploadRef;
+use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Map, Value};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.request.create";
+pub(crate) const ATTACH_FILES: &str = "supply_chain.purchasing.request.attach_files";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.request.submit";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.request.cancel";
 
@@ -37,8 +46,16 @@ pub(super) fn request_row(request: &Request) -> Value {
         "status": request.status.as_str(),
         "decision_reason": request.decision_reason,
         "custom_fields": request.custom_fields,
+        "files": files_json(&request.files),
         "revision": revision(request),
     })
+}
+
+fn files_json(files: &[RecordFile]) -> Vec<Value> {
+    files
+        .iter()
+        .map(|file| json!({"public_id": file.public_id, "name": file.name}))
+        .collect()
 }
 
 fn request_record(request: Request) -> Value {
@@ -59,6 +76,7 @@ fn request_record(request: Request) -> Value {
         "estimated_total": estimated_total.to_string(),
         "custom_fields": request.custom_fields,
         "lines": request.lines.iter().map(line_record).collect::<Vec<_>>(),
+        "files": files_json(&request.files),
     })
 }
 
@@ -128,24 +146,160 @@ async fn preview_create(
     .map_err(db)?;
     sql_refusal(scope, prepared)?;
     reviewed["title"] = json!(bilibi_agent_api::text_field(input, "title"));
+    if let Some(items) = input.get("files").and_then(Value::as_array) {
+        if !items.is_empty() {
+            reviewed["file_count"] = json!(items.len());
+        }
+    }
     Ok(reviewed)
+}
+
+fn decode_staged(prepared: Option<&Value>) -> Result<Option<StagedBatch>> {
+    match prepared {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| db(bilibi_database::Error::Internal)),
+        _ => Ok(None),
+    }
 }
 
 async fn commit_create(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     input: &Value,
+    prepared: Option<&Value>,
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
     let request = new_request(input);
-    company_write!(
-        tx,
+    let staged = decode_staged(prepared)?;
+    let media = super::media()?;
+    if !super::guard::open(tx, scope, company_id, MANAGE_REQUESTS)
+        .await
+        .map_err(db)?
+    {
+        return Err(super::support::archived());
+    }
+    match requests::create(tx, scope, company_id, &request)
+        .await
+        .map_err(db)?
+    {
+        crate::Outcome::Saved(mut saved) => {
+            if let Some(batch) = staged.as_ref() {
+                saved.files =
+                    request_files::bind_staged_in(media, tx, scope, company_id, saved.id, batch)
+                        .await
+                        .map_err(db)?;
+            }
+            Ok(json!({"record": request_record(saved)}).into())
+        }
+        crate::Outcome::Refused(reason) => Err(super::support::refusal(scope, reason)),
+        crate::Outcome::CompanyArchived => Err(super::support::archived()),
+    }
+}
+
+async fn preview_attach_files(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let mut reviewed = review_record(
+        client,
         scope,
-        company_id,
+        input,
         MANAGE_REQUESTS,
-        requests::create(tx, scope, company_id, &request),
-        request_record
+        "Attach files to purchase request",
+        "request_id",
     )
+    .await?;
+    let company_id = id(input, "company_id")?;
+    let request_id = id(input, "request_id")?;
+    let incoming = input
+        .get("files")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if scope.channel() != Channel::Web && incoming == 0 {
+        return Err(bilibi_agent_api::invalid(
+            "files",
+            "Choose at least one file to attach.",
+        ));
+    }
+    let request = if let Some(tx) = client.transaction() {
+        requests::get(tx, scope, company_id, request_id)
+            .await
+            .map_err(db)?
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        requests::get(sql, scope, company_id, request_id)
+            .await
+            .map_err(db)?
+    }
+    .ok_or_else(|| super::support::refusal(scope, crate::Refusal::RequestNotFound))?;
+    if request.status != RequestStatus::Draft {
+        return Err(super::support::refusal(
+            scope,
+            crate::Refusal::InvalidTransition {
+                status: request.status.as_str(),
+                target: "draft",
+            },
+        ));
+    }
+    if request.files.len().saturating_add(incoming) > MAX_FILES {
+        return Err(bilibi_agent_api::invalid(
+            "files",
+            format!("A purchase request can have at most {MAX_FILES} attachments."),
+        ));
+    }
+    if incoming > 0 {
+        reviewed["file_count"] = json!(incoming);
+    }
+    Ok(reviewed)
+}
+
+async fn commit_attach_files(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+    prepared: Option<&Value>,
+) -> Result<Output> {
+    let company_id = id(input, "company_id")?;
+    let request_id = id(input, "request_id")?;
+    let Some(staged) = decode_staged(prepared)? else {
+        return Err(bilibi_agent_api::invalid(
+            "files",
+            "Choose at least one file to attach.",
+        ));
+    };
+    let media = super::media()?;
+    if !super::guard::open(tx, scope, company_id, MANAGE_REQUESTS)
+        .await
+        .map_err(db)?
+    {
+        return Err(super::support::archived());
+    }
+    let current = match requests::locked(tx, scope, company_id, request_id)
+        .await
+        .map_err(db)?
+    {
+        Ok(request) => request,
+        Err(reason) => return Err(super::support::refusal(scope, reason)),
+    };
+    if current.status != RequestStatus::Draft {
+        return Err(super::support::refusal(
+            scope,
+            crate::Refusal::InvalidTransition {
+                status: current.status.as_str(),
+                target: "draft",
+            },
+        ));
+    }
+    request_files::bind_staged_in(media, tx, scope, company_id, request_id, &staged)
+        .await
+        .map_err(db)?;
+    let saved = requests::get(tx.sql(), scope, company_id, request_id)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| db(bilibi_database::Error::Internal))?;
+    Ok(json!({"record": request_record(saved)}).into())
 }
 
 async fn preview_submit(
@@ -254,10 +408,227 @@ async fn commit_cancel(
     )
 }
 
-agent_handler!(RequestCreate, preview_create, commit_create);
+pub(crate) struct RequestCreate;
+impl WriteHandler for RequestCreate {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn accepts_files(&self) -> bool {
+        true
+    }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        inline_files_len(input, "files")
+    }
+    fn prepares(&self) -> bool {
+        true
+    }
+    fn prepares_input(&self, input: &Value) -> bool {
+        has_inline_files(input, "files")
+    }
+    fn prepares_preview(&self) -> bool {
+        true
+    }
+    fn prepares_preview_input(&self, input: &Value) -> bool {
+        has_inline_files(input, "files")
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move { refuse_review_files(input, "files") })
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let company_id = id(input, "company_id")?;
+            let decoded = decode_inline_files(input, "files", MAX_FILES)?;
+            let refs: Vec<UploadRef<'_>> = decoded.iter().map(|f| f.as_ref().into()).collect();
+            let subject = request_files::preview_staging_subject(company_id);
+            request_files::inspect_contract_files(super::media()?, db, scope, &subject, &refs)
+                .await?;
+            Ok(None)
+        })
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { preview_create(client, scope, input).await.map(Into::into) })
+    }
+    fn prepare_with_files<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+        authority: &'a dyn PlanAuthority,
+        files: &'a [ContractFileRef<'a>],
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let company_id = id(input, "company_id")?;
+            let inline = decode_inline_files(input, "files", MAX_FILES)?;
+            let mut all: Vec<UploadRef<'_>> = files.iter().copied().map(Into::into).collect();
+            all.extend(inline.iter().map(|f| UploadRef::from(f.as_ref())));
+            if all.is_empty() {
+                return Ok(None);
+            }
+            let subject_id = request_files::new_staging_subject(company_id, scope.user());
+            let staged = request_files::stage_contract_files(
+                super::media()?,
+                db,
+                scope,
+                authority,
+                subject_id,
+                &all,
+            )
+            .await?;
+            Ok(staged.and_then(|batch| serde_json::to_value(batch).ok()))
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { commit_create(tx, scope, input, prepared).await })
+    }
+}
+
+pub(crate) struct RequestAttachFiles;
+impl WriteHandler for RequestAttachFiles {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn accepts_files(&self) -> bool {
+        true
+    }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        inline_files_len(input, "files")
+    }
+    fn prepares(&self) -> bool {
+        true
+    }
+    fn prepares_input(&self, input: &Value) -> bool {
+        has_inline_files(input, "files")
+    }
+    fn prepares_preview(&self) -> bool {
+        true
+    }
+    fn prepares_preview_input(&self, input: &Value) -> bool {
+        has_inline_files(input, "files")
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move { refuse_review_files(input, "files") })
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let request_id = id(input, "request_id")?;
+            let decoded = decode_inline_files(input, "files", MAX_FILES)?;
+            let refs: Vec<UploadRef<'_>> = decoded.iter().map(|f| f.as_ref().into()).collect();
+            let subject = request_id.to_string();
+            request_files::inspect_contract_files(super::media()?, db, scope, &subject, &refs)
+                .await?;
+            Ok(None)
+        })
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            preview_attach_files(client, scope, input)
+                .await
+                .map(Into::into)
+        })
+    }
+    fn prepare_with_files<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+        authority: &'a dyn PlanAuthority,
+        files: &'a [ContractFileRef<'a>],
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let request_id = id(input, "request_id")?;
+            let inline = decode_inline_files(input, "files", MAX_FILES)?;
+            let mut all: Vec<UploadRef<'_>> = files.iter().copied().map(Into::into).collect();
+            all.extend(inline.iter().map(|f| UploadRef::from(f.as_ref())));
+            if all.is_empty() {
+                return Ok(None);
+            }
+            let staged = request_files::stage_contract_files(
+                super::media()?,
+                db,
+                scope,
+                authority,
+                request_id.to_string(),
+                &all,
+            )
+            .await?;
+            Ok(staged.and_then(|batch| serde_json::to_value(batch).ok()))
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { commit_attach_files(tx, scope, input, prepared).await })
+    }
+}
+
 agent_handler!(RequestSubmit, preview_submit, commit_submit);
 agent_handler!(RequestCancel, preview_cancel, commit_cancel);
 pub(crate) static REQUEST_CREATE: RequestCreate = RequestCreate;
+pub(crate) static REQUEST_ATTACH_FILES: RequestAttachFiles = RequestAttachFiles;
 pub(crate) static REQUEST_SUBMIT: RequestSubmit = RequestSubmit;
 pub(crate) static REQUEST_CANCEL: RequestCancel = RequestCancel;
 
@@ -279,7 +650,16 @@ pub(crate) fn create_schema() -> Value {
         "title": text_prop(), "justification": text_prop(), "needed_on": text_prop(),
         "currency_code": text_prop(), "category": text_prop(),
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_request. Omit or send an empty object to store nothing."},
-        "lines":{"type":"array","items": line_schema()}
+        "lines":{"type":"array","items": line_schema()},
+        "files": inline_files_schema("Optional photos or files to attach to the draft purchase request (at most 20 files, 8 MiB total decoded).")
+    }})
+}
+
+pub(crate) fn attach_files_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","request_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "request_id":{"type":"integer","minimum":1},
+        "files": inline_files_schema("Photos or files to attach to the draft purchase request (at most 20 files total on the request, 8 MiB total decoded per call).")
     }})
 }
 

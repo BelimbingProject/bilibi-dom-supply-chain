@@ -83,6 +83,7 @@ pub(crate) fn from_row(row: &Row) -> Result<Request> {
         company_id: row.try_get(20)?,
         lines: Vec::new(),
         events: Vec::new(),
+        files: Vec::new(),
     })
 }
 
@@ -231,6 +232,7 @@ pub(crate) async fn list_in(
         )
         .await?;
     attach_lines(&mut requests, &rows)?;
+    crate::request_files::attach_files(client, scope.tenant(), &mut requests).await?;
     money::price_requests(client, scope, &mut requests).await?;
     Ok(requests)
 }
@@ -246,6 +248,8 @@ pub(crate) async fn get(
     };
     request.lines = lines(client, request.id).await?;
     request.events = events(client, request.id).await?;
+    request.files =
+        crate::request_files::list_for_request(client, scope.tenant(), request.id).await?;
     money::price_requests(client, scope, std::slice::from_mut(&mut request)).await?;
     Ok(Some(request))
 }
@@ -298,6 +302,7 @@ pub(crate) async fn load_by_id(
         company_id,
         lines: Vec::new(),
         events: Vec::new(),
+        files: Vec::new(),
     };
     request.lines = lines(client, request.id).await?;
     Ok(Some((company_id, request)))

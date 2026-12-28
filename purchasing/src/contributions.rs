@@ -127,6 +127,7 @@ inventory::submit! {
         ("supply-chain-purchasing-018-return-workflow-approval", include_str!("../migrations/018-return-workflow-approval.sql")),
         ("supply-chain-purchasing-019-order-emails",include_str!("../migrations/019-order-emails.sql")),
         ("supply-chain-purchasing-020-order-line-dates",include_str!("../migrations/020-order-line-dates.sql")),
+        ("supply-chain-purchasing-021-request-attachments",include_str!("../migrations/021-request-attachments.sql")),
 ],
         services: &[
             Service {
@@ -148,7 +149,8 @@ inventory::submit! {
                 factory: |services| {
                     let events = services.get::<Events>(bilibi_events::SERVICE)?;
                     let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
-                    crate::agent_operations::bind(events.clone(), parties.clone())?;
+                    let media = services.get::<bilibi_media::Media>(bilibi_media::SERVICE)?;
+                    crate::agent_operations::bind(events.clone(), parties.clone(), media.clone())?;
                     crate::custom::bind(services.get(bilibi_custom_fields::SERVICE)?)?;
                     let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
                     let authentication = services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
@@ -177,7 +179,7 @@ inventory::submit! {
                         parties,
                         services.get("base/tenancy.authentication")?,
                         services.get("base/notifications.sink")?,
-                        services.get(bilibi_media::SERVICE)?,
+                        media,
                     )))
                 },
             },
@@ -345,6 +347,7 @@ inventory::submit! {
             ("save_tax_code", crate::agent_operations::suppliers::TAX_CREATE),
             ("toggle_tax_code", crate::agent_operations::suppliers::TAX_UPDATE),
             ("save_request", crate::agent_operations::requests::CREATE),
+            ("attach_files", crate::agent_operations::requests::ATTACH_FILES),
             ("confirm", crate::agent_operations::requests::SUBMIT),
             ("confirm", crate::agent_operations::requests::CANCEL),
             ("confirm", crate::agent_operations::orders::SUBMIT),
