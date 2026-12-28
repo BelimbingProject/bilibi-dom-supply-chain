@@ -48,75 +48,7 @@
 </form>
 {% endcall %}
 {%- endif %}
-{%- if picking %}
-{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="For partial picks, enter a short quantity and reason to close the shortage.") %}
-<form id="picking-confirm-form" data-event="pick_form" data-submit-event="save_pick" data-change class="p-4">
-<div class="overflow-x-auto">
-<table id="picking-confirm-lines" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Pick line</th><th class="px-1 py-1">Remaining</th><th class="px-1 py-1">Lot code</th><th class="px-1 py-1">Picked qty</th><th class="px-1 py-1">Short qty</th><th class="px-1 py-1">Short reason</th><th class="px-1 py-1"></th></tr></thead>
-<tbody>
-{%- for row in pick_rows %}
-<tr>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.pick_line) %}{% endcall %}</td>
-  <td class="px-1 py-0.5 text-xs text-ink-muted">{{ row.remaining }}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.lot_code) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.short_quantity) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.short_reason) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% if pick_rows.len() > 1 %}{% call ui::button(id="remove-pick-row-{}"|format(row.index), button_type="button", event="remove_pick_row", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
-</tr>
-{%- endfor %}
-</tbody>
-</table>
-</div>
-<div class="mt-2">
-{% call ui::button(id="add-pick-row", button_type="button", event="add_pick_row") %}Add lot split{% endcall %}
-</div>
-<div class="flex items-center gap-4 pt-2">
-{% call ui::button(id="submit-pick", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Confirm pick{% endcall %}
-{% call ui::button(id="cancel-pick", button_type="button", event="close_pick") %}Cancel{% endcall %}
-</div>
-</form>
-{% endcall %}
-{%- endif %}
-{%- if packing %}
-{% call dialog::modal(id="create-packing-dialog", title="Create packing list", cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
-<form id="create-packing-form" data-event="pack_form" data-submit-event="save_packing_list" data-change class="p-4">
-<div class="grid gap-x-4 sm:grid-cols-2">
-{%- for field in pack_header_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
-</div>
-{% call forms::input(field=pack_notes) %}{% endcall %}
-<div class="overflow-x-auto">
-<table id="create-packing-packages" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Pkg #</th><th class="px-1 py-1">Type</th><th class="px-1 py-1">Allocation</th><th class="px-1 py-1">Qty</th><th class="px-1 py-1">Gross wt</th><th class="px-1 py-1">Net wt</th><th class="px-1 py-1">Wt unit</th><th class="px-1 py-1">L x W x H</th><th class="px-1 py-1">Dim unit</th><th class="px-1 py-1"></th></tr></thead>
-<tbody>
-{%- for row in pack_rows %}
-<tr>
-  <td class="px-1 py-0.5 text-sm">{{ row.index + 1 }}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.package_type) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.allocation) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.gross_weight) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.net_weight) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.weight_unit) %}{% endcall %}</td>
-  <td class="px-1 py-0.5"><div class="flex items-center gap-1">{% call forms::input(field=row.length) %}{% endcall %}{% call forms::input(field=row.width) %}{% endcall %}{% call forms::input(field=row.height) %}{% endcall %}</div></td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.dimension_unit) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% if pack_rows.len() > 1 %}{% call ui::button(id="remove-pack-row-{}"|format(row.index), button_type="button", event="remove_pack_row", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
-</tr>
-{%- endfor %}
-</tbody>
-</table>
-</div>
-<div class="mt-2">
-{% call ui::button(id="add-pack-row", button_type="button", event="add_pack_row") %}Add package{% endcall %}
-</div>
-<div class="flex items-center gap-4 pt-2">
-{% call ui::button(id="submit-packing-list", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save packing draft{% endcall %}
-{% call ui::button(id="cancel-packing-list", button_type="button", event="close_pack") %}Cancel{% endcall %}
-</div>
-</form>
-{% endcall %}
-{%- endif %}
+{{ pick_dialog|safe }}{{ pack_dialog|safe }}
 {% else %}
 <div class="mt-5">{{ missing|safe }}</div>
 {% endif %}

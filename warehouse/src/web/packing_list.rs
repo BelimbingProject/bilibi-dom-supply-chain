@@ -3,6 +3,7 @@
 //! confirmation, cancel dialog and Print packing list PDF link.
 use super::calls;
 use super::lists::Grid;
+use super::pack_draft::PackDraft;
 use super::picking_forms::build_packing_header_fields;
 use super::picking_view::render_packing_tables;
 use super::record_actions::{
@@ -18,8 +19,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, Cluster, ConfirmDialog, EmptyState, Fact, Facts,
-    Field, FlashMap, Html, RecordLink,
+    params, BackLink, Button, ButtonVariant, Cluster, EmptyState, Fact, Facts, Field, FlashMap,
+    Html, RecordLink,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -39,9 +40,21 @@ struct View<'a> {
     editing: bool,
     edit_fields: Vec<Field>,
     edit_notes: Field,
+    pack_dialog: Html,
+    review: Html,
     dialog: Html,
     missing: Html,
 }
+
+#[derive(Template)]
+#[template(path = "packing_review.html")]
+struct Review<'a> {
+    packing: &'a PackingList,
+}
+
+#[derive(Template)]
+#[template(path = "shipping_action.html")]
+struct ShippingAction;
 
 #[derive(Clone, PartialEq, Eq)]
 enum PendingDialog {
@@ -62,7 +75,8 @@ pub(super) struct PackingListPage {
     packages_grid: Grid,
     items_grid: Grid,
     history_grid: Grid,
-    editing: bool,
+    shipping_revision: Option<i32>,
+    packages: Option<PackDraft>,
     edit_form: HashMap<String, String>,
     dialog: PendingDialog,
     flash: Flash,
@@ -121,7 +135,8 @@ impl PackingListPage {
                 &[],
                 query,
             )?,
-            editing: false,
+            shipping_revision: None,
+            packages: None,
             edit_form: HashMap::new(),
             dialog: PendingDialog::None,
             flash: Flash::default(),
@@ -170,6 +185,26 @@ impl PackingListPage {
             None
         };
         if let Some(pk) = &self.packing {
+            if let PendingDialog::Complete(revision) = self.dialog {
+                if revision != pk.revision || !pk.status.can_complete() {
+                    self.dialog = PendingDialog::None;
+                    self.flash
+                        .error("This packing list changed. Review the packages again.");
+                }
+            }
+            if !pk.status.can_edit() || !self.can_manage {
+                self.shipping_revision = None;
+                self.packages = None;
+            } else if let Some(draft) = &mut self.packages {
+                if let Some(list) = self
+                    .core
+                    .warehouse
+                    .get_picking_list_in_tenant(db, scope, pk.picking_list_id)
+                    .await?
+                {
+                    draft.refresh(&list, Some(pk));
+                }
+            }
             let cid = pk.company_id;
             let c_ref = [(
                 pk.customer_kind.as_deref(),
@@ -195,7 +230,8 @@ impl PackingListPage {
         } else {
             self.customers = CustomerNames::default();
             self.locations = LocationNames::default();
-            self.editing = false;
+            self.shipping_revision = None;
+            self.packages = None;
             self.dialog = PendingDialog::None;
         }
         Ok(())
@@ -225,6 +261,8 @@ impl PackingListPage {
                 editing: false,
                 edit_fields: Vec::new(),
                 edit_notes: Field::named("notes"),
+                pack_dialog: Html::EMPTY,
+                review: Html::EMPTY,
                 dialog: Html::EMPTY,
                 missing,
             }
@@ -316,11 +354,12 @@ impl PackingListPage {
 
         let mut buttons = Vec::new();
         if self.can_manage && packing.status.can_edit() {
+            buttons.push(render(&ShippingAction)?);
             buttons.push(render(&Button {
-                id: "edit-packing-list",
+                id: "edit-packages",
                 button_type: "button",
-                event: "open_edit",
-                body: Html::text("Edit draft"),
+                event: "open_packages",
+                body: Html::text("Edit packages"),
                 ..Button::default()
             })?);
         }
@@ -363,23 +402,13 @@ impl PackingListPage {
         let (edit_fields, edit_notes) =
             build_packing_header_fields("edit", "packing-edit", &self.edit_form);
 
+        let review = if matches!(self.dialog, PendingDialog::Complete(_)) {
+            render(&Review { packing })?
+        } else {
+            Html::EMPTY
+        };
         let dialog = match &self.dialog {
-            PendingDialog::None => Html::EMPTY,
-            PendingDialog::Complete(_) => {
-                let consequence = format!(
-                    "Packing list PKG-{} will be completed.",
-                    packing.packing_number
-                );
-                render(&ConfirmDialog {
-                    id: "complete-packing-dialog",
-                    consequence: &consequence,
-                    detail: "Lock these packages and mark the packing list ready for dispatch?",
-                    confirm: "Complete packing",
-                    working: "Completing…",
-                    confirm_event: "confirm_complete_packing",
-                    cancel_event: "dismiss",
-                })?
-            }
+            PendingDialog::None | PendingDialog::Complete(_) => Html::EMPTY,
             PendingDialog::Cancel(draft) => {
                 let consequence = format!(
                     "Draft packing list PKG-{} will be cancelled.",
@@ -413,9 +442,16 @@ impl PackingListPage {
             packages_table,
             items_table,
             history_table,
-            editing: self.editing,
+            editing: self.shipping_revision.is_some(),
+            pack_dialog: self
+                .packages
+                .as_ref()
+                .map(|draft| draft.dialog(self.flash.map()))
+                .transpose()?
+                .unwrap_or(Html::EMPTY),
             edit_fields,
             edit_notes,
+            review,
             dialog,
             missing,
         }
@@ -441,12 +477,32 @@ impl PackingListPage {
                 self.dialog = PendingDialog::None;
                 self.flash = Flash::default();
             }
+            "open_packages" => {
+                self.grants(db, scope).await?;
+                if !self.can_manage {
+                    self.flash.forbidden("edit or cancel packing lists");
+                } else if let Some(pk) = self.packing.as_ref().filter(|p| p.status.can_edit()) {
+                    if let Some(list) = self
+                        .core
+                        .warehouse
+                        .get_picking_list_in_tenant(db, scope, pk.picking_list_id)
+                        .await?
+                    {
+                        self.flash = Flash::default();
+                        self.shipping_revision = None;
+                        self.packages = Some(PackDraft::new(&list, Some(pk)));
+                    }
+                }
+            }
+            "close_pack" => self.packages = None,
             "open_edit" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel packing lists");
-                } else if let Some(pk) = &self.packing {
-                    self.editing = true;
+                } else if let Some(pk) = self.packing.as_ref().filter(|p| p.status.can_edit()) {
+                    self.flash = Flash::default();
+                    self.packages = None;
+                    self.shipping_revision = Some(pk.revision);
                     self.edit_form.clear();
                     self.edit_form
                         .insert("ship_to".into(), pk.ship_to.clone().unwrap_or_default());
@@ -456,7 +512,7 @@ impl PackingListPage {
                         .insert("notes".into(), pk.notes.clone().unwrap_or_default());
                 }
             }
-            "close_edit" => self.editing = false,
+            "close_edit" => self.shipping_revision = None,
             "edit_form" => {
                 let values = params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -471,21 +527,28 @@ impl PackingListPage {
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel packing lists");
                 } else if let Some(pk) = self.packing.clone() {
-                    let values = params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
-                        .map_err(Error::refused)?;
-                    for key in ["ship_to", "reference", "notes"] {
-                        if let Some(v) = values.get(key) {
-                            self.edit_form.insert(key.into(), v.clone());
+                    let input = if let Some(draft) = &self.packages {
+                        draft.payload(pk.company_id, pk.id)
+                    } else if let Some(revision) = self.shipping_revision {
+                        let values =
+                            params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
+                                .map_err(Error::refused)?;
+                        for key in ["ship_to", "reference", "notes"] {
+                            if let Some(v) = values.get(key) {
+                                self.edit_form.insert(key.into(), v.clone());
+                            }
                         }
-                    }
-                    let input = json!({
-                        "company_id": pk.company_id,
-                        "id": pk.id,
-                        "expected_revision": pk.revision,
-                        "ship_to": self.edit_form.get("ship_to").cloned().unwrap_or_default(),
-                        "reference": self.edit_form.get("reference").cloned().unwrap_or_default(),
-                        "notes": self.edit_form.get("notes").cloned().unwrap_or_default(),
-                    });
+                        json!({
+                            "company_id": pk.company_id,
+                            "id": pk.id,
+                            "expected_revision": revision,
+                            "ship_to": self.edit_form.get("ship_to").cloned().unwrap_or_default(),
+                            "reference": self.edit_form.get("reference").cloned().unwrap_or_default(),
+                            "notes": self.edit_form.get("notes").cloned().unwrap_or_default(),
+                        })
+                    } else {
+                        return Ok(());
+                    };
                     match calls::submit(
                         db,
                         &self.core,
@@ -498,7 +561,8 @@ impl PackingListPage {
                     .await?
                     {
                         Ok(_) => {
-                            self.editing = false;
+                            self.shipping_revision = None;
+                            self.packages = None;
                             self.flash.success("Packing list updated.");
                         }
                         Err(msg) => self.flash.error(msg),
@@ -510,7 +574,9 @@ impl PackingListPage {
                 if !self.can_pack {
                     self.flash.forbidden("complete packing lists");
                 } else if let Some(pk) = &self.packing {
-                    self.dialog = PendingDialog::Complete(pk.revision);
+                    if pk.status.can_complete() {
+                        self.dialog = PendingDialog::Complete(pk.revision);
+                    }
                 }
             }
             "open_cancel" => {
@@ -589,7 +655,11 @@ impl PackingListPage {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(draft) = &mut self.packages {
+                    draft.event(payload)?;
+                }
+            }
         }
         Ok(())
     }

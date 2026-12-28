@@ -3,12 +3,11 @@
 //! create packing list modal, draft editor and cancel confirmation dialog.
 use super::calls;
 use super::lists::Grid;
+use super::pack_draft::PackDraft;
+use super::pick_draft::PickDraft;
 use super::picking_forms::{
-    build_confirm_pick_rows, build_pack_rows, build_packing_header_fields, build_pick_line_rows,
-    build_picking_header_fields, confirm_pick_payload, create_packing_payload, draft_edit_lines,
-    initial_confirm_pick_rows, initial_pack_rows, picking_lines_json, read_confirm_pick_form,
-    read_pack_form, read_picking_draft_form, ConfirmPickRowView, DraftConfirmPickRow, DraftPackRow,
-    DraftPickLine, DraftPickLineRow, PackRowView,
+    build_pick_line_rows, build_picking_header_fields, draft_edit_lines, picking_lines_json,
+    read_picking_draft_form, DraftPickLine, DraftPickLineRow,
 };
 use super::picking_view::{render_detail_tables, render_picking_facts};
 use super::record_actions::{
@@ -48,12 +47,8 @@ struct View<'a> {
     edit_fields: Vec<Field>,
     edit_notes: Field,
     edit_lines: Vec<DraftPickLineRow>,
-    picking: bool,
-    pick_rows: Vec<ConfirmPickRowView>,
-    packing: bool,
-    pack_header_fields: Vec<Field>,
-    pack_notes: Field,
-    pack_rows: Vec<PackRowView>,
+    pick_dialog: Html,
+    pack_dialog: Html,
     dialog: Html,
     missing: Html,
 }
@@ -75,11 +70,8 @@ pub(super) struct PickingListPage {
     editing: bool,
     edit_form: HashMap<String, String>,
     edit_lines: Vec<DraftPickLine>,
-    picking: bool,
-    pick_rows: Vec<DraftConfirmPickRow>,
-    packing: bool,
-    pack_form: HashMap<String, String>,
-    pack_rows: Vec<DraftPackRow>,
+    picking: Option<PickDraft>,
+    packing: Option<PackDraft>,
     pending_cancel: Option<CancelDraft>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -158,11 +150,8 @@ impl PickingListPage {
             editing: false,
             edit_form: HashMap::new(),
             edit_lines: Vec::new(),
-            picking: false,
-            pick_rows: Vec::new(),
-            packing: false,
-            pack_form: HashMap::new(),
-            pack_rows: Vec::new(),
+            picking: None,
+            packing: None,
             pending_cancel: None,
             flash: Flash::default(),
             redirect: None,
@@ -211,6 +200,9 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
+            if let Some(draft) = &mut self.packing {
+                draft.refresh(list, None);
+            }
             let cid = list.company_id;
             let c_ref = [(
                 list.customer_kind.as_deref(),
@@ -250,8 +242,8 @@ impl PickingListPage {
             self.customers = CustomerNames::default();
             self.locations = LocationNames::default();
             self.editing = false;
-            self.picking = false;
-            self.packing = false;
+            self.picking = None;
+            self.packing = None;
             self.pending_cancel = None;
         }
         Ok(())
@@ -283,12 +275,8 @@ impl PickingListPage {
                 edit_fields: Vec::new(),
                 edit_notes: Field::named("notes"),
                 edit_lines: Vec::new(),
-                picking: false,
-                pick_rows: Vec::new(),
-                packing: false,
-                pack_header_fields: Vec::new(),
-                pack_notes: Field::named("notes"),
-                pack_rows: Vec::new(),
+                pick_dialog: Html::EMPTY,
+                pack_dialog: Html::EMPTY,
                 dialog: Html::EMPTY,
                 missing,
             }
@@ -383,9 +371,6 @@ impl PickingListPage {
 
         let (edit_fields, edit_notes) =
             build_picking_header_fields("edit", "pick-edit", &self.edit_form, false);
-        let (pack_header_fields, pack_notes) =
-            build_packing_header_fields("pack", "pack", &self.pack_form);
-
         let dialog = if let Some(draft) = &self.pending_cancel {
             let consequence = format!(
                 "Picking list PKL-{} will be cancelled.",
@@ -425,12 +410,18 @@ impl PickingListPage {
             edit_fields,
             edit_notes,
             edit_lines: build_pick_line_rows("edit", "pick-edit", &self.edit_lines),
-            picking: self.picking,
-            pick_rows: build_confirm_pick_rows(list, &self.pick_rows),
-            packing: self.packing,
-            pack_header_fields,
-            pack_notes,
-            pack_rows: build_pack_rows(&list.allocations, &self.pack_rows),
+            pick_dialog: self
+                .picking
+                .as_ref()
+                .map(|draft| draft.dialog(self.flash.map()))
+                .transpose()?
+                .unwrap_or(Html::EMPTY),
+            pack_dialog: self
+                .packing
+                .as_ref()
+                .map(|draft| draft.dialog(self.flash.map()))
+                .transpose()?
+                .unwrap_or(Html::EMPTY),
             dialog,
             missing,
         }
@@ -540,47 +531,25 @@ impl PickingListPage {
                 if !self.can_pick {
                     self.flash.forbidden("confirm picks");
                 } else if let Some(list) = &self.list {
-                    self.picking = true;
-                    self.pick_rows = initial_confirm_pick_rows(list);
+                    if list.status.can_pick() {
+                        self.flash = Flash::default();
+                        self.picking = Some(PickDraft::new(list));
+                    }
                 }
             }
-            "close_pick" => self.picking = false,
-            "pick_form" => read_confirm_pick_form(payload, &mut self.pick_rows)?,
-            "add_pick_row" => {
-                let first_line = self
-                    .list
-                    .as_ref()
-                    .and_then(|l| {
-                        l.lines
-                            .iter()
-                            .find(|ln| ln.remaining_quantity() > Decimal::ZERO)
-                            .map(|ln| ln.id.to_string())
-                    })
-                    .unwrap_or_default();
-                self.pick_rows.push(DraftConfirmPickRow {
-                    line_id: first_line,
-                    ..Default::default()
-                });
-            }
-            "remove_pick_row" => {
-                if let Ok(idx) = text(payload, "value").parse::<usize>() {
-                    if self.pick_rows.len() > 1 && idx < self.pick_rows.len() {
-                        self.pick_rows.remove(idx);
-                    }
+            "close_pick" => self.picking = None,
+            "pick_form" | "next_pick_field" | "add_pick_row" | "remove_pick_row" => {
+                if let Some(draft) = &mut self.picking {
+                    draft.event(payload)?;
                 }
             }
             "save_pick" => {
                 self.grants(db, scope).await?;
                 if !self.can_pick {
                     self.flash.forbidden("confirm picks");
-                } else if let Some(list) = self.list.clone() {
-                    read_confirm_pick_form(payload, &mut self.pick_rows)?;
-                    let input = confirm_pick_payload(
-                        list.company_id,
-                        list.id,
-                        list.revision,
-                        &self.pick_rows,
-                    );
+                } else if let (Some(list), Some(draft)) = (&self.list, &mut self.picking) {
+                    draft.event(payload)?;
+                    let input = draft.payload(list);
                     match calls::submit(
                         db,
                         &self.core,
@@ -593,7 +562,7 @@ impl PickingListPage {
                     .await?
                     {
                         Ok(_) => {
-                            self.picking = false;
+                            self.picking = None;
                             self.flash.success("Pick confirmed.");
                         }
                         Err(msg) => self.flash.error(msg),
@@ -605,51 +574,19 @@ impl PickingListPage {
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
-                    self.packing = true;
-                    self.pack_form.clear();
-                    self.pack_rows = initial_pack_rows(list);
-                }
-            }
-            "close_pack" => self.packing = false,
-            "pack_form" => read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows)?,
-            "add_pack_row" => {
-                let first_alloc = self
-                    .list
-                    .as_ref()
-                    .and_then(|l| {
-                        l.allocations
-                            .iter()
-                            .find(|a| a.unpacked_quantity() > Decimal::ZERO)
-                            .map(|a| a.id.to_string())
-                    })
-                    .unwrap_or_default();
-                self.pack_rows.push(DraftPackRow {
-                    package_type: "Carton".into(),
-                    allocation_id: first_alloc,
-                    weight_unit: "kg".into(),
-                    dimension_unit: "cm".into(),
-                    ..Default::default()
-                });
-            }
-            "remove_pack_row" => {
-                if let Ok(idx) = text(payload, "value").parse::<usize>() {
-                    if self.pack_rows.len() > 1 && idx < self.pack_rows.len() {
-                        self.pack_rows.remove(idx);
+                    if list.status.can_pack() {
+                        self.flash = Flash::default();
+                        self.packing = Some(PackDraft::new(list, None));
                     }
                 }
             }
+            "close_pack" => self.packing = None,
             "save_packing_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
-                } else if let Some(list) = self.list.clone() {
-                    read_pack_form(payload, &mut self.pack_form, &mut self.pack_rows)?;
-                    let input = create_packing_payload(
-                        list.company_id,
-                        list.id,
-                        &self.pack_form,
-                        &self.pack_rows,
-                    );
+                } else if let (Some(list), Some(draft)) = (&self.list, &self.packing) {
+                    let input = draft.payload(list.company_id, list.id);
                     match calls::submit(
                         db,
                         &self.core,
@@ -663,7 +600,7 @@ impl PickingListPage {
                     {
                         Ok(wrote) => {
                             let pkg_id = wrote.number("id")?;
-                            self.packing = false;
+                            self.packing = None;
                             self.redirect =
                                 Some((packing_address(pkg_id), "Packing list created.".into()));
                         }
@@ -718,7 +655,11 @@ impl PickingListPage {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(draft) = &mut self.packing {
+                    draft.event(payload)?;
+                }
+            }
         }
         Ok(())
     }

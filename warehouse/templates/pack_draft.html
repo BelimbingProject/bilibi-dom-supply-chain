@@ -1,0 +1,73 @@
+{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "dialog.html" as dialog %}
+{% let title = if editing { "Edit packages" } else { "Create packing list" } %}
+{% call dialog::modal(id="create-packing-dialog", title=title, cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+<div class="space-y-5">
+{% if !editing %}
+{% call forms::form(id="pack-header", event="pack_form", change=true) %}
+<div class="grid gap-x-4 sm:grid-cols-2">
+{% for field in header %}{{ field|safe }}{% endfor %}
+</div>
+{{ notes|safe }}
+{% endcall %}
+{% endif %}
+{% for pkg in packages %}
+{% call ui::card(id="package-{}"|format(pkg.key), inner_class="p-4") %}
+<div class="space-y-3">
+<h3 class="font-semibold" aria-live="polite">Package {{ loop.index }}{% if !pkg.subtotal.is_empty() %} · {{ pkg.subtotal }}{% endif %}</h3>
+{% call forms::form(id="pkg-form-{}"|format(pkg.key), event="pack_form", change=true) %}
+{{ pkg.kind|safe }}
+{% if !pkg.details.is_empty() %}
+<div class="grid gap-x-4 sm:grid-cols-3">
+{% for field in pkg.details %}{{ field|safe }}{% endfor %}
+</div>
+{% endif %}
+{% endcall %}
+{% if pkg.details.is_empty() %}
+{% call ui::button(id="package-details-{}"|format(pkg.key), button_type="button", event="package_details", data_key=pkg.key.to_string()) %}Add weight, dimensions or notes{% endcall %}
+{% endif %}
+{% for item in pkg.items %}
+<div id="pack-item-{{ item.key }}" class="space-y-2">
+<div class="grid gap-3 sm:grid-cols-2">
+<div class="min-w-0 break-words">
+<p class="font-medium">{{ item.label }}</p>
+<p class="text-sm text-ink-muted">{{ item.balance }}</p>
+</div>
+{% call forms::form(id="pack-qty-form-{}"|format(item.key), event="pack_form", change=true) %}{{ item.quantity|safe }}{% endcall %}
+</div>
+<div class="flex flex-wrap gap-2">
+{% if packages.len() > 1 %}
+{% call ui::button(id="move-item-{}"|format(item.key), button_type="button", event="move_item", data_key=item.key.to_string()) %}Move to package{% endcall %}
+{% endif %}
+{% call ui::button(id="remove-item-{}"|format(item.key), button_type="button", event="remove_item", data_key=item.key.to_string()) %}Remove lot{% endcall %}
+</div>
+{% if let Some(combo) = item.destination %}
+{% call forms::form(id="move-lot-form", event="choose_package", change=true) %}{{ combo|safe }}{% endcall %}
+{% endif %}
+</div>
+{% endfor %}
+{% if pkg.items.is_empty() %}<p class="text-sm text-danger">Add a picked lot or move one here before saving.</p>{% endif %}
+<div class="flex flex-wrap gap-2">
+{% if available %}
+{% call ui::button(id="add-lot-{}"|format(pkg.key), button_type="button", event="add_lot", data_key=pkg.key.to_string()) %}Add picked lot{% endcall %}
+{% endif %}
+{% if packages.len() > 1 %}
+{% call ui::button(id="remove-package-{}"|format(pkg.key), button_type="button", event="remove_package", data_key=pkg.key.to_string()) %}Remove package{% endcall %}
+{% endif %}
+</div>
+{% if let Some(combo) = pkg.add %}
+{% call forms::form(id="add-lot-form", event="choose_lot", change=true) %}{{ combo|safe }}{% endcall %}
+{% endif %}
+</div>
+{% endcall %}
+{% endfor %}
+{% call ui::button(id="add-pack-row", button_type="button", event="add_package") %}Add package{% endcall %}
+<div class="flex flex-wrap gap-2">
+{% if editing %}
+{% call ui::button(id="save-packages", variant=bilibi_ui::ButtonVariant::Primary, button_type="button", event="update_packing_list", working="Saving…") %}Save packages{% endcall %}
+{% else %}
+{% call ui::button(id="submit-packing-list", variant=bilibi_ui::ButtonVariant::Primary, button_type="button", event="save_packing_list", working="Saving…") %}Save packing draft{% endcall %}
+{% endif %}
+{% call ui::button(id="cancel-packing-list", button_type="button", event="close_pack") %}Cancel{% endcall %}
+</div>
+</div>
+{% endcall %}
