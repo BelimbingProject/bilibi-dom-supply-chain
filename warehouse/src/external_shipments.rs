@@ -107,7 +107,7 @@ impl Warehouse {
         authorize(client, scope, query.company_id, VIEW).await?;
         match reader.provider.read(client, scope, query).await {
             Ok(page) => Ok(page),
-            Err(Error::Forbidden | Error::NotFound) => Ok(None),
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(None),
             Err(_) => Ok(Some(ExternalShipmentPage {
                 warning: Some(ShipmentWarning::Unavailable),
                 ..Default::default()

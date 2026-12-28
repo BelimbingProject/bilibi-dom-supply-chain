@@ -1,15 +1,29 @@
 //! Open orders for the picking page. Count and sort over the full selection,
-//! then load lines only for the page. The agent's bounded list is independent.
-use crate::{authorize, display_names, picking_records, ConfirmedSalesOrder, Warehouse, VIEW};
+//! returning only the displayed summaries. Picking still reloads actual lines.
+use crate::{authorize, display_names, Warehouse, VIEW};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{ListState, SortDir};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 #[derive(Default)]
 pub(crate) struct OrderPage {
     pub total: u64,
-    pub orders: Vec<ConfirmedSalesOrder>,
+    pub rows: Vec<OpenOrder>,
+    pub lists_count: usize,
+}
+
+pub(crate) struct OpenOrder {
+    pub id: i64,
+    pub company_id: i64,
+    pub sales_order_id: i64,
+    pub sales_order_number: String,
+    pub customer_kind: Option<String>,
+    pub customer_id: Option<i64>,
+    pub customer_code: Option<String>,
+    pub lines: i64,
+    pub open_qty: Decimal,
 }
 
 impl Warehouse {
@@ -72,7 +86,9 @@ impl Warehouse {
                 WHERE l.tenant_id=$1 AND l.company_id=ANY($2)
                 GROUP BY 1
              ), matches AS (
-                SELECT o.*, b.line_count, b.open_qty, coalesce(c.label,o.customer_code,'—') AS customer
+                SELECT o.id, o.company_id, o.sales_order_id, o.sales_order_number,
+                       o.customer_kind, o.customer_id, o.customer_code, b.line_count, b.open_qty,
+                       coalesce(c.label,o.customer_code,'—') AS customer
                 FROM supply_chain_warehouse_sales_orders o
                 JOIN balances b ON b.warehouse_sales_order_id=o.id
                 LEFT JOIN jsonb_to_recordset($3) AS c(kind text, party bigint, code text, label text)
@@ -82,7 +98,10 @@ impl Warehouse {
                   AND b.open_qty > 0 AND ($4='' OR strpos(lower(o.sales_order_number),lower($4))>0
                     OR strpos(lower(o.customer_code),lower($4))>0 OR strpos(lower(c.label),lower($4))>0)
              ), totals AS (SELECT count(*) AS total FROM matches)
-             SELECT totals.total, page.* FROM totals LEFT JOIN LATERAL (
+             SELECT totals.total, page.*,
+                    CASE WHEN $5::bigint>0 THEN (SELECT count(*) FROM supply_chain_warehouse_picking_lists
+                      WHERE tenant_id=$1 AND company_id=ANY($2)) ELSE 0 END AS lists_count
+             FROM totals LEFT JOIN LATERAL (
                 SELECT * FROM matches ORDER BY {sort} {direction}, id DESC
                 LIMIT $5::bigint OFFSET least($6::bigint, (greatest(totals.total-1,0)/greatest($5::bigint,1))*$5)
              ) page ON true"
@@ -96,11 +115,21 @@ impl Warehouse {
         let mut result = OrderPage::default();
         for row in rows {
             result.total = row.try_get::<_, i64>("total")? as u64;
-            if row.try_get::<_, Option<i64>>("id")?.is_some() {
-                result.orders.push(picking_records::sales_order_row(&row)?);
+            result.lists_count = row.try_get::<_, i64>("lists_count")? as usize;
+            if let Some(id) = row.try_get("id")? {
+                result.rows.push(OpenOrder {
+                    id,
+                    company_id: row.try_get("company_id")?,
+                    sales_order_id: row.try_get("sales_order_id")?,
+                    sales_order_number: row.try_get("sales_order_number")?,
+                    customer_kind: row.try_get("customer_kind")?,
+                    customer_id: row.try_get("customer_id")?,
+                    customer_code: row.try_get("customer_code")?,
+                    lines: row.try_get("line_count")?,
+                    open_qty: row.try_get("open_qty")?,
+                });
             }
         }
-        picking_records::load_sales_order_lines(&**client, tenant, &mut result.orders).await?;
         Ok(result)
     }
 

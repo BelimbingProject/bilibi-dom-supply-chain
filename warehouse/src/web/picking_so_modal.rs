@@ -1,7 +1,7 @@
 //! "Choose picking location" modal used when creating a picking list from a
 //! confirmed sales order before a default picking location is set.
 use super::{calls, or_empty, picking_address, Core};
-use crate::ConfirmedSalesOrder;
+use crate::order_lookup::OpenOrder;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, Field, InputKind};
@@ -103,7 +103,7 @@ pub(super) async fn start_from_sales_order(
     scope: &Scope,
     credential: &str,
     key: &str,
-    sales_orders: &[ConfirmedSalesOrder],
+    sales_orders: &[OpenOrder],
 ) -> Result<SalesOrderPickOutcome> {
     let Some(order) = sales_orders
         .iter()

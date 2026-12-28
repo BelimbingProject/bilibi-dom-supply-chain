@@ -7,8 +7,8 @@ use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
 use crate::{
-    ConfirmedSalesOrder, PackingEvent, PackingList, PackingPackage, PackingPackageLine,
-    PickingAllocation, PickingEvent, PickingList, PickingListLine,
+    PackingEvent, PackingList, PackingPackage, PackingPackageLine, PickingAllocation, PickingEvent,
+    PickingList, PickingListLine,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -189,7 +189,7 @@ pub(super) fn render_sales_orders_table(
 ) -> Result<Html> {
     fn order_customer_label<'a>(
         customers: &'a CustomerNames,
-        o: &'a ConfirmedSalesOrder,
+        o: &'a crate::order_lookup::OpenOrder,
     ) -> &'a str {
         customers
             .display(
@@ -201,16 +201,15 @@ pub(super) fn render_sales_orders_table(
     }
     let counts = bilibi_ui::PageCounts::new(list.page, list.page_size, page.total);
     let rows = page
-        .orders
+        .rows
         .iter()
         .map(|o| {
-            let open_total: Decimal = o.lines.iter().map(|l| l.open_quantity()).sum();
             let mut row = FlexRow::new(o.id.to_string())
                 .slot("company", Html::text(&company_name(o.company_id)))
                 .slot("order", Html::text(&o.sales_order_number))
                 .slot("customer", Html::text(order_customer_label(customers, o)))
-                .slot("lines", Html::text(&o.lines.len().to_string()))
-                .slot("open_qty", Html::text(&super::format_qty(open_total)));
+                .slot("lines", Html::text(&o.lines.to_string()))
+                .slot("open_qty", Html::text(&super::format_qty(o.open_qty)));
             if can_manage {
                 row.actions = render(&Button {
                     id: &format!("pick-so-{}", o.sales_order_id),
@@ -240,7 +239,7 @@ pub(super) fn render_sales_orders_table(
     table.caption = "Confirmed sales orders";
     table.framed = false;
     table.actions = can_manage;
-    if page.orders.is_empty() {
+    if page.rows.is_empty() {
         let empty = if filtered {
             EmptyState::missing("No matching orders", "").action(render(&Button {
                 id: "clear-order-filters",

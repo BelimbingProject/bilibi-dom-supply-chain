@@ -349,7 +349,7 @@ async fn load_events<C: GenericClient + Sync>(
     Ok(events)
 }
 
-pub(crate) fn sales_order_row(row: &Row) -> Result<ConfirmedSalesOrder> {
+fn sales_order_row(row: &Row) -> Result<ConfirmedSalesOrder> {
     Ok(ConfirmedSalesOrder {
         id: row.try_get("id")?,
         company_id: row.try_get("company_id")?,
@@ -368,7 +368,7 @@ pub(crate) fn sales_order_row(row: &Row) -> Result<ConfirmedSalesOrder> {
     })
 }
 
-pub(crate) async fn load_sales_order_lines<C: GenericClient + Sync>(
+async fn load_sales_order_lines<C: GenericClient + Sync>(
     client: &C,
     tenant: i64,
     orders: &mut [ConfirmedSalesOrder],

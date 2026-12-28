@@ -6,9 +6,10 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BuiltinColumn, FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, PageCounts,
-    Pagination,
+    list_state::FILTERS_FORM, params, BuiltinColumn, FlexRow, FlexTable, Html, ListColumns,
+    ListSpec, ListState, PageCounts, Pagination, ToolbarControl,
 };
+use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 use tokio_postgres::Client;
 
@@ -31,8 +32,8 @@ impl Matches {
 }
 
 pub(super) struct Shipments {
-    pub list: ListState,
-    pub columns: ListColumns,
+    list: ListState,
+    columns: ListColumns,
     matches: Matches,
     display: DisplayContext,
 }
@@ -69,6 +70,50 @@ impl Shipments {
             matches: Matches::default(),
             display: DisplayContext::anonymous(),
         })
+    }
+
+    pub fn params(&self) -> HashMap<String, String> {
+        self.list.to_params()
+    }
+
+    pub fn reset_page(&mut self) {
+        self.list.page = 1;
+    }
+
+    pub fn search_control(&self, orders: bool, value: &str) -> ToolbarControl {
+        let (id, label) = if orders {
+            ("order-search", "Search orders by number or customer")
+        } else {
+            ("picking-search", "Search picking lists")
+        };
+        let search = ToolbarControl::search(id, "search", label, value, &format!("{label}…"));
+        if orders && self.visible() {
+            search.hint("You can also search by external order number or customer PO.")
+        } else {
+            search
+        }
+    }
+
+    pub fn event(&mut self, payload: &Value) -> Result<()> {
+        match super::text(payload, "type") {
+            "external_page" => self
+                .list
+                .put_page(payload.get("page").and_then(Value::as_str)),
+            "external_size" => {
+                let values =
+                    params::form_values_checked(payload, FILTERS_FORM, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                self.list.apply_filters(&values);
+                self.list.search.clear();
+            }
+            "shipment_grid" => {
+                let values = params::string_values_checked(payload, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                self.columns.handle(&values);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub fn visible(&self) -> bool {

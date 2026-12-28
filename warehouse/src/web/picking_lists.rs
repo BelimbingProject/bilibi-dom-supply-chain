@@ -201,21 +201,6 @@ impl PickingLists {
             Some(id) => vec![id],
             None => allowed,
         };
-        let status = PickingStatus::parse(self.status_filter());
-        self.picking_lists = or_empty(
-            self.core
-                .warehouse
-                .list_picking_lists_in(
-                    db,
-                    scope,
-                    &listed,
-                    PickingListQuery {
-                        status,
-                        limit: crate::MAX_LIMIT,
-                    },
-                )
-                .await,
-        )?;
         let orders = self.tab() == "orders";
         let names: HashMap<_, _> = self.companies.iter().map(|c| (c.id, &c.name)).collect();
         listed.sort_by_key(|id| (names[id], *id));
@@ -225,11 +210,29 @@ impl PickingLists {
             .order_page(db, scope, &listed, orders.then_some(&self.list))
             .await?;
         if orders {
+            self.picking_lists.clear();
             self.list
                 .clamp_to_last_page(self.orders.total.div_ceil(self.list.page_size), true);
             self.shipments
                 .load(&self.core, db, scope, &listed, self.list.search.trim())
                 .await?;
+        } else {
+            let status = PickingStatus::parse(self.status_filter());
+            self.picking_lists = or_empty(
+                self.core
+                    .warehouse
+                    .list_picking_lists_in(
+                        db,
+                        scope,
+                        &listed,
+                        PickingListQuery {
+                            status,
+                            limit: crate::MAX_LIMIT,
+                        },
+                    )
+                    .await,
+            )?;
+            self.orders.lists_count = self.picking_lists.len();
         }
         let customer_refs: Vec<_> = self
             .picking_lists
@@ -241,7 +244,7 @@ impl PickingLists {
                     p.customer_code.as_deref(),
                 )
             })
-            .chain(self.orders.orders.iter().map(|o| {
+            .chain(self.orders.rows.iter().map(|o| {
                 (
                     o.customer_kind.as_deref(),
                     o.customer_id,
@@ -256,7 +259,7 @@ impl PickingLists {
 
         if self.tab() == "orders" {
             self.order_columns
-                .load(&self.orders.orders, |o| o.id.to_string());
+                .load(&self.orders.rows, |o| o.id.to_string());
         } else {
             self.locations = self.core.resolve_locations(db, scope, &listed).await;
             self.list_columns
@@ -281,24 +284,14 @@ impl PickingLists {
         let actions = render_picking_lists_header(self.can_configure, self.can_manage)?;
         let tabs = render_picking_lists_tabs(
             self.tab(),
-            self.picking_lists.len(),
+            self.orders.lists_count,
             self.orders.total,
             self.company_query.as_deref().unwrap_or_default(),
         )?;
 
         let form = self.list.filters_form();
         let orders = self.tab() == "orders";
-        let (id, label) = if orders {
-            ("order-search", "Search orders by number or customer")
-        } else {
-            ("picking-search", "Search picking lists")
-        };
-        let mut search =
-            ToolbarControl::search(id, "search", label, &self.list.search, &format!("{label}…"));
-        if orders && self.shipments.visible() {
-            search = search.hint("You can also search by external order number or customer PO.");
-        }
-        let mut controls = vec![search];
+        let mut controls = vec![self.shipments.search_control(orders, &self.list.search)];
         if self.tab() == "lists" {
             controls.push(ToolbarControl::select(
                 "picking-status-filter",
@@ -455,7 +448,7 @@ impl PickingLists {
                     self.company_search = s.clone();
                 }
                 if values.contains_key("search") || values.contains_key("company") {
-                    self.shipments.list.page = 1;
+                    self.shipments.reset_page();
                 }
                 self.list.apply_filters(&values);
             }
@@ -464,24 +457,9 @@ impl PickingLists {
                 self.list.page = 1;
                 self.company_query = Some(String::new());
                 self.company_search.clear();
-                self.shipments.list.page = 1;
+                self.shipments.reset_page();
             }
-            "external_page" => self
-                .shipments
-                .list
-                .put_page(payload.get("page").and_then(Value::as_str)),
-            "external_size" => {
-                let values =
-                    params::form_values_checked(payload, FILTERS_FORM, params::FIELD_LIMIT)
-                        .map_err(Error::refused)?;
-                self.shipments.list.apply_filters(&values);
-                self.shipments.list.search.clear();
-            }
-            "shipment_grid" => {
-                let values = params::string_values_checked(payload, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                self.shipments.columns.handle(&values);
-            }
+            "external_page" | "external_size" | "shipment_grid" => self.shipments.event(payload)?,
             "sort" => {
                 self.rows_changed = false;
                 let _ = self.list.next_sort(text(payload, "sort"));
@@ -615,7 +593,7 @@ impl PickingLists {
                         scope,
                         credential,
                         key,
-                        &self.orders.orders,
+                        &self.orders.rows,
                     )
                     .await?
                     {
@@ -790,14 +768,14 @@ impl LiveState<Scope, Error> for PickingLists {
             if self.tab() == "orders" {
                 query.insert("tab".into(), "orders".into());
                 if self.shipments.visible() {
-                    query.extend(self.shipments.list.to_params());
+                    query.extend(self.shipments.params());
                 }
             }
             Ok(LiveBody {
                 html,
                 query,
                 rows: if self.tab() == "orders" {
-                    self.orders.orders.len() + self.shipments.rows()
+                    self.orders.rows.len() + self.shipments.rows()
                 } else {
                     self.picking_lists.len()
                 },
