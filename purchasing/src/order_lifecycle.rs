@@ -247,7 +247,7 @@ fn build_from_request(
                     .unwrap_or_else(|| "0".into()),
                 unit_weight: String::new(),
                 tax_code_id: None,
-                already_billed_quantity: String::new(),
+                ..NewOrderLine::default()
             })
             .collect(),
     };

@@ -312,7 +312,7 @@ impl Purchasing {
     /// reference, supplier name or code), ordered by a list column, one page at
     /// a time. `status` `None` is every status. When `overdue_before` is
     /// `Some(date)`, keeps only non-opening open-delivery orders (`sent` or
-    /// `partially_received`) whose `expected_on` is strictly before `date`.
+    /// `partially_received`) with an outstanding line due before `date`.
     /// Capability [`VIEW`].
     pub async fn browse_orders(
         &self,
@@ -323,6 +323,28 @@ impl Purchasing {
         overdue_before: Option<jiff::civil::Date>,
         browse: &ListBrowse,
     ) -> Result<ListPage<Order>> {
+        let filter =
+            overdue_before.map_or(orders::DeliveryFilter::All, orders::DeliveryFilter::Before);
+        let page = self
+            .order_deliveries(db, scope, companies, status, filter, browse)
+            .await?;
+        Ok(ListPage {
+            total: page.total,
+            rows: page.rows.into_iter().map(|row| row.order).collect(),
+        })
+    }
+
+    /// Same authorized page with delivery summaries. Overdue uses the local
+    /// day of each order's company. Sort by `next_due` for earliest first.
+    pub async fn order_deliveries(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        status: Option<OrderStatus>,
+        filter: crate::DeliveryFilter,
+        browse: &ListBrowse,
+    ) -> Result<ListPage<crate::OrderDelivery>> {
         prepare(browse)?;
         if companies.is_empty() {
             return Ok(ListPage {
@@ -332,7 +354,7 @@ impl Purchasing {
         }
         let client = db.get().await?;
         crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        orders::browse(&**client, scope, companies, status, overdue_before, browse).await
+        orders::browse(&**client, scope, companies, status, filter, browse).await
     }
 
     /// Non-opening sent and partially received orders for the receive form. A

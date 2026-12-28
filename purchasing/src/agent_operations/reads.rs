@@ -1,9 +1,9 @@
 //! The lists the Purchasing pages show, for a caller who holds view.
 use super::support::{db, id};
 use crate::{
-    orders, prices, requests, returns, suppliers, tax_codes, GoodsReturn, Order, OrderQuery,
-    OrderStatus, Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus, DEFAULT_LIMIT,
-    MAX_LIMIT, VIEW,
+    orders, prices, requests, returns, suppliers, tax_codes, GoodsReturn, Order, OrderStatus,
+    Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus, DEFAULT_LIMIT, MAX_LIMIT,
+    VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_tenancy::Scope;
@@ -221,21 +221,41 @@ impl ReadHandler for OrderList {
             crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
-            let query = OrderQuery {
-                status,
-                ..OrderQuery::default()
+            let sort = input["sort"].as_str().unwrap_or("number");
+            let browse = crate::ListBrowse {
+                sort: sort.to_owned(),
+                descending: input["descending"].as_bool().unwrap_or(sort != "next_due"),
+                search: bilibi_agent_api::text_field(input, "search"),
+                limit: limit_of(input)?,
+                offset: input["offset"].as_i64().unwrap_or_default(),
             };
-            let rows = if let Some(tx) = client.transaction() {
-                orders::list(tx, scope, company_id, query)
-                    .await
-                    .map_err(db)?
+            let filter = if input["overdue"].as_bool() == Some(true) {
+                orders::DeliveryFilter::Overdue
             } else {
-                let connection = client.sql_client().await.map_err(db)?;
-                orders::list(connection, scope, company_id, query)
-                    .await
-                    .map_err(db)?
+                orders::DeliveryFilter::All
             };
-            Ok(json!({"records": rows.iter().map(order_json).collect::<Vec<_>>()}).into())
+            let page = match connection(client).await? {
+                Client::Tx(tx) => {
+                    orders::browse(tx, scope, &[company_id], status, filter, &browse).await
+                }
+                Client::Pool(sql) => {
+                    orders::browse(sql, scope, &[company_id], status, filter, &browse).await
+                }
+            }
+            .map_err(db)?;
+            let records: Vec<_> = page
+                .rows
+                .iter()
+                .map(|row| {
+                    let mut value = order_json(&row.order);
+                    value["next_due"] = json!(row.next_due);
+                    value["distinct_dates"] = json!(row.distinct_dates);
+                    value["missing_dates"] = json!(row.missing_dates);
+                    value["overdue_lines"] = json!(row.overdue_lines);
+                    value
+                })
+                .collect();
+            Ok(json!({"records": records, "total":page.total}).into())
         })
     }
 }
@@ -541,6 +561,12 @@ pub(crate) fn return_get_schema() -> Value {
 pub(crate) fn order_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
+        "search":{"type":"string","maxLength":80},
+        "sort":{"type":"string","enum":["number","next_due","expected","reference","supplier","lines","total","status"]},
+        "descending":{"type":"boolean","description":"Defaults to true except for next_due."},
+        "overdue":{"type":"boolean","description":"Only sent or partially received orders with a line due before today in this company."},
+        "limit":{"type":"integer","minimum":1,"maximum":100},
+        "offset":{"type":"integer","minimum":0,"maximum":100000000},
         "status":{"type":"string","description":"draft, submitted, approved, sent, partially_received, closed or cancelled. Omit or all for every status."}
     }})
 }

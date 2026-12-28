@@ -157,6 +157,8 @@ pub(crate) fn submit_expected(order: &Order, policy_id: i64) -> String {
                 line.id,
                 line.description,
                 line.external_item_ref,
+                line.requested_on,
+                line.confirmed_on,
                 line.quantity.normalize().to_string(),
                 line.unit,
                 line.unit_price.normalize().to_string(),

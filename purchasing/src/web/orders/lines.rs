@@ -47,6 +47,18 @@ pub(super) static LINES: LineKind = LineKind {
             aria: "tax code",
             choice: true,
         },
+        LineField {
+            name: "requested_on",
+            title: "Requested date",
+            aria: "requested date",
+            choice: false,
+        },
+        LineField {
+            name: "confirmed_on",
+            title: "Confirmed date",
+            aria: "confirmed date",
+            choice: false,
+        },
     ],
     add_event: "add_order_line",
     remove_event: "remove_order_line",
@@ -104,6 +116,7 @@ impl Orders {
             "external_item_ref" if !item_ref_suggestions.is_empty() => {
                 control.attr("list", "order-item-ref-suggestions")
             }
+            "requested_on" | "confirmed_on" => control.kind(InputKind::Date),
             "quantity" => control.attr("inputmode", "decimal"),
             "unit_price" => {
                 let (placeholder, hint) = super::super::order_prices::unit_price_guidance(

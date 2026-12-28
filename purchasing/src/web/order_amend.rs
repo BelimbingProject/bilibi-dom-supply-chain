@@ -12,7 +12,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-const LINE_FIELDS: [(&str, &str); 7] = [
+const LINE_FIELDS: [(&str, &str); 9] = [
     ("description", "Description"),
     ("external_item_ref", "Item reference"),
     ("quantity", "Quantity"),
@@ -20,6 +20,8 @@ const LINE_FIELDS: [(&str, &str); 7] = [
     ("unit_price", "Unit price"),
     ("unit_weight", "Unit weight"),
     ("tax_code_id", "Tax code"),
+    ("requested_on", "Requested date"),
+    ("confirmed_on", "Confirmed date"),
 ];
 struct Review {
     input: Value,
@@ -78,6 +80,7 @@ impl Editor {
                     "quantity":line.quantity.to_string(),"unit":line.unit,
                     "unit_price":line.unit_price.to_string(),
                     "unit_weight":line.unit_weight.map(|w| w.to_string()),
+                    "requested_on":line.requested_on,"confirmed_on":line.confirmed_on,
                     "tax_code_id":line.tax_code_id
                 })).collect::<Vec<_>>() }),
             taxes,
@@ -297,7 +300,9 @@ impl Editor {
                             } else {
                                 field
                             };
-                            let field = if *key == "tax_code_id" {
+                            let field = if matches!(*key, "requested_on" | "confirmed_on") {
+                                field.kind(InputKind::Date)
+                            } else if *key == "tax_code_id" {
                                 field.kind(InputKind::Select).prompt("None").options(
                                     self.taxes
                                         .iter()

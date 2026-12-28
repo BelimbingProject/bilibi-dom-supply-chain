@@ -126,7 +126,11 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         lines,
         ..NewOpeningOrder::default()
     };
-    let steel = |quantity: &str| order_line("Finished steel", quantity, "unit", "4.50", None);
+    let steel = |quantity: &str| NewOrderLine {
+        requested_on: Some("2024-02-05".into()),
+        confirmed_on: Some("2024-02-08".into()),
+        ..order_line("Finished steel", quantity, "unit", "4.50", None)
+    };
 
     let staff = db.get().await?.query_one("SELECT count(*) FILTER (WHERE rc.capability=$1), count(*) FILTER (WHERE rc.capability=$2) FROM roles r JOIN role_capabilities rc ON rc.role_id=r.id WHERE r.tenant_id=$3 AND r.code='staff'", &[&buying::APPROVE_ORDERS, &buying::RECORD_OPENING_ORDERS, &TENANT]).await?;
     check(
@@ -256,6 +260,8 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     check(
         !saved.already_recorded
             && recorded.opening
+            && recorded.lines[0].requested_on.as_deref() == Some("2024-02-05")
+            && recorded.lines[0].confirmed_on.as_deref() == Some("2024-02-08")
             && recorded.status == OrderStatus::Sent
             && recorded.opening_reference.as_deref() == Some("OLD-PO-1"),
         "one call records the order as sent",
@@ -492,5 +498,225 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "PostgreSQL keeps the opening mark and reference",
     )?;
     println!("Opening orders: open /supply-chain/purchase-orders/{id} as manager@example.test.");
+    Ok(())
+}
+
+/// The same item can have two separate promises. Only the outstanding
+/// quantity on the particular line determines which promise to chase.
+pub(super) async fn split_deliveries(
+    db: &mut Db,
+    services: &Services,
+    manager: &Scope,
+) -> Result<()> {
+    use buying::{DeliveryFilter, NewOrder, OrderChanges, ReceiptLine};
+    use jiff::ToSpan;
+    use serde_json::json;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let supplier = p.list_suppliers(db, manager, COMPANY, true).await?[0].id;
+    let today: jiff::civil::Date = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT base_company_today($1,$2)::text",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .try_get::<_, String>(0)?
+        .parse()?;
+    let yesterday = today.checked_sub(1.day())?.to_string();
+    let next = today.checked_add(7.days())?.to_string();
+    let later = today.checked_add(12.days())?.to_string();
+    let part = || NewOrderLine {
+        external_item_ref: "CLIP".into(),
+        already_billed_quantity: "1".into(),
+        ..order_line("Retaining clip", "6", "box", "2.50", None)
+    };
+    let draft = NewOrder {
+        supplier_id: Some(supplier),
+        currency_code: "MYR".into(),
+        reference: "Split promise".into(),
+        expected_on: later.clone(),
+        lines: vec![
+            NewOrderLine {
+                requested_on: Some(next.clone()),
+                ..part()
+            },
+            NewOrderLine {
+                requested_on: Some(today.to_string()),
+                confirmed_on: Some(yesterday.clone()),
+                ..part()
+            },
+        ],
+        ..NewOrder::default()
+    };
+    let order = bought(p.create_order(db, manager, COMPANY, &draft).await?)?;
+    let id = order.id;
+    let edit = OrderChanges {
+        lines: Some(vec![part(), part()]),
+        ..OrderChanges::default()
+    };
+    let updated = bought(p.update_order(db, manager, COMPANY, id, &edit).await?)?;
+    check(
+        updated.lines[1].confirmed_on.as_ref() == Some(&yesterday)
+            && updated.lines[0].requested_on.as_ref() == Some(&next),
+        "omitted dates survive draft replacement",
+    )?;
+    bought(p.submit_order(db, manager, COMPANY, id).await?)?;
+    let sent = bought(p.send_order(db, manager, COMPANY, id).await?)?;
+    let old_id = sent.lines[1].id;
+    let amendment = OrderAmendment {
+        reason: "Supplier moved the first delivery".into(),
+        lines: vec![
+            NewOrderLine {
+                confirmed_on: Some(later.clone()),
+                ..part()
+            },
+            part(),
+        ],
+        ..OrderAmendment::default()
+    };
+    let amended = bought(p.amend_order(db, manager, COMPANY, id, &amendment).await?)?;
+    let old = p
+        .get_order_line(db, manager, COMPANY, old_id)
+        .await?
+        .ok_or("missing previous line")?;
+    check(
+        old.line.superseded_by_amendment_id.is_some()
+            && old.line.confirmed_on.as_ref() == Some(&yesterday)
+            && amended.status == OrderStatus::Sent
+            && amended.approved_by_user_id == sent.approved_by_user_id,
+        "a date amendment retains release and the previous generation",
+    )?;
+    let revised = OrderAmendment {
+        lines: vec![
+            NewOrderLine {
+                confirmed_on: Some(String::new()),
+                ..part()
+            },
+            part(),
+        ],
+        ..amendment
+    };
+    let order = bought(p.amend_order(db, manager, COMPANY, id, &revised).await?)?;
+    check(
+        order.lines[0].confirmed_on.is_none()
+            && order.lines[0].requested_on.as_ref() == Some(&next),
+        "clearing a confirmation reveals the preserved request",
+    )?;
+    let line_id = order.lines[1].id;
+    // A newer undated order pushes the older late one beyond the first page.
+    let unknown = bought(
+        p.create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                reference: "Split unknown".into(),
+                expected_on: String::new(),
+                lines: vec![part()],
+                ..draft
+            },
+        )
+        .await?,
+    )?;
+    let mut browse = ListBrowse {
+        search: "Split ".into(),
+        sort: "number".into(),
+        descending: true,
+        offset: 0,
+        limit: 1,
+    };
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        page.total == 2
+            && page.rows[0].order.id == unknown.id
+            && page.rows[0].missing_dates == 1
+            && page.rows[0].next_due.is_none(),
+        "unknown dates stay unknown",
+    )?;
+    browse.sort = "next_due".into();
+    browse.descending = false;
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        page.rows[0].order.id == id
+            && page.rows[0].distinct_dates == 2
+            && page.rows[0].overdue_lines == 1
+            && page.rows[0].next_due.as_ref() == Some(&yesterday),
+        "next due sorts before paging, ignoring superseded lines",
+    )?;
+    let before = records(db).await?;
+    let late = async |db: &mut Db| -> Result<Value> {
+        let result = registry
+            .read(
+                db,
+                manager,
+                "supply_chain.purchasing.order.list",
+                &json!({"company_id":COMPANY,"search":"Split ","overdue":true,"limit":1}),
+            )
+            .await?;
+        Ok(result["result"].clone())
+    };
+    let result = late(db).await?;
+    check(
+        result["total"] == 1
+            && result["records"][0]["id"] == id
+            && result["records"][0]["next_due"] == yesterday
+            && result["records"][0]["overdue_lines"] == 1
+            && result["records"][0]["lines"][1]["already_billed_quantity"]
+                .as_str()
+                .is_some_and(|n| n.parse() == Ok(Decimal::ONE))
+            && before == records(db).await?,
+        "the read finds the late order before paging without changing bills or publishing facts",
+    )?;
+    let cut = p
+        .browse_orders(
+            db,
+            manager,
+            &[COMPANY],
+            None,
+            Some(yesterday.parse()?),
+            &browse,
+        )
+        .await?;
+    check(cut.total == 0, "due on the cutoff day is on time")?;
+    let receipt = |n: i32| ReceiptLine {
+        line_id,
+        quantity: Decimal::from(n),
+    };
+    let partial = bought(
+        p.record_receipt(db, manager, COMPANY, id, &[receipt(2)], Decimal::ZERO)
+            .await?,
+    )?;
+    check(
+        partial.outstanding_lines()[0].0.id == line_id && late(db).await?["total"] == 1,
+        "part receipt keeps the earliest promise",
+    )?;
+    bought(
+        p.record_receipt(db, manager, COMPANY, id, &[receipt(4)], Decimal::ZERO)
+            .await?,
+    )?;
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        late(db).await?["total"] == 0
+            && page.rows[0].next_due.as_ref() == Some(&next)
+            && page.rows[0].distinct_dates == 1,
+        "fulfilment advances the date and removes the order from Overdue",
+    )?;
+    let reversed = bought(
+        p.reverse_receipt(db, manager, COMPANY, id, &[receipt(4)], "Count corrected")
+            .await?,
+    )?;
+    check(
+        reversed.outstanding_lines()[0].0.id == line_id && late(db).await?["total"] == 1,
+        "reversing the receipt restores only the correct line",
+    )?;
+    println!("Split delivery: /supply-chain/purchase-orders/{id}");
     Ok(())
 }

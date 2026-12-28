@@ -11,8 +11,8 @@ pub(crate) mod suppliers;
 pub(super) mod support;
 
 use crate::{
-    order_changes, orders as order_rows, NewOrderLine, Order, OrderAmendment, Outcome, Purchasing,
-    Refusal, MANAGE_ORDERS, MODULE,
+    order_changes, orders as order_rows, Order, OrderAmendment, Outcome, Purchasing, Refusal,
+    MANAGE_ORDERS, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -110,29 +110,14 @@ fn count(input: &Value) -> bilibi_agent_api::Result<i32> {
         .try_into()
         .map_err(|_| bilibi_database::Error::Invalid.into())
 }
-fn amendment(input: &Value) -> bilibi_agent_api::Result<OrderAmendment> {
-    let lines = input["lines"]
-        .as_array()
-        .ok_or(bilibi_database::Error::Invalid)?;
-    Ok(OrderAmendment {
+fn amendment(input: &Value) -> OrderAmendment {
+    OrderAmendment {
         reason: bilibi_agent_api::text_field(input, "reason"),
         reference: input["reference"].as_str().map(str::to_owned),
         notes: input["notes"].as_str().map(str::to_owned),
         expected_on: input["expected_on"].as_str().map(str::to_owned),
-        lines: lines
-            .iter()
-            .map(|line| NewOrderLine {
-                description: bilibi_agent_api::text_field(line, "description"),
-                external_item_ref: bilibi_agent_api::text_field(line, "external_item_ref"),
-                quantity: bilibi_agent_api::text_field(line, "quantity"),
-                unit: bilibi_agent_api::text_field(line, "unit"),
-                unit_price: bilibi_agent_api::text_field(line, "unit_price"),
-                unit_weight: bilibi_agent_api::text_field(line, "unit_weight"),
-                tax_code_id: line["tax_code_id"].as_i64(),
-                already_billed_quantity: String::new(),
-            })
-            .collect(),
-    })
+        lines: orders::order_lines(&input["lines"]),
+    }
 }
 
 fn record(order: &Order) -> Value {
@@ -169,7 +154,7 @@ impl Purchasing {
             scope.tenant(),
             company_id,
             &current,
-            &amendment(input)?,
+            &amendment(input),
         )
         .await?
         .map_err(|reason| scoped_refusal(scope, reason))?;
@@ -265,7 +250,7 @@ impl WriteHandler for Amend {
                 scope,
                 company_id,
                 integer(input, "order_id")?,
-                &amendment(input)?,
+                &amendment(input),
                 count(input)?,
                 input.get("expected_pricing").and_then(Value::as_str),
             )
@@ -303,6 +288,8 @@ fn schema() -> Value {
                 "quantity":{"type":"string","maxLength":100,"description":"Positive exact decimal, at most four decimal places."},
                 "unit":{"type":"string","maxLength":20},
                 "unit_price":{"type":"string","maxLength":100,"description":"Nonnegative exact decimal, at most four decimal places."},
+                "requested_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD. Omit to keep for the same goods on this line, blank clears."},
+                "confirmed_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD. Omit to keep for the same goods on this line, blank clears."},
                 "unit_weight":{"type":"string","maxLength":100,"description":"Optional nonnegative exact decimal, at most four decimal places."},
                 "tax_code_id":{"type":"integer","minimum":1,"description":"Active tax code of this company; omit for no tax."}
             }
@@ -326,6 +313,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "supply_chain/purchasing.age
         key: "supply_chain.purchasing.order", title: "Purchase order amendments",
         summary: "Review and commit amendments from the purchase order page or an agent.",
         keywords: &["purchase", "order", "amendment", "approval"], capability: MANAGE_ORDERS,
-        body: "Use supply_chain.purchasing.order.amend for approved, sent or returned amended purchase orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether Workflow approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price, weight or tax requires direct.approve to confirm the revision when the company has no published purchase-order approval rule, or submits it to Workflow when a rule is published. Header-only changes on approved or sent orders preserve status.\n\nPreview is not a reservation: order, tax, approval-rule, company or permission changes can require a fresh review. Pass pricing_revision from preview as expected_pricing to fence tax rates, agreement prices and the approval rule. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
+        body: "Use supply_chain.purchasing.order.amend for approved, sent or returned amended purchase orders. Supply company_id, order_id, the current expected_amendment_count, a reason and every replacement line. Never infer company wording, currency, units or tax codes. Quantities and unit prices are exact decimal strings. Optional reference, notes and expected_on preserve their current values when omitted; blank clears them. For the same goods at the same line number, omitted requested_on and confirmed_on keep their dates. Blank clears a date. Omitting a line's tax_code_id removes tax. Supplier, currency and request link cannot change.\n\nPreview through /api/v1 or /mcp, show the full review to the person and wait for explicit approval before writing the same operations. Direct calls do not write. The review shows normalized header facts, current line identities, resolved tax rates, replacement lines and whether Workflow approval is required. Every amendment supersedes all current lines, even when their values are unchanged. Changing any line's description, item reference, quantity, unit, price, weight or tax requires direct.approve to confirm the revision when the company has no published purchase-order approval rule, or submits it to Workflow when a rule is published. Header-only changes on approved or sent orders preserve status.\n\nPreview is not a reservation: order, tax, approval-rule, company or permission changes can require a fresh review. Pass pricing_revision from preview as expected_pricing to fence tax rates, agreement prices and the approval rule. Do not put two amendments to the same order in one write: the count precondition refuses the second and rolls back the whole write. Partially received orders cannot be amended; close them short instead. Refusals change nothing.",
     }],
 }) }

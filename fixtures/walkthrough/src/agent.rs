@@ -284,6 +284,8 @@ pub(super) async fn run(
                     notes: "Keep this unless supplied".into(),
                     lines: vec![NewOrderLine {
                         description: "Bracket".into(),
+                        requested_on: Some("2026-12-04".into()),
+                        confirmed_on: Some("2026-12-06".into()),
                         quantity: "2.5".into(),
                         unit: "pcs".into(),
                         unit_price: "3.2".into(),
@@ -407,7 +409,12 @@ pub(super) async fn run(
     }
     let ops = [operation(0, "2.5000", " Bay 3 ")];
     let review = preview(db, &plans, &browser, &ops).await?;
-    if review["valid"] != true {
+    let reviewed = &review["results"][0]["preview"]["result"];
+    if reviewed["before"]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || reviewed["after"]["lines"][0]["requested_on"] != "2026-12-04"
+        || reviewed["after"]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || review["valid"] != true
+    {
         return Err(format!("header amendment did not preview: {review}").into());
     }
     grants
@@ -616,7 +623,9 @@ pub(super) async fn run(
         )
         .await?;
     let detail_record = &detail["result"]["record"];
-    if detail_record["id"] != draft.id
+    if detail_record["lines"][0]["requested_on"] != "2026-12-04"
+        || detail_record["amendments"][0]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || detail_record["id"] != draft.id
         || detail_record["events"]
             .as_array()
             .is_none_or(|e| e.is_empty())

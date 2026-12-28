@@ -23,6 +23,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod due;
 mod lines;
 mod tabs;
 use lines::{LineGuide, LINES};
@@ -39,6 +40,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("lines".into(), SortDir::Desc),
             ("total".into(), SortDir::Desc),
             ("expected".into(), SortDir::Asc),
+            ("next_due".into(), SortDir::Asc),
             ("status".into(), SortDir::Asc),
         ]),
         default_sort: Some("number".into()),
@@ -116,7 +118,7 @@ pub(super) struct Orders {
     lines: LineEditor,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
-    orders: Vec<Order>,
+    orders: Vec<crate::OrderDelivery>,
     total: i64,
     companies: Vec<super::CompanyName>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -150,7 +152,8 @@ impl Orders {
                         ("supplier", "Supplier"),
                         ("lines", "Lines"),
                         ("total", "Total"),
-                        ("expected", "Expected"),
+                        ("next_due", "Next due"),
+                        ("expected", "Default date"),
                         ("status", "Status"),
                     ],
                     &["total"],
@@ -231,7 +234,8 @@ impl Orders {
         self.total = page.total;
         self.orders = page.rows;
         self.load_form_company(db, scope).await?;
-        self.columns.load(&self.orders, |o| o.id.to_string());
+        self.columns
+            .load(&self.orders, |row| row.order.id.to_string());
         Ok(())
     }
     async fn page(
@@ -239,13 +243,17 @@ impl Orders {
         db: &bilibi_database::Db,
         scope: &Scope,
         companies: &[i64],
-    ) -> Result<ListPage<Order>> {
+    ) -> Result<ListPage<crate::OrderDelivery>> {
         let p = &self.core.purchasing;
-        let overdue = self.overdue_only().then_some(self.today);
+        let filter = if self.overdue_only() {
+            crate::DeliveryFilter::Overdue
+        } else {
+            crate::DeliveryFilter::All
+        };
         let browse = browse_of(&self.list);
         let status = OrderStatus::parse(self.tab());
         super::or_page(
-            p.browse_orders(db, scope, companies, status, overdue, &browse)
+            p.order_deliveries(db, scope, companies, status, filter, &browse)
                 .await,
         )
     }
@@ -404,6 +412,8 @@ impl Orders {
                     unit_price: v("unit_price"),
                     unit_weight: v("unit_weight"),
                     tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
+                    requested_on: Some(v("requested_on")),
+                    confirmed_on: Some(v("confirmed_on")),
                     already_billed_quantity: String::new(),
                 });
                 let input = NewOrder {
@@ -532,7 +542,8 @@ impl Orders {
         let rows = self
             .orders
             .iter()
-            .map(|o| {
+            .map(|delivery| {
+                let o = &delivery.order;
                 let row = FlexRow::new(o.id.to_string())
                     .slot("company", Html::text(company_name(o)))
                     .slot(
@@ -575,7 +586,12 @@ impl Orders {
                         }
                         status
                     });
-                super::lists::with_expected(row, &self.display, o, self.today)
+                Ok(row
+                    .slot("next_due", due::cell(&self.display, delivery)?)
+                    .cell(
+                        "expected",
+                        super::date_cell(&self.display, o.expected_on.as_deref()),
+                    ))
             })
             .collect::<Result<Vec<_>>>()?;
         let searching = !self.list.search.trim().is_empty();
@@ -590,6 +606,7 @@ impl Orders {
             &[
                 "number",
                 "status",
+                "next_due",
                 "supplier",
                 "expected",
                 "total",
@@ -610,7 +627,7 @@ impl Orders {
                     if searching {
                         "Try a number, a reference or a supplier.".to_owned()
                     } else if self.overdue_only() {
-                        "Sent and partially received orders past their expected delivery date appear here."
+                        "A sent or partially received order is overdue when an outstanding line is late."
                             .to_owned()
                     } else if matches!(self.tab(), "all" | "draft") {
                         String::new()

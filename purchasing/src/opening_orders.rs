@@ -35,6 +35,14 @@ fn same(recorded: &Order, input: &NewOpeningOrder) -> bool {
             .all(|(line, given)| {
                 line.description == given.description.trim()
                     && text(&line.external_item_ref, &given.external_item_ref)
+                    && text(
+                        &line.requested_on,
+                        given.requested_on.as_deref().unwrap_or_default(),
+                    )
+                    && text(
+                        &line.confirmed_on,
+                        given.confirmed_on.as_deref().unwrap_or_default(),
+                    )
                     && line.unit == given.unit.trim()
                     && number("quantity", &given.quantity) == Some(Some(line.quantity))
                     && number("already_billed_quantity", &given.already_billed_quantity)

@@ -76,10 +76,11 @@ pub use order_approval::{
 };
 pub use order_types::{
     AllocationMethod, Amendment, NewOpeningOrder, NewOrder, NewOrderCharge, NewOrderLine,
-    OpeningOrder, Order, OrderAmendment, OrderChanges, OrderCharge, OrderEvent, OrderFromRequest,
-    OrderLine, OrderLineFacts, OrderLineReceived, OrderQuery, OrderReceiptState, OrderStatus,
-    ReceiptLine,
+    OpeningOrder, Order, OrderAmendment, OrderChanges, OrderCharge, OrderDelivery, OrderEvent,
+    OrderFromRequest, OrderLine, OrderLineFacts, OrderLineReceived, OrderQuery, OrderReceiptState,
+    OrderStatus, ReceiptLine,
 };
+pub use orders::DeliveryFilter;
 pub use prices::{NewPriceAgreement, PriceAgreement, PriceAgreementChanges, PriceQuote};
 pub use request_approval::{
     default_request_approval_rules, CASE as REQUEST_APPROVAL_CASE,

@@ -58,12 +58,14 @@ pub(super) fn order_record(order: &Order) -> Value {
     value
 }
 
-fn order_lines(value: &Value) -> Vec<NewOrderLine> {
+pub(super) fn order_lines(value: &Value) -> Vec<NewOrderLine> {
     value
         .as_array()
         .into_iter()
         .flatten()
         .map(|line| NewOrderLine {
+            requested_on: line["requested_on"].as_str().map(str::to_owned),
+            confirmed_on: line["confirmed_on"].as_str().map(str::to_owned),
             description: bilibi_agent_api::text_field(line, "description"),
             external_item_ref: bilibi_agent_api::text_field(line, "external_item_ref"),
             quantity: bilibi_agent_api::text_field(line, "quantity"),
@@ -116,6 +118,8 @@ fn from_request(input: &Value) -> OrderFromRequest {
     OrderFromRequest {
         supplier_id: input["supplier_id"].as_i64(),
         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
+        expected_on: bilibi_agent_api::text_field(input, "expected_on"),
+        lines: input.get("lines").map(order_lines),
         ..OrderFromRequest::default()
     }
 }
@@ -158,6 +162,7 @@ pub(super) fn preview_lines(review: &mut Value, lines: &[orders::ValidLine], min
                 totals.add(line.quantity, line.unit_price, line.tax_rate, minor_units);
             json!({
                 "line_number": index + 1,
+                "requested_on": line.requested_on, "confirmed_on": line.confirmed_on,
                 "description": line.description,
                 "external_item_ref": line.external_item_ref,
                 "quantity": line.quantity.normalize().to_string(),
@@ -229,6 +234,7 @@ async fn preview_create(
         &prepared.currency_code,
     )
     .await?;
+    reviewed["expected_on"] = json!(prepared.header.expected_on);
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
     reviewed["pricing_revision"] = json!(pricing);
@@ -302,6 +308,7 @@ async fn preview_from_request(
         &prepared.currency_code,
     )
     .await?;
+    reviewed["expected_on"] = json!(prepared.header.expected_on);
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
     Ok(reviewed)
@@ -584,6 +591,8 @@ fn line_schema() -> Value {
         "description": text_prop(), "external_item_ref": text_prop(),
         "quantity": text_prop(), "unit": text_prop(), "unit_price": text_prop(),
         "unit_weight": text_prop(),
+        "requested_on":{"type":"string","maxLength":10,"description":"Requested delivery date (YYYY-MM-DD)."},
+        "confirmed_on":{"type":"string","maxLength":10,"description":"Supplier's confirmed delivery date (YYYY-MM-DD)."},
         "tax_code_id":{"type":"integer","minimum":1}
     }})
 }
@@ -615,7 +624,9 @@ pub(crate) fn from_request_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
-        "currency_code": text_prop()
+        "currency_code": text_prop(),
+        "expected_on": text_prop(),
+        "lines":{"type":"array","items":line_schema(),"description":"Complete order lines. Omit to copy the approved request."}
     }})
 }
 

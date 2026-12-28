@@ -154,6 +154,8 @@ impl OrderPage {
                     ("tax", "Tax %"),
                     ("total", "Line total"),
                     ("received", "Received"),
+                    ("requested_on", "Requested"),
+                    ("confirmed_on", "Confirmed"),
                 ],
                 &["quantity", "price", "tax", "total", "received"],
                 query,
@@ -573,6 +575,8 @@ impl OrderPage {
                 "tax" => a.tax_rate.cmp(&b.tax_rate),
                 "total" => a.line_total.cmp(&b.line_total),
                 "received" => a.received_quantity.cmp(&b.received_quantity),
+                "requested_on" => a.requested_on.cmp(&b.requested_on),
+                "confirmed_on" => a.confirmed_on.cmp(&b.confirmed_on),
                 _ => a.line_number.cmp(&b.line_number),
             });
             let rows = lines
@@ -599,6 +603,14 @@ impl OrderPage {
                                 second: billed.as_deref().filter(|_| !compact),
                             })?
                         })
+                        .cell(
+                            "requested_on",
+                            super::date_cell(&self.display, l.requested_on.as_deref()),
+                        )
+                        .cell(
+                            "confirmed_on",
+                            super::date_cell(&self.display, l.confirmed_on.as_deref()),
+                        )
                         .slot("price", Html::text(&super::format_price(l.unit_price)))
                         .slot(
                             "tax",
