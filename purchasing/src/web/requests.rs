@@ -8,7 +8,7 @@
 //! shared operation checks it once more. Confirming, sending for approval and
 //! cancelling wait for the shared confirmation dialog, which acts on the
 //! action held on the server.
-use super::line_editor::{refusal_text, LineEditor, LineField, LineKind};
+use super::line_editor::{refusal_text, FieldKind, LineEditor, LineField, LineKind};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
 use super::{can, can_open_approval_rules, capabilities, or_empty, render, text, Core, Flash};
@@ -42,31 +42,31 @@ static LINES: LineKind = LineKind {
             name: "description",
             title: "Description",
             aria: "description",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "quantity",
             title: "Quantity",
             aria: "quantity",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "unit",
             title: "Unit",
             aria: "unit",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "estimated_unit_price",
             title: "Est. unit price",
             aria: "estimated unit price",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "external_item_ref",
             title: "Item reference",
             aria: "item reference",
-            choice: false,
+            kind: FieldKind::Text,
         },
     ],
     add_event: "add_request_line",
