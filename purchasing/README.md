@@ -93,6 +93,8 @@ and assign each job in Authz for the companies where the person works.
 Assign a desk in each permitted company. A desk alone grants no job. Give reviewers and submitters access to Workflow
 (`workflow.approvals.view`, currently included in Staff) and a linked Person.
 
+A Tenant Admin can rename these accounts and send their password email for Purchase requester, Buyer, Supply chain and Warehouse. Purchasing approver, Tenant Owner and the portal roles stay with the Owner.
+
 | Assign | To people who | Limits |
 | --- | --- | --- |
 | Purchase requester (`purchase_requester`) | Prepare, submit and cancel their requests | The request form accepts estimates. No orders, supplier list or agreement prices. |

@@ -97,14 +97,18 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
     let users = ctx
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
-    for (user, job) in [
-        (MANAGER, "Warehouse"),
-        (BUYER, "Buyer"),
-    ] {
+    for (user, job) in [(MANAGER, "Warehouse"), (BUYER, "Buyer")] {
         let account = users.account(db, &helper, user).await?;
         let name = format!("{job} holder");
         let renamed = users
-            .update_account(db, &helper, user, account.version, AccountField::Name, &name)
+            .update_account(
+                db,
+                &helper,
+                user,
+                account.version,
+                AccountField::Name,
+                &name,
+            )
             .await
             .unwrap_or_else(|_| panic!("a Tenant Admin must be able to rename a {job} holder"));
         assert_eq!(renamed.name, name);
@@ -113,7 +117,14 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
     assert!(
         matches!(
             users
-                .update_account(db, &helper, VIEWER, account.version, AccountField::Name, "Renamed")
+                .update_account(
+                    db,
+                    &helper,
+                    VIEWER,
+                    account.version,
+                    AccountField::Name,
+                    "Renamed"
+                )
                 .await,
             Err(AccountError::Outranked)
         ),
