@@ -23,7 +23,7 @@ struct Forms<'a> {
 }
 
 impl Forms<'_> {
-    async fn open(&mut self, operation: &str, id: i64) -> Result<Page> {
+    async fn open(&mut self, operation: &'static str, id: i64) -> Result<Page> {
         let mut page = self
             .pages
             .0
@@ -175,6 +175,15 @@ impl Forms<'_> {
             .click(&mut first, "save_pick")
             .await?
             .contains("picking-confirm-dialog"));
+        let invalid = self
+            .send(
+                &mut first,
+                json!({"type":"pick_form","pick[qty_3]":"5.00001"}),
+            )
+            .await?;
+        assert!(
+            invalid.html.contains("decimal places") && invalid.html.contains("7 assigned · 6 left")
+        );
         let over = self
             .send(&mut first, json!({"type":"pick_form","pick[qty_3]":"7"}))
             .await?;
@@ -223,12 +232,20 @@ impl Forms<'_> {
             "pack[0_length]":"23","pack[0_dimension_unit]":"cm","pack[0_notes]":"Keep dry"}),
         )
         .await?;
+        self.send(page, json!({"type":"pack_form","pack[qty_1]":"7.5"}))
+            .await?;
+        let correction = self.click(page, "save_packing_list").await?;
+        assert!(correction.contains("Keep dry") && correction.contains("0.5 over"));
+        self.send(page, json!({"type":"pack_form","pack[qty_1]":"7"}))
+            .await?;
         let id = self.save_draft(page).await?;
         let before = self.packing(id).await?;
         assert_eq!(before.packages.len(), 1);
         assert_eq!(before.packages[0].lines.len(), 2);
         assert_eq!(before.packages[0].gross_weight, Some(Decimal::new(275, 2)));
         let mut packing = self.open("packing_list", id).await?;
+        let mut reviewed = self.open("packing_list", id).await?;
+        self.click(&mut reviewed, "open_complete").await?;
         let mut stale = self.open("packing_list", id).await?;
         self.click(&mut stale, "open_packages").await?;
         self.click(&mut packing, "open_edit").await?;
@@ -243,7 +260,10 @@ impl Forms<'_> {
                 && saved.html.contains("data-phone-label=\"Quantity\"")
                 && saved.html.contains("data-phone-label=\"Unit\"")
         );
+        self.click(&mut reviewed, "confirm_complete_packing")
+            .await?;
         let after = self.packing(id).await?;
+        assert_eq!(after.status, PackingStatus::Draft);
         assert_eq!(after.packages[0].notes.as_deref(), Some("Keep dry"));
         for (old, new) in before.packages[0]
             .lines
@@ -489,6 +509,20 @@ pub(super) async fn exercise(
     let list = forms.order(7310, 13).await?;
     let mut page = forms.split_pick(&list).await?;
     let id = forms.together(&list, &mut page).await?;
+    let pdf = services.get::<bilibi_ui::download::DownloadService<Scope, Error>>(
+        "supply_chain/warehouse.packing-print",
+    )?;
+    let document = pdf
+        .0
+        .serve(bilibi_ui::download::DownloadRequest {
+            db: forms.db,
+            operation: "packing_list_pdf",
+            scope: manager,
+            path: &HashMap::from([("id".into(), id.to_string())]),
+            query: &HashMap::new(),
+        })
+        .await?;
+    assert!(document.bytes.starts_with(b"%PDF-"));
     let (packer, token) = packing_role(services, forms.db, admin).await?;
     Forms {
         db: forms.db,

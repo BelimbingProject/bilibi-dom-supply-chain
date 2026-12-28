@@ -1,23 +1,23 @@
 {% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "dialog.html" as dialog %}
 {% call dialog::modal(id="create-packing-dialog", title=heading, cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
-<div class="space-y-5">
+<div class="ui-wide-stack">
 {% if !editing %}
 {% call forms::form(id="pack-header", event="pack_form", change=true) %}
 <div class="grid gap-x-4 sm:grid-cols-2">
-{% for field in header %}{{ field|safe }}{% endfor %}
+{% for field in header %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
-{{ notes|safe }}
+{% call forms::input(field=notes) %}{% endcall %}
 {% endcall %}
 {% endif %}
 {% for pkg in packages %}
-{% call ui::card(id="package-{}"|format(pkg.key), inner_class="p-4") %}
-<div class="space-y-3">
+{% call ui::card(id="package-{}"|format(pkg.key)) %}
+<div class="space-y-2">
 <h3 class="font-semibold" aria-live="polite">Package {{ loop.index }}{% if !pkg.subtotal.is_empty() %} · {{ pkg.subtotal }}{% endif %}</h3>
 {% call forms::form(id="pkg-form-{}"|format(pkg.key), event="pack_form", change=true) %}
-{{ pkg.kind|safe }}
+{% call forms::input(field=pkg.kind) %}{% endcall %}
 {% if !pkg.details.is_empty() %}
 <div class="grid gap-x-4 sm:grid-cols-3">
-{% for field in pkg.details %}{{ field|safe }}{% endfor %}
+{% for field in pkg.details %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
 {% endif %}
 {% endcall %}
@@ -31,7 +31,7 @@
 <p class="font-medium">{{ item.label }}</p>
 <p class="text-sm text-ink-muted">{{ item.balance }}</p>
 </div>
-{% call forms::form(id="pack-qty-form-{}"|format(item.key), event="pack_form", change=true) %}{{ item.quantity|safe }}{% endcall %}
+{% call forms::form(id="pack-qty-form-{}"|format(item.key), event="pack_form", change=true) %}{% call forms::input(field=item.quantity) %}{% endcall %}{% endcall %}
 </div>
 <div class="flex flex-wrap gap-2">
 {% if packages.len() > 1 %}
@@ -40,7 +40,7 @@
 {% call ui::button(id="remove-item-{}"|format(item.key), button_type="button", event="remove_item", data_key=item.key.to_string()) %}Remove lot{% endcall %}
 </div>
 {% if let Some(combo) = item.destination %}
-{% call forms::form(id="move-lot-form", event="choose_package", change=true) %}{{ combo|safe }}{% endcall %}
+{% call forms::form(id="move-lot-form", event="choose_package", change=true) %}{% call forms::combobox(combo=combo) %}{% endcall %}{% endcall %}
 {% endif %}
 </div>
 {% endfor %}
@@ -54,7 +54,7 @@
 {% endif %}
 </div>
 {% if let Some(combo) = pkg.add %}
-{% call forms::form(id="add-lot-form", event="choose_lot", change=true) %}{{ combo|safe }}{% endcall %}
+{% call forms::form(id="add-lot-form", event="choose_lot", change=true) %}{% call forms::combobox(combo=combo) %}{% endcall %}{% endcall %}
 {% endif %}
 </div>
 {% endcall %}
