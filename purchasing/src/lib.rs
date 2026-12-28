@@ -1280,7 +1280,7 @@ impl Purchasing {
     /// `reference`, `notes` or `expected_on` given. A line change clears any
     /// sending date. With a published rule it routes through Workflow; without
     /// one it confirms directly (requiring [`CONFIRM_DIRECT`]) with no approver.
-    /// Header facts alone keep the status. Capability [`MANAGE_ORDERS`].
+    /// Header facts and delivery dates alone keep the status. Capability [`MANAGE_ORDERS`].
     pub async fn amend_order(
         &self,
         db: &mut Db,

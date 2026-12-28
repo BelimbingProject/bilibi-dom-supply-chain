@@ -206,8 +206,7 @@ pub struct NewOrderCharge {
 /// rounded to the currency's decimals.
 #[derive(Clone, Debug)]
 pub struct OrderLine {
-    /// Optional ISO delivery dates. On replacement, omission keeps the date
-    /// for the same goods on this line number. An explicit blank clears it.
+    /// Optional ISO delivery dates (`YYYY-MM-DD`).
     pub requested_on: Option<String>,
     pub confirmed_on: Option<String>,
     pub id: i64,
