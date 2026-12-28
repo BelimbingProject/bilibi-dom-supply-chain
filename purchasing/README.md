@@ -79,7 +79,7 @@ carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
 `SupplierEmail`, `MailUnavailable`, `EmailPending`, `EmailTotals`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`,
-`RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `ReturnNotFound` and `ManagedByWorkflow`. `Refusal::text()` is Bilimbi's reader-facing sentence for
+`RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `ReturnNotFound`, `ManagedByWorkflow` and `NeedsSupplyChain`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.
@@ -812,7 +812,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   column in memory over the facade's bounded list; the tax codes' sort
   query names carry a `tax_` prefix), the New supplier and New tax code
   forms, Deactivate/Activate per row, and Link vendor on a supplier with no
-  Core party. Supplier changes require `suppliers.manage`. Tax changes require
+  Core party. Supplier changes require `suppliers.manage` (adding a supplier
+  also needs [Core's vendor rights](#suppliers-and-tax-codes)). Tax changes require
   `configuration.manage`. A toggle names its row and sets the opposite of
   what that row showed.
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
