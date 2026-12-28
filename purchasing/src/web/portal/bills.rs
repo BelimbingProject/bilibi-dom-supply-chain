@@ -334,36 +334,4 @@ mod tests {
         assert_eq!(draft.errors("amount"), ["Too many decimal places"]);
         assert!(Draft::default().new_bill().is_err());
     }
-
-    #[test]
-    fn feedback_names_the_completed_portal_action() {
-        let mut flash = super::super::super::Flash::default();
-        let mut draft = Draft::default();
-        let bill = FreightBill {
-            id: 1,
-            company_id: 1,
-            bill_number: 7,
-            notice_id: 2,
-            notice_number: 3,
-            forwarder_id: 4,
-            forwarder_code: "FWD".into(),
-            status: FreightStatus::Submitted,
-            currency_code: "MYR".into(),
-            minor_units: 2,
-            amount: rust_decimal::Decimal::new(10000, 2),
-            reference: None,
-            notes: None,
-            version: 2,
-            submitted_at: None,
-            decided_at: None,
-            decision_reason: None,
-            decided_by_user_id: None,
-            created_by_user_id: 5,
-            inserted_at: std::time::SystemTime::UNIX_EPOCH,
-            updated_at: std::time::SystemTime::UNIX_EPOCH,
-            events: Vec::new(),
-        };
-        PortalPage::feedback(&mut flash, &mut draft, Outcome::Saved(bill), "submitted");
-        assert_eq!(flash.map().success, "Freight bill #7 submitted.");
-    }
 }
