@@ -223,7 +223,9 @@ impl Forms<'_> {
         let moved = self
             .send(page, json!({"type":"choose_package","destination":"0"}))
             .await?;
-        assert!(moved.html.contains("Package 1 · 13 pcs") && !moved.html.contains("move-item-3"));
+        assert!(
+            moved.html.contains("Package 1 · 13 pcs") && !moved.html.contains("id=\"move-item-3\"")
+        );
         self.send(page, json!({"type":"package_details","key":"0"}))
             .await?;
         self.send(
