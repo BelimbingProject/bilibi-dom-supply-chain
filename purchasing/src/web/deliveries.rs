@@ -17,8 +17,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BuiltinColumn, Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow,
-    Html, InputKind, ListColumns, ListSpec, ListState, SortDir, ToolbarControl,
+    Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, Html, InputKind,
+    ListColumns, ListSpec, ListState, SortDir, Toggle, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -83,6 +83,8 @@ pub(super) struct Deliveries {
     forwarder_open: bool,
     can_configure: bool,
     can_approve: bool,
+    can_manage: bool,
+    assign_error: Option<String>,
     rows_changed: bool,
     forwarder_columns: ListColumns,
     notice_columns: ListColumns,
@@ -101,13 +103,12 @@ impl Deliveries {
                     ("name", "Name"),
                     ("contact", "Contact"),
                     ("state", "State"),
-                    ("actions", ""),
                 ],
                 &[],
             ),
         )
         .map_err(|_| Error::Internal)?;
-        let mut notice_defs = columns(
+        let notice_defs = columns(
             &[
                 ("number", "Notice"),
                 ("order", "Order"),
@@ -118,7 +119,6 @@ impl Deliveries {
             ],
             &["number"],
         );
-        notice_defs.push(BuiltinColumn::new("actions", ""));
         let notice_columns = ListColumns::mount("delivery-notices-table", notice_defs)
             .map_err(|_| Error::Internal)?;
         Ok(Self {
@@ -132,6 +132,8 @@ impl Deliveries {
             forwarder_open: false,
             can_configure: false,
             can_approve: false,
+            can_manage: false,
+            assign_error: None,
             rows_changed: true,
             forwarder_columns,
             notice_columns,
@@ -146,6 +148,7 @@ impl Deliveries {
         let grants = super::capabilities(db, &self.core, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.can_manage = grants.contains(MANAGE_ORDERS);
         self.forwarder_open &= self.can_configure && Adding::Forwarder.allowed(&grants);
         if !self.rows_changed {
             return Ok(());
@@ -268,6 +271,7 @@ impl Deliveries {
             }
             "open_notice" => {
                 self.rows_changed = false;
+                self.assign_error = None;
                 let id: Option<i64> = text(payload, "id").parse().ok();
                 self.selected = id.and_then(|id| self.notices.iter().find(|n| n.id == id).cloned());
             }
@@ -407,12 +411,14 @@ impl Deliveries {
         let company = company_id(scope)?;
         let outcome = match text(payload, "type") {
             "assign_forwarder" => {
+                self.assign_error = None;
                 let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
                     self.flash
                         .error("That delivery notice is no longer available.");
                     return Ok(());
                 };
                 let Some(forwarder_id) = text(payload, "forwarder_id").parse::<i64>().ok() else {
+                    self.assign_error = Some("Choose a forwarder.".into());
                     self.flash.error("Choose a forwarder first.");
                     return Ok(());
                 };
@@ -527,7 +533,8 @@ impl Deliveries {
                 self.selected.as_ref(),
                 &self.forwarders,
                 self.can_approve,
-                self.can_configure,
+                self.can_manage,
+                self.assign_error.as_deref(),
             )?,
             dialog: dialog(self.pending.as_ref())?,
         }
@@ -547,30 +554,19 @@ impl Deliveries {
                         "contact",
                         Html::text(forwarder.contact_name.as_deref().unwrap_or("")),
                     )
-                    .slot(
-                        "state",
-                        Html::text(if forwarder.active {
-                            "active"
-                        } else {
-                            "inactive"
-                        }),
-                    );
-                row = row.slot(
-                    "actions",
-                    render(&Button {
+                    .slot("state", bilibi_ui::active_badge(forwarder.active));
+                if self.can_configure {
+                    let toggle_label = format!("{} active", forwarder.name);
+                    row.actions = render(&Toggle {
+                        on: forwarder.active,
+                        label: &toggle_label,
                         id: &format!("forwarder-toggle-{}", forwarder.id),
-                        button_type: "button",
                         event: "toggle_forwarder",
                         name: "id",
                         value: &forwarder.id.to_string(),
-                        body: Html::text(if forwarder.active {
-                            "Deactivate"
-                        } else {
-                            "Activate"
-                        }),
-                        ..Button::default()
-                    })?,
-                );
+                        disabled: false,
+                    })?;
+                }
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -600,27 +596,30 @@ impl Deliveries {
                     .slot("number", Html::text(&format!("#{}", notice.notice_number)))
                     .slot("order", Html::text(&format!("PO #{}", notice.order_number)))
                     .slot("supplier", Html::text(&notice.supplier_code))
-                    .slot("status", Html::text(notice.status.as_str()))
+                    .slot("status", super::portal::delivery_badge(notice.status)?)
                     .slot(
                         "forwarder",
-                        Html::text(notice.forwarder_code.as_deref().unwrap_or("")),
+                        Html::text(
+                            notice
+                                .forwarder_name
+                                .as_deref()
+                                .or(notice.forwarder_code.as_deref())
+                                .unwrap_or(""),
+                        ),
                     )
                     .cell(
                         "expected",
                         super::date_cell(&display, notice.expected_on.as_deref()),
                     );
-                row = row.slot(
-                    "actions",
-                    render(&Button {
-                        id: &format!("notice-open-{}", notice.id),
-                        button_type: "button",
-                        event: "open_notice",
-                        name: "id",
-                        value: &notice.id.to_string(),
-                        body: Html::text("Open"),
-                        ..Button::default()
-                    })?,
-                );
+                row.actions = render(&Button {
+                    id: &format!("notice-open-{}", notice.id),
+                    button_type: "button",
+                    event: "open_notice",
+                    name: "id",
+                    value: &notice.id.to_string(),
+                    body: Html::text("Open"),
+                    ..Button::default()
+                })?;
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;

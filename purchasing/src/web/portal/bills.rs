@@ -94,7 +94,7 @@ impl PortalPage {
             },
             Err(error) => Outcome::Refused(Refusal::Invalid(vec![error])),
         };
-        self.report(outcome);
+        self.report(outcome, "saved");
         Ok(())
     }
 
@@ -114,7 +114,8 @@ impl PortalPage {
             reference: Some(posted(payload, "reference")),
             notes: Some(posted(payload, "notes")),
         };
-        let outcome = if posted(payload, "action") == "submit" {
+        let submitting = posted(payload, "action") == "submit";
+        let outcome = if submitting {
             self.purchasing
                 .portal_submit_freight_bill(db, portal, id, &changes)
                 .await?
@@ -126,7 +127,12 @@ impl PortalPage {
         self.bill_refusals.remove(&id);
         let mut draft = Draft::posted(payload);
         let retain = matches!(&outcome, Outcome::Refused(Refusal::Invalid(_)));
-        Self::feedback(&mut self.flash, &mut draft, outcome);
+        Self::feedback(
+            &mut self.flash,
+            &mut draft,
+            outcome,
+            if submitting { "submitted" } else { "saved" },
+        );
         if retain {
             self.bill_refusals.insert(id, draft);
         }

@@ -1,0 +1,4 @@
+{%- import "components.html" as ui -%}
+{% call ui::card(id=id, title=title, card_actions=actions, in_section=in_section) %}
+{% call ui::stack(parts=parts, wide=true) %}{% endcall %}
+{% endcall %}

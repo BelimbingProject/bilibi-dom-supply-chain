@@ -2,8 +2,22 @@
 //! dialog for `/supply-chain/delivery-notices`.
 use super::render;
 use crate::{DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Forwarder, FreightStatus};
+use askama::Template;
 use bilibi_database::Result;
-use bilibi_ui::{Button, ButtonVariant, ConfirmDialog, Fact, Facts, Field, Form, Html, InputKind};
+use bilibi_ui::{
+    Attrs, Button, ButtonVariant, Choice, Combobox, ConfirmDialog, Fact, Facts, Field, Form, Html,
+    InputKind,
+};
+
+#[derive(Template)]
+#[template(path = "delivery_detail.html")]
+struct DetailCard<'a> {
+    id: &'a str,
+    title: &'a str,
+    actions: Html,
+    in_section: bool,
+    parts: Vec<Html>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rejection {
@@ -20,7 +34,8 @@ pub(super) fn selected_card(
     notice: Option<&DeliveryNotice>,
     forwarders: &[Forwarder],
     can_approve: bool,
-    can_configure: bool,
+    can_manage: bool,
+    assign_error: Option<&str>,
 ) -> Result<Html> {
     let Some(notice) = notice else {
         return Ok(Html::EMPTY);
@@ -42,12 +57,18 @@ pub(super) fn selected_card(
             Fact {
                 title: "Status",
                 id: "notice-status",
-                value: Html::text(notice.status.as_str()),
+                value: super::portal::delivery_badge(notice.status)?,
             },
             Fact {
                 title: "Forwarder",
                 id: "notice-forwarder",
-                value: Html::text(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
+                value: Html::text(
+                    notice
+                        .forwarder_name
+                        .as_deref()
+                        .or(notice.forwarder_code.as_deref())
+                        .unwrap_or("Not assigned"),
+                ),
             },
             Fact {
                 title: "Expected",
@@ -74,7 +95,6 @@ pub(super) fn selected_card(
             value,
         });
     }
-    let facts = render(&facts)?;
     let lines = notice
         .lines
         .iter()
@@ -90,84 +110,153 @@ pub(super) fn selected_card(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let mut actions = Html::EMPTY;
+    if !lines.is_empty() {
+        facts.items.push(Fact {
+            title: "Lines",
+            id: "notice-lines",
+            value: Html::text(&lines),
+        });
+    }
+    let mut parts = vec![render(&facts)?];
+    let mut card_actions = Html::EMPTY;
     if notice.status == DeliveryStatus::Submitted && can_approve {
-        actions.push(&render(&Button {
+        card_actions.push(&render(&Button {
             id: "notice-accept",
             button_type: "button",
+            variant: ButtonVariant::Primary,
             event: "accept_notice",
             name: "notice_id",
             value: &notice.id.to_string(),
             body: Html::text("Accept"),
             ..Button::default()
         })?);
-        actions.push(&rejection_form(
+        parts.push(rejection_form(
             "reject_notice",
             "notice_id",
             notice.id,
             "notice",
         )?);
     }
-    if can_configure && !forwarders.is_empty() {
-        let choices: Vec<bilibi_ui::Choice> = forwarders
+    if can_manage
+        && !matches!(
+            notice.status,
+            DeliveryStatus::Cancelled | DeliveryStatus::Rejected
+        )
+        && !forwarders.is_empty()
+    {
+        let choices: Vec<Choice> = forwarders
             .iter()
             .filter(|forwarder| forwarder.active)
-            .map(|forwarder| bilibi_ui::Choice::new(&forwarder.name, forwarder.id.to_string()))
+            .map(|forwarder| {
+                Choice::new(&forwarder.name, forwarder.id.to_string()).detail(&forwarder.code)
+            })
             .collect();
         if !choices.is_empty() {
-            actions.push(&render(
-                &Field::named("forwarder_id")
-                    .id("notice-forwarder-choice")
-                    .label("Forwarder")
-                    .kind(InputKind::Select)
-                    .options(choices),
-            )?);
-            actions.push(&render(&Button {
-                id: "notice-assign",
-                button_type: "button",
+            let selected = notice
+                .forwarder_id
+                .filter(|id| {
+                    forwarders
+                        .iter()
+                        .any(|forwarder| forwarder.active && forwarder.id == *id)
+                })
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| {
+                    if choices.len() == 1 {
+                        choices[0].value.clone()
+                    } else {
+                        String::new()
+                    }
+                });
+            let mut form_body = render(
+                &Field::named("notice_id")
+                    .id(format!("notice-assign-id-{}", notice.id))
+                    .kind(InputKind::Hidden)
+                    .value(notice.id.to_string()),
+            )?;
+            let mut choice = Combobox::new(
+                format!("notice-forwarder-choice-{}", notice.id),
+                "forwarder_id",
+            )
+            .label("Forwarder")
+            .value(selected)
+            .options(choices)
+            .attrs(Attrs {
+                required: true,
+                ..Attrs::default()
+            });
+            if let Some(message) = assign_error {
+                choice = choice.errors(vec![message.to_owned()]);
+            }
+            form_body.push(&render(&choice)?);
+            parts.push(render(&Form {
+                id: &format!("notice-assign-form-{}", notice.id),
                 event: "assign_forwarder",
-                name: "notice_id",
-                value: &notice.id.to_string(),
-                body: Html::text("Assign"),
-                ..Button::default()
+                body: form_body,
+                actions: render(&Button {
+                    id: "notice-assign",
+                    button_type: "submit",
+                    body: Html::text("Assign"),
+                    ..Button::default()
+                })?,
+                ..Form::default()
             })?);
         }
     }
-    let mut bills = Html::EMPTY;
     for bill in &notice.bills {
-        bills.push(&Html::text(&format!(
-            "Bill #{} {} {} [{}] ",
-            bill.bill_number,
-            bilibi_locale::money(bill.amount, bill.minor_units),
-            bill.currency_code,
-            bill.status.as_str()
-        )));
+        let mut bill_parts = vec![render(&Facts {
+            id: &format!("bill-facts-{}", bill.id),
+            items: vec![
+                Fact {
+                    title: "Amount",
+                    id: &format!("bill-amount-{}", bill.id),
+                    value: Html::text(&format!(
+                        "{} {}",
+                        bilibi_locale::money(bill.amount, bill.minor_units),
+                        bill.currency_code
+                    )),
+                },
+                Fact {
+                    title: "Status",
+                    id: &format!("bill-status-{}", bill.id),
+                    value: super::portal::freight_badge(bill.status)?,
+                },
+            ],
+        })?];
+        let mut bill_actions = Html::EMPTY;
         if bill.status == FreightStatus::Submitted && can_approve {
-            bills.push(&render(&Button {
+            bill_actions.push(&render(&Button {
                 id: &format!("bill-accept-{}", bill.id),
                 button_type: "button",
+                variant: ButtonVariant::Primary,
                 event: "accept_bill",
                 name: "bill_id",
                 value: &bill.id.to_string(),
                 body: Html::text("Accept"),
                 ..Button::default()
             })?);
-            bills.push(&rejection_form(
+            bill_parts.push(rejection_form(
                 "reject_bill",
                 "bill_id",
                 bill.id,
                 &format!("bill-{}", bill.id),
             )?);
         }
+        let bill_title = format!("Freight bill #{}", bill.bill_number);
+        parts.push(render(&DetailCard {
+            id: &format!("bill-detail-{}", bill.id),
+            title: &bill_title,
+            actions: bill_actions,
+            in_section: true,
+            parts: bill_parts,
+        })?);
     }
-    let mut body = facts;
-    body.push(&Html::text(&format!("Lines: {lines}")));
-    body.push(&bills);
-    body.push(&actions);
-    render(&bilibi_ui::Card {
+    let title = format!("Delivery notice #{}", notice.notice_number);
+    render(&DetailCard {
         id: "notice-detail",
-        body,
-        ..bilibi_ui::Card::default()
+        title: &title,
+        actions: card_actions,
+        in_section: false,
+        parts,
     })
 }
 
