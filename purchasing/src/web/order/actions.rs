@@ -85,7 +85,13 @@ impl OrderPage {
                     ),
                     (
                         "Expected delivery",
-                        super::super::lists::expected_delivery(&self.display, o, self.today)?,
+                        Html::text(&o.expected_on.as_deref().map_or("—".to_owned(), |iso| {
+                            super::super::format_date(&self.display, iso)
+                        })),
+                    ),
+                    (
+                        "Next due",
+                        super::super::lists::next_due(&self.display, o, self.today)?,
                     ),
                     (
                         "From request",

@@ -12,7 +12,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-const LINE_FIELDS: [(&str, &str); 7] = [
+const LINE_FIELDS: [(&str, &str); 9] = [
     ("description", "Description"),
     ("external_item_ref", "Item reference"),
     ("quantity", "Quantity"),
@@ -20,6 +20,8 @@ const LINE_FIELDS: [(&str, &str); 7] = [
     ("unit_price", "Unit price"),
     ("unit_weight", "Unit weight"),
     ("tax_code_id", "Tax code"),
+    ("requested_on", "Requested date"),
+    ("confirmed_on", "Confirmed date"),
 ];
 struct Review {
     input: Value,
@@ -78,6 +80,7 @@ impl Editor {
                     "quantity":line.quantity.to_string(),"unit":line.unit,
                     "unit_price":line.unit_price.to_string(),
                     "unit_weight":line.unit_weight.map(|w| w.to_string()),
+                    "requested_on":line.requested_on,"confirmed_on":line.confirmed_on,
                     "tax_code_id":line.tax_code_id
                 })).collect::<Vec<_>>() }),
             taxes,
@@ -208,11 +211,12 @@ impl Editor {
         }
         Ok(false)
     }
-    pub(super) fn render(&self) -> Result<Html> {
+    pub(super) fn render(&self, context: &bilibi_datetime::DisplayContext) -> Result<Html> {
         let parts = if let Some(review) = &self.review {
             let response = &review.response;
             let preview = &response["results"][0]["preview"]["result"];
             let summary = facts(
+                context,
                 "amend-review-summary",
                 &json!({
                     "Reason": preview["reason"],
@@ -229,6 +233,7 @@ impl Editor {
                     ..SectionHeading::default()
                 })?,
                 facts(
+                    context,
                     "amend-before",
                     &preview["before"],
                     Some((&review.before_columns, "amend_before_grid")),
@@ -238,6 +243,7 @@ impl Editor {
                     ..SectionHeading::default()
                 })?,
                 facts(
+                    context,
                     "amend-after",
                     &preview["after"],
                     Some((&review.after_columns, "amend_after_grid")),
@@ -297,7 +303,9 @@ impl Editor {
                             } else {
                                 field
                             };
-                            let field = if *key == "tax_code_id" {
+                            let field = if matches!(*key, "requested_on" | "confirmed_on") {
+                                field.kind(InputKind::Date)
+                            } else if *key == "tax_code_id" {
                                 field.kind(InputKind::Select).prompt("None").options(
                                     self.taxes
                                         .iter()
@@ -365,19 +373,41 @@ fn review_columns(id: &str, lines: &Value) -> Result<ListColumns> {
         .filter_map(Value::as_object)
         .flat_map(|line| line.keys().cloned())
         .collect();
+    let mut keys: Vec<_> = keys.into_iter().collect();
+    keys.sort_by_key(|key| match key.as_str() {
+        "line_number" => 0,
+        "description" => 1,
+        "requested_on" => 2,
+        "confirmed_on" => 3,
+        _ => 4,
+    });
     let mut columns = ListColumns::projection(
         id,
         keys.iter()
-            .map(|key| BuiltinColumn::new(key, &key.replace('_', " ")))
+            .map(|key| BuiltinColumn::new(key, &review_label(key)))
             .collect(),
     )
     .map_err(|_| Error::Internal)?;
     columns.zoom = RowMode::Compact.zoom();
     Ok(columns)
 }
-fn facts(id: &str, value: &Value, table: Option<(&ListColumns, &str)>) -> Result<Html> {
+fn review_label(key: &str) -> String {
+    match key {
+        "requested_on" => "Requested".into(),
+        "confirmed_on" => "Confirmed".into(),
+        "expected_on" => "Expected delivery".into(),
+        _ => key.replace('_', " "),
+    }
+}
+
+fn facts(
+    context: &bilibi_datetime::DisplayContext,
+    id: &str,
+    value: &Value,
+    table: Option<(&ListColumns, &str)>,
+) -> Result<Html> {
     let object = value.as_object().ok_or(Error::Internal)?;
-    let titles: Vec<_> = object.keys().map(|key| key.replace('_', " ")).collect();
+    let titles: Vec<_> = object.keys().map(|key| review_label(key)).collect();
     let mut items = Vec::new();
     let mut tables = Vec::new();
     for ((key, value), title) in object.iter().zip(&titles) {
@@ -387,18 +417,28 @@ fn facts(id: &str, value: &Value, table: Option<(&ListColumns, &str)>) -> Result
                 .iter()
                 .enumerate()
                 .map(|(i, line)| {
-                    line.as_object()
-                        .into_iter()
-                        .flatten()
-                        .fold(FlexRow::new(format!("{id}-{i}")), |row, (key, value)| {
-                            row.slot(key, Html::text(&display(value)))
-                        })
+                    line.as_object().into_iter().flatten().fold(
+                        FlexRow::new(format!("{id}-{i}")),
+                        |row, (key, value)| match key.as_str() {
+                            "requested_on" | "confirmed_on" => {
+                                row.cell(key, super::date_cell(context, value.as_str()))
+                            }
+                            _ => row.slot(key, Html::text(&display(value))),
+                        },
+                    )
                 })
                 .collect();
             let table_id = format!("{id}-{key}");
             let mut table = FlexTable::new(&table_id, columns.flex_columns(), rows);
             table.event = event;
             table.caption = "Order lines";
+            table.phone_columns = vec![
+                "description",
+                "requested_on",
+                "confirmed_on",
+                "quantity",
+                "unit_price",
+            ];
             table.zoom = columns.zoom;
             tables.push(render(&SectionHeading {
                 title: "Lines",
@@ -408,7 +448,11 @@ fn facts(id: &str, value: &Value, table: Option<(&ListColumns, &str)>) -> Result
         } else {
             items.push(Fact {
                 title,
-                value: Html::text(&display(value)),
+                value: if key == "expected_on" {
+                    Html::text(&super::format_date(context, &display(value)))
+                } else {
+                    Html::text(&display(value))
+                },
                 ..Fact::default()
             });
         }

@@ -16,7 +16,7 @@ use bilibi_supply_chain_receiving::{
     self as receiving, NewOpeningReceipt, NewReceipt, NewReceiptLine, Receiving,
 };
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -63,6 +63,13 @@ async fn events(db: &Db, order: i64) -> Result<i64> {
         )
         .await?
         .try_get(0)?)
+}
+
+fn next_due_fact(html: &str) -> Option<&str> {
+    html.split_once("id=\"order-facts\"")
+        .and_then(|(_, facts)| facts.split_once("Next due"))
+        .and_then(|(_, rest)| rest.split_once("From request"))
+        .map(|(slot, _)| slot)
 }
 
 async fn page(
@@ -126,7 +133,11 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         lines,
         ..NewOpeningOrder::default()
     };
-    let steel = |quantity: &str| order_line("Finished steel", quantity, "unit", "4.50", None);
+    let steel = |quantity: &str| NewOrderLine {
+        requested_on: Some("2024-02-05".into()),
+        confirmed_on: Some("2024-02-08".into()),
+        ..order_line("Finished steel", quantity, "unit", "4.50", None)
+    };
 
     let staff = db.get().await?.query_one("SELECT count(*) FILTER (WHERE rc.capability=$1), count(*) FILTER (WHERE rc.capability=$2) FROM roles r JOIN role_capabilities rc ON rc.role_id=r.id WHERE r.tenant_id=$3 AND r.code='staff'", &[&buying::APPROVE_ORDERS, &buying::RECORD_OPENING_ORDERS, &TENANT]).await?;
     check(
@@ -256,6 +267,8 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     check(
         !saved.already_recorded
             && recorded.opening
+            && recorded.lines[0].requested_on.as_deref() == Some("2024-02-05")
+            && recorded.lines[0].confirmed_on.as_deref() == Some("2024-02-08")
             && recorded.status == OrderStatus::Sent
             && recorded.opening_reference.as_deref() == Some("OLD-PO-1"),
         "one call records the order as sent",
@@ -475,6 +488,8 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         list.contains("Opening order")
             && detail.contains("Opening reference")
             && detail.contains("OLD-PO-1")
+            && next_due_fact(&detail)
+                .is_some_and(|slot| slot.contains("—") && !slot.contains("Unknown"))
             && !detail.contains("id=\"order-amend\"")
             && !detail.contains("id=\"order-return-goods\"")
             && history.contains("Opening order"),
@@ -492,5 +507,404 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         "PostgreSQL keeps the opening mark and reference",
     )?;
     println!("Opening orders: open /supply-chain/purchase-orders/{id} as manager@example.test.");
+    Ok(())
+}
+
+/// The same item can have two separate promises. Only the outstanding
+/// quantity on the particular line determines which promise to chase.
+pub(super) async fn split_deliveries(
+    db: &mut Db,
+    services: &Services,
+    manager: &Scope,
+) -> Result<()> {
+    use buying::{DeliveryFilter, NewOrder, OrderChanges, ReceiptLine};
+    use jiff::ToSpan;
+    use serde_json::json;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let supplier = p.list_suppliers(db, manager, COMPANY, true).await?[0].id;
+    let today: jiff::civil::Date = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT base_company_today($1,$2)::text",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .try_get::<_, String>(0)?
+        .parse()?;
+    let yesterday = today.checked_sub(1.day())?.to_string();
+    let next = today.checked_add(7.days())?.to_string();
+    let later = today.checked_add(12.days())?.to_string();
+    let part = || NewOrderLine {
+        external_item_ref: "CLIP".into(),
+        already_billed_quantity: "1".into(),
+        ..order_line("Retaining clip", "6", "box", "2.50", None)
+    };
+    let draft = NewOrder {
+        supplier_id: Some(supplier),
+        currency_code: "MYR".into(),
+        reference: "Split promise".into(),
+        expected_on: later.clone(),
+        lines: vec![
+            NewOrderLine {
+                requested_on: Some(next.clone()),
+                ..part()
+            },
+            NewOrderLine {
+                requested_on: Some(today.to_string()),
+                confirmed_on: Some(yesterday.clone()),
+                ..part()
+            },
+        ],
+        ..NewOrder::default()
+    };
+    let order = bought(p.create_order(db, manager, COMPANY, &draft).await?)?;
+    let id = order.id;
+    let edit = OrderChanges {
+        lines: Some(vec![part(), part()]),
+        ..OrderChanges::default()
+    };
+    let updated = bought(p.update_order(db, manager, COMPANY, id, &edit).await?)?;
+    check(
+        updated.lines[1].confirmed_on.as_ref() == Some(&yesterday)
+            && updated.lines[0].requested_on.as_ref() == Some(&next),
+        "omitted dates survive draft replacement",
+    )?;
+    bought(p.submit_order(db, manager, COMPANY, id).await?)?;
+    let sent = bought(p.send_order(db, manager, COMPANY, id).await?)?;
+    let old_id = sent.lines[1].id;
+    let amendment = OrderAmendment {
+        reason: "Supplier moved the first delivery".into(),
+        lines: vec![
+            NewOrderLine {
+                confirmed_on: Some(later.clone()),
+                ..part()
+            },
+            part(),
+        ],
+        ..OrderAmendment::default()
+    };
+    let amended = bought(p.amend_order(db, manager, COMPANY, id, &amendment).await?)?;
+    let old = p
+        .get_order_line(db, manager, COMPANY, old_id)
+        .await?
+        .ok_or("missing previous line")?;
+    check(
+        old.line.superseded_by_amendment_id.is_some()
+            && old.line.confirmed_on.as_ref() == Some(&yesterday)
+            && amended.status == OrderStatus::Sent
+            && amended.approved_by_user_id == sent.approved_by_user_id,
+        "a date amendment retains release and the previous generation",
+    )?;
+    let revised = OrderAmendment {
+        lines: vec![
+            NewOrderLine {
+                confirmed_on: Some(String::new()),
+                ..part()
+            },
+            part(),
+        ],
+        ..amendment
+    };
+    let order = bought(p.amend_order(db, manager, COMPANY, id, &revised).await?)?;
+    check(
+        order.lines[0].confirmed_on.is_none()
+            && order.lines[0].requested_on.as_ref() == Some(&next),
+        "clearing a confirmation reveals the preserved request",
+    )?;
+    let line_id = order.lines[1].id;
+    // A newer undated order pushes the older late one beyond the first page.
+    let unknown = bought(
+        p.create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                reference: "Split unknown".into(),
+                expected_on: String::new(),
+                lines: vec![part()],
+                ..draft
+            },
+        )
+        .await?,
+    )?;
+    let unknown_detail = page(
+        db,
+        services,
+        manager,
+        "order",
+        HashMap::from([("id".into(), unknown.id.to_string())]),
+    )
+    .await?;
+    let late_detail = page(
+        db,
+        services,
+        manager,
+        "order",
+        HashMap::from([("id".into(), id.to_string())]),
+    )
+    .await?;
+    check(
+        next_due_fact(&unknown_detail)
+            .is_some_and(|slot| slot.contains("Unknown") && !slot.contains("—"))
+            && next_due_fact(&late_detail)
+                .is_some_and(|slot| slot.contains(">Overdue<") && !slot.contains("Unknown")),
+        "detail page shows Unknown for undated outstanding lines and Overdue for late dated ones",
+    )?;
+    let mut browse = ListBrowse {
+        search: "Split ".into(),
+        sort: "number".into(),
+        descending: true,
+        offset: 0,
+        limit: 1,
+    };
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        page.total == 2
+            && page.rows[0].order.id == unknown.id
+            && page.rows[0].missing_dates == 1
+            && page.rows[0].next_due.is_none(),
+        "unknown dates stay unknown",
+    )?;
+    browse.sort = "next_due".into();
+    browse.descending = false;
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        page.rows[0].order.id == id
+            && page.rows[0].distinct_dates == 2
+            && page.rows[0].overdue_lines == 1
+            && page.rows[0].next_due.as_ref() == Some(&yesterday),
+        "next due sorts before paging, ignoring superseded lines",
+    )?;
+    let before = records(db).await?;
+    let late = async |db: &mut Db| -> Result<Value> {
+        let result = registry
+            .read(
+                db,
+                manager,
+                "supply_chain.purchasing.order.list",
+                &json!({"company_id":COMPANY,"search":"Split ","overdue":true,"limit":1}),
+            )
+            .await?;
+        Ok(result["result"].clone())
+    };
+    let result = late(db).await?;
+    check(
+        result["total"] == 1
+            && result["records"][0]["id"] == id
+            && result["records"][0]["next_due"] == yesterday
+            && result["records"][0]["overdue_lines"] == 1
+            && result["records"][0]["lines"][1]["already_billed_quantity"]
+                .as_str()
+                .is_some_and(|n| n.parse() == Ok(Decimal::ONE))
+            && before == records(db).await?,
+        "the read finds the late order before paging without changing bills or publishing facts",
+    )?;
+    let cut = p
+        .browse_orders(
+            db,
+            manager,
+            &[COMPANY],
+            None,
+            Some(yesterday.parse()?),
+            &browse,
+        )
+        .await?;
+    check(cut.total == 0, "due on the cutoff day is on time")?;
+    let receipt = |n: i32| ReceiptLine {
+        line_id,
+        quantity: Decimal::from(n),
+    };
+    let partial = bought(
+        p.record_receipt(db, manager, COMPANY, id, &[receipt(2)], Decimal::ZERO)
+            .await?,
+    )?;
+    check(
+        partial.outstanding_lines()[0].0.id == line_id && late(db).await?["total"] == 1,
+        "part receipt keeps the earliest promise",
+    )?;
+    bought(
+        p.record_receipt(db, manager, COMPANY, id, &[receipt(4)], Decimal::ZERO)
+            .await?,
+    )?;
+    let page = p
+        .order_deliveries(db, manager, &[COMPANY], None, DeliveryFilter::All, &browse)
+        .await?;
+    check(
+        late(db).await?["total"] == 0
+            && page.rows[0].next_due.as_ref() == Some(&next)
+            && page.rows[0].distinct_dates == 1,
+        "fulfilment advances the date and removes the order from Overdue",
+    )?;
+    let reversed = bought(
+        p.reverse_receipt(db, manager, COMPANY, id, &[receipt(4)], "Count corrected")
+            .await?,
+    )?;
+    check(
+        reversed.outstanding_lines()[0].0.id == line_id && late(db).await?["total"] == 1,
+        "reversing the receipt restores only the correct line",
+    )?;
+    check_paste_dates(db, services, manager).await?;
+    println!("Split delivery: /supply-chain/purchase-orders/{id}");
+    Ok(())
+}
+
+fn draft_lines_section(html: &str) -> Option<&str> {
+    html.split_once("id=\"order-form-lines\"")
+        .and_then(|(_, rest)| rest.split_once("id=\"add-order-line\""))
+        .map(|(section, _)| section)
+}
+
+fn line_section(draft: &str, row: u32) -> Option<&str> {
+    let start = format!("id=\"order-line-{row}\"");
+    let next = format!("id=\"order-line-{}\"", row + 1);
+    draft
+        .split_once(&start)
+        .map(|(_, rest)| rest.split_once(&next).map_or(rest, |(section, _)| section))
+}
+
+async fn send_live(
+    db: &mut Db,
+    live: &mut dyn LiveState<Scope, Error>,
+    scope: &Scope,
+    input: LiveInput<'_>,
+) -> Result<LiveBody> {
+    live.update(LiveRequest {
+        db,
+        scope,
+        credential: "walkthrough",
+        input,
+    })
+    .await
+    .map_err(Into::into)
+}
+
+async fn check_paste_dates(db: &mut Db, services: &Services, manager: &Scope) -> Result<()> {
+    use serde_json::json;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let tax = p
+        .list_tax_codes(db, manager, COMPANY, true)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no active tax code")?;
+    let pages = services.get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
+    let mut live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &HashMap::from([("company".into(), COMPANY.to_string())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("orders page did not mount")?;
+    send_live(db, live.as_mut(), manager, LiveInput::Refresh).await?;
+    let open = json!({"type": "open_order"});
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&open)).await?;
+
+    let bad_requested = format!(
+        "Steel rod\tSR-1\t10\tkg\t5.00\t{}\t2026-12-15\t2026-12-18\n\
+         Copper wire\tCW-2\t4\tm\t3.50\t\t15/12/2026\t2026-12-20",
+        tax.code
+    );
+    let form = json!({
+        "type": "order_form",
+        "order[company_id]": COMPANY.to_string(),
+        "order[lines][0][description]": "Existing line",
+        "order[paste]": bad_requested,
+    });
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+    let paste = json!({"type": "paste_order_lines"});
+    let refused = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+    let normalized = refused
+        .html
+        .replace("&#x2f;", "/")
+        .replace("&#x2F;", "/")
+        .replace("&#47;", "/");
+    let draft = draft_lines_section(&normalized).ok_or("no draft lines section")?;
+    check(
+        normalized.contains("Requested date")
+            && normalized.contains("15/12/2026")
+            && normalized.contains("pasted row 2")
+            && normalized.contains(&bad_requested)
+            && draft.contains("Existing line")
+            && !draft.contains("Steel rod")
+            && !draft.contains("Copper wire")
+            && !draft.contains("order-line-1"),
+        "paste refuses unreadable requested date, preserves paste text and leaves draft intact",
+    )?;
+
+    for bad in ["2026-02-30", "15-Dec-2026"] {
+        let pasted = format!("Valves\tVL-9\t2\tpcs\t12.00\t\t2026-02-20\t{bad}");
+        let form = json!({
+            "type": "order_form",
+            "order[company_id]": COMPANY.to_string(),
+            "order[paste]": pasted,
+        });
+        send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+        let refused = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+        let draft = draft_lines_section(&refused.html).ok_or("no draft lines section")?;
+        check(
+            refused.html.contains("Confirmed date")
+                && refused.html.contains(bad)
+                && refused.html.contains("pasted row 1")
+                && refused.html.contains(&pasted)
+                && !draft.contains("Valves")
+                && !draft.contains("order-line-1"),
+            &format!("paste refuses invalid confirmed date {bad} and preserves paste text"),
+        )?;
+    }
+
+    let good = format!(
+        "Steel rod\tSR-1\t10\tkg\t5.00\t{}\t2026-12-15\t2026-12-18\n\
+         Copper wire\tCW-2\t4\tm\t3.50\t\t\t2026-12-22\n\
+         Aluminium bar\tAB-4\t8\tm\t6.00\t\t2026-12-24\t\n\
+         Brass nut\tBN-3\t100\tpcs\t0.25",
+        tax.code
+    );
+    let form = json!({
+        "type": "order_form",
+        "order[company_id]": COMPANY.to_string(),
+        "order[paste]": good,
+    });
+    send_live(db, live.as_mut(), manager, LiveInput::Event(&form)).await?;
+    let pasted = send_live(db, live.as_mut(), manager, LiveInput::Event(&paste)).await?;
+    let draft = draft_lines_section(&pasted.html).ok_or("no draft lines section")?;
+    let row1 = line_section(draft, 1).ok_or("missing pasted row 1")?;
+    let row2 = line_section(draft, 2).ok_or("missing pasted row 2")?;
+    let row3 = line_section(draft, 3).ok_or("missing pasted row 3")?;
+    let row4 = line_section(draft, 4).ok_or("missing pasted row 4")?;
+    let (row2_before_conf, row2_conf) = row2
+        .split_once("order_lines_2_confirmed_on")
+        .ok_or("missing row 2 confirmed_on input")?;
+    let (row3_before_conf, row3_conf) = row3
+        .split_once("order_lines_3_confirmed_on")
+        .ok_or("missing row 3 confirmed_on input")?;
+    check(
+        !pasted.html.contains("not a valid date")
+            && !pasted.html.contains(&good)
+            && !draft.contains("order-line-0")
+            && row1.contains("Steel rod")
+            && row1.contains("2026-12-15")
+            && row1.contains("2026-12-18")
+            && row2.contains("Copper wire")
+            && !row2_before_conf.contains("2026-12-")
+            && row2_conf.contains("2026-12-22")
+            && row3.contains("Aluminium bar")
+            && row3_before_conf.contains("2026-12-24")
+            && !row3_conf.contains("2026-12-")
+            && row4.contains("Brass nut")
+            && !row4.contains("2026-12-"),
+        "paste accepts ISO dates and keeps blank or omitted dates optional",
+    )?;
     Ok(())
 }

@@ -9,7 +9,8 @@ use bilibi_database::Db;
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{
-    NewOrder, NewOrderLine, Outcome, Purchasing, TaxCodeChanges, MANAGE_ORDERS, VIEW,
+    NewOrder, NewOrderLine, Outcome, Purchasing, RequestQuery, RequestStatus, TaxCodeChanges,
+    MANAGE_ORDERS, VIEW,
 };
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -284,6 +285,8 @@ pub(super) async fn run(
                     notes: "Keep this unless supplied".into(),
                     lines: vec![NewOrderLine {
                         description: "Bracket".into(),
+                        requested_on: Some("2026-12-04".into()),
+                        confirmed_on: Some("2026-12-06".into()),
                         quantity: "2.5".into(),
                         unit: "pcs".into(),
                         unit_price: "3.2".into(),
@@ -407,7 +410,12 @@ pub(super) async fn run(
     }
     let ops = [operation(0, "2.5000", " Bay 3 ")];
     let review = preview(db, &plans, &browser, &ops).await?;
-    if review["valid"] != true {
+    let reviewed = &review["results"][0]["preview"]["result"];
+    if reviewed["before"]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || reviewed["after"]["lines"][0]["requested_on"] != "2026-12-04"
+        || reviewed["after"]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || review["valid"] != true
+    {
         return Err(format!("header amendment did not preview: {review}").into());
     }
     grants
@@ -553,6 +561,71 @@ pub(super) async fn run(
     if stale_create.is_ok() {
         return Err("order.create committed with stale expected_pricing".into());
     }
+    let approved_request = purchasing
+        .list_requests(
+            db,
+            &manager,
+            1,
+            RequestQuery {
+                status: Some(RequestStatus::Approved),
+                ..RequestQuery::default()
+            },
+        )
+        .await?
+        .into_iter()
+        .find(|req| req.title == "Forklift service")
+        .ok_or("missing approved Forklift service request")?;
+    let from_req_with_lines = [PlannedOperation {
+        key: "supply_chain.purchasing.order.create_from_request".into(),
+        input: json!({
+            "company_id": 1,
+            "request_id": approved_request.id,
+            "supplier_id": supplier.id,
+            "currency_code": "MYR",
+            "lines": [{
+                "description": "Override line",
+                "quantity": "1",
+                "unit": "visit",
+                "unit_price": "10",
+                "tax_code_id": tax.id
+            }]
+        }),
+    }];
+    let lines_override_preview = plans.preview(db, &browser, &from_req_with_lines).await;
+    if matches!(&lines_override_preview, Ok(plan) if plan["valid"] != false)
+        || plans
+            .commit(db, &manager, &browser, &from_req_with_lines)
+            .await
+            .is_ok()
+    {
+        return Err("order.create_from_request accepted a lines override".into());
+    }
+    let from_req_ok = [PlannedOperation {
+        key: "supply_chain.purchasing.order.create_from_request".into(),
+        input: json!({
+            "company_id": 1,
+            "request_id": approved_request.id,
+            "supplier_id": supplier.id,
+            "currency_code": "MYR",
+            "expected_on": "2026-12-15"
+        }),
+    }];
+    let from_req_preview = preview(db, &plans, &browser, &from_req_ok).await?;
+    let from_req_result = &from_req_preview["results"][0]["preview"]["result"];
+    if from_req_preview["valid"] != true
+        || from_req_result["expected_on"] != "2026-12-15"
+        || from_req_result["lines"][0]["description"] != "Forklift annual service"
+    {
+        return Err(format!("order.create_from_request preview failed: {from_req_preview}").into());
+    }
+    let from_req_committed = plans.commit(db, &manager, &browser, &from_req_ok).await?;
+    let from_req_record = &from_req_committed["results"][0]["result"]["result"]["record"];
+    if from_req_record["purchase_request_id"] != approved_request.id
+        || from_req_record["expected_on"] != "2026-12-15"
+        || from_req_record["lines"][0]["description"] != "Forklift annual service"
+    {
+        return Err(format!("order.create_from_request returned {from_req_record}").into());
+    }
 
     let ops = [operation(1, "2.5", "Permission check")];
     let _review = preview(db, &plans, &browser, &ops).await?;
@@ -616,7 +689,9 @@ pub(super) async fn run(
         )
         .await?;
     let detail_record = &detail["result"]["record"];
-    if detail_record["id"] != draft.id
+    if detail_record["lines"][0]["requested_on"] != "2026-12-04"
+        || detail_record["amendments"][0]["lines"][0]["confirmed_on"] != "2026-12-06"
+        || detail_record["id"] != draft.id
         || detail_record["events"]
             .as_array()
             .is_none_or(|e| e.is_empty())

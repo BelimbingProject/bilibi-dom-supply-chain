@@ -1,7 +1,7 @@
 //! Paged, searchable and receivable purchase-order reads. A child of `orders`
 //! so it shares that module's projection columns, row mapping and line loader.
 use super::{complete, from_row, status, COLUMNS};
-use crate::{Order, OrderStatus};
+use crate::{Order, OrderDelivery, OrderStatus};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use std::collections::HashMap;
@@ -15,33 +15,62 @@ fn order_sort(browse: &crate::ListBrowse) -> String {
         "lines" => "(SELECT count(*) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL)",
         "total" => "COALESCE((SELECT k.total FROM supply_chain_purchasing_order_kept_totals k WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft' AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at), (SELECT COALESCE(SUM(l.quantity * l.unit_price + l.quantity * l.unit_price * COALESCE(l.tax_rate, 0) * 0.01), 0) FROM supply_chain_purchasing_order_lines l WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id AND l.superseded_by_amendment_id IS NULL))",
         "expected" => "o.expected_on",
+        "next_due" => "due.next_due",
         "status" => "o.status",
         _ => "o.order_number",
     };
     crate::browse::order_sql(expr, browse.descending, "o.id DESC")
 }
 
-/// One page of orders in `companies`, plus the count of every match. When
-/// `overdue_before` is `Some(date)`, keeps only open-delivery orders (`sent`
-/// or `partially_received`) whose `expected_on` is strictly before `date`.
+/// The public dated browse can specify a cutoff. Live lists compare
+/// against each buying company's own day, including across companies.
+#[derive(Clone, Copy)]
+pub enum DeliveryFilter {
+    All,
+    Overdue,
+    Before(jiff::civil::Date),
+}
+
 pub(crate) async fn browse(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
     status: Option<OrderStatus>,
-    overdue_before: Option<jiff::civil::Date>,
+    filter: DeliveryFilter,
     browse: &crate::ListBrowse,
-) -> Result<crate::ListPage<Order>> {
+) -> Result<crate::ListPage<OrderDelivery>> {
     if companies.iter().any(|company| *company < 1) {
         return Err(Error::NotFound);
     }
     let (pattern, offset, limit) = crate::browse::prepare(browse)?;
     let status = status.map(OrderStatus::as_str);
-    let overdue_before = overdue_before.map(|date| date.to_string());
+    let overdue_only = !matches!(filter, DeliveryFilter::All);
+    let cutoff = match filter {
+        DeliveryFilter::Before(date) => Some(date.to_string()),
+        _ => None,
+    };
+    let days = "WITH days AS MATERIALIZED (
+        SELECT company_id, COALESCE($5::text::date,base_company_today($1,company_id)) AS today
+        FROM (SELECT DISTINCT unnest($2::bigint[]) AS company_id) companies
+    )";
     let from = r#"FROM supply_chain_purchasing_orders o
+        JOIN days ON days.company_id=o.company_id
         JOIN supply_chain_purchasing_suppliers s
           ON s.id=o.supplier_id AND s.company_id=o.company_id AND s.tenant_id=o.tenant_id
         LEFT JOIN companies c ON c.tenant_id=o.tenant_id AND c.id=o.company_id
+        CROSS JOIN LATERAL (
+          SELECT min(d) AS next_due, count(DISTINCT d) AS distinct_dates,
+                 count(*) - count(d) AS missing_dates,
+                 count(*) FILTER (WHERE o.status IN ('sent','partially_received')
+                    AND d < days.today) AS overdue_lines
+          FROM (
+            SELECT COALESCE(l.confirmed_on,l.requested_on,o.expected_on) AS d
+            FROM supply_chain_purchasing_order_lines l
+            WHERE l.tenant_id=o.tenant_id AND l.company_id=o.company_id AND l.order_id=o.id
+              AND l.superseded_by_amendment_id IS NULL AND l.quantity > l.received_quantity
+              AND NOT o.opening AND o.status NOT IN ('closed','cancelled')
+          ) outstanding
+        ) due
         WHERE o.tenant_id=$1 AND o.company_id = ANY($2) AND o.company_id > 0
           AND ($3::text IS NULL OR o.status=$3)
           AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
@@ -49,29 +78,14 @@ pub(crate) async fn browse(
                OR COALESCE(o.opening_reference, '') ILIKE $4 ESCAPE '\'
                OR s.name ILIKE $4 ESCAPE '\'
                OR s.code ILIKE $4 ESCAPE '\')
-          AND ($5::text IS NULL
-               OR (o.status IN ('sent', 'partially_received')
-                   AND NOT o.opening
-                   AND o.expected_on IS NOT NULL
-                   AND o.expected_on < $5::text::date))"#;
-    let total: i64 = client
-        .query_one(
-            &format!("SELECT COUNT(*)::bigint {from}"),
-            &[
-                &scope.tenant(),
-                &companies,
-                &status,
-                &pattern,
-                &overdue_before,
-            ],
-        )
-        .await?
-        .get(0);
+          AND (NOT $6::bool OR due.overdue_lines > 0)"#;
     let columns = crate::browse::qualify(COLUMNS, "o");
     let rows = client
         .query(
             &format!(
-                "SELECT {columns} {from} ORDER BY {} LIMIT $6 OFFSET $7",
+                "{days} SELECT {columns},count(*) OVER () AS matches,to_char(due.next_due,'YYYY-MM-DD') AS next_due,
+                 due.distinct_dates,due.missing_dates,due.overdue_lines
+                 {from} ORDER BY {} LIMIT $7 OFFSET $8",
                 order_sort(browse)
             ),
             &[
@@ -79,17 +93,33 @@ pub(crate) async fn browse(
                 &companies,
                 &status,
                 &pattern,
-                &overdue_before,
+                &cutoff, &overdue_only,
                 &limit,
                 &offset,
             ],
         )
         .await?;
-    let mut sequence = Vec::new();
+    let total = match rows.first() {
+        Some(row) => row.try_get("matches")?,
+        None if offset == 0 => 0,
+        None => client
+            .query_one(
+                &format!("{days} SELECT COUNT(*)::bigint {from}"),
+                &[
+                    &scope.tenant(),
+                    &companies,
+                    &status,
+                    &pattern,
+                    &cutoff,
+                    &overdue_only,
+                ],
+            )
+            .await?
+            .get(0),
+    };
     let mut grouped: HashMap<i64, Vec<Order>> = HashMap::new();
     for row in &rows {
         let order = from_row(row)?;
-        sequence.push(order.id);
         grouped.entry(order.company_id).or_default().push(order);
     }
     let mut by_id = HashMap::new();
@@ -100,10 +130,20 @@ pub(crate) async fn browse(
         }
     }
     Ok(crate::ListPage {
-        rows: sequence
-            .into_iter()
-            .filter_map(|id| by_id.remove(&id))
-            .collect(),
+        rows: rows
+            .iter()
+            .map(|row| {
+                Ok(OrderDelivery {
+                    order: by_id
+                        .remove(&row.try_get::<_, i64>(0)?)
+                        .ok_or(Error::Internal)?,
+                    next_due: row.try_get("next_due")?,
+                    distinct_dates: row.try_get("distinct_dates")?,
+                    missing_dates: row.try_get("missing_dates")?,
+                    overdue_lines: row.try_get("overdue_lines")?,
+                })
+            })
+            .collect::<Result<_>>()?,
         total,
     })
 }

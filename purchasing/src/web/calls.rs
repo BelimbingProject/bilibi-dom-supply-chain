@@ -255,6 +255,7 @@ pub(crate) fn from_request(company: i64, request_id: i64, input: &OrderFromReque
         "company_id": company,
         "request_id": request_id,
         "currency_code": input.currency_code,
+        "expected_on": input.expected_on,
     });
     if let Some(supplier_id) = input.supplier_id {
         value["supplier_id"] = json!(supplier_id);
@@ -274,6 +275,12 @@ fn order_lines(lines: &[NewOrderLine]) -> Value {
                 "unit_price": line.unit_price,
                 "unit_weight": line.unit_weight,
             });
+            if let Some(date) = &line.requested_on {
+                value["requested_on"] = json!(date);
+            }
+            if let Some(date) = &line.confirmed_on {
+                value["confirmed_on"] = json!(date);
+            }
             if let Some(tax_code_id) = line.tax_code_id {
                 value["tax_code_id"] = json!(tax_code_id);
             }

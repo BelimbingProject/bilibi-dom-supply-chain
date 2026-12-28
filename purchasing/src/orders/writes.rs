@@ -43,6 +43,8 @@ pub(crate) async fn active_supplier(
 /// has now.
 #[derive(Clone, Default)]
 pub(crate) struct ValidLine {
+    pub(crate) requested_on: Option<String>,
+    pub(crate) confirmed_on: Option<String>,
     pub(crate) description: String,
     pub(crate) external_item_ref: Option<String>,
     pub(crate) quantity: Decimal,
@@ -154,6 +156,8 @@ pub(crate) async fn validate_lines(
             (checks.take_line(number, unit_price(&line.unit_price)), None)
         };
         let mut valid = ValidLine {
+            requested_on: None,
+            confirmed_on: None,
             description: checks
                 .take_line(number, required_text("description", &line.description, 500)),
             external_item_ref,
@@ -173,6 +177,19 @@ pub(crate) async fn validate_lines(
             tax_code_id: line.tax_code_id,
             tax_rate: None,
             price_agreement_id: agreement,
+        };
+        // Use the same continuity rule as billing and delivery notices.
+        // A different item at this line number has no previous promise.
+        let old = previous
+            .and_then(|lines| lines.get(index))
+            .filter(|old| valid.same_goods_as(old));
+        valid.requested_on = match &line.requested_on {
+            Some(raw) => checks.take_line(number, date("requested_on", raw)),
+            None => old.and_then(|old| old.requested_on.clone()),
+        };
+        valid.confirmed_on = match &line.confirmed_on {
+            Some(raw) => checks.take_line(number, date("confirmed_on", raw)),
+            None => old.and_then(|old| old.confirmed_on.clone()),
         };
         if let Some(id) = line.tax_code_id {
             valid.tax_rate = checks.take_line(
@@ -265,13 +282,14 @@ pub(crate) async fn insert_lines(
         let row = sql
             .query_one(
                 &format!(
-                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id,unit_weight,already_billed_quantity) \
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING {LINE_COLUMNS}"
+                    "INSERT INTO supply_chain_purchasing_order_lines(tenant_id,company_id,order_id,amendment_id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,price_agreement_id,unit_weight,already_billed_quantity,requested_on,confirmed_on) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::text::date,$17::text::date) RETURNING {LINE_COLUMNS}"
                 ),
                 &[
                     &tenant, &company_id, &order_id, &amendment, &number, &line.description,
                     &line.external_item_ref, &line.quantity, &line.unit, &line.unit_price,
                     &line.tax_code_id, &line.tax_rate, &line.price_agreement_id, &line.unit_weight, &line.already_billed_quantity,
+                    &line.requested_on, &line.confirmed_on,
                 ],
             )
             .await?;

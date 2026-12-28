@@ -13,6 +13,14 @@ use bilibi_database::Result;
 use bilibi_ui::{Field, Html, IconButton, InputKind};
 use std::collections::{BTreeMap, HashMap};
 
+/// How a line input is rendered and validated on spreadsheet paste.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldKind {
+    Text,
+    Choice,
+    Date,
+}
+
 /// One input of a line.
 pub(super) struct LineField {
     pub(super) name: &'static str,
@@ -20,9 +28,7 @@ pub(super) struct LineField {
     /// The words after "Line N" in the input's accessible name, and the name of
     /// the pasted column.
     pub(super) aria: &'static str,
-    /// A pasted cell of this input names a choice (a tax code); the dialog
-    /// turns it into the posted value.
-    pub(super) choice: bool,
+    pub(super) kind: FieldKind,
 }
 
 /// What differs between the dialogs that use the editor.
@@ -184,8 +190,25 @@ impl LineEditor {
             }
             let mut row = cells.clone();
             for (cell, field) in row.iter_mut().zip(self.kind.fields) {
-                if field.choice && !cell.is_empty() {
-                    *cell = choice(field.name, cell, index + 1)?;
+                if cell.is_empty() {
+                    continue;
+                }
+                match field.kind {
+                    FieldKind::Text => {}
+                    FieldKind::Choice => {
+                        *cell = choice(field.name, cell, index + 1)?;
+                    }
+                    FieldKind::Date => {
+                        *cell = crate::validate::date(field.name, cell)
+                            .map_err(|_| {
+                                format!(
+                                    "{} {cell} on pasted row {} is not a valid date, so nothing was added. Use YYYY-MM-DD or leave it blank.",
+                                    field.title,
+                                    index + 1,
+                                )
+                            })?
+                            .unwrap_or_default();
+                    }
                 }
             }
             values.push(row);
@@ -230,6 +253,10 @@ impl LineEditor {
                         .label(field.title)
                         .aria_label(format!("Line {number} {}", field.aria))
                         .value(self.value(form, row, field.name));
+                    let control = match field.kind {
+                        FieldKind::Date => control.kind(InputKind::Date),
+                        FieldKind::Text | FieldKind::Choice => control,
+                    };
                     refine(field, row, control)
                 })
                 .collect();
@@ -253,11 +280,21 @@ impl LineEditor {
                 remove,
             });
         }
+        let date_hint = if self
+            .kind
+            .fields
+            .iter()
+            .any(|field| field.kind == FieldKind::Date)
+        {
+            " Dates use YYYY-MM-DD."
+        } else {
+            ""
+        };
         let paste = Field::in_form(name, "paste")
             .label("Pasted lines")
             .kind(InputKind::Textarea)
             .hint(format!(
-                "One line per row, cells separated by tabs as a spreadsheet copies them: {}.",
+                "One line per row, cells separated by tabs as a spreadsheet copies them: {}.{date_hint}",
                 self.kind
                     .fields
                     .iter()

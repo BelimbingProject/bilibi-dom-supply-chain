@@ -1,6 +1,6 @@
 //! The draft purchase order's line editor configuration: its inputs,
 //! spreadsheet tax-code lookup, and per-row price guidance and choices.
-use super::super::line_editor::{LineField, LineKind};
+use super::super::line_editor::{FieldKind, LineField, LineKind};
 use super::Orders;
 use bilibi_database::Result;
 use bilibi_ui::{Choice, Field, Html, InputKind};
@@ -15,37 +15,49 @@ pub(super) static LINES: LineKind = LineKind {
             name: "description",
             title: "Description",
             aria: "description",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "external_item_ref",
             title: "Item reference",
             aria: "item reference",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "quantity",
             title: "Quantity",
             aria: "quantity",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "unit",
             title: "Unit",
             aria: "unit",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "unit_price",
             title: "Unit price",
             aria: "unit price",
-            choice: false,
+            kind: FieldKind::Text,
         },
         LineField {
             name: "tax_code_id",
             title: "Tax code",
             aria: "tax code",
-            choice: true,
+            kind: FieldKind::Choice,
+        },
+        LineField {
+            name: "requested_on",
+            title: "Requested date",
+            aria: "requested date",
+            kind: FieldKind::Date,
+        },
+        LineField {
+            name: "confirmed_on",
+            title: "Confirmed date",
+            aria: "confirmed date",
+            kind: FieldKind::Date,
         },
     ],
     add_event: "add_order_line",

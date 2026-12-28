@@ -165,7 +165,7 @@ async fn claimed_lines(
 /// new ones added, all in one mutation. A line change clears any sending
 /// date. With a published rule it routes through Workflow for approval; with
 /// no published rule it confirms directly to approved and leaves
-/// `approved_by_user_id` empty. Header facts alone keep the status.
+/// `approved_by_user_id` empty. Header facts and delivery dates alone keep the status.
 pub(crate) async fn amend(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,

@@ -104,18 +104,50 @@ pub struct Order {
     pub opening_reference: Option<String>,
 }
 impl Order {
-    /// Whether this order is open for delivery (`sent` or `partially_received`)
-    /// and its expected delivery date is strictly before `today`. An opening
-    /// order is never overdue.
-    pub fn is_overdue_on(&self, today: jiff::civil::Date) -> bool {
-        !self.opening
-            && self.status.is_open_delivery()
-            && self
-                .expected_on
-                .as_deref()
-                .and_then(|raw| raw.parse::<jiff::civil::Date>().ok())
-                .is_some_and(|expected| expected < today)
+    /// Current lines still awaiting delivery, earliest known date first.
+    /// A short close ends the outstanding balance even if quantities differ.
+    pub fn outstanding_lines(&self) -> Vec<(&OrderLine, Option<&str>)> {
+        if self.opening || matches!(self.status, OrderStatus::Closed | OrderStatus::Cancelled) {
+            return Vec::new();
+        }
+        let mut lines: Vec<_> = self
+            .lines
+            .iter()
+            .filter(|l| l.superseded_by_amendment_id.is_none() && l.quantity > l.received_quantity)
+            .map(|l| {
+                (
+                    l,
+                    l.confirmed_on
+                        .as_deref()
+                        .or(l.requested_on.as_deref())
+                        .or(self.expected_on.as_deref()),
+                )
+            })
+            .collect();
+        lines.sort_unstable_by_key(|(line, date)| (date.is_none(), *date, line.line_number));
+        lines
     }
+
+    /// Delivery is late only once sent, strictly after the first outstanding date.
+    pub fn is_overdue_on(&self, today: jiff::civil::Date) -> bool {
+        self.status.is_open_delivery()
+            && self
+                .outstanding_lines()
+                .first()
+                .and_then(|(_, date)| (*date)?.parse::<jiff::civil::Date>().ok())
+                .is_some_and(|due| due < today)
+    }
+}
+
+/// The purchase order list's delivery summary before paging. Dates count
+/// once even if multiple outstanding lines share the same day.
+#[derive(Clone, Debug)]
+pub struct OrderDelivery {
+    pub order: Order,
+    pub next_due: Option<String>,
+    pub distinct_dates: i64,
+    pub missing_dates: i64,
+    pub overdue_lines: i64,
 }
 
 /// How a landed-cost charge is allocated across received lines.
@@ -174,6 +206,9 @@ pub struct NewOrderCharge {
 /// rounded to the currency's decimals.
 #[derive(Clone, Debug)]
 pub struct OrderLine {
+    /// Optional ISO delivery dates (`YYYY-MM-DD`).
+    pub requested_on: Option<String>,
+    pub confirmed_on: Option<String>,
     pub id: i64,
     pub line_number: i32,
     pub description: String,
@@ -276,6 +311,10 @@ pub struct OpeningOrder {
 /// texts typed, and `tax_code_id` names an active tax code of the company.
 #[derive(Clone, Debug, Default)]
 pub struct NewOrderLine {
+    /// Optional ISO delivery dates. On replacement, omission keeps the date
+    /// for the same goods on this line number. An explicit blank clears it.
+    pub requested_on: Option<String>,
+    pub confirmed_on: Option<String>,
     pub description: String,
     pub external_item_ref: String,
     pub quantity: String,

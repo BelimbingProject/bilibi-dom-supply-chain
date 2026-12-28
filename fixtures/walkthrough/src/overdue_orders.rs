@@ -339,7 +339,7 @@ pub(super) async fn run(
         list_html.contains("order-delivery-filter")
             && list_html.contains("PO-LATE-SENT")
             && list_html.contains("PO-LATE-PARTIAL")
-            && list_html.contains(">Overdue<"),
+            && list_html.contains(">1 line overdue<"),
         "orders list with delivery=overdue must render filter, overdue POs and Overdue badge",
     )?;
     check(

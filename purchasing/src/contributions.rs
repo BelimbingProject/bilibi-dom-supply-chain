@@ -126,6 +126,7 @@ inventory::submit! {
         ("supply-chain-purchasing-017-request-workflow-approval", include_str!("../migrations/017-request-workflow-approval.sql")),
         ("supply-chain-purchasing-018-return-workflow-approval", include_str!("../migrations/018-return-workflow-approval.sql")),
         ("supply-chain-purchasing-019-order-emails",include_str!("../migrations/019-order-emails.sql")),
+        ("supply-chain-purchasing-020-order-line-dates",include_str!("../migrations/020-order-line-dates.sql")),
 ],
         services: &[
             Service {

@@ -66,8 +66,24 @@ struct ExpectedDate<'a> {
     badge: Html,
 }
 
-/// Renders an order's expected delivery date, adding the `Overdue` badge when
-/// the order is open for delivery and past `today`.
+/// The default date remains a separate fact on the order.
+pub(super) fn next_due(
+    display: &bilibi_datetime::DisplayContext,
+    order: &crate::Order,
+    today: jiff::civil::Date,
+) -> Result<Html> {
+    let lines = order.outstanding_lines();
+    let Some((_, date)) = lines.first() else {
+        return Ok(Html::text("—"));
+    };
+    let Some(iso) = *date else {
+        return Ok(Html::text("Unknown"));
+    };
+    delivery_date(display, iso, order.is_overdue_on(today))
+}
+
+/// Supplier portal: keep the order's original default separate from buyer
+/// follow-up dates.
 pub(super) fn expected_delivery(
     display: &bilibi_datetime::DisplayContext,
     order: &crate::Order,
@@ -76,8 +92,12 @@ pub(super) fn expected_delivery(
     let Some(iso) = order.expected_on.as_deref() else {
         return Ok(Html::text("—"));
     };
+    delivery_date(display, iso, header_late(order, today))
+}
+
+fn delivery_date(display: &bilibi_datetime::DisplayContext, iso: &str, late: bool) -> Result<Html> {
     let text = super::format_date(display, iso);
-    if order.is_overdue_on(today) {
+    if late {
         render(&ExpectedDate {
             iso,
             text,
@@ -88,6 +108,16 @@ pub(super) fn expected_delivery(
     }
 }
 
+fn header_late(order: &crate::Order, today: jiff::civil::Date) -> bool {
+    !order.opening
+        && order.status.is_open_delivery()
+        && order
+            .expected_on
+            .as_deref()
+            .and_then(|d| d.parse::<jiff::civil::Date>().ok())
+            .is_some_and(|d| d < today)
+}
+
 /// Populates the `expected` column on an order row: a typed date cell when on
 /// time or closed, or the date beside the `Overdue` badge when late.
 pub(super) fn with_expected(
@@ -96,7 +126,7 @@ pub(super) fn with_expected(
     order: &crate::Order,
     today: jiff::civil::Date,
 ) -> Result<FlexRow> {
-    if order.is_overdue_on(today) {
+    if header_late(order, today) {
         Ok(row.slot("expected", expected_delivery(display, order, today)?))
     } else {
         Ok(row.cell(
