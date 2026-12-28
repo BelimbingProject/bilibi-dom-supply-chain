@@ -24,7 +24,13 @@ fn check(holds: bool, label: &str) -> Result<()> {
     }
 }
 
-fn tier(supplier_id: i64, item: &str, min: &str, max: &str, price: &str) -> NewPriceAgreement {
+pub(super) fn tier(
+    supplier_id: i64,
+    item: &str,
+    min: &str,
+    max: &str,
+    price: &str,
+) -> NewPriceAgreement {
     NewPriceAgreement {
         supplier_id: Some(supplier_id),
         external_item_ref: item.into(),
