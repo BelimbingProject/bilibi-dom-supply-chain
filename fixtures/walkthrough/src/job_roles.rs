@@ -83,7 +83,7 @@ pub(super) async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Resul
 /// refused for a holder of the approver job, which stays with the Owner.
 async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
     use bilibi_user::{AccountError, AccountField};
-    const HELPER: i64 = 5;
+    const HELPER: i64 = MANAGER;
     let role = bilibi_authz::roles::coded_roles(&**db.get().await?, &ctx.admin)
         .await?
         .into_iter()
@@ -98,9 +98,8 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
     for (user, job) in [
-        (REQUESTER, "Purchase requester"),
+        (REQUESTER, "Purchase requester and Warehouse"),
         (BUYER, "Buyer"),
-        (MANAGER, "Warehouse"),
     ] {
         let account = users.account(db, &helper, user).await?;
         let name = format!("{job} holder");
@@ -289,7 +288,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     println!("Requester sees only personal requests. A separate approver decided the request");
 
     job(db, ctx, BUYER, "purchasing_buyer", true).await?;
-    job(db, ctx, MANAGER, "warehouse", true).await?;
+    job(db, ctx, REQUESTER, "warehouse", true).await?;
     account_help(db, ctx).await?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users.set_desk(db, admin, COMPANY, BUYER, true).await?;
@@ -477,7 +476,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "Supply chain added the supplier and ordered. Only the reviewer cancelled reviewed spend"
     );
 
-    job(db, ctx, MANAGER, "warehouse", true).await?;
+    job(db, ctx, REQUESTER, "warehouse", true).await?;
     let worker = actor(db, ctx, MANAGER).await?;
     forbidden(
         p.get_order(db, &worker, COMPANY, next.id).await,
