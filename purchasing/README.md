@@ -387,20 +387,20 @@ request an order was made from; a request may be ordered more than once.
 Choose **Email supplier** and check the address and total before **Send email**.
 The dialog also says where the supplier's replies go: to the work email of the
 person sending the order, or of the order's creator when the sender has none and
-the creator still has Purchasing access to the order's company. Otherwise,
-replies go to the installation's no-reply sender and the dialog says so.
+the creator still has a desk and Purchasing order access at the order's company.
+Otherwise, replies go to the installation's no-reply sender and the dialog says so.
 If the address is missing, someone with permission to manage suppliers
 (`supply-chain.purchasing.suppliers.manage`) can save it on the order.
 **Mark as sent** records an order sent outside Bilibi.
 
 In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
 `order_id` and `expected_revision` from `order.get`. Review `to`, `reply_to`
-and `reply_to_name` (empty when replies go to the no-reply sender), `subject`
-and `body`. Include the preview’s `expected` value when committing. The recipient
-always comes from that buying company's supplier. To correct it, use
-`supply_chain.purchasing.supplier.update` with `email` and `expected_email`
-(the saved address, or an empty string for a missing address) and no other
-change.
+(`null` when replies go to the no-reply sender), `reply_to_name` (`null` when
+no display name is set), `subject` and `body`. Include the preview’s `expected`
+value when committing. The recipient always comes from that buying company's
+supplier. To correct it, use `supply_chain.purchasing.supplier.update` with
+`email` and `expected_email` (the saved address, or an empty string for a
+missing address) and no other change.
 
 The email includes current lines, prices, tax, totals and expected delivery.
 Internal notes, custom fields and freight estimates stay out. Its wording is
@@ -415,8 +415,9 @@ moves the order to sent and records the transition in History. This does not
 prove receipt.
 
 - **Before it leaves**: Queue takes the company lock and checks the
-  permissions, approved order, supplier address and rendered message again. A
-  changed address or order cancels the email and needs a new review.
+  permissions, approved order, supplier and reply-to details, and rendered
+  message again. A changed address, reply-to or order cancels the email and
+  needs a new review.
 - **While it leaves**: amending or cancelling the order, and changing the
   supplier's email or active state, are refused until the email is answered.
   This normally takes a few seconds.
