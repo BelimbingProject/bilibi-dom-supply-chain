@@ -1,5 +1,5 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
-use super::line_editor::{refusal_text, LineEditor, LineField, LineKind};
+use super::line_editor::{refusal_text, LineEditor};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
@@ -23,56 +23,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod lines;
 mod tabs;
+use lines::{LineGuide, LINES};
 use tabs::TABS;
-
-/// The New purchase order dialog's line inputs, in the order of its columns and
-/// of a pasted row.
-static LINES: LineKind = LineKind {
-    form: "order",
-    noun: "purchase order",
-    fields: &[
-        LineField {
-            name: "description",
-            title: "Description",
-            aria: "description",
-            choice: false,
-        },
-        LineField {
-            name: "external_item_ref",
-            title: "Item reference",
-            aria: "item reference",
-            choice: false,
-        },
-        LineField {
-            name: "quantity",
-            title: "Quantity",
-            aria: "quantity",
-            choice: false,
-        },
-        LineField {
-            name: "unit",
-            title: "Unit",
-            aria: "unit",
-            choice: false,
-        },
-        LineField {
-            name: "unit_price",
-            title: "Unit price",
-            aria: "unit price",
-            choice: false,
-        },
-        LineField {
-            name: "tax_code_id",
-            title: "Tax code",
-            aria: "tax code",
-            choice: true,
-        },
-    ],
-    add_event: "add_order_line",
-    remove_event: "remove_order_line",
-    paste_event: "paste_order_lines",
-};
 
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -424,22 +378,7 @@ impl Orders {
                         }
                         None
                     }
-                    _ => {
-                        let taxes = &self.taxes;
-                        self.lines
-                            .paste(&mut self.form, |_, code, row| {
-                                taxes
-                                    .iter()
-                                    .find(|tax| tax.code.eq_ignore_ascii_case(code))
-                                    .map(|tax| tax.id.to_string())
-                                    .ok_or_else(|| {
-                                        format!(
-                                            "Tax code {code} on pasted row {row} is not active for this company, so nothing was added. Change or clear that code, or check the active tax codes in Suppliers."
-                                        )
-                                    })
-                            })
-                            .err()
-                    }
+                    _ => self.paste_lines().err(),
                 };
                 match sentence {
                     Some(sentence) => self.flash.error(sentence),
@@ -576,14 +515,11 @@ impl Orders {
             .is_some_and(|id| id > 0 && self.suppliers.iter().any(|s| s.id == id));
         let item_ref_suggestions =
             super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
-        let guide = LineGuide {
+        let lines = self.draft_lines(LineGuide {
             item_ref_suggestions: &item_ref_suggestions,
             currency: &currency,
             today: &today,
             has_supplier,
-        };
-        let lines = self.lines.view(&self.form, |field, row, control| {
-            self.refine_line(field, row, control, &guide)
         })?;
         let tabs = self.tabs()?;
         let company_name = |order: &Order| {
@@ -818,56 +754,7 @@ impl LiveState<Scope, Error> for Orders {
         })
     }
 }
-/// What the page knows that a line's inputs depend on.
-#[derive(Clone, Copy)]
-struct LineGuide<'a> {
-    item_ref_suggestions: &'a [String],
-    currency: &'a str,
-    today: &'a str,
-    has_supplier: bool,
-}
-
 impl Orders {
-    /// What an order line's input has beyond the plain control: the item
-    /// reference suggestions, the price hint taken from the supplier's
-    /// agreements for that row's item and quantity, and the tax code choices.
-    fn refine_line(&self, field: &LineField, row: u32, control: Field, guide: &LineGuide) -> Field {
-        let LineGuide {
-            item_ref_suggestions,
-            currency,
-            today,
-            has_supplier,
-        } = *guide;
-        match field.name {
-            "external_item_ref" if !item_ref_suggestions.is_empty() => {
-                control.attr("list", "order-item-ref-suggestions")
-            }
-            "quantity" => control.attr("inputmode", "decimal"),
-            "unit_price" => {
-                let (placeholder, hint) = super::order_prices::unit_price_guidance(
-                    &self.agreements,
-                    has_supplier,
-                    currency,
-                    &self.lines.value(&self.form, row, "external_item_ref"),
-                    &self.lines.value(&self.form, row, "quantity"),
-                    today,
-                );
-                let control = control.attr("inputmode", "decimal").hint(hint);
-                match placeholder {
-                    Some(placeholder) => control.placeholder(placeholder),
-                    None => control,
-                }
-            }
-            "tax_code_id" => control.kind(InputKind::Select).prompt("None").options(
-                self.taxes
-                    .iter()
-                    .map(|t| Choice::new(&t.code, t.id.to_string()))
-                    .collect(),
-            ),
-            _ => control,
-        }
-    }
-
     fn capture_order(&mut self, payload: &Value) {
         self.form = crate::custom::capture_form(payload, "order[");
         self.lines.keep_known(&mut self.form);
