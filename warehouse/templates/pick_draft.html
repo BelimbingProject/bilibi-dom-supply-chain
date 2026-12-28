@@ -1,0 +1,31 @@
+{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "dialog.html" as dialog %}
+{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Leave a line blank to pick it later.") %}
+<div id="picking-confirm-lines" class="ui-wide-stack">
+{% for group in groups %}
+{% let line = group.line %}
+<section id="pick-line-{{ line.id }}" class="space-y-2">
+<h3 class="font-semibold break-words">Line {{ line.line_number }} · {{ line.item_ref }}{% if let Some(description) = line.description %} — {{ description }}{% endif %}</h3>
+{% if let Some(bin) = line.bin_code %}<p class="text-sm">Bin {{ bin }}</p>{% endif %}
+<p class="text-sm font-medium" aria-live="polite">{{ group.balance }}</p>
+{% if let Some(message) = group.problem %}<p role="alert" class="text-sm text-danger">{{ message }}</p>{% endif %}
+{% for lot in group.lots %}
+<div id="pick-lot-{{ lot.key }}" class="grid gap-3 sm:grid-cols-3">
+{{ lot.code }}{{ lot.quantity }}
+{% if group.lots.len() > 1 %}<div>{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}</div>{% endif %}
+</div>
+{% endfor %}
+{% call ui::button(id="add-pick-row-{}"|format(line.id), button_type="button", event="add_pick_row", data_key=line.id.to_string()) %}Add lot split{% endcall %}
+{% call forms::form(id="short-{}"|format(line.id), event="pick_form", change=true) %}
+<div class="grid gap-3 sm:grid-cols-2">
+{% call forms::input(field=group.shortage) %}{% endcall %}
+{% call forms::input(field=group.reason) %}{% endcall %}
+</div>
+{% endcall %}
+</section>
+{% endfor %}
+<div class="flex flex-wrap gap-2">
+{% call ui::button(id="submit-pick", variant=bilibi_ui::ButtonVariant::Primary, button_type="button", event="save_pick", working="Saving…") %}Confirm pick{% endcall %}
+{% call ui::button(id="cancel-pick", button_type="button", event="close_pick") %}Cancel{% endcall %}
+</div>
+</div>
+{% endcall %}

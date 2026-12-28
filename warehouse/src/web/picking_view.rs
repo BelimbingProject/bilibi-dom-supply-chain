@@ -468,13 +468,14 @@ pub(super) fn render_detail_tables(
                 )
         })
         .collect();
-    let allocations_table = allocs_grid.table(
+    let allocations_table = allocs_grid.table_phone(
         "Confirmed lot picks",
         alloc_rows,
         EmptyState::missing(
             "No confirmed picks yet",
             "Use Confirm pick to record picked quantities and lots.",
         ),
+        &["item", "lot", "picked", "packed", "unpacked"],
     )?;
 
     let mut sorted_packings: Vec<&PackingList> = packings.iter().collect();
@@ -653,10 +654,11 @@ pub(super) fn render_packing_tables(
                 .slot("unit", Html::text(&line.unit))
         })
         .collect();
-    let items_table = items_grid.table(
+    let items_table = items_grid.table_phone(
         "Packed items",
         item_rows,
         EmptyState::missing("No packed items", "Packed lot items appear here."),
+        &["item", "lot", "qty", "unit", "pkg"],
     )?;
 
     let mut events: Vec<&PackingEvent> = packing.events.iter().collect();

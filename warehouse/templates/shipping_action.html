@@ -1,0 +1,5 @@
+{% import "components.html" as ui %}
+<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+{% call ui::button(id="edit-packing-list", button_type="button", event="open_edit", aria_describedby="shipping-fields") %}Edit shipping details{% endcall %}
+<span id="shipping-fields" class="text-sm text-ink-muted">Ship to, reference and notes</span>
+</div>

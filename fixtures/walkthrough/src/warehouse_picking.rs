@@ -791,5 +791,8 @@ pub(crate) async fn exercise_picking_and_packing(
         "dismiss hides cancel reason dialog again",
     )?;
 
-    Ok(())
+    lots::exercise(services, db, warehouse, admin, manager, credential).await
 }
+
+#[path = "warehouse_lots.rs"]
+mod lots;

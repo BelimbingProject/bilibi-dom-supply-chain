@@ -153,8 +153,8 @@ fn document(
 
     let mut owned_rows = Vec::new();
     for pkg in &packing.packages {
-        let weights = format_weights(pkg);
-        let dimensions = format_dimensions(pkg);
+        let mut weights = format_weights(pkg);
+        let mut dimensions = format_dimensions(pkg);
         for line in &pkg.lines {
             let item = match line.description.as_deref() {
                 Some(desc) if !desc.is_empty() => format!("{} - {desc}", line.item_ref),
@@ -167,8 +167,8 @@ fn document(
                 lot: line.lot_code.clone(),
                 qty: line.quantity,
                 unit: line.unit.clone(),
-                weights: weights.clone(),
-                dimensions: dimensions.clone(),
+                weights: weights.take(),
+                dimensions: dimensions.take(),
             });
         }
     }
