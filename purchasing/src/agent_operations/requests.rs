@@ -58,7 +58,7 @@ fn files_json(files: &[RecordFile]) -> Vec<Value> {
         .collect()
 }
 
-fn request_record(request: Request) -> Value {
+pub(super) fn request_record(request: Request) -> Value {
     let estimated_total = request.estimated_total();
     json!({
         "id": request.id,

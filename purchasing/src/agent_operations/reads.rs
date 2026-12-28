@@ -2,8 +2,7 @@
 use super::support::{db, id};
 use crate::{
     orders, prices, requests, returns, suppliers, tax_codes, GoodsReturn, Order, OrderStatus,
-    Request, RequestQuery, RequestStatus, ReturnQuery, ReturnStatus, DEFAULT_LIMIT, MAX_LIMIT,
-    VIEW,
+    RequestStatus, ReturnQuery, ReturnStatus, DEFAULT_LIMIT, MAX_LIMIT, VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_tenancy::Scope;
@@ -12,6 +11,7 @@ use serde_json::{json, Value};
 pub(crate) const SUPPLIERS: &str = "supply_chain.purchasing.supplier.list";
 pub(crate) const TAX_CODES: &str = "supply_chain.purchasing.tax_code.list";
 pub(crate) const REQUESTS: &str = "supply_chain.purchasing.request.list";
+pub(crate) const REQUEST: &str = "supply_chain.purchasing.request.get";
 pub(crate) const ORDERS: &str = "supply_chain.purchasing.order.list";
 pub(crate) const ORDER: &str = "supply_chain.purchasing.order.get";
 pub(crate) const PRICE_AGREEMENTS: &str = "supply_chain.purchasing.price_agreement.list";
@@ -22,6 +22,7 @@ pub(crate) const RETURN: &str = "supply_chain.purchasing.return.get";
 pub(crate) struct SupplierList;
 pub(crate) struct TaxList;
 pub(crate) struct RequestList;
+pub(crate) struct RequestGet;
 pub(crate) struct OrderList;
 pub(crate) struct OrderGet;
 pub(crate) struct PriceList;
@@ -31,6 +32,7 @@ pub(crate) struct ReturnGet;
 pub(crate) static SUPPLIER_LIST: SupplierList = SupplierList;
 pub(crate) static TAX_LIST: TaxList = TaxList;
 pub(crate) static REQUEST_LIST: RequestList = RequestList;
+pub(crate) static REQUEST_GET: RequestGet = RequestGet;
 pub(crate) static ORDER_LIST: OrderList = OrderList;
 pub(crate) static ORDER_GET: OrderGet = OrderGet;
 pub(crate) static PRICE_LIST: PriceList = PriceList;
@@ -49,10 +51,6 @@ fn status_text(input: &Value) -> bilibi_agent_api::Result<Option<&str>> {
         Some(Value::String(value)) => Ok(Some(value.as_str())),
         Some(_) => Err(bilibi_agent_api::invalid("status", "is invalid")),
     }
-}
-
-fn request_json(request: &Request) -> Value {
-    super::requests::request_row(request)
 }
 
 fn order_json(order: &Order) -> Value {
@@ -180,21 +178,45 @@ impl ReadHandler for RequestList {
             crate::authorize(client, scope, company_id, crate::VIEW_REQUESTS)
                 .await
                 .map_err(db)?;
-            let query = RequestQuery {
-                status,
-                limit: DEFAULT_LIMIT,
-            };
-            let rows = if let Some(tx) = client.transaction() {
-                requests::list(tx, scope, company_id, query)
-                    .await
-                    .map_err(db)?
-            } else {
-                let connection = client.sql_client().await.map_err(db)?;
-                requests::list(connection, scope, company_id, query)
-                    .await
-                    .map_err(db)?
-            };
-            Ok(json!({"records": rows.iter().map(request_json).collect::<Vec<_>>()}).into())
+            let browse = list_browse(input)?;
+            let page = match connection(client).await? {
+                Client::Tx(tx) => {
+                    crate::browse::browse_requests(tx, scope, &[company_id], status, &browse).await
+                }
+                Client::Pool(sql) => {
+                    crate::browse::browse_requests(sql, scope, &[company_id], status, &browse).await
+                }
+            }
+            .map_err(db)?;
+            let records: Vec<_> = page.rows.iter().map(super::requests::request_row).collect();
+            Ok(json!({"records": records, "total": page.total}).into())
+        })
+    }
+}
+
+impl ReadHandler for RequestGet {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input)?;
+            let request_id = id(input, "request_id")?;
+            crate::authorize(client, scope, company_id, crate::VIEW_REQUESTS)
+                .await
+                .map_err(db)?;
+            let request = match connection(client).await? {
+                Client::Tx(tx) => requests::get(tx, scope, company_id, request_id).await,
+                Client::Pool(sql) => requests::get(sql, scope, company_id, request_id).await,
+            }
+            .map_err(db)?
+            .ok_or(bilibi_agent_api::Error::NotFound)?;
+            Ok(json!({"record": super::requests::request_record(request)}).into())
         })
     }
 }
@@ -221,14 +243,7 @@ impl ReadHandler for OrderList {
             crate::authorize(client, scope, company_id, VIEW)
                 .await
                 .map_err(db)?;
-            let sort = input["sort"].as_str().unwrap_or("number");
-            let browse = crate::ListBrowse {
-                sort: sort.to_owned(),
-                descending: input["descending"].as_bool().unwrap_or(sort != "next_due"),
-                search: bilibi_agent_api::text_field(input, "search"),
-                limit: limit_of(input)?,
-                offset: input["offset"].as_i64().unwrap_or_default(),
-            };
+            let browse = list_browse(input)?;
             let filter = if input["overdue"].as_bool() == Some(true) {
                 orders::DeliveryFilter::Overdue
             } else {
@@ -300,6 +315,17 @@ impl ReadHandler for OrderGet {
             Ok(json!({"record":record}).into())
         })
     }
+}
+
+fn list_browse(input: &Value) -> bilibi_agent_api::Result<crate::ListBrowse> {
+    let sort = input["sort"].as_str().unwrap_or("number");
+    Ok(crate::ListBrowse {
+        sort: sort.to_owned(),
+        descending: input["descending"].as_bool().unwrap_or(sort != "next_due"),
+        search: bilibi_agent_api::text_field(input, "search"),
+        limit: limit_of(input)?,
+        offset: input["offset"].as_i64().unwrap_or_default(),
+    })
 }
 
 fn limit_of(input: &Value) -> bilibi_agent_api::Result<i64> {
@@ -522,7 +548,19 @@ pub(crate) fn company_schema() -> Value {
 pub(crate) fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "status":{"type":"string","description":"draft, submitted, approved, rejected or cancelled. Omit or all for every status."}
+        "search":{"type":"string","maxLength":80,"description":"Request number, title, category or line description."},
+        "sort":{"type":"string","enum":["number","title","lines","needed_by","status"]},
+        "descending":{"type":"boolean","description":"Defaults to true."},
+        "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Defaults to 100."},
+        "offset":{"type":"integer","minimum":0,"maximum":100000000,"description":"Number of matches to skip. Start at zero."},
+        "status":{"type":"string","enum":["all","draft","submitted","approved","rejected","cancelled"]}
+    }})
+}
+
+pub(crate) fn request_get_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","request_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "request_id":{"type":"integer","minimum":1}
     }})
 }
 

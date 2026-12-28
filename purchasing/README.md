@@ -862,9 +862,16 @@ once more; a refusal or a lost grant is a flash with Bilimbi's sentence,
 never a cleared page.
 
 In AI Connect, find the list and detail operations under `supply_chain.purchasing`.
-They use the same read grants as the pages. Purchase requests show the
-summary fields from the browser list; `request.submit` and `request.cancel`
-return those same summary fields. Preview `request.submit`, `order.submit` or `return.submit`
+They use the same read grants as the pages. `request.list` returns summary
+`records` and the `total` visible matches for a company. Filter by `status`
+or `search` the number, title, category or line description. The first page
+shows up to 100 requests, newest number first. Increase `offset` by the
+number of rows returned to continue with the same filters, sort and `limit`.
+Pass `company_id` and the row's `id` as `request_id` to `request.get` for
+the justification and lines, including quantities, units and estimated prices.
+A requester without purchasing view sees only their own requests in both reads.
+
+`request.submit` and `request.cancel` return the list summary fields. Preview `request.submit`, `order.submit` or `return.submit`
 and commit with `expected` from the preview to complete the record directly or
 submit it to Workflow. For a purchase return, the preview's `requires_approval`
 indicates which action will run. Preview again if the return or rule changes.
