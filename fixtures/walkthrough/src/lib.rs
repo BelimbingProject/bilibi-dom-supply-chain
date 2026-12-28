@@ -44,6 +44,7 @@ mod scm_pr2;
 mod supplier_links;
 pub use rules_source::prepare_rules;
 
+mod receive_picker;
 mod receiving_pages;
 mod warehouse;
 mod warehouse_picking;
@@ -492,6 +493,20 @@ async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
         admin,
         viewer,
     })
+}
+
+/// Only the Receive goods picker proof, on a fresh database.
+pub async fn run_receive_picker(url: &str) -> Result<()> {
+    let ctx = bootstrap(url).await?;
+    let mut unit = ctx.pool.open();
+    receive_picker::run(
+        &mut unit,
+        &ctx.services,
+        &ctx.manager,
+        &ctx.admin,
+        &ctx.viewer,
+    )
+    .await
 }
 
 pub async fn run_warehouse(url: &str) -> Result<()> {
