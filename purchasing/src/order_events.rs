@@ -1,7 +1,7 @@
 //! Durable facts around Bilimbi's order lifecycle and amendments. Publication
 //! runs after the complete facade operation, never inside a low-level SQL
 //! transition: receipt reversal changes lines after reopening the header.
-use crate::{Order, OrderStatus, Outcome};
+use crate::{money, orders, Order, OrderLine, OrderStatus, Outcome};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_events::{Events, NewEvent};
 use rust_decimal::Decimal;
@@ -146,6 +146,31 @@ async fn publish_with(
     Ok(())
 }
 
+/// The saved order already has the page's current lines and totals. Fetch
+/// only the replaced lines and price them as in the amendment history.
+async fn superseded_lines(tx: &MutationTransaction<'_>, order: &Order) -> Result<Vec<OrderLine>> {
+    if order.amendment_count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut lines = tx
+        .sql()
+        .query(
+            &format!(
+                "SELECT {} FROM supply_chain_purchasing_order_lines \
+                 WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 \
+                 AND superseded_by_amendment_id IS NOT NULL",
+                orders::LINE_COLUMNS
+            ),
+            &[&tx.context().tenant, &order.company_id, &order.id],
+        )
+        .await?
+        .iter()
+        .map(|row| orders::line_at(row, 0))
+        .collect::<Result<Vec<_>>>()?;
+    money::price_lines(&mut lines, order.minor_units);
+    Ok(lines)
+}
+
 async fn snapshot(
     events: &Events,
     tx: &mut MutationTransaction<'_>,
@@ -165,34 +190,14 @@ async fn snapshot(
     let new_event = order.events.last().filter(|e| Some(e.id) != last_event_id);
     // Retain every generation, not just the current lines. Payables can still
     // match an old line ID and see both supersession and terminal order status.
-    let rows = tx
-        .sql()
-        .query(
-            "SELECT id,quantity,unit_price,superseded_by_amendment_id,unit,received_quantity,already_billed_quantity \
-         FROM supply_chain_purchasing_order_lines \
-         WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
-            &[&tx.context().tenant, &company, &order.id],
-        )
-        .await?;
-    let mut lines = Vec::with_capacity(rows.len());
-    let mut after_received = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: i64 = row.try_get(0)?;
-        let received_quantity: Decimal = row.try_get(5)?;
-        after_received.push((id, received_quantity));
-        lines.push(json!({
-            "id": id,
-            "quantity": row.try_get::<_, Decimal>(1)?.to_string(),
-            "unit_price": row.try_get::<_, Decimal>(2)?.to_string(),
-            "superseded_by_amendment_id": row.try_get::<_, Option<i64>>(3)?,
-            "unit": row.try_get::<_, String>(4)?,
-            "received_quantity": received_quantity.to_string(),
-            "already_billed_quantity": row.try_get::<_, Decimal>(6)?.to_string(),
-            "currency_code": order.currency_code,
-            "order_status": order.status.as_str(),
-        }));
-    }
-    let received_changed = !amended && before_received != after_received;
+    let superseded = superseded_lines(tx, order).await?;
+    let mut retained: Vec<_> = superseded.iter().chain(&order.lines).collect();
+    retained.sort_unstable_by_key(|line| line.id);
+    let received_changed = !amended
+        && retained
+            .iter()
+            .map(|line| (line.id, line.received_quantity))
+            .ne(before_received);
     if !changed && !amended && !received_changed {
         return Ok(());
     }
@@ -218,6 +223,24 @@ async fn snapshot(
     };
     // One line per part avoids the queue's 100-member / 64-KiB bounds. An
     // empty draft can still be cancelled, and needs one empty status fact.
+    let mut lines: Vec<_> = retained
+        .iter()
+        .map(|line| {
+            json!({
+                "id": line.id,
+                "quantity": line.quantity.to_string(),
+                "unit_price": line.unit_price.to_string(),
+                "line_total": line.line_total.to_string(),
+                "tax_amount": line.tax_amount.to_string(),
+                "superseded_by_amendment_id": line.superseded_by_amendment_id,
+                "unit": line.unit,
+                "received_quantity": line.received_quantity.to_string(),
+                "already_billed_quantity": line.already_billed_quantity.to_string(),
+                "currency_code": order.currency_code,
+                "order_status": order.status.as_str(),
+            })
+        })
+        .collect();
     if lines.is_empty() {
         lines.push(Value::Null);
     }
@@ -263,6 +286,8 @@ async fn snapshot(
                     "order_number": order.order_number, "supplier_id": order.supplier_id,
                     "supplier_party_kind": supplier.party_kind, "supplier_party_id": supplier.party_id,
                     "currency_code": order.currency_code, "order_status": order.status.as_str(),
+                    "subtotal": order.subtotal.to_string(), "tax_total": order.tax_total.to_string(),
+                    "total": order.total.to_string(),
                     "from_status": from.as_str(), "amendment_count": order.amendment_count,
                     "order_event_id": history, "amendment_id": amendment,
                     "snapshot_key": snapshot_key, "part_index": index + 1, "part_count": lines.len(),

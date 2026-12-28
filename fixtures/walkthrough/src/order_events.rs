@@ -1,14 +1,17 @@
 //! S7 running-stack evidence. Only disposable fixtures; business writes use
 //! the public facade, SQL observes the outbox and injects deliberate failures.
-use super::{decimal, order_line, COMPANY};
+use super::{
+    decimal, order_line, overdue_orders::render_page, price_limits::tier, tax_code, COMPANY,
+};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
-    NewGoodsReturn, NewOrder, OrderAmendment, OrderStatus, Outcome, Purchasing, ReceiptLine,
+    NewGoodsReturn, NewOrder, Order, OrderAmendment, OrderStatus, Outcome, Purchasing, ReceiptLine,
     ReturnLineInput,
 };
 use bilibi_tenancy::Scope;
 use serde_json::Value;
+use std::collections::HashMap;
 
 fn check(holds: bool, label: &str) -> Result<()> {
     if !holds {
@@ -54,16 +57,28 @@ pub(super) async fn run(
     let suppliers = p.list_suppliers(db, manager, COMPANY, true).await?;
     let party = &suppliers[0];
     let supplier = party.id;
+    let tax = kept(
+        p.create_tax_code(db, manager, COMPANY, &tax_code("EV6", "Event tax", "6"))
+            .await?,
+    )?;
+    for (min, max, price) in [("1", "3", "20"), ("3", "", "17.1250")] {
+        let agreement = tier(supplier, "EV-A", min, max, price);
+        kept(
+            p.create_price_agreement(db, manager, COMPANY, &agreement)
+                .await?,
+        )?;
+    }
     let mut input = NewOrder {
         supplier_id: Some(supplier),
         currency_code: "MYR".into(),
         reference: "S7".into(),
         lines: vec![
-            order_line("Order event item A", "3.2500", "box", "17.1250", None),
+            order_line("Order event item A", "3.2500", "box", "", Some(tax.id)),
             order_line("Order event item B", "7.1250", "unit", "0.0625", None),
         ],
         ..NewOrder::default()
     };
+    input.lines[0].external_item_ref = "EV-A".into();
     input.lines[0].already_billed_quantity = "1.125".into();
     let draft = kept(p.create_order(db, manager, COMPANY, &input).await?)?;
     input.lines[0].already_billed_quantity.clear();
@@ -116,6 +131,30 @@ pub(super) async fn run(
             && approval[1]["lines"][0]["id"] == approved.lines[1].id
             && approval[1]["lines"][0]["currency_code"] == "MYR",
         "approval emits two asymmetric exact-decimal line facts",
+    )?;
+    let html = render_page(
+        db,
+        services,
+        manager,
+        "order",
+        HashMap::from([("id".into(), approved.id.to_string())]),
+        HashMap::new(),
+    )
+    .await?;
+    check(
+        approved.lines[0].price_agreement_id.is_some()
+            && html.contains(">55.66<")
+            && html.contains(">0.45<")
+            && html.contains("56.11 MYR")
+            && html.contains("3.34 MYR")
+            && html.contains("59.45 MYR"),
+        "order page shows discounted lines of 55.66 and 0.45, tax of 3.34 and a total of 59.45",
+    )?;
+    check(
+        approval
+            .iter()
+            .all(|part| matches_money(part, &approved, &[&approved])),
+        "approval parts match the order page for a quantity discount, rounding and tax",
     )?;
 
     check(
@@ -189,6 +228,13 @@ pub(super) async fn run(
                 .is_some_and(|s| decimal(s) == decimal("4.5001")),
         "changed-line amendment resubmits and snapshots all three retained generations",
     )?;
+    check(
+        amended.total != approved.total
+            && changes[4..]
+                .iter()
+                .all(|part| matches_money(part, &amended, &[&approved, &unchanged, &amended])),
+        "amendment parts keep each generation's line amounts and repeat the current order total",
+    )?;
     crate::order_review::vote(
         db,
         services,
@@ -209,7 +255,9 @@ pub(super) async fn run(
         facts(db, draft.id, "order_approved").await?.len() == 8
             && statuses.len() == 28
             && statuses[22..].iter().all(|v| {
-                v["order_status"] == "closed" && v["lines"][0]["order_status"] == "closed"
+                v["order_status"] == "closed"
+                    && v["lines"][0]["order_status"] == "closed"
+                    && matches_money(v, &amended, &[&approved, &unchanged, &amended])
             }),
         "reapproval, send and close include superseded lines and final order status",
     )?;
@@ -234,6 +282,7 @@ pub(super) async fn run(
     check(
         cancelled.len() == 1
             && cancelled[0]["lines"] == serde_json::json!([])
+            && cancelled[0]["total"] == empty.total.to_string()
             && cancelled[0]["part_count"] == 1,
         "empty cancellation emits one empty part",
     )?;
@@ -436,4 +485,19 @@ pub(super) async fn run(
         draft.id
     );
     Ok(())
+}
+
+fn matches_money(part: &Value, current: &Order, generations: &[&Order]) -> bool {
+    let line = &part["lines"][0];
+    part["subtotal"] == current.subtotal.to_string()
+        && part["tax_total"] == current.tax_total.to_string()
+        && part["total"] == current.total.to_string()
+        && generations
+            .iter()
+            .flat_map(|order| &order.lines)
+            .any(|saved| {
+                line["id"] == saved.id
+                    && line["line_total"] == saved.line_total.to_string()
+                    && line["tax_amount"] == saved.tax_amount.to_string()
+            })
 }

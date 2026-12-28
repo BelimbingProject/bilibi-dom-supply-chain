@@ -19,7 +19,7 @@ use tokio_postgres::{GenericClient, Row};
 
 // Keep ORDER_COLUMNS in supplier_order aligned with COLUMNS.
 pub(crate) const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference,version,approval_request_id,approval_pending";
-const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight,already_billed_quantity,to_char(requested_on,'YYYY-MM-DD'),to_char(confirmed_on,'YYYY-MM-DD')";
+pub(crate) const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight,already_billed_quantity,to_char(requested_on,'YYYY-MM-DD'),to_char(confirmed_on,'YYYY-MM-DD')";
 const LINE_COUNT: usize = 17;
 const CHARGE_COLUMNS: &str =
     "id,line_number,description,charge_type,supplier_id,currency_code,amount,allocation_method";
@@ -87,7 +87,7 @@ pub(crate) fn from_row(row: &Row) -> Result<Order> {
 
 /// A line read from `offset` on. Its total and tax stay zero until `money`
 /// sets them, which needs the order's currency.
-fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
+pub(crate) fn line_at(row: &Row, offset: usize) -> Result<OrderLine> {
     Ok(OrderLine {
         requested_on: row.try_get(offset + 15)?,
         confirmed_on: row.try_get(offset + 16)?,
