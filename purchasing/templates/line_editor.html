@@ -1,0 +1,23 @@
+{#- The line editor shared by the New purchase order and New purchase request
+    dialogs (src/web/line_editor.rs): the paste box, one section per line with
+    its Remove button, and Add line. -#}
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{% call ui::fold(id=paste_id, title="Paste lines from a spreadsheet") %}
+{% call forms::input(field=paste) %}{% endcall %}
+{% call ui::button(button_type="button", event=paste_event) %}Add pasted lines{% endcall %}
+{% endcall %}
+<div id="{{ lines_id }}" class="space-y-2">
+{%- for line in lines %}
+<div id="{{ line.id }}">
+{% call forms::section(labelledby=line.heading_id) %}
+<div class="mb-2 flex items-center justify-between gap-2"><h2 id="{{ line.heading_id }}" class="text-sm font-semibold text-ink">{{ line.heading }}</h2>{{ line.remove }}</div>
+{% call forms::field_row(fields=line.fields, columns=3) %}{% endcall %}
+{% endcall %}
+</div>
+{%- endfor %}
+</div>
+<div class="flex flex-wrap items-center gap-2">
+{% call ui::button(button_type="button", event=add_event, id=add_id) %}Add line{% endcall %}
+<p class="text-xs text-ink-muted">Blank lines are skipped.</p>
+</div>

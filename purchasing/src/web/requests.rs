@@ -1,6 +1,6 @@
 //! `/supply-chain/purchase-requests` (Bilimbi
 //! `Purchasing.Web.RequestsLive`): the company's purchase requests by status
-//! tab in a FlexTable, the draft form with five line rows, and per row the
+//! tab in a FlexTable, the draft form with its line editor, and per row the
 //! actions its status allows: confirm or send for approval, cancel, and create
 //! a draft order from an approved request. Viewing needs
 //! `supply-chain.purchasing.requests.view`; each write needs its own capability,
@@ -8,9 +8,10 @@
 //! shared operation checks it once more. Confirming, sending for approval and
 //! cancelling wait for the shared confirmation dialog, which acts on the
 //! action held on the server.
+use super::line_editor::{refusal_text, LineEditor, LineField, LineKind};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
-use super::{can, can_open_approval_rules, capabilities, or_empty, render, Core, Flash};
+use super::{can, can_open_approval_rules, capabilities, or_empty, render, text, Core, Flash};
 use crate::contributions::REQUESTS_PATH;
 use crate::{
     ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, MANAGE_ORDERS,
@@ -31,19 +32,47 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// How many line rows the draft form offers (Bilimbi `Forms.line_rows/0`).
-const LINE_ROWS: usize = 5;
-const LINE_FIELDS: [(&str, &str, &str); 5] = [
-    ("description", "Description", "description"),
-    ("quantity", "Quantity", "quantity"),
-    ("unit", "Unit", "unit"),
-    (
-        "estimated_unit_price",
-        "Est. unit price",
-        "estimated unit price",
-    ),
-    ("external_item_ref", "Item reference", "item reference"),
-];
+/// The New purchase request dialog's line inputs, in the order of its columns
+/// and of a pasted row.
+static LINES: LineKind = LineKind {
+    form: "request",
+    noun: "purchase request",
+    fields: &[
+        LineField {
+            name: "description",
+            title: "Description",
+            aria: "description",
+            choice: false,
+        },
+        LineField {
+            name: "quantity",
+            title: "Quantity",
+            aria: "quantity",
+            choice: false,
+        },
+        LineField {
+            name: "unit",
+            title: "Unit",
+            aria: "unit",
+            choice: false,
+        },
+        LineField {
+            name: "estimated_unit_price",
+            title: "Est. unit price",
+            aria: "estimated unit price",
+            choice: false,
+        },
+        LineField {
+            name: "external_item_ref",
+            title: "Item reference",
+            aria: "item reference",
+            choice: false,
+        },
+    ],
+    add_event: "add_request_line",
+    remove_event: "remove_request_line",
+    paste_event: "paste_request_lines",
+};
 const TABS: [&str; 6] = [
     "all",
     "draft",
@@ -89,7 +118,7 @@ struct View<'a> {
     header_fields: Vec<Field>,
     justification: Field,
     custom: Vec<Html>,
-    lines: Vec<[Field; 5]>,
+    lines: Html,
     company: Html,
     company_filter: Html,
     tabs: Html,
@@ -109,6 +138,7 @@ pub(super) struct Requests {
     actions: RequestActions,
     /// The draft form's header values and its line rows, as last posted.
     form: HashMap<String, String>,
+    lines: LineEditor,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     requests: Vec<Request>,
@@ -160,6 +190,7 @@ impl Requests {
             creating: false,
             actions: RequestActions::default(),
             form: HashMap::new(),
+            lines: LineEditor::new(&LINES),
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             requests: Vec::new(),
@@ -310,6 +341,40 @@ impl Requests {
                 self.rows_changed = false;
                 self.actions.dismiss();
             }
+            "request_form" => {
+                self.rows_changed = false;
+                self.capture(payload);
+            }
+            "add_request_line" | "remove_request_line" | "paste_request_lines" => {
+                self.rows_changed = false;
+                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                if !self.can_manage {
+                    self.creating = false;
+                    self.flash.forbidden("work on purchase requests");
+                    return Ok(());
+                }
+                let refused = match kind {
+                    "add_request_line" => self.lines.add().err(),
+                    "remove_request_line" => {
+                        if let Ok(row) = text(payload, "line").parse::<u32>() {
+                            self.lines.remove(&mut self.form, row);
+                        }
+                        None
+                    }
+                    _ => {
+                        let pasted = self
+                            .lines
+                            .paste(&mut self.form, |_, cell, _| Ok(cell.to_owned()));
+                        if pasted.is_ok() {
+                            self.flash = Flash::default();
+                        }
+                        pasted.err()
+                    }
+                };
+                if let Some(sentence) = refused {
+                    self.flash.error(sentence);
+                }
+            }
             // The capability is read again for every write event; the
             // shared operation checks it again when the write runs.
             "save_request" => {
@@ -346,19 +411,17 @@ impl Requests {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        let form = crate::custom::capture_form(payload, "request[");
-        let value = |key: &str| form.get(key).cloned().unwrap_or_default();
-        // Rows without a description are ignored, as the form says.
-        let lines = (0..LINE_ROWS)
-            .map(|row| NewRequestLine {
-                description: value(&line_name(row, "description")),
-                external_item_ref: value(&line_name(row, "external_item_ref")),
-                quantity: value(&line_name(row, "quantity")),
-                unit: value(&line_name(row, "unit")),
-                estimated_unit_price: value(&line_name(row, "estimated_unit_price")),
-            })
-            .filter(|line| !line.description.trim().is_empty())
-            .collect();
+        self.capture(payload);
+        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        // A row with nothing typed in it is not a line; any other row is sent
+        // whole, so a missing description is refused under its own line.
+        let lines = self.lines.take(&self.form, |v| NewRequestLine {
+            description: v("description"),
+            external_item_ref: v("external_item_ref"),
+            quantity: v("quantity"),
+            unit: v("unit"),
+            estimated_unit_price: v("estimated_unit_price"),
+        });
         let request = NewRequest {
             title: value("request[title]"),
             justification: value("request[justification]"),
@@ -366,19 +429,18 @@ impl Requests {
             currency_code: value("request[currency_code]"),
             category: value("request[category]"),
             lines,
-            custom_fields: crate::custom::patch(&form, "request", &self.definitions),
+            custom_fields: crate::custom::patch(&self.form, "request", &self.definitions),
         };
         let company = super::chosen_company(
             &self.companies,
-            form.get("request[company_id]").map(String::as_str),
+            self.form.get("request[company_id]").map(String::as_str),
         );
         let Some(company) = company else {
-            self.form = form;
             self.creating = true;
             super::missing_company(&mut self.flash);
             return Ok(());
         };
-        match super::calls::submit(
+        match super::calls::submit_fields(
             db,
             &self.core,
             scope,
@@ -391,16 +453,16 @@ impl Requests {
         {
             Ok(saved) => {
                 self.form.clear();
+                self.lines = LineEditor::new(&LINES);
                 self.creating = false;
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
                     saved.number("request_number")?
                 ));
             }
-            Err(message) => {
-                self.form = form;
+            Err(fields) => {
                 self.creating = true;
-                self.flash.error(message);
+                self.flash.error(refusal_text(&fields));
             }
         }
         Ok(())
@@ -446,22 +508,12 @@ impl Requests {
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
         )?;
-        let lines = (0..LINE_ROWS)
-            .map(|row| {
-                LINE_FIELDS.map(|(field, title, aria)| {
-                    let control = Field::named(line_name(row, field))
-                        .id(format!("request_lines_{row}_{field}"))
-                        .label(title)
-                        .aria_label(format!("Line {} {aria}", row + 1))
-                        .value(value(&line_name(row, field)));
-                    if matches!(field, "quantity" | "estimated_unit_price") {
-                        control.attr("inputmode", "decimal")
-                    } else {
-                        control
-                    }
-                })
-            })
-            .collect();
+        let lines = self
+            .lines
+            .view(&self.form, |field, _, control| match field.name {
+                "quantity" | "estimated_unit_price" => control.attr("inputmode", "decimal"),
+                _ => control,
+            })?;
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;
         if self.can_manage_rules {
@@ -657,6 +709,9 @@ impl LiveState<Scope, Error> for Requests {
     }
 }
 
-fn line_name(row: usize, field: &str) -> String {
-    format!("request[lines][{row}][{field}]")
+impl Requests {
+    fn capture(&mut self, payload: &Value) {
+        self.form = crate::custom::capture_form(payload, "request[");
+        self.lines.keep_known(&mut self.form);
+    }
 }

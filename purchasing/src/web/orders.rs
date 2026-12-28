@@ -1,5 +1,5 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
-use super::line_draft::{self, LineDraft};
+use super::line_editor::{refusal_text, LineEditor};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
@@ -25,7 +25,7 @@ use std::{
 
 mod lines;
 mod tabs;
-use lines::{line_name, too_many_lines, DraftLine};
+use lines::{LineGuide, LINES};
 use tabs::TABS;
 
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
@@ -97,8 +97,7 @@ struct View<'a> {
     notes: Field,
     custom: Vec<Html>,
     item_ref_suggestions: Vec<String>,
-    lines: Vec<DraftLine>,
-    paste: Field,
+    lines: Html,
     company: Html,
     company_filter: Html,
     tabs: Html,
@@ -114,7 +113,7 @@ pub(super) struct Orders {
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
-    draft: LineDraft,
+    lines: LineEditor,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
     orders: Vec<Order>,
@@ -164,7 +163,7 @@ impl Orders {
             creating: false,
             framed,
             form: HashMap::new(),
-            draft: LineDraft::default(),
+            lines: LineEditor::new(&LINES),
             definitions: Vec::new(),
             custom_controls: Vec::new(),
             orders: vec![],
@@ -371,18 +370,22 @@ impl Orders {
                     self.flash.forbidden("draft purchase orders");
                     return Ok(());
                 }
-                match text(payload, "type") {
-                    "add_order_line" => {
-                        if self.draft.add().is_none() {
-                            self.flash.error(too_many_lines());
-                        }
-                    }
+                let sentence = match text(payload, "type") {
+                    "add_order_line" => self.lines.add().err(),
                     "remove_order_line" => {
                         if let Ok(row) = text(payload, "line").parse::<u32>() {
-                            self.remove_line(row);
+                            self.lines.remove(&mut self.form, row);
                         }
+                        None
                     }
-                    _ => self.paste_lines(),
+                    _ => self.paste_lines().err(),
+                };
+                match sentence {
+                    Some(sentence) => self.flash.error(sentence),
+                    None if text(payload, "type") == "paste_order_lines" => {
+                        self.flash = Default::default()
+                    }
+                    None => {}
                 }
             }
             "save_order" => {
@@ -393,37 +396,16 @@ impl Orders {
                 }
                 self.capture_order(payload);
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-                // Rows with nothing typed in them are not lines. Dropping them here
-                // keeps "Line N" in a refusal the same N the page shows.
-                let blank: Vec<u32> = self
-                    .draft
-                    .rows()
-                    .iter()
-                    .copied()
-                    .filter(|row| self.line_blank(*row))
-                    .collect();
-                self.draft.drop_blank(|row| blank.contains(&row));
-                let lines: Vec<NewOrderLine> = self
-                    .draft
-                    .rows()
-                    .iter()
-                    .map(|row| {
-                        let v = |field: &str| value(&line_name(*row, field));
-                        NewOrderLine {
-                            description: v("description"),
-                            external_item_ref: v("external_item_ref"),
-                            quantity: v("quantity"),
-                            unit: v("unit"),
-                            unit_price: v("unit_price"),
-                            unit_weight: v("unit_weight"),
-                            tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
-                            already_billed_quantity: String::new(),
-                        }
-                    })
-                    .collect();
-                if self.draft.rows().is_empty() {
-                    self.draft.add();
-                }
+                let lines = self.lines.take(&self.form, |v| NewOrderLine {
+                    description: v("description"),
+                    external_item_ref: v("external_item_ref"),
+                    quantity: v("quantity"),
+                    unit: v("unit"),
+                    unit_price: v("unit_price"),
+                    unit_weight: v("unit_weight"),
+                    tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
+                    already_billed_quantity: String::new(),
+                });
                 let input = NewOrder {
                     supplier_id: id(payload, "order[supplier_id]"),
                     currency_code: value("order[currency_code]"),
@@ -473,7 +455,7 @@ impl Orders {
                     }
                     Err(fields) => {
                         self.creating = true;
-                        self.flash.error(lines::refusal_text(&fields));
+                        self.flash.error(refusal_text(&fields));
                     }
                 }
             }
@@ -533,7 +515,12 @@ impl Orders {
             .is_some_and(|id| id > 0 && self.suppliers.iter().any(|s| s.id == id));
         let item_ref_suggestions =
             super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
-        let lines = self.draft_lines(&item_ref_suggestions, &currency, &today, has_supplier)?;
+        let lines = self.draft_lines(LineGuide {
+            item_ref_suggestions: &item_ref_suggestions,
+            currency: &currency,
+            today: &today,
+            has_supplier,
+        })?;
         let tabs = self.tabs()?;
         let company_name = |order: &Order| {
             self.companies
@@ -721,13 +708,6 @@ impl Orders {
             custom: self.custom_controls.clone(),
             item_ref_suggestions,
             lines,
-            paste: Field::in_form("order", "paste")
-                .label("Pasted lines")
-                .kind(InputKind::Textarea)
-                .hint(
-                    "One line per row, cells separated by tabs as a spreadsheet copies them: description, item reference, quantity, unit, unit price, tax code.",
-                )
-                .value(value("order[paste]")),
             company,
             company_filter,
             tabs,
@@ -777,6 +757,6 @@ impl LiveState<Scope, Error> for Orders {
 impl Orders {
     fn capture_order(&mut self, payload: &Value) {
         self.form = crate::custom::capture_form(payload, "order[");
-        line_draft::keep_known(&mut self.form, "order", &self.draft);
+        self.lines.keep_known(&mut self.form);
     }
 }
