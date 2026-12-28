@@ -146,9 +146,12 @@ impl OrderPage {
 fn question(preview: &Value) -> Option<(String, String)> {
     let to = preview["to"].as_str()?;
     let mut detail = vec![match preview["reply_to"].as_str() {
-        Some(reply) => format!("{to}. Replies go to {reply}"),
+        Some(reply) => match preview["reply_to_name"].as_str().filter(|n| !n.is_empty()) {
+            Some(name) => format!("{to}. Replies go to {name} ({reply})"),
+            None => format!("{to}. Replies go to {reply}"),
+        },
         None => format!(
-            "{to}. Replies go to a no-reply address, because there is no work email on file for you or the order’s owner"
+            "{to}. Replies go to a no-reply address, because no work email is available for you or the order’s creator at this company"
         ),
     }];
     detail.extend(preview["warning"].as_str().map(str::to_owned));
@@ -161,4 +164,53 @@ fn question(preview: &Value) -> Option<(String, String)> {
         ),
         detail.join(". ").trim_end_matches('.').to_owned() + ".",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn confirmation_names_reply_to_display_name_and_fallback() {
+        let (_, detail) = super::question(&json!({
+            "order_number": 7,
+            "total": "28.50 MYR",
+            "supplier": "Brass Works",
+            "to": "orders@example.test",
+            "reply_to": "ada@example.test",
+            "reply_to_name": "Ada Tan"
+        }))
+        .unwrap();
+        assert_eq!(
+            detail,
+            "orders@example.test. Replies go to Ada Tan (ada@example.test)."
+        );
+
+        let (_, detail) = super::question(&json!({
+            "order_number": 7,
+            "total": "28.50 MYR",
+            "supplier": "Brass Works",
+            "to": "orders@example.test",
+            "reply_to": "ada@example.test",
+            "reply_to_name": null
+        }))
+        .unwrap();
+        assert_eq!(
+            detail,
+            "orders@example.test. Replies go to ada@example.test."
+        );
+
+        let (_, detail) = super::question(&json!({
+            "order_number": 7,
+            "total": "28.50 MYR",
+            "supplier": "Brass Works",
+            "to": "orders@example.test",
+            "reply_to": null
+        }))
+        .unwrap();
+        assert_eq!(
+            detail,
+            "orders@example.test. Replies go to a no-reply address, because no work email is available for you or the order’s creator at this company."
+        );
+    }
 }
