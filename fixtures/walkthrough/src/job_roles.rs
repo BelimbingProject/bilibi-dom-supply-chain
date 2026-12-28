@@ -83,7 +83,7 @@ pub(super) async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Resul
 /// refused for a holder of the approver job, which stays with the Owner.
 async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
     use bilibi_user::{AccountError, AccountField};
-    const HELPER: i64 = MANAGER;
+    const HELPER: i64 = REQUESTER;
     let role = bilibi_authz::roles::coded_roles(&**db.get().await?, &ctx.admin)
         .await?
         .into_iter()
@@ -98,7 +98,7 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
     for (user, job) in [
-        (REQUESTER, "Purchase requester and Warehouse"),
+        (MANAGER, "Warehouse"),
         (BUYER, "Buyer"),
     ] {
         let account = users.account(db, &helper, user).await?;
@@ -119,8 +119,6 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
         ),
         "an approver account stays with the Owner"
     );
-    // Later steps start from the same accounts as before this proof.
-    job(db, ctx, REQUESTER, "warehouse", false).await?;
     ctx.services
         .get::<Grants>("base/authz.grants")?
         .assign_role(db, &ctx.admin, HELPER, role.id, false)
@@ -294,8 +292,6 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     println!("Requester sees only personal requests. A separate approver decided the request");
 
     job(db, ctx, BUYER, "purchasing_buyer", true).await?;
-    job(db, ctx, REQUESTER, "warehouse", true).await?;
-    account_help(db, ctx).await?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users.set_desk(db, admin, COMPANY, BUYER, true).await?;
     let buyer = actor(db, ctx, BUYER).await?;
@@ -482,7 +478,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "Supply chain added the supplier and ordered. Only the reviewer cancelled reviewed spend"
     );
 
-    job(db, ctx, REQUESTER, "warehouse", true).await?;
+    job(db, ctx, MANAGER, "warehouse", true).await?;
     let worker = actor(db, ctx, MANAGER).await?;
     forbidden(
         p.get_order(db, &worker, COMPANY, next.id).await,
@@ -575,5 +571,6 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     );
     warehouse::run(services, db, &worker, admin, &requester).await?;
     println!("Warehouse transferred stock, picked goods and completed packing");
+    account_help(db, ctx).await?;
     Ok(())
 }
