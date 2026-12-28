@@ -360,6 +360,12 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     match vendors_only {
         buy::Outcome::Refused(why @ buy::Refusal::NeedsSupplyChain(_)) => {
             assert!(why.text().contains("Supply chain role"), "{}", why.text());
+            assert_eq!(
+                why.text().matches("administrator").count(),
+                1,
+                "{}",
+                why.text()
+            );
         }
         _ => panic!("a Buyer must be told to ask for the Supply chain role"),
     }

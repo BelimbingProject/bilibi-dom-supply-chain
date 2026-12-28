@@ -39,8 +39,8 @@ impl Adding {
     /// The sentence a refused person reads, naming the role to ask for.
     pub(crate) fn sentence(self) -> String {
         format!(
-            "{} Ask an administrator to give you the Supply chain role.",
-            bilibi_ui::forbidden(self.action())
+            "Ask your administrator for the Supply chain role to {}.",
+            self.action()
         )
     }
 }
