@@ -29,7 +29,7 @@ async fn job(
     let grants = ctx.services.get::<Grants>("base/authz.grants")?;
     let company_id = (!matches!(
         code,
-        "staff" | "tenant_owner" | "clerk" | "manager" | "viewer"
+        "staff" | "tenant_owner" | "clerk" | "manager" | "viewer" | "supply_chain"
     ))
     .then_some(COMPANY);
     let mutations = ctx
@@ -230,11 +230,6 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     job(db, ctx, BUYER, "supply_chain", true).await?;
     job(db, ctx, BUYER, "purchasing_buyer", false).await?;
     let buyer = actor(db, ctx, BUYER).await?;
-    forbidden(
-        p.list_orders(db, &buyer, OTHER_COMPANY, Default::default())
-            .await,
-        "second desk widening supply chain authority",
-    );
     let vendor = saved(
         p.create_supplier(db, &buyer, COMPANY, &supplier("PARTS", "Parts supplier"))
             .await?,

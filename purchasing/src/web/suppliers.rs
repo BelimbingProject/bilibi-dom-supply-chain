@@ -9,8 +9,8 @@
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::{can, capabilities, id, or_empty, render, Core, Flash};
-use crate::vendor_rights::Adding;
 use crate::suppliers::SharedParty;
+use crate::vendor_rights::Adding;
 use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};

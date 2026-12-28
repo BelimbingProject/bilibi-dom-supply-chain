@@ -134,10 +134,13 @@ so it replaces Buyer for people who add suppliers and forwarders. Buyer stays
 for two reasons. Nobody who holds it loses anything, and the Platform
 reconciles roles but never deletes one, so removing it would leave its holders
 on a role no release maintains. It also remains the job for people who work
-orders against the existing supplier list without adding vendor companies.
+orders against the existing supplier list without adding vendor companies, and
+the only one of the two that can be limited to one company: Supply chain is
+granted tenant-wide, so its holder works wherever they have a desk.
 Nobody is moved automatically. To move a buyer who adds suppliers, assign
-Supply chain for the same companies, check the person can add a supplier, then
-remove Buyer. Do not give broad company administration just to edit a supplier.
+Supply chain (the Platform grants it tenant-wide, never for one company; a desk
+still decides where the person works), check the person can add a supplier,
+then remove Buyer. Do not give broad company administration just to edit a supplier.
 
 Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin job-roles`
 with the [walkthrough environment](../README.md#walkthrough) on an empty

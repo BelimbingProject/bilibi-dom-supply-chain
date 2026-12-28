@@ -3,7 +3,7 @@
 //! with its own rights, held through the built-in Supply chain role. This
 //! module reads them up front so a page and the writes name that role instead
 //! of a bare "no permission".
-use crate::{Refusal, MANAGE_SUPPLIERS};
+use crate::Refusal;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use std::collections::BTreeSet;
@@ -57,9 +57,4 @@ pub(crate) async fn check(
     } else {
         Err(Refusal::NeedsSupplyChain(adding))
     })
-}
-
-/// Whether the person may open the add dialog: the purchasing right and Core's.
-pub(crate) fn may_open(granted: &BTreeSet<&'static str>, adding: Adding) -> bool {
-    granted.contains(MANAGE_SUPPLIERS) && adding.allowed(granted)
 }

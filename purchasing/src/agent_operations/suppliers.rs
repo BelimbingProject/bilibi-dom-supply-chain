@@ -3,8 +3,8 @@
 //! tax-code writes on the plan's transaction.
 use super::support::{company_write, db, id, review, sql_refusal};
 use crate::agent_handler;
-use crate::vendor_rights::{self, Adding};
 use crate::tax_codes::{self};
+use crate::vendor_rights::{self, Adding};
 use crate::{
     suppliers, NewSupplier, NewTaxCode, Supplier, SupplierChanges, TaxCode, TaxCodeChanges,
     CONFIGURE,
