@@ -1,8 +1,9 @@
 //! The one place Purchasing works out money. A line is quantity times unit
 //! price, rounded half away from zero to the currency's decimals; its tax is
 //! worked out from that rounded line and rounded the same way; totals add the
-//! rounded figures. Pages, previews, the port and the portal all read what
-//! this module sets, so they cannot disagree. Private to the facade.
+//! rounded figures. Pages, previews, the port, order events and the portal
+//! all read what this module sets, so they cannot disagree. Private to the
+//! facade.
 use crate::{Order, OrderLine, Request};
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
