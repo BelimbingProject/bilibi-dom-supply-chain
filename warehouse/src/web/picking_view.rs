@@ -37,16 +37,13 @@ static PICKING_LISTS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("lines".into(), SortDir::Desc),
             ("progress".into(), SortDir::Desc),
             ("status".into(), SortDir::Asc),
-            ("order".into(), SortDir::Desc),
-            ("customer".into(), SortDir::Asc),
-            ("open_qty".into(), SortDir::Desc),
         ]),
         default_sort: Some("number".into()),
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 25,
         page_size_param: "per_page".into(),
         filters: BTreeMap::from([
-            ("tab".into(), Filter::one_of(&["lists", "orders"], "lists")),
+            ("tab".into(), Filter::one_of(&["lists"], "lists")),
             (
                 "status".into(),
                 Filter::one_of(
@@ -76,7 +73,28 @@ static PICKING_LISTS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 pub(super) fn parse_picking_lists_state(query: &HashMap<String, String>) -> Result<ListState> {
-    ListState::parse(query, PICKING_LISTS_SPEC.clone()).map_err(|_| Error::Internal)
+    static ORDERS: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+        ListSpec {
+            sortable: BTreeMap::from([
+                ("company".into(), SortDir::Asc),
+                ("order".into(), SortDir::Desc),
+                ("customer".into(), SortDir::Asc),
+                ("lines".into(), SortDir::Desc),
+                ("open_qty".into(), SortDir::Desc),
+            ]),
+            default_sort: Some("order".into()),
+            filters: BTreeMap::from([("tab".into(), Filter::one_of(&["orders"], "orders"))]),
+            ..(**PICKING_LISTS_SPEC).clone()
+        }
+        .shared()
+        .expect("confirmed sales orders spec")
+    });
+    let spec = if query.get("tab").is_some_and(|tab| tab == "orders") {
+        ORDERS.clone()
+    } else {
+        PICKING_LISTS_SPEC.clone()
+    };
+    ListState::parse(query, spec).map_err(|_| Error::Internal)
 }
 
 pub(super) fn render_picking_lists_header(can_configure: bool, can_manage: bool) -> Result<Html> {
@@ -108,10 +126,20 @@ pub(super) fn render_picking_lists_header(can_configure: bool, can_manage: bool)
 pub(super) fn render_picking_lists_tabs(
     current: &str,
     lists_count: usize,
-    orders_count: usize,
+    orders_count: u64,
+    company: &str,
 ) -> Result<Html> {
-    let lists_addr = format!("{PICKING_LISTS_PATH}?tab=lists");
-    let orders_addr = format!("{PICKING_LISTS_PATH}?tab=orders");
+    let address = |tab: &str| {
+        bilibi_ui::params::address(
+            PICKING_LISTS_PATH,
+            &HashMap::from([
+                ("company".into(), company.into()),
+                ("tab".into(), tab.into()),
+            ]),
+        )
+    };
+    let lists_addr = address("lists");
+    let orders_addr = address("orders");
     render(&Tabs {
         id: "picking-lists-tabs",
         label: "Picking views",
@@ -138,7 +166,11 @@ struct Instant {
     value: Rendered,
 }
 
-fn instant(display: &DisplayContext, id: impl Into<String>, at: SystemTime) -> Result<Html> {
+pub(super) fn instant(
+    display: &DisplayContext,
+    id: impl Into<String>,
+    at: SystemTime,
+) -> Result<Html> {
     let ts = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
     render(&Instant {
         id: id.into(),
@@ -147,11 +179,11 @@ fn instant(display: &DisplayContext, id: impl Into<String>, at: SystemTime) -> R
 }
 
 pub(super) fn render_sales_orders_table(
-    list: &mut ListState,
+    list: &ListState,
     columns: &ListColumns,
-    orders: &[ConfirmedSalesOrder],
+    page: &crate::order_lookup::OrderPage,
     customers: &CustomerNames,
-    needle: &str,
+    filtered: bool,
     can_manage: bool,
     company_name: impl Fn(i64) -> String,
 ) -> Result<Html> {
@@ -167,36 +199,9 @@ pub(super) fn render_sales_orders_table(
             )
             .unwrap_or("—")
     }
-    let mut filtered: Vec<&ConfirmedSalesOrder> = orders
-        .iter()
-        .filter(|o| {
-            needle.is_empty()
-                || o.sales_order_number.to_lowercase().contains(needle)
-                || order_customer_label(customers, o)
-                    .to_lowercase()
-                    .contains(needle)
-                || o.customer_code
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-        })
-        .collect();
-    sort(&mut filtered, list, |a, b, col| match col {
-        "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
-        "order" => a.sales_order_number.cmp(&b.sales_order_number),
-        "customer" => order_customer_label(customers, a).cmp(order_customer_label(customers, b)),
-        "lines" => a.lines.len().cmp(&b.lines.len()),
-        "open_qty" => {
-            let qa: Decimal = a.lines.iter().map(|l| l.open_quantity()).sum();
-            let qb: Decimal = b.lines.iter().map(|l| l.open_quantity()).sum();
-            qa.cmp(&qb)
-        }
-        _ => a.id.cmp(&b.id),
-    });
-    let page = list.paginate(&filtered);
+    let counts = bilibi_ui::PageCounts::new(list.page, list.page_size, page.total);
     let rows = page
-        .entries
+        .orders
         .iter()
         .map(|o| {
             let open_total: Decimal = o.lines.iter().map(|l| l.open_quantity()).sum();
@@ -227,7 +232,7 @@ pub(super) fn render_sales_orders_table(
     )
     .phone_columns(&["order", "customer", "open_qty", "company"])
     .sorted(list.sort_by.as_deref(), list.sort_dir)
-    .pagination(Pagination::new("picking-pager", page.counts, &PAGE_SIZES));
+    .pagination(Pagination::new("picking-pager", counts, &PAGE_SIZES));
     table.event = "picking_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -235,11 +240,22 @@ pub(super) fn render_sales_orders_table(
     table.caption = "Confirmed sales orders";
     table.framed = false;
     table.actions = can_manage;
-    if page.entries.is_empty() {
-        table.empty = Some(TableEmpty::State(EmptyState::missing(
-            "No open confirmed sales orders",
-            "Confirmed sales orders from Commerce appear here automatically once received.",
-        )));
+    if page.orders.is_empty() {
+        let empty = if filtered {
+            EmptyState::missing("No matching orders", "").action(render(&Button {
+                id: "clear-order-filters",
+                button_type: "button",
+                event: "clear_orders",
+                body: Html::text("Clear filters"),
+                ..Default::default()
+            })?)
+        } else {
+            EmptyState::missing(
+                "No open confirmed sales orders",
+                "Check All lists for orders already assigned to a picking list.",
+            )
+        };
+        table.empty = Some(TableEmpty::State(empty));
     }
     render(&table)
 }

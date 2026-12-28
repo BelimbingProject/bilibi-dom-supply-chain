@@ -1,0 +1,24 @@
+{%- import "components.html" as ui -%}
+{%- import "feedback.html" as feedback -%}
+{% call ui::section_heading(title="External shipments", id="external-shipments", description="Only confirmed sales orders can start a picking list.") %}{% endcall %}
+{% for warning in warnings %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}{{ warning }}{% endcall %}
+{% endfor %}
+{% for card in cards %}
+{% call ui::card(id=card.id, title=card.order.number) %}
+{% call ui::facts() %}
+{% call ui::fact(title="Company") %}{{ card.company }}{% endcall %}
+{% call ui::fact(title="Customer") %}{{ card.order.customer }}{% endcall %}
+{% call ui::fact(title="Customer PO") %}{{ card.order.customer_po.as_deref().unwrap_or("—") }}{% endcall %}
+{% call ui::fact(title="Status") %}{{ card.order.state }}{% endcall %}
+{% call ui::fact(title="Last read") %}{{ card.read|safe }}{% endcall %}
+{% call ui::fact(title="Compared") %}{% if let Some(at) = card.compared %}{{ at|safe }}{% else %}—{% endif %}{% endcall %}
+{% if let Some(key) = card.order.linked_order_key %}
+{% call ui::fact(title="Linked order") %}{{ key }}{% endcall %}
+{% endif %}
+{% call ui::fact(title="Shipping instruction") %}{{ card.order.shipping_instruction }}{% endcall %}
+{% endcall %}
+{{ card.lines|safe }}
+{% endcall %}
+{% endfor %}
+{{ pager|safe }}

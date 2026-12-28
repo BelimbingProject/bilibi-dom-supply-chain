@@ -1,0 +1,130 @@
+//! Open orders for the picking page. Count and sort over the full selection,
+//! then load lines only for the page. The agent's bounded list is independent.
+use crate::{authorize, display_names, picking_records, ConfirmedSalesOrder, Warehouse, VIEW};
+use bilibi_database::{Db, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{ListState, SortDir};
+use serde_json::{json, Value};
+
+#[derive(Default)]
+pub(crate) struct OrderPage {
+    pub total: u64,
+    pub orders: Vec<ConfirmedSalesOrder>,
+}
+
+impl Warehouse {
+    /// Companies are in display-name order. None requests just the tab count.
+    pub(crate) async fn order_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        list: Option<&ListState>,
+    ) -> Result<OrderPage> {
+        if companies.is_empty() {
+            return Ok(OrderPage::default());
+        }
+        let client = db.get().await?;
+        for &company in companies {
+            authorize(&**client, scope, company, VIEW).await?;
+        }
+        let tenant = scope.tenant();
+        let search = list.map_or("", |l| l.search.trim());
+        let column = list.and_then(|l| l.sort_by.as_deref());
+        let sort = match column {
+            Some("order") => "sales_order_number",
+            Some("company") => "array_position($2, company_id)",
+            Some("customer") => "customer",
+            Some("lines") => "line_count",
+            Some("open_qty") => "open_qty",
+            _ => "id",
+        };
+        let direction = if list.and_then(|l| l.sort_dir) == Some(SortDir::Asc) {
+            "ASC"
+        } else {
+            "DESC"
+        };
+        let labels = if !search.is_empty() || column == Some("customer") {
+            self.order_customers(db, scope, companies).await?
+        } else {
+            Value::Array(Vec::new())
+        };
+        let limit = list.map_or(0, |l| l.page_size as i64);
+        let offset = list.map_or(0, |l| l.offset() as i64);
+        // Mirror open_quantity: each line can contribute at most its own
+        // unallocated quantity. A short pick releases that quantity.
+        let sql = format!(
+            "WITH allocated AS (
+                SELECT p.company_id, p.sales_order_id, pl.source_order_line_number,
+                       sum(pl.requested_quantity - pl.short_quantity) AS qty
+                FROM supply_chain_warehouse_picking_lists p
+                JOIN supply_chain_warehouse_picking_list_lines pl
+                  ON pl.picking_list_id=p.id AND pl.company_id=p.company_id
+                WHERE p.tenant_id=$1 AND p.company_id=ANY($2) AND p.status <> 'cancelled'
+                  AND p.sales_order_id IS NOT NULL
+                GROUP BY 1,2,3
+             ), balances AS (
+                SELECT l.warehouse_sales_order_id, count(*) AS line_count,
+                       sum(greatest(l.ordered_quantity - coalesce(a.qty,0),0)) AS open_qty
+                FROM supply_chain_warehouse_sales_order_lines l
+                LEFT JOIN allocated a ON a.company_id=l.company_id AND a.sales_order_id=l.sales_order_id
+                  AND a.source_order_line_number=l.line_number
+                WHERE l.tenant_id=$1 AND l.company_id=ANY($2)
+                GROUP BY 1
+             ), matches AS (
+                SELECT o.*, b.line_count, b.open_qty, coalesce(c.label,o.customer_code,'—') AS customer
+                FROM supply_chain_warehouse_sales_orders o
+                JOIN balances b ON b.warehouse_sales_order_id=o.id
+                LEFT JOIN jsonb_to_recordset($3) AS c(kind text, party bigint, code text, label text)
+                  ON c.kind=coalesce(o.customer_kind,'') AND c.party=coalesce(o.customer_id,0)
+                  AND c.code=coalesce(o.customer_code,'')
+                WHERE o.tenant_id=$1 AND o.company_id=ANY($2) AND o.status='confirmed'
+                  AND b.open_qty > 0 AND ($4='' OR strpos(lower(o.sales_order_number),lower($4))>0
+                    OR strpos(lower(o.customer_code),lower($4))>0 OR strpos(lower(c.label),lower($4))>0)
+             ), totals AS (SELECT count(*) AS total FROM matches)
+             SELECT totals.total, page.* FROM totals LEFT JOIN LATERAL (
+                SELECT * FROM matches ORDER BY {sort} {direction}, id DESC
+                LIMIT $5::bigint OFFSET least($6::bigint, (greatest(totals.total-1,0)/greatest($5::bigint,1))*$5)
+             ) page ON true"
+        );
+        let rows = client
+            .query(
+                &sql,
+                &[&tenant, &companies, &labels, &search, &limit, &offset],
+            )
+            .await?;
+        let mut result = OrderPage::default();
+        for row in rows {
+            result.total = row.try_get::<_, i64>("total")? as u64;
+            if row.try_get::<_, Option<i64>>("id")?.is_some() {
+                result.orders.push(picking_records::sales_order_row(&row)?);
+            }
+        }
+        picking_records::load_sales_order_lines(&**client, tenant, &mut result.orders).await?;
+        Ok(result)
+    }
+
+    // Only Core can resolve display names. Send one label per distinct
+    // reference back to the query, never one lookup per matching order.
+    async fn order_customers(&self, db: &Db, scope: &Scope, companies: &[i64]) -> Result<Value> {
+        let rows = db
+            .get()
+            .await?
+            .query(
+                "SELECT DISTINCT coalesce(customer_kind,''), coalesce(customer_id,0),
+                             coalesce(customer_code,'')
+             FROM supply_chain_warehouse_sales_orders
+             WHERE tenant_id=$1 AND company_id=ANY($2) AND status='confirmed'",
+                &[&scope.tenant(), &companies],
+            )
+            .await?;
+        let refs = rows
+            .iter()
+            .map(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let names = display_names::resolve_customers(&self.parties, db, scope, &refs).await?;
+        Ok(Value::Array(refs.into_iter().map(|(kind,party,code)| {
+            json!({"kind":kind,"party":party,"code":code,"label":names.display(kind,party,code)})
+        }).collect()))
+    }
+}

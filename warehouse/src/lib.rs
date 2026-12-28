@@ -7,8 +7,10 @@ mod agent;
 mod contributions;
 mod display_names;
 mod events;
+mod external_shipments;
 mod fulfill;
 mod lifecycle;
+mod order_lookup;
 mod packing_layout;
 mod packing_ops;
 mod packing_print;
@@ -33,6 +35,7 @@ pub use contributions::{
     TRANSFER_ORDER_RECORD_KIND, VIEW,
 };
 pub use events::{ORDER_CLOSED, PACKING_COMPLETED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
+pub use external_shipments::*;
 pub use picking_types::*;
 pub use sales_subscriber::{
     ORDER_CONFIRMED_EVENT, ORDER_STATUS_CHANGED_EVENT, SALES_ORDERS_SUBSCRIBER,
@@ -77,6 +80,7 @@ macro_rules! write {
 }
 
 pub struct Warehouse {
+    shipments: Option<&'static ExternalShipments>,
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,
     settings: Arc<Settings>,
