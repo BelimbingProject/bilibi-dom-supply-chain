@@ -193,14 +193,7 @@ pub(super) fn table(
     // (when present), then up to four key fields. Other lists keep the default.
     table.phone_columns = match id {
         "suppliers-table" | "tax-codes-table" => vec!["name", "state", "code"],
-        "order-lines-table" => vec![
-            "description",
-            "quantity",
-            "requested_on",
-            "confirmed_on",
-            "received",
-            "total",
-        ],
+        "order-lines-table" => vec!["description", "quantity", "price", "total", "received"],
         "orders-table" => vec!["number", "status", "supplier", "total", "expected"],
         "return-lines-table" => vec!["description", "quantity", "price", "amount"],
         "request-lines-table" => vec![

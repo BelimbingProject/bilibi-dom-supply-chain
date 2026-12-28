@@ -2,7 +2,18 @@
 use crate::web::{format_date, format_qty, render};
 use crate::OrderDelivery;
 use bilibi_database::Result;
-use bilibi_ui::{status_badge, BadgeKind, Fold, Html};
+use bilibi_ui::{status_badge, BadgeKind, Html};
+
+#[derive(askama::Template)]
+#[template(path = "order_due.html")]
+struct Due {
+    fold_id: String,
+    day: String,
+    counts: String,
+    late: Html,
+    earliest: String,
+    lines: Vec<Html>,
+}
 
 pub(super) fn cell(display: &bilibi_datetime::DisplayContext, row: &OrderDelivery) -> Result<Html> {
     let lines = row.order.outstanding_lines();
@@ -18,13 +29,15 @@ pub(super) fn cell(display: &bilibi_datetime::DisplayContext, row: &OrderDeliver
     if row.missing_dates > 0 {
         counts.push(format!("{} undated", row.missing_dates));
     }
-    if row.overdue_lines > 0 {
-        counts.push(format!("{} late", row.overdue_lines));
-    }
-    let mut body = Html::EMPTY;
+    let late = match row.overdue_lines {
+        0 => Html::EMPTY,
+        1 => status_badge(BadgeKind::Danger, "1 line overdue"),
+        count => status_badge(BadgeKind::Danger, &format!("{count} lines overdue")),
+    };
+    let mut body = Vec::with_capacity(lines.len());
     for (line, due) in &lines {
         let remaining = format_qty(line.quantity - line.received_quantity);
-        body.push(&render(&super::super::lists::TwoLineCell {
+        body.push(render(&super::super::lists::TwoLineCell {
             first: &format!(
                 "{} · Line {} · {}",
                 date(*due),
@@ -34,22 +47,18 @@ pub(super) fn cell(display: &bilibi_datetime::DisplayContext, row: &OrderDeliver
             second: Some(&format!("{remaining} {} remaining", line.unit)),
         })?);
     }
-    let mut cell = render(&Fold {
-        id: &format!("order-due-{}", row.order.id),
-        title: &date(row.next_due.as_deref()),
-        summary: &counts.join(" · "),
-        open: false,
-        body,
-    })?;
-    if row.overdue_lines > 0 {
-        cell.push(&status_badge(BadgeKind::Danger, "Overdue"));
-    }
-    cell.push(&super::super::lists::second_line(&format!(
-        "Line {} · {} · {} {}",
-        first.line_number,
-        first.description,
-        format_qty(first.quantity - first.received_quantity),
-        first.unit
-    ))?);
-    Ok(cell)
+    render(&Due {
+        fold_id: format!("order-due-{}", row.order.id),
+        day: date(row.next_due.as_deref()),
+        counts: counts.join(" · "),
+        late,
+        earliest: format!(
+            "Line {} · {} · {} {}",
+            first.line_number,
+            first.description,
+            format_qty(first.quantity - first.received_quantity),
+            first.unit
+        ),
+        lines: body,
+    })
 }

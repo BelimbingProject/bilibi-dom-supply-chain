@@ -1,0 +1,8 @@
+{# Keep the disclosure above the phone card's full-row record link. #}
+{% import "components.html" as ui %}
+<div class="relative z-10 min-w-0">
+{% call ui::fold(id=fold_id, title=day, summary=counts) %}
+{% for line in lines %}<div>{{ line }}</div>{% endfor %}
+{% endcall %}
+<div class="flex flex-wrap items-center gap-1">{{ late }}<span class="text-xs text-ink-muted">{{ earliest }}</span></div>
+</div>

@@ -20,6 +20,13 @@ use std::{collections::HashMap, sync::Arc, time::SystemTime};
 mod actions;
 mod email;
 
+#[derive(Template)]
+#[template(path = "order_line_description.html")]
+struct LineDescription {
+    description: Html,
+    dates: String,
+}
+
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -542,7 +549,7 @@ impl OrderPage {
             dialog: Html::EMPTY,
             bottom_panels,
             amendment_editor: match &self.amendment {
-                Some(editor) => editor.render()?,
+                Some(editor) => editor.render(&self.display)?,
                 None => Html::EMPTY,
             },
             missing: render(
@@ -586,9 +593,26 @@ impl OrderPage {
                         .slot("number", Html::text(&l.line_number.to_string()))
                         .slot(
                             "description",
-                            render(&TwoLineCell {
-                                first: &l.description,
-                                second: l.external_item_ref.as_deref().filter(|_| !compact),
+                            render(&LineDescription {
+                                description: render(&TwoLineCell {
+                                    first: &l.description,
+                                    second: l.external_item_ref.as_deref().filter(|_| !compact),
+                                })?,
+                                dates: [
+                                    ("Requested", &l.requested_on),
+                                    ("Confirmed", &l.confirmed_on),
+                                ]
+                                .into_iter()
+                                .filter_map(|(label, day)| {
+                                    day.as_deref().map(|iso| {
+                                        format!(
+                                            "{label} {}",
+                                            super::format_date(&self.display, iso)
+                                        )
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · "),
                             })?,
                         )
                         .slot("quantity", {
