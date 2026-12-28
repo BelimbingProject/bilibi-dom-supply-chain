@@ -312,7 +312,7 @@ changes; a request in another status is refused as `InvalidTransition`.
 
 Run the usual migration. `supply-chain-purchasing-020-order-line-dates` adds nullable dates without changing existing orders. In exhaustive Rust literals for `NewOrderLine` and `OrderLine`, add `requested_on: None, confirmed_on: None`. Callers using `..NewOrderLine::default()` need no change. The enclosing draft, request conversion, opening, update and amendment constructors keep their shape.
 
-Supply ISO dates (`YYYY-MM-DD`) on individual lines. A missing date on create stays empty. On draft replacement or amendment, omit a date to keep it for the same goods and unit at the same line number. Send a blank string to clear it. Date changes alone keep the order’s approval and sending status. Superseded lines keep their own dates. The create and amend operations accept both fields. The create-from-request operation also accepts `expected_on` and optional complete `lines`. Omit `lines` to copy the request. In the draft editor’s spreadsheet paste, requested and confirmed dates follow the tax code.
+Supply ISO dates (`YYYY-MM-DD`) on individual lines. A missing date on create stays empty. On draft replacement or amendment, omit a date to keep it for the same goods and unit at the same line number. Send a blank string to clear it. Date changes alone keep the order’s approval and sending status. Superseded lines keep their own dates. The create and amend operations accept both fields. The create-from-request operation also accepts `expected_on` and copies the approved request lines. In the draft editor’s spreadsheet paste, requested and confirmed dates follow the tax code.
 
 ## Purchase orders
 

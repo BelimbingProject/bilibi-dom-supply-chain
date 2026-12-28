@@ -257,9 +257,6 @@ pub(crate) fn from_request(company: i64, request_id: i64, input: &OrderFromReque
         "currency_code": input.currency_code,
         "expected_on": input.expected_on,
     });
-    if let Some(lines) = &input.lines {
-        value["lines"] = order_lines(lines);
-    }
     if let Some(supplier_id) = input.supplier_id {
         value["supplier_id"] = json!(supplier_id);
     }

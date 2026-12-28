@@ -65,6 +65,13 @@ async fn events(db: &Db, order: i64) -> Result<i64> {
         .try_get(0)?)
 }
 
+fn next_due_fact(html: &str) -> Option<&str> {
+    html.split_once("id=\"order-facts\"")
+        .and_then(|(_, facts)| facts.split_once("Next due"))
+        .and_then(|(_, rest)| rest.split_once("From request"))
+        .map(|(slot, _)| slot)
+}
+
 async fn page(
     db: &mut Db,
     services: &Services,
@@ -481,6 +488,8 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         list.contains("Opening order")
             && detail.contains("Opening reference")
             && detail.contains("OLD-PO-1")
+            && next_due_fact(&detail)
+                .is_some_and(|slot| slot.contains("—") && !slot.contains("Unknown"))
             && !detail.contains("id=\"order-amend\"")
             && !detail.contains("id=\"order-return-goods\"")
             && history.contains("Opening order"),
@@ -619,6 +628,29 @@ pub(super) async fn split_deliveries(
             },
         )
         .await?,
+    )?;
+    let unknown_detail = page(
+        db,
+        services,
+        manager,
+        "order",
+        HashMap::from([("id".into(), unknown.id.to_string())]),
+    )
+    .await?;
+    let late_detail = page(
+        db,
+        services,
+        manager,
+        "order",
+        HashMap::from([("id".into(), id.to_string())]),
+    )
+    .await?;
+    check(
+        next_due_fact(&unknown_detail)
+            .is_some_and(|slot| slot.contains("Unknown") && !slot.contains("—"))
+            && next_due_fact(&late_detail)
+                .is_some_and(|slot| slot.contains(">Overdue<") && !slot.contains("Unknown")),
+        "detail page shows Unknown for undated outstanding lines and Overdue for late dated ones",
     )?;
     let mut browse = ListBrowse {
         search: "Split ".into(),

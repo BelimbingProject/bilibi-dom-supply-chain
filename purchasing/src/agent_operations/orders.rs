@@ -119,7 +119,6 @@ fn from_request(input: &Value) -> OrderFromRequest {
         supplier_id: input["supplier_id"].as_i64(),
         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
-        lines: input.get("lines").map(order_lines),
         ..OrderFromRequest::default()
     }
 }
@@ -625,8 +624,7 @@ pub(crate) fn from_request_schema() -> Value {
         "request_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(),
-        "expected_on": text_prop(),
-        "lines":{"type":"array","items":line_schema(),"description":"Complete order lines. Omit to copy the approved request."}
+        "expected_on": text_prop()
     }})
 }
 

@@ -72,12 +72,12 @@ pub(super) fn next_due(
     order: &crate::Order,
     today: jiff::civil::Date,
 ) -> Result<Html> {
-    let Some(iso) = order
-        .outstanding_lines()
-        .first()
-        .and_then(|(_, date)| *date)
-    else {
+    let lines = order.outstanding_lines();
+    let Some((_, date)) = lines.first() else {
         return Ok(Html::text("—"));
+    };
+    let Some(iso) = *date else {
+        return Ok(Html::text("Unknown"));
     };
     delivery_date(display, iso, order.is_overdue_on(today))
 }
