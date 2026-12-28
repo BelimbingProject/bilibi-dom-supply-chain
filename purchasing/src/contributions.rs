@@ -288,6 +288,14 @@ inventory::submit! {
     })
 }
 
+// Ordinary business jobs only, so an administrator may maintain their holders'
+// accounts. Tenant Owner, Tenant Admin, Purchasing approver and the portal
+// roles stay unmarked: they approve, administer or serve outside accounts.
+inventory::submit! {
+    Contribution::new(bilibi_authz::ORDINARY_JOBS, "supply_chain/purchasing.vocabulary", provenance!(),
+        &bilibi_authz::OrdinaryJobs(&["purchase_requester", "purchasing_buyer", bilibi_company::SUPPLY_CHAIN_ROLE, "warehouse"]))
+}
+
 // Bilimbi's `OrderSource` seam: a module that may run without Supply Chain
 // reads one order line through `base/ports` (contract in README.md).
 inventory::submit! {

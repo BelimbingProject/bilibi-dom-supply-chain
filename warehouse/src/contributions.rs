@@ -218,6 +218,16 @@ inventory::submit! {
     )
 }
 
+// Warehouse is an ordinary job; Tenant Owner stays unmarked.
+inventory::submit! {
+    Contribution::new(
+        bilibi_authz::ORDINARY_JOBS,
+        "supply_chain/warehouse.vocabulary",
+        provenance!(),
+        &bilibi_authz::OrdinaryJobs(&["warehouse"]),
+    )
+}
+
 inventory::submit! {
     Contribution::new(
         DEFINITIONS,

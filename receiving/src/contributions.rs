@@ -87,6 +87,11 @@ inventory::submit! {
         }, RoleDefinition::extension("warehouse", &[VIEW, MANAGE_RECEIPTS, POST_RECEIPTS])], system_principals: &[],
     })
 }
+// Warehouse is an ordinary job; Tenant Owner stays unmarked.
+inventory::submit! {
+    Contribution::new(bilibi_authz::ORDINARY_JOBS, "supply_chain/receiving.vocabulary", provenance!(),
+        &bilibi_authz::OrdinaryJobs(&["warehouse"]))
+}
 inventory::submit! { Contribution::new(EVENTS, GOODS_RECEIVED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, RECEIPT_REVERSED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, crate::LANDED_COST_POSTED, provenance!(), &EventType { version: 1 }) }
