@@ -96,8 +96,7 @@ Enter a quantity for each lot on its pick line. Leave a line blank to pick later
 
 The packing draft starts with a package per unpacked lot. Move a lot to another package to pack them together. To split a lot across packages, reduce its quantity and use **Add picked lot** in the other package. **Edit shipping details** changes only the destination, reference and notes. **Edit packages** replaces the draft packages. Review every lot and quantity before completing. The PDF shows weight and dimensions once per package.
 
-
 - **Menu:** `Picking lists` (`/supply-chain/picking-lists`) and `Packing lists` (`/supply-chain/packing-lists`) under `Supply chain`.
-- **Detail pages:** `/supply-chain/picking-lists/{id}` (sequenced pick lines, lot allocations, packing list creation, draft edit, cancel, history) and `/supply-chain/packing-lists/{id}` (packages, packed lot items, draft edit, complete packing, cancel, history, and PDF print link).
+- **Detail pages:** `/supply-chain/picking-lists/{id}` (sequenced pick lines, lot allocations, packing list creation, draft edit, cancel, history) and `/supply-chain/packing-lists/{id}` (packages, packed lot items, edit shipping details, edit packages, complete packing, cancel, history, and PDF print link).
 - **Global search & records:** registers `supply_chain.warehouse.picking_list` and `supply_chain.warehouse.packing_list` in `base/grid`, `base/records`, and `base/search`.
 - **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.picking_location.{get,configure}`, `supply_chain.warehouse.sales_order.list`, `supply_chain.warehouse.picking_list.{list,get,create,update,pick,cancel}`, and `supply_chain.warehouse.packing_list.{list,get,create,update,complete,cancel}`. `picking_list.{update,pick,cancel}` and `packing_list.{update,complete,cancel}` enforce `expected_revision`.

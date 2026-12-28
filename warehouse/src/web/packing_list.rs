@@ -1,6 +1,7 @@
 //! Packing list detail page (`/supply-chain/packing-lists/{id}`): facts,
-//! packages & packed lot items tables, draft edit modal, complete packing
-//! confirmation, cancel dialog and Print packing list PDF link.
+//! packages & packed lot items tables, edit shipping details and edit packages
+//! modals, complete packing review confirmation, cancel dialog and Print
+//! packing list PDF link.
 use super::calls;
 use super::lists::Grid;
 use super::pack_draft::PackDraft;
