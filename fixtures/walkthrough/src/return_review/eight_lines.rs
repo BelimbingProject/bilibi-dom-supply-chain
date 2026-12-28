@@ -83,6 +83,7 @@ async fn received(
 /// `approver` is `Some` while a purchase return rule is published: saving the
 /// draft leaves quantities unchanged, submitting waits in Workflow without
 /// deducting yet, and approving deducts each line once.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn check_eight(
     db: &mut Db,
     services: &Services,
