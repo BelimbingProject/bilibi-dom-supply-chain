@@ -10,7 +10,7 @@ use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Choice, EmptyState, Field, FilterToolbar, FlashMap, Html, InputKind,
+    params, BackLink, Button, Choice, EmptyState, Field, FilterToolbar, FlashMap, Html, InputKind,
     StatusKind, ToolbarControl,
 };
 use serde_json::Value;
@@ -22,6 +22,8 @@ use std::{
 /// The order statuses goods are received against (Bilimbi
 /// `Receiving.receivable_order_statuses/0`).
 const RECEIVABLE: [OrderStatus; 2] = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
+/// Purchasing's order list, the page this picker points a reader to.
+const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 const LINE_FIELDS: [&str; 3] = ["received_quantity", "rejected_quantity", "rejection_reason"];
 
 #[derive(Template)]
@@ -31,8 +33,9 @@ struct View<'a> {
     back: Html,
     can_manage: bool,
     picker: Html,
-    no_orders: bool,
-    no_match: bool,
+    /// What the empty picker says, when it has nothing to choose.
+    note: Option<&'static str>,
+    actions: Html,
     order: Option<&'a ReceiptSource>,
     received_on: Field,
     supplier_reference: Field,
@@ -58,6 +61,14 @@ pub(super) struct Receive {
     order: Option<ReceiptSource>,
     orders: Vec<ReceivableOrder>,
     has_matches: bool,
+    /// No company where the reader may receive against orders.
+    no_companies: bool,
+    /// The order read was refused or the company was gone.
+    read_failed: bool,
+    /// Companies where the reader also holds Purchasing view: the only ones
+    /// the order list may be offered for.
+    listable: Vec<i64>,
+    current_company: Option<i64>,
     order_search: String,
     can_manage: bool,
     form: HashMap<String, String>,
@@ -75,6 +86,10 @@ impl Receive {
             order: None,
             orders: vec![],
             has_matches: false,
+            no_companies: false,
+            read_failed: false,
+            listable: vec![],
+            current_company: None,
             order_search: String::new(),
             can_manage: false,
             form: HashMap::new(),
@@ -104,6 +119,9 @@ impl Receive {
             .into_iter()
             .collect::<Vec<_>>()
         };
+        self.current_company = scope.current_company().map(|id| id.get());
+        self.no_companies = order_companies.is_empty();
+        self.listable = super::purchasing_view_companies(p, db, scope, &order_companies).await?;
         self.order = match self.order_id {
             Some(id) => match p.receipt_source(db, scope, id).await {
                 Ok(order) => order.filter(|o| {
@@ -128,12 +146,16 @@ impl Receive {
         };
         // At most 50 matches. The order already open stays a choice even
         // when the search would leave it out.
+        self.read_failed = false;
         let mut orders = match p
             .receivable_orders(db, scope, &order_companies, &self.order_search, 50)
             .await
         {
             Ok(list) => list,
-            Err(Error::Forbidden | Error::NotFound) => Vec::new(),
+            Err(Error::Forbidden | Error::NotFound) => {
+                self.read_failed = !order_companies.is_empty();
+                Vec::new()
+            }
             Err(e) => return Err(e),
         };
         self.has_matches = !orders.is_empty();
@@ -178,6 +200,7 @@ impl Receive {
                     self.order_id = next;
                 }
             }
+            "clear_search" => self.order_search.clear(),
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
                 if !self.can_manage {
@@ -282,6 +305,74 @@ impl Receive {
             })
             .collect()
     }
+    /// What an empty picker says and offers: one distinct answer for no
+    /// company, a failed read, no order and a search that found none, and
+    /// never a destination the reader may not open.
+    fn way_out(&self) -> Result<(Option<&'static str>, Html)> {
+        let searching = !self.order_search.trim().is_empty();
+        let list = self.orders_href();
+        let (note, clear) = if self.no_companies {
+            (
+                "No company is open to you for receiving goods. Ask an administrator for access.",
+                false,
+            )
+        } else if self.read_failed {
+            ("The purchase orders could not be read. Try again.", false)
+        } else if self.has_matches {
+            return Ok((None, Html::EMPTY));
+        } else if searching {
+            (
+                "No sent or partly received order matches this search.",
+                true,
+            )
+        } else if list.is_some() {
+            (
+                "Choose a sent or partly received order. Opening orders are for history.",
+                false,
+            )
+        } else {
+            (
+                "Choose a sent or partly received order. Opening orders are for history. Ask Purchasing to check that the order was sent or released.",
+                false,
+            )
+        };
+        let mut actions = Html::EMPTY;
+        if clear {
+            actions.push(&render(&Button {
+                id: "order-picker-clear",
+                event: "clear_search",
+                button_type: "button",
+                body: Html::text("Clear search"),
+                ..Button::default()
+            })?);
+        }
+        if let (Some(href), false) = (list, self.no_companies || self.read_failed) {
+            actions.push(&render(&Button {
+                id: "order-picker-orders",
+                href: &href,
+                body: Html::text("View purchase orders"),
+                ..Button::default()
+            })?);
+        }
+        Ok((Some(note), actions))
+    }
+    /// The purchase order list for the company the picker is about, only
+    /// where the reader holds Purchasing view there. One company per link;
+    /// several leave the list on all of them. The list takes one status at a
+    /// time, so it stays unfiltered.
+    fn orders_href(&self) -> Option<String> {
+        let current = self.current_company;
+        let company = match self.listable.as_slice() {
+            [] => return None,
+            [only] => Some(*only),
+            many => current.filter(|id| many.contains(id)),
+        };
+        Some(format!(
+            "{}?company={}",
+            ORDERS_PATH,
+            company.map(|id| id.to_string()).unwrap_or_default()
+        ))
+    }
     pub(super) fn render(&self) -> Result<String> {
         let value = |key: &str| self.form.get(key).cloned();
         let field = |name: &str, title: &str| {
@@ -310,6 +401,7 @@ impl Receive {
                     .collect(),
             )],
         ))?;
+        let (note, actions) = self.way_out()?;
         let lines = self.order.as_ref().map_or(vec![], |order| {
             order
                 .lines
@@ -359,8 +451,8 @@ impl Receive {
             })?,
             can_manage: self.can_manage,
             picker,
-            no_orders: self.orders.is_empty() && self.order_search.trim().is_empty(),
-            no_match: !self.has_matches && !self.order_search.trim().is_empty(),
+            note,
+            actions,
             order: self.order.as_ref(),
             received_on: field("received_on", "Received on")
                 .required()
