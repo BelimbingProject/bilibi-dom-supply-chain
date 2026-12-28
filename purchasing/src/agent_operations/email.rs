@@ -139,6 +139,7 @@ async fn preview(client: &dyn OperationClient, scope: &Scope, input: &Value) -> 
         result["warning"] = json!(TRIED);
     }
     result["to"] = json!(mail.message.to[0].email);
+    result["reply_to"] = json!(mail.message.reply_to.as_ref().map(|a| &a.email));
     result["subject"] = json!(mail.message.subject);
     result["body"] = json!(mail.message.text);
     result["expected"] = json!(mail.expected);

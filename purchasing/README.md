@@ -385,13 +385,17 @@ request an order was made from; a request may be ordered more than once.
 ### Email an approved order
 
 Choose **Email supplier** and check the address and total before **Send email**.
+The dialog also says where the supplier's replies go: to the work email of the
+person sending the order, or of the order's owner when the sender has none. If
+neither has one, replies go to the installation's no-reply sender and the
+dialog says so.
 If the address is missing, someone with permission to manage suppliers
 (`supply-chain.purchasing.suppliers.manage`) can save it on the order.
 **Mark as sent** records an order sent outside Bilibi.
 
 In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
-`order_id` and `expected_revision` from `order.get`. Review `to`, `subject` and
-`body`. Include the preview’s `expected` value when committing. The recipient
+`order_id` and `expected_revision` from `order.get`. Review `to`, `reply_to`
+(empty when replies go to the no-reply sender), `subject` and `body`. Include the preview’s `expected` value when committing. The recipient
 always comes from that buying company's supplier. To correct it, use
 `supply_chain.purchasing.supplier.update` with `email` and `expected_email`
 (the saved address, or an empty string for a missing address) and no other

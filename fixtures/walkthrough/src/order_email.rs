@@ -152,6 +152,8 @@ pub async fn run(url: &str) -> Result<()> {
         assert_eq!(review["valid"], true, "{review}");
         let mail = &review["results"][0]["preview"]["result"];
         assert_eq!(mail["to"], address);
+        // Replies reach the person who sends the order, not a no-reply sender.
+        assert_eq!(mail["reply_to"], "manager@example.test");
         assert!(mail["body"].as_str().unwrap().contains("28.50"));
         ops[0].input["expected"] = mail["expected"].clone();
     }
@@ -242,6 +244,8 @@ pub async fn run(url: &str) -> Result<()> {
     let mail = bilibi_mail::parse(mailbox.read(&entry.id)?.as_bytes(), &limits)?;
     let to: Vec<_> = mail.to.iter().map(|a| a.email.as_str()).collect();
     assert_eq!(to, ["orders@example.test"]);
+    let reply: Vec<_> = mail.reply_to.iter().map(|a| a.email.as_str()).collect();
+    assert_eq!(reply, ["manager@example.test"]);
     assert!(mail.cc.is_empty());
     let body = mail.text.unwrap_or_default();
     assert!(body.contains("Door hinges") && !body.contains("Internal margin"));

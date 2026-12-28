@@ -84,6 +84,40 @@ pub(crate) fn recipient(order: &Order) -> std::result::Result<Address, Refusal> 
         .map_err(|_| Refusal::SupplierEmail)
 }
 
+/// Where the supplier's answer goes: the work email of whoever sends the
+/// order, else of whoever created it. `bilibi_user::standing` returns the
+/// account's work email, or its sign-in email when it has none; an address
+/// Core keeps only for sign-in (the reserved `.invalid` domain) can receive
+/// nothing, so it is skipped. `None` keeps the installation's own sender.
+async fn reply_address(sql: &Transaction<'_>, scope: &Scope, o: &Order) -> Result<Option<Address>> {
+    for user in [scope.user(), o.created_by_user_id] {
+        let bilibi_user::Standing::Live(account) =
+            bilibi_user::standing(sql, scope.tenant(), user).await?
+        else {
+            continue;
+        };
+        let email = account.email.trim();
+        if sign_in_only(email) {
+            continue;
+        }
+        if let Ok(address) =
+            Address::new(Some(&account.name), email).or_else(|_| Address::new(None, email))
+        {
+            return Ok(Some(address));
+        }
+    }
+    Ok(None)
+}
+
+/// Core keeps a company account's internal sign-in under the reserved
+/// `.invalid` domain, which nothing can answer.
+fn sign_in_only(email: &str) -> bool {
+    email
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.eq_ignore_ascii_case("invalid"))
+}
+
 /// What the lines add up to, and the difference from the approved total. An
 /// order approved before lines were rounded keeps the total people saw then
 /// (`money.rs`), so its lines can add up to a little more or less. `None`
@@ -305,11 +339,12 @@ impl Delivery {
                 ("number", Fact::Text(&o.order_number.to_string())),
             ],
         )?;
-        let message = Message::text(
+        let mut message = Message::text(
             to,
             words["subject"].clone(),
             format!("{}\n\n{lines}", words["intro"]),
         );
+        message.reply_to = reply_address(sql, scope, o).await?;
         let facts = json!([
             o.company_id,
             o.id,
@@ -318,6 +353,7 @@ impl Delivery {
             supplier.name,
             supplier.party_id,
             message.to[0].email,
+            message.reply_to.as_ref().map(|a| a.email.as_str()),
             message.subject,
             message.text
         ]);
@@ -518,5 +554,16 @@ impl Delivery {
         }
         crate::order_events::publish(&self.events, &mut tx, company, before, &saved).await?;
         tx.commit().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_internal_sign_in_cannot_take_replies() {
+        assert!(super::sign_in_only("abc123@company.invalid"));
+        assert!(super::sign_in_only("ABC@Company.INVALID"));
+        assert!(!super::sign_in_only("ada@example.test"));
+        assert!(!super::sign_in_only("ada@invalid.example"));
     }
 }
