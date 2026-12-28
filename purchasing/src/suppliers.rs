@@ -5,6 +5,7 @@
 use crate::validate::{
     code, country_iso, email, optional_text, required_text, Checks, INVALID, TAKEN,
 };
+use crate::vendor_rights::{self, Adding};
 use crate::{FieldError, NewSupplier, Outcome, Refusal, Supplier, SupplierChanges};
 use bilibi_database::{Change, MutationTransaction, Result};
 use serde_json::{json, Value};
@@ -243,6 +244,9 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
+    if let Err(refusal) = vendor_rights::check(tx.sql(), scope, Adding::Supplier).await? {
+        return Ok(Outcome::Refused(refusal));
+    }
     let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -278,6 +282,9 @@ pub(crate) async fn create_for_party(
     party_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
+    if let Err(refusal) = vendor_rights::check(tx.sql(), scope, Adding::Link).await? {
+        return Ok(Outcome::Refused(refusal));
+    }
     let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -438,9 +445,6 @@ async fn link_existing_party(
     company_id: i64,
     party_id: i64,
 ) -> Result<std::result::Result<(), Vec<FieldError>>> {
-    let source = bilibi_party_ids::OrganisationId::new(company_id)
-        .map_err(|_| bilibi_database::Error::Invalid)?;
-    let role = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor").await?;
     // Core proves the company is live, unarchived and reachable by this actor;
     // a number alone is never taken as one, and an existing relationship does
     // not stand in for that proof.
@@ -460,7 +464,23 @@ async fn link_existing_party(
         }
         Err(error) => return Err(error),
     }
-    let Some(role) = role.filter(|role| !role.retired()) else {
+    ensure_vendor_relationship(tx, scope, parties, company_id, target_id).await
+}
+
+/// Ensures the buying company has a current `vendor` relationship to `target_id`.
+async fn ensure_vendor_relationship(
+    tx: &mut MutationTransaction<'_>,
+    scope: &bilibi_tenancy::Scope,
+    parties: &bilibi_tenancy::PartyProofs,
+    company_id: i64,
+    target_id: bilibi_party_ids::OrganisationId,
+) -> Result<std::result::Result<(), Vec<FieldError>>> {
+    let source = bilibi_party_ids::OrganisationId::new(company_id)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let Some(role) = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor")
+        .await?
+        .filter(|role| !role.retired())
+    else {
         // TODO(copy): a missing vendor role has no sentence of its own.
         return Ok(Err(vec![FieldError::new("record", INVALID)]));
     };
@@ -481,9 +501,6 @@ async fn link_existing_party(
     match bilibi_company::assign_relationship(tx, scope, parties, &input).await {
         Ok(bilibi_company::TypeOutcome::Saved(_)) => Ok(Ok(())),
         Ok(bilibi_company::TypeOutcome::Refused(errors)) => Ok(Err(company_errors(errors))),
-        Err(bilibi_company::WriteError::Access(bilibi_database::Error::Forbidden)) => {
-            Err(bilibi_database::Error::Forbidden)
-        }
         Err(bilibi_company::WriteError::Invalid(errors)) => Ok(Err(company_errors(errors))),
         Err(bilibi_company::WriteError::Access(error)) => Err(error),
         Err(_) => Err(bilibi_database::Error::Internal),
@@ -520,41 +537,10 @@ pub(crate) async fn link_party_company(
         bilibi_company::CreateOutcome::Refused(errors) => return Ok(Err(company_errors(errors))),
     };
     let organisation = created.organisation_id()?;
-    let source = bilibi_party_ids::OrganisationId::new(company_id)
-        .map_err(|_| bilibi_database::Error::Invalid)?;
-    let Some(role) = bilibi_company::relationship_role_by_code(tx.sql(), scope, "vendor")
-        .await?
-        .filter(|role| !role.retired())
-    else {
-        // TODO(copy): a missing vendor role has no sentence of its own.
-        return Ok(Err(vec![FieldError::new("record", INVALID)]));
-    };
-    let target = bilibi_party::PartyId::Organisation(organisation);
-    if bilibi_company::current_relationship(tx.sql(), scope, source, target, role.id)
-        .await?
-        .is_none()
+    if let Err(errors) =
+        ensure_vendor_relationship(tx, scope, parties, company_id, organisation).await?
     {
-        let input = bilibi_party::RelationshipInput {
-            source_organisation_id: source,
-            target,
-            role_id: role.id,
-            dates: bilibi_party::EffectiveDates::new(None, None)
-                .map_err(|_| bilibi_database::Error::Invalid)?,
-        };
-        match bilibi_company::assign_relationship(tx, scope, parties, &input).await {
-            Ok(bilibi_company::TypeOutcome::Saved(_)) => {}
-            Ok(bilibi_company::TypeOutcome::Refused(errors)) => {
-                return Ok(Err(company_errors(errors)))
-            }
-            Err(bilibi_company::WriteError::Access(bilibi_database::Error::Forbidden)) => {
-                return Err(bilibi_database::Error::Forbidden)
-            }
-            Err(bilibi_company::WriteError::Invalid(errors)) => {
-                return Ok(Err(company_errors(errors)))
-            }
-            Err(bilibi_company::WriteError::Access(error)) => return Err(error),
-            Err(_) => return Err(bilibi_database::Error::Internal),
-        }
+        return Ok(Err(errors));
     }
     Ok(Ok(created.id))
 }

@@ -122,6 +122,12 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewForwarder,
 ) -> Result<Outcome<Forwarder>> {
+    if let Err(refusal) =
+        crate::vendor_rights::check(tx.sql(), scope, crate::vendor_rights::Adding::Forwarder)
+            .await?
+    {
+        return Ok(Outcome::Refused(refusal));
+    }
     let valid = match validate_forwarder(input) {
         Ok(valid) => valid,
         Err(errors) => return Ok(Outcome::Refused(Refusal::Invalid(errors))),

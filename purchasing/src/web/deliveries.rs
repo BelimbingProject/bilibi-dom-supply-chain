@@ -7,6 +7,7 @@
 use super::delivery_detail::{dialog, selected_card, PendingRejection, Rejection};
 use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, company_id, render, text, Core, Flash};
+use crate::vendor_rights::Adding;
 use crate::{
     DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, APPROVE_ORDERS, CONFIGURE,
     MANAGE_ORDERS,
@@ -142,8 +143,10 @@ impl Deliveries {
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
-        self.can_approve = can(db, &self.core, scope, APPROVE_ORDERS).await?;
+        let grants = super::capabilities(db, &self.core, scope).await?;
+        self.can_configure = grants.contains(CONFIGURE);
+        self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.forwarder_open &= self.can_configure && Adding::Forwarder.allowed(&grants);
         if !self.rows_changed {
             return Ok(());
         }
@@ -247,13 +250,20 @@ impl Deliveries {
                 self.rows_changed = false;
             }
             "open_forwarder" | "close_forwarder" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                let granted = super::capabilities(db, &self.core, scope).await?;
+                self.can_configure = granted.contains(CONFIGURE);
                 self.rows_changed = false;
+                let opening = text(payload, "type") == "open_forwarder";
                 if !self.can_configure {
                     self.forwarder_open = false;
                     self.flash.forbidden("change delivery notices");
+                } else if opening && !Adding::Forwarder.allowed(&granted) {
+                    // Core guards the company a forwarder adds; the refusal
+                    // names the role that holds that right.
+                    self.forwarder_open = false;
+                    self.flash.error(Adding::Forwarder.sentence());
                 } else {
-                    self.forwarder_open = text(payload, "type") == "open_forwarder";
+                    self.forwarder_open = opening;
                 }
             }
             "open_notice" => {

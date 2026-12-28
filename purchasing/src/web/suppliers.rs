@@ -8,8 +8,9 @@
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, id, or_empty, render, Core, Flash};
+use super::{can, capabilities, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
+use crate::vendor_rights::Adding;
 use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -196,7 +197,7 @@ impl Suppliers {
         let grants = super::capabilities(db, &self.core, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
-        self.supplier_open &= self.can_manage_suppliers;
+        self.supplier_open &= self.can_manage_suppliers && Adding::Supplier.allowed(&grants);
         self.tax_open &= self.can_configure;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
@@ -216,21 +217,14 @@ impl Suppliers {
         );
         let listed = super::listed_ids(&reached);
         self.companies = reached.companies;
-        if self.supplier_open {
-            super::ensure_form_company(
-                &mut self.supplier_form,
-                "company_id",
-                &self.companies,
-                scope.current_company().map(|id| id.get()),
-            );
-        }
-        if self.tax_open {
-            super::ensure_form_company(
-                &mut self.tax_code_form,
-                "company_id",
-                &self.companies,
-                scope.current_company().map(|id| id.get()),
-            );
+        let current = scope.current_company().map(|id| id.get());
+        for (open, form) in [
+            (self.supplier_open, &mut self.supplier_form),
+            (self.tax_open, &mut self.tax_code_form),
+        ] {
+            if open {
+                super::ensure_form_company(form, "company_id", &self.companies, current);
+            }
         }
         if self.rows_changed {
             self.suppliers = or_empty(
@@ -328,11 +322,15 @@ impl Suppliers {
             "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code"
             | "open_link" => {
                 self.rows_changed = false;
-                if !can(db, &self.core, scope, key).await? {
-                    self.supplier_open = false;
-                    self.tax_open = false;
+                self.supplier_open = false;
+                self.tax_open = false;
+                let granted = capabilities(db, &self.core, scope).await?;
+                if !granted.contains(key) {
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
+                } else if kind == "open_supplier" && !Adding::Supplier.allowed(&granted) {
+                    self.linking = None;
+                    self.flash.error(Adding::Supplier.sentence());
                 } else {
                     self.supplier_open = kind == "open_supplier";
                     self.tax_open = kind == "open_tax_code";
