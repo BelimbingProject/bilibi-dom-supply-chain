@@ -59,11 +59,13 @@ pub(crate) struct Delivery {
     pub mailer: Arc<Mailer>,
     pub templates: Arc<Templates>,
     pub events: Arc<bilibi_events::Events>,
+    pub authentication: Arc<bilibi_tenancy::Authentication>,
 }
 pub(crate) static DELIVERY: OnceLock<Arc<Delivery>> = OnceLock::new();
 
 pub(crate) struct Review {
     pub message: Message,
+    pub reply_to_name: Option<String>,
     pub total: String,
     pub expected: String,
     /// An earlier email may have reached the supplier.
@@ -82,6 +84,38 @@ pub(crate) fn recipient(order: &Order) -> std::result::Result<Address, Refusal> 
     }
     Address::new(None, supplier.email.as_deref().unwrap_or_default())
         .map_err(|_| Refusal::SupplierEmail)
+}
+
+struct ReplyTo {
+    address: Address,
+    name: Option<String>,
+}
+
+fn build_reply_to(name: &str, email: &str) -> Option<ReplyTo> {
+    let email = email.trim();
+    if sign_in_only(email) {
+        return None;
+    }
+    let name = name.trim();
+    if let Some(Ok(address)) = (!name.is_empty()).then(|| Address::new(Some(name), email)) {
+        return Some(ReplyTo {
+            address,
+            name: Some(name.to_owned()),
+        });
+    }
+    Address::new(None, email).ok().map(|address| ReplyTo {
+        address,
+        name: None,
+    })
+}
+
+/// Core keeps a company account's internal sign-in under the reserved
+/// `.invalid` domain, which nothing can answer.
+fn sign_in_only(email: &str) -> bool {
+    email
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.eq_ignore_ascii_case("invalid"))
 }
 
 /// What the lines add up to, and the difference from the approved total. An
@@ -277,6 +311,66 @@ pub(crate) async fn leaving(
 }
 
 impl Delivery {
+    async fn reaches(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        company: i64,
+        account: i64,
+    ) -> Result<bool> {
+        let other = match self
+            .authentication
+            .authenticate(sql, scope.tenant(), account, String::new())
+            .await
+        {
+            Ok(other) => other,
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        for key in [crate::VIEW, MANAGE_ORDERS] {
+            match bilibi_company::authorize_work_target(sql, &other, company, key).await {
+                Ok(_) => {}
+                Err(Error::Forbidden | Error::NotFound) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Where the supplier's answer goes: the work email of whoever sends the
+    /// order, else of whoever created it while they still hold a desk and
+    /// Purchasing order access at the order's company. `bilibi_user::standing`
+    /// returns the account's work email, or its sign-in email when it has none;
+    /// an address Core keeps only for sign-in (the reserved `.invalid` domain)
+    /// can receive nothing, so it is skipped. `None` keeps the installation's
+    /// own sender.
+    async fn reply_address(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        o: &Order,
+    ) -> Result<Option<ReplyTo>> {
+        let mut seen = None;
+        for user in [scope.user(), o.created_by_user_id] {
+            if seen == Some(user) {
+                continue;
+            }
+            seen = Some(user);
+            if user != scope.user() && !self.reaches(sql, scope, o.company_id, user).await? {
+                continue;
+            }
+            let bilibi_user::Standing::Live(account) =
+                bilibi_user::standing(sql, scope.tenant(), user).await?
+            else {
+                continue;
+            };
+            if let Some(reply) = build_reply_to(&account.name, &account.email) {
+                return Ok(Some(reply));
+            }
+        }
+        Ok(None)
+    }
+
     async fn compose(
         &self,
         sql: &Transaction<'_>,
@@ -305,11 +399,16 @@ impl Delivery {
                 ("number", Fact::Text(&o.order_number.to_string())),
             ],
         )?;
-        let message = Message::text(
+        let mut message = Message::text(
             to,
             words["subject"].clone(),
             format!("{}\n\n{lines}", words["intro"]),
         );
+        let (reply_to, reply_to_name) = match self.reply_address(sql, scope, o).await? {
+            Some(reply) => (Some(reply.address), reply.name),
+            None => (None, None),
+        };
+        message.reply_to = reply_to;
         let facts = json!([
             o.company_id,
             o.id,
@@ -318,6 +417,8 @@ impl Delivery {
             supplier.name,
             supplier.party_id,
             message.to[0].email,
+            message.reply_to.as_ref().map(|a| a.email.as_str()),
+            reply_to_name.as_deref(),
             message.subject,
             message.text
         ]);
@@ -331,6 +432,7 @@ impl Delivery {
         let expected = digest(format!("{}:{fingerprint}", prior.id));
         Ok(Ok(Review {
             message,
+            reply_to_name,
             total: total(o),
             expected,
             tried: prior.tried,

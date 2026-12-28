@@ -145,6 +145,16 @@ impl OrderPage {
 /// Every fact of the confirmation comes from the one preview it will commit.
 fn question(preview: &Value) -> Option<(String, String)> {
     let to = preview["to"].as_str()?;
+    let mut detail = vec![match preview["reply_to"].as_str() {
+        Some(reply) => match preview["reply_to_name"].as_str().filter(|n| !n.is_empty()) {
+            Some(name) => format!("{to}. Replies go to {name} ({reply})"),
+            None => format!("{to}. Replies go to {reply}"),
+        },
+        None => format!(
+            "{to}. Replies go to a no-reply address, because no work email is available for you or the order’s creator at this company"
+        ),
+    }];
+    detail.extend(preview["warning"].as_str().map(str::to_owned));
     Some((
         format!(
             "Email purchase order #{} for {} to {}?",
@@ -152,9 +162,6 @@ fn question(preview: &Value) -> Option<(String, String)> {
             preview["total"].as_str()?,
             preview["supplier"].as_str()?,
         ),
-        match preview["warning"].as_str() {
-            Some(warning) => format!("{to}. {warning}"),
-            None => to.to_owned(),
-        },
+        detail.join(". ").trim_end_matches('.').to_owned() + ".",
     ))
 }

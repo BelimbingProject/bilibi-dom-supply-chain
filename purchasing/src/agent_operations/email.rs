@@ -32,8 +32,17 @@ const SEND: bilibi_agent_api::Outbound = bilibi_agent_api::Outbound {
         "currency",
         "subtotal",
         "total",
+        "reply_to",
     ],
 };
+
+fn outbound_data(has_reply_to: bool) -> Vec<String> {
+    SEND.data
+        .iter()
+        .filter(|&&f| f != "reply_to" || has_reply_to)
+        .map(|f| (*f).into())
+        .collect()
+}
 
 impl bilibi_agent_api::WriteHandler for OrderEmail {
     fn owner(&self) -> &'static str {
@@ -64,7 +73,7 @@ impl bilibi_agent_api::WriteHandler for OrderEmail {
                     .as_str()
                     .ok_or_else(|| db(Error::Internal))?
                     .into(),
-                data: SEND.data.iter().map(|f| (*f).into()).collect(),
+                data: outbound_data(review["reply_to"].as_str().is_some()),
             })
         })
     }
@@ -139,6 +148,8 @@ async fn preview(client: &dyn OperationClient, scope: &Scope, input: &Value) -> 
         result["warning"] = json!(TRIED);
     }
     result["to"] = json!(mail.message.to[0].email);
+    result["reply_to"] = json!(mail.message.reply_to.as_ref().map(|a| &a.email));
+    result["reply_to_name"] = json!(mail.reply_to_name);
     result["subject"] = json!(mail.message.subject);
     result["body"] = json!(mail.message.text);
     result["expected"] = json!(mail.expected);

@@ -1,17 +1,19 @@
 //! Real AI Connect identity and Queue, restricted to the development mailbox.
+use crate::agent::Browser;
 use crate::parity::{Agent, CONNECTION_NAME};
 use crate::{
-    bootstrap, supplier, NewOrder, NewOrderLine, Outcome, Purchasing, SupplierChanges, COMPANY,
-    SERVICE,
+    bootstrap, supplier, NewOrder, NewOrderLine, Outcome, Purchasing, SupplierChanges, ADMIN,
+    COMPANY, MANAGER, SERVICE,
 };
 use bilibi_agent_api::{
     plans::{PlannedOperation, Plans},
     Registry,
 };
+use bilibi_authz::grants::{Direct, Grants};
 use bilibi_base::queue::{Config, Executor};
 use bilibi_core::agent::{AgentAccess, Decision, CLIENT_ID};
 use bilibi_database::Db;
-use bilibi_supply_chain_purchasing::{OrderAmendment, OrderStatus, Refusal};
+use bilibi_supply_chain_purchasing::{OrderAmendment, OrderStatus, Refusal, MANAGE_ORDERS, VIEW};
 use serde_json::json;
 use std::time::Duration;
 
@@ -152,9 +154,75 @@ pub async fn run(url: &str) -> Result<()> {
         assert_eq!(review["valid"], true, "{review}");
         let mail = &review["results"][0]["preview"]["result"];
         assert_eq!(mail["to"], address);
+        // Replies reach the person who sends the order, not a no-reply sender.
+        assert_eq!(mail["reply_to"], "manager@example.test");
+        assert!(mail["reply_to_name"]
+            .as_str()
+            .is_some_and(|n| !n.is_empty()));
         assert!(mail["body"].as_str().unwrap().contains("28.50"));
         ops[0].input["expected"] = mail["expected"].clone();
     }
+    // Changing the Reply-To display name must invalidate the reviewed preview.
+    let (user_name, person_name): (Option<String>, Option<String>) = {
+        let client = db.get().await?;
+        let row = client
+            .query_one(
+                "SELECT u.name, p.name FROM users u \
+                 LEFT JOIN persons p ON p.id = u.person_id AND p.tenant_id = u.tenant_id \
+                 WHERE u.id = $1",
+                &[&MANAGER],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE users SET name=$2 WHERE id=$1",
+                &[&MANAGER, &"Renamed Buyer"],
+            )
+            .await?;
+        if person_name.is_some() {
+            client
+                .execute(
+                    "UPDATE persons SET name=$2 WHERE id=(SELECT person_id FROM users WHERE id=$1)",
+                    &[&MANAGER, &"Renamed Buyer"],
+                )
+                .await?;
+        }
+    }
+    assert!(plans.commit(db, &scope, &agent, &ops).await.is_err());
+    ops[0].input.as_object_mut().unwrap().remove("expected");
+    let renamed_review = plans.preview(db, &agent, &ops).await?;
+    assert_eq!(
+        renamed_review["results"][0]["preview"]["result"]["reply_to_name"],
+        "Renamed Buyer"
+    );
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE users SET name=$2 WHERE id=$1",
+                &[&MANAGER, &user_name],
+            )
+            .await?;
+        if let Some(name) = &person_name {
+            client
+                .execute(
+                    "UPDATE persons SET name=$2 WHERE id=(SELECT person_id FROM users WHERE id=$1)",
+                    &[&MANAGER, name],
+                )
+                .await?;
+        }
+    }
+    let restored_review = plans.preview(db, &agent, &ops).await?;
+    let original_name = restored_review["results"][0]["preview"]["result"]["reply_to_name"]
+        .as_str()
+        .ok_or("missing reply_to_name")?
+        .to_owned();
+    ops[0].input["expected"] =
+        restored_review["results"][0]["preview"]["result"]["expected"].clone();
     assert_eq!(mailbox_count()?, before);
     let queued = plans.commit(db, &scope, &agent, &ops).await?;
     assert_eq!(
@@ -242,9 +310,145 @@ pub async fn run(url: &str) -> Result<()> {
     let mail = bilibi_mail::parse(mailbox.read(&entry.id)?.as_bytes(), &limits)?;
     let to: Vec<_> = mail.to.iter().map(|a| a.email.as_str()).collect();
     assert_eq!(to, ["orders@example.test"]);
+    let reply: Vec<_> = mail.reply_to.iter().map(|a| a.email.as_str()).collect();
+    assert_eq!(reply, ["manager@example.test"]);
     assert!(mail.cc.is_empty());
     let body = mail.text.unwrap_or_default();
     assert!(body.contains("Door hinges") && !body.contains("Internal margin"));
+
+    // A sender with only an internal `.invalid` sign-in email falls back to
+    // the order creator only while the creator still holds a desk and
+    // Purchasing order access at the order company.
+    let fallback_draft = saved(
+        purchasing
+            .create_order(db, manager, COMPANY, &input)
+            .await?,
+    )?;
+    let fallback_order = saved(
+        purchasing
+            .submit_order(db, manager, COMPANY, fallback_draft.id)
+            .await?,
+    )?;
+    let fallback_detail = registry
+        .read(
+            db,
+            &scope,
+            "supply_chain.purchasing.order.get",
+            &json!({"company_id":COMPANY,"order_id":fallback_order.id}),
+        )
+        .await?;
+    let mut fallback_ops = [PlannedOperation {
+        key: "supply_chain.purchasing.order.email".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "order_id": fallback_order.id,
+            "expected_revision": fallback_detail["result"]["record"]["revision"],
+        }),
+    }];
+    let admin_login = accounts
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let admin_scope = sessions
+        .check(&**db.get().await?, &admin_login.token)
+        .await?;
+    let admin_browser = Browser {
+        sessions: &sessions,
+        token: &admin_login.token,
+    };
+    db.get()
+        .await?
+        .execute(
+            "UPDATE user_identities SET email=$2 WHERE id=(SELECT identity_id FROM users WHERE id=$1)",
+            &[&ADMIN, &"desk@company.invalid"],
+        )
+        .await?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+
+    let with_access = plans.preview(db, &admin_browser, &fallback_ops).await?;
+    assert_eq!(with_access["valid"], true, "{with_access}");
+    let with_access_mail = &with_access["results"][0]["preview"]["result"];
+    assert_eq!(with_access_mail["reply_to"], "manager@example.test");
+    assert_eq!(with_access_mail["reply_to_name"], original_name);
+    let expected_with_access = with_access_mail["expected"].clone();
+
+    // Creator transfers off the order company (still live in the tenant on OTHER_COMPANY).
+    accounts
+        .set_desk(db, &ctx.admin, COMPANY, MANAGER, false)
+        .await?;
+    let mut stale_fallback = fallback_ops.clone();
+    stale_fallback[0].input["expected"] = expected_with_access;
+    assert!(plans
+        .commit(db, &admin_scope, &admin_browser, &stale_fallback)
+        .await
+        .is_err());
+    let without_desk = plans.preview(db, &admin_browser, &fallback_ops).await?;
+    assert_eq!(without_desk["valid"], true, "{without_desk}");
+    assert!(without_desk["results"][0]["preview"]["result"]["reply_to"].is_null());
+    assert!(without_desk["results"][0]["preview"]["result"]["reply_to_name"].is_null());
+
+    // Regaining the desk restores the fallback; losing Purchasing order access clears it.
+    accounts
+        .set_desk(db, &ctx.admin, COMPANY, MANAGER, true)
+        .await?;
+    for denied in [MANAGE_ORDERS, VIEW] {
+        grants
+            .set_direct(db, &ctx.admin, MANAGER, denied, Some(Direct::Deny))
+            .await?;
+        let without_grant = plans.preview(db, &admin_browser, &fallback_ops).await?;
+        assert_eq!(without_grant["valid"], true, "{without_grant}");
+        assert!(without_grant["results"][0]["preview"]["result"]["reply_to"].is_null());
+        grants
+            .set_direct(db, &ctx.admin, MANAGER, denied, None)
+            .await?;
+    }
+
+    // Losing company access after commit cancels the queued email before delivery.
+    let before_dispatch = plans.preview(db, &admin_browser, &fallback_ops).await?;
+    let before_dispatch_mail = &before_dispatch["results"][0]["preview"]["result"];
+    assert_eq!(before_dispatch_mail["reply_to"], "manager@example.test");
+    fallback_ops[0].input["expected"] = before_dispatch_mail["expected"].clone();
+    plans
+        .commit(db, &admin_scope, &admin_browser, &fallback_ops)
+        .await?;
+    accounts
+        .set_desk(db, &ctx.admin, COMPANY, MANAGER, false)
+        .await?;
+    let fallback_get = json!({"company_id":COMPANY,"order_id":fallback_order.id});
+    work(&ctx, db, async |db| {
+        let found = registry.read(db, &admin_scope, key, &fallback_get).await?;
+        Ok(found["result"]["record"]["email_status"] != "Being sent")
+    })
+    .await?;
+    let cancelled = registry.read(db, &admin_scope, key, &fallback_get).await?;
+    assert_eq!(
+        cancelled["result"]["record"]["email_status"],
+        "The email was not sent, so review it and send it again."
+    );
+    assert_eq!(mailbox_count()?, 1);
+    let still_approved = purchasing
+        .get_order(db, &admin_scope, COMPANY, fallback_order.id)
+        .await?
+        .unwrap();
+    assert_eq!(still_approved.status, OrderStatus::Approved);
+
+    accounts
+        .set_desk(db, &ctx.admin, COMPANY, MANAGER, true)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE user_identities SET email=$2 WHERE id=(SELECT identity_id FROM users WHERE id=$1)",
+            &[&ADMIN, &"admin@example.test"],
+        )
+        .await?;
+    accounts
+        .logout(db, &admin_login.token, &admin_login.csrf)
+        .await?;
+
     println!("AI Connect approved one order email, Queue delivered one copy and Purchasing recorded Sent.");
     for _ in 0..2 {
         let draft = saved(

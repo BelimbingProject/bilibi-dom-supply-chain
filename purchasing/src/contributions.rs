@@ -136,6 +136,7 @@ inventory::submit! {
                         mailer:services.get(bilibi_mail::SERVICE)?,
                         templates:services.get(bilibi_templates::SERVICE)?,
                         events:services.get(bilibi_events::SERVICE)?,
+                        authentication:services.get("base/tenancy.authentication")?,
                     });
                     crate::order_email::DELIVERY.set(delivery.clone()).map_err(|_|bilibi_module_registry::RegistryError::Service("duplicate order email binding".into()))?;
                     Ok(Arc::new(bilibi_queue::HandlerService(delivery)))

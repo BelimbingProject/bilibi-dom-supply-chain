@@ -132,7 +132,7 @@ from an unused duplicate, and checks that the supplier's open order is sent the
 party and stays unchanged. A missing capability, an already linked supplier and
 a vendor on a supplier with orders or a landed cost are refused.
 
-Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin order-email` on a fresh disposable database with a private empty `BILIBI_MAIL_DIR` and no SMTP configuration. It checks an AI Connect preview, a changed address, a duplicate submission, an email whose outcome is unknown, that the supplier gets exactly one email in the development mailbox, and the sent order. It leaves approved orders for browser checks.
+Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin order-email` on a fresh disposable database with a private empty `BILIBI_MAIL_DIR` and no SMTP configuration. It checks an AI Connect preview, a changed address, a changed Reply-To display name, creator Reply-To fallback gated by current company desk and Purchasing order access (including loss of access before dispatch), a duplicate submission, an email whose outcome is unknown, that the supplier gets exactly one email in the development mailbox with its Reply-To set to the sender's work email, and the sent order. It leaves approved orders for browser checks.
 
 The four-decimal price proof (`fixtures/walkthrough/src/fine_prices.rs`) takes a unit price of 0.0125 through a price agreement, a request, an order created and amended by the agent operations, the order event, a posted receipt and a return, and checks that each keeps it exactly and that a fifth decimal is refused.
 
