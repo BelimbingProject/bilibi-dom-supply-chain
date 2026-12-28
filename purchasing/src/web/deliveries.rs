@@ -143,8 +143,10 @@ impl Deliveries {
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
-        self.can_approve = can(db, &self.core, scope, APPROVE_ORDERS).await?;
+        let grants = super::capabilities(db, &self.core, scope).await?;
+        self.can_configure = grants.contains(CONFIGURE);
+        self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.forwarder_open &= self.can_configure && Adding::Forwarder.allowed(&grants);
         if !self.rows_changed {
             return Ok(());
         }

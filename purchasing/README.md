@@ -95,7 +95,7 @@ Assign a desk in each permitted company. A desk alone grants no job. Give review
 | Assign | To people who | Limits |
 | --- | --- | --- |
 | Purchase requester (`purchase_requester`) | Prepare, submit and cancel their requests | The request form accepts estimates. No orders, supplier list or agreement prices. |
-| Supply chain (`supply_chain`, a Platform role this Domain extends) | Everything Buyer does, and add, link and edit vendor companies, their contacts and files in the shared company records, which adding a supplier or forwarder needs | No approval, receipt posting, tax or price setup. |
+| Supply chain (`supply_chain`, a Platform role this Domain extends) | Everything Buyer does, and add, link and edit vendor companies, their contacts and files in the shared company records, which adding a supplier or forwarder needs | No approval, receipt posting, tax, price or forwarder setup (adding a forwarder also needs `configuration.manage`). |
 | Buyer (`purchasing_buyer`) | Maintain suppliers, convert approved requests to orders, send and follow up orders and prepare returns | Cannot add a supplier or forwarder company. No approval, receipt posting, tax or price setup. |
 | Purchasing approver (`purchasing_approver`) | Decide requests, orders and returns in Workflow and cancel previously approved orders with a reason | No drafting, sending, receipt posting or rule changes. |
 | Warehouse (`warehouse`) | Receive and reverse goods, transfer, pick and pack | No general Purchasing view, landed costs, opening balances or setup. |
@@ -114,8 +114,10 @@ Assign a desk in each permitted company. A desk alone grants no job. Give review
    above and verify each desk before resuming work. Reconciliation preserves
    records and existing assignments. It adds the buying grants to the Platform's
    Supply chain role and changes no assignment: every Buyer keeps working, but
-   only people holding Supply chain can add a supplier or forwarder, so assign
-   it to the buyers who do (they can then drop Buyer). Test a pending approval and a partial receipt.
+   adding a supplier or forwarder company also needs Supply chain's vendor rights.
+   Assign Supply chain to the buyers who add suppliers (they can then drop Buyer);
+   people who add forwarders still need `configuration.manage` alongside Supply chain.
+   Test a pending approval and a partial receipt.
 4. Update custom roles as needed. Grant `requests.view` for request pages and
    operations, `suppliers.manage` for supplier writes and `orders.cancel` for
    cancellation alongside the applicable decision or management right. Give
@@ -129,8 +131,9 @@ Combining jobs can therefore widen visibility. Keep approval and receipt work
 separate from preparation. The approved order history determines cancellation
 authority even after an amendment.
 
-Supply chain holds the Buyer grants from Purchasing plus Core's vendor rights,
-so it replaces Buyer for people who add suppliers and forwarders. Buyer stays
+Supply chain holds the Buyer grants from Purchasing plus Core's vendor rights
+(not `configuration.manage`), so it replaces Buyer for people who add suppliers;
+people who add forwarders also need `configuration.manage`. Buyer stays
 for two reasons. Nobody who holds it loses anything, and the Platform
 reconciles roles but never deletes one, so removing it would leave its holders
 on a role no release maintains. It also remains the job for people who work
@@ -145,7 +148,9 @@ then remove Buyer. Do not give broad company administration just to edit a suppl
 Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin job-roles`
 with the [walkthrough environment](../README.md#walkthrough) on an empty
 disposable database. It exercises Staff, the company-limited jobs (a Buyer
-refused with the Supply chain role named, then Supply chain adding the supplier), a
+refused on creating or linking a new supplier company with the Supply chain
+role named while still able to attach an unlinked supplier to an existing Core
+vendor, then Supply chain adding the supplier), a
 second desk, approval, cancellation, receipt posting, transfers, picking and packing.
 
 ## Authorization and company scope
@@ -212,13 +217,16 @@ working company to that organisation, stores `party_kind` and `party_id`, and
 records `supply_chain/purchasing.supplier_registered` (version 1). The list
 also includes current vendor-relationship targets that have no purchasing row
 yet. A `finance/payables.vendor_registered` event inserts the purchasing row
-when one is missing. Besides `supply-chain.purchasing.suppliers.manage`, the
-create (and a forwarder create) needs Core's `admin.company.create` and
-`admin.company.vendor.manage` (Edit vendors). Linking an existing company needs
-only the second. The built-in Supply chain role holds both. The Add supplier
-and Add forwarder dialogs check them on opening, and the write checks them
-again, refusing with "Ask an administrator to give you the Supply chain role."
-(`Refusal::NeedsSupplyChain`).
+when one is missing. Creating a supplier needs
+`supply-chain.purchasing.suppliers.manage`, and creating a forwarder needs
+`supply-chain.purchasing.configuration.manage`; both also need Core's
+`admin.company.create` and `admin.company.vendor.manage` (Edit vendors).
+Linking a new supplier row to an existing Core company
+(`create_supplier_for_party`) needs `supply-chain.purchasing.suppliers.manage`
+and only `admin.company.vendor.manage`. The built-in Supply chain role holds
+both Core rights. The Add supplier and Add forwarder dialogs check them on
+opening, and the writes check them again, refusing with "Ask an administrator
+to give you the Supply chain role." (`Refusal::NeedsSupplyChain`).
 
 When the vendor already exists in Core, `create_supplier_for_party` links it
 instead: `party_id` is proven through Core as a live, available company
@@ -230,8 +238,7 @@ companies is two rows (each with its own code) and one portal party.
 Calling it again for a linked party returns the stored supplier unchanged,
 before it checks the input; a missing, non-positive, archived or unavailable
 `party_id`, or a code already used by another supplier of the buying
-company, is refused as usual. It needs `admin.company.view` and
-`admin.company.update` as well as
+company, is refused as usual. It needs `admin.company.vendor.manage` as well as
 `supply-chain.purchasing.suppliers.manage`.
 
 `update_supplier` edits a linked supplier the same way as any other: only the
@@ -242,7 +249,9 @@ changes, and neither does a Core party once set.
 A supplier recorded before Core links has no party. Link it with **Link vendor**
 on the Suppliers page, or with `supply_chain.purchasing.supplier.update`
 (`company_id`, `supplier_id`, `party_kind`, `party_id`). The party must be a
-current vendor of the buying company; add it as a vendor in Core first. If
+current vendor of the buying company; add it as a vendor in Core first. Because
+the company is already a Core vendor and this changes nothing in Core, it needs
+only `supply-chain.purchasing.suppliers.manage`. If
 another supplier already holds it, the same write takes the party from that
 duplicate and deactivates it, provided nothing names the duplicate: no order,
 order charge, price agreement or Receiving landed cost. Otherwise the link is
@@ -561,7 +570,9 @@ with the supplier's or forwarder's company.
   Accept/Reject for a submitted notice or bill. A rejection needs a reason.
   Accepting or rejecting needs `supply-chain.purchasing.orders.approve`;
   assigning a forwarder needs `.orders.manage`; forwarder configuration needs
-  `.configuration.manage`. Each decision writes a history row and an audited
+  `.configuration.manage` (and adding a forwarder also needs Core's
+  `admin.company.create` and `admin.company.vendor.manage`, held by the Supply
+  chain role). Each decision writes a history row and an audited
   change in the same transaction, and tells the supplier or forwarder account
   that created the record when that account is still active (otherwise the
   decision commits without a notification). A submission tells the

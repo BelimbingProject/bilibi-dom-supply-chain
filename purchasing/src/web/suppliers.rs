@@ -100,7 +100,6 @@ struct LinkForm<'a> {
 pub(super) struct Suppliers {
     core: Arc<Core>,
     can_manage_suppliers: bool,
-    can_link: bool,
     can_configure: bool,
     supplier_open: bool,
     tax_open: bool,
@@ -162,7 +161,6 @@ impl Suppliers {
         Ok(Self {
             core,
             can_manage_suppliers: false,
-            can_link: false,
             can_configure: false,
             supplier_open: false,
             tax_open: false,
@@ -200,7 +198,6 @@ impl Suppliers {
         self.can_configure = grants.contains(CONFIGURE);
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.supplier_open &= self.can_manage_suppliers && Adding::Supplier.allowed(&grants);
-        self.can_link = self.can_manage_suppliers && Adding::Link.allowed(&grants);
         self.tax_open &= self.can_configure;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
@@ -262,7 +259,7 @@ impl Suppliers {
         };
         let linking = self
             .linking_supplier()
-            .filter(|_| self.can_link)
+            .filter(|_| self.can_manage_suppliers)
             .map(|supplier| (supplier.id, supplier.company_id));
         self.linking = linking.map(|(id, _)| id);
         self.candidates = match linking {
@@ -333,23 +330,18 @@ impl Suppliers {
             | "open_link" => {
                 self.rows_changed = false;
                 let granted = capabilities(db, &self.core, scope).await?;
-                let adding = match kind {
-                    "open_supplier" => Some(Adding::Supplier),
-                    "open_link" => Some(Adding::Link),
-                    _ => None,
-                };
                 if !granted.contains(key) {
                     self.supplier_open = false;
                     self.tax_open = false;
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
-                } else if let Some(adding) = adding.filter(|adding| !adding.allowed(&granted)) {
-                    // Core guards the company this adds or links; the refusal
-                    // names the role that holds that right.
+                } else if kind == "open_supplier" && !Adding::Supplier.allowed(&granted) {
+                    // Core guards the company this adds; the refusal names the
+                    // role that holds that right.
                     self.supplier_open = false;
                     self.tax_open = false;
                     self.linking = None;
-                    self.flash.error(adding.sentence());
+                    self.flash.error(Adding::Supplier.sentence());
                 } else {
                     self.supplier_open = kind == "open_supplier";
                     self.tax_open = kind == "open_tax_code";

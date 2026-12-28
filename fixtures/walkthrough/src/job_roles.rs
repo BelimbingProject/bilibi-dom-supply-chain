@@ -10,6 +10,8 @@ use bilibi_supply_chain_purchasing as buy;
 use bilibi_supply_chain_receiving as goods;
 use bilibi_supply_chain_warehouse as stock;
 use bilibi_tenancy::{Authentication, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use std::collections::HashMap;
 
 const REQUESTER: i64 = 3;
 const BUYER: i64 = 7;
@@ -93,7 +95,41 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         job(db, ctx, user, old, false).await?;
         job(db, ctx, user, "staff", true).await?;
     }
+    let pages = services.get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
+    let mut deliveries = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "deliveries",
+            scope: Some(&ctx.manager),
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let open_forwarder = serde_json::json!({"type": "open_forwarder"});
+    let opened = deliveries
+        .update(LiveRequest {
+            db,
+            scope: &ctx.manager,
+            credential: "walkthrough",
+            input: LiveInput::Event(&open_forwarder),
+        })
+        .await?;
+    assert!(opened.html.contains("forwarder-editor"));
     job(db, ctx, MANAGER, "tenant_owner", false).await?;
+    let demoted = actor(db, ctx, MANAGER).await?;
+    let refreshed = deliveries
+        .update(LiveRequest {
+            db,
+            scope: &demoted,
+            credential: "walkthrough",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    assert!(!refreshed.html.contains("forwarder-editor"));
     let unlinked = actor(db, ctx, REQUESTER).await?;
     staff_admin(db, services, &unlinked, "Requester").await?;
     let staff = actor(db, ctx, REQUESTER).await?;
@@ -217,7 +253,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "second desk widening buyer authority",
     );
     // The Buyer job holds no vendor rights in the shared company records, so
-    // adding a supplier company names the role that does.
+    // adding or linking a new supplier company names the role that does.
     let vendors_only = p
         .create_supplier(db, &buyer, COMPANY, &supplier("PARTS", "Parts supplier"))
         .await?;
@@ -227,6 +263,91 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         }
         _ => panic!("a Buyer must be told to ask for the Supply chain role"),
     }
+    let legacy = saved(
+        p.create_supplier(db, admin, COMPANY, &supplier("LEGACY", "Legacy supplier"))
+            .await?,
+    );
+    let legacy_party = legacy.party_id.expect("legacy vendor party");
+    db.get()
+        .await?
+        .execute(
+            "UPDATE supply_chain_purchasing_suppliers SET party_kind=NULL,party_id=NULL WHERE id=$1",
+            &[&legacy.id],
+        )
+        .await?;
+    let link_new = p
+        .create_supplier_for_party(
+            db,
+            &buyer,
+            COMPANY,
+            legacy_party,
+            &supplier("LINKED", "Linked supplier"),
+        )
+        .await?;
+    match link_new {
+        buy::Outcome::Refused(why @ buy::Refusal::NeedsSupplyChain(_)) => {
+            assert!(why.text().contains("Supply chain role"), "{}", why.text());
+        }
+        _ => panic!(
+            "a Buyer linking a new supplier to a Core company must be told to ask for the Supply chain role"
+        ),
+    }
+    let mut suppliers_page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "suppliers",
+            scope: Some(&buyer),
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    suppliers_page
+        .update(LiveRequest {
+            db,
+            scope: &buyer,
+            credential: "walkthrough",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let open_add = serde_json::json!({"type": "open_supplier"});
+    let refused_add = suppliers_page
+        .update(LiveRequest {
+            db,
+            scope: &buyer,
+            credential: "walkthrough",
+            input: LiveInput::Event(&open_add),
+        })
+        .await?;
+    assert!(!refused_add.html.contains("supplier-editor"));
+    assert!(refused_add.html.contains("Supply chain role"));
+    let open_link = serde_json::json!({"type": "open_link", "id": legacy.id.to_string()});
+    let opened_link = suppliers_page
+        .update(LiveRequest {
+            db,
+            scope: &buyer,
+            credential: "walkthrough",
+            input: LiveInput::Event(&open_link),
+        })
+        .await?;
+    assert!(opened_link.html.contains("supplier-link-editor"));
+    let linked = saved(
+        p.update_supplier(
+            db,
+            &buyer,
+            COMPANY,
+            legacy.id,
+            &buy::SupplierChanges {
+                party: Some(("company".into(), legacy_party)),
+                ..Default::default()
+            },
+        )
+        .await?,
+    );
+    assert_eq!(linked.party_id, Some(legacy_party));
     job(db, ctx, BUYER, "supply_chain", true).await?;
     job(db, ctx, BUYER, "purchasing_buyer", false).await?;
     let buyer = actor(db, ctx, BUYER).await?;

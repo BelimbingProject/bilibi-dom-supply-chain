@@ -16,7 +16,7 @@ pub enum Adding {
     Supplier,
     /// A forwarder, which also adds its company.
     Forwarder,
-    /// A supplier for a company that already exists, or a link to one.
+    /// A supplier linked to a Core company that already exists.
     Link,
 }
 
