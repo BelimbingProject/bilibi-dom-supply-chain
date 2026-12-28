@@ -216,6 +216,25 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
             .await,
         "second desk widening buyer authority",
     );
+    // The Buyer job holds no vendor rights in the shared company records, so
+    // adding a supplier company names the role that does.
+    let vendors_only = p
+        .create_supplier(db, &buyer, COMPANY, &supplier("PARTS", "Parts supplier"))
+        .await?;
+    match vendors_only {
+        buy::Outcome::Refused(why @ buy::Refusal::NeedsSupplyChain(_)) => {
+            assert!(why.text().contains("Supply chain role"), "{}", why.text());
+        }
+        _ => panic!("a Buyer must be told to ask for the Supply chain role"),
+    }
+    job(db, ctx, BUYER, "supply_chain", true).await?;
+    job(db, ctx, BUYER, "purchasing_buyer", false).await?;
+    let buyer = actor(db, ctx, BUYER).await?;
+    forbidden(
+        p.list_orders(db, &buyer, OTHER_COMPANY, Default::default())
+            .await,
+        "second desk widening supply chain authority",
+    );
     let vendor = saved(
         p.create_supplier(db, &buyer, COMPANY, &supplier("PARTS", "Parts supplier"))
             .await?,
@@ -292,7 +311,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "buyer certifying delivery",
     );
     println!(
-        "Buyer maintained the supplier and ordered. Only the reviewer cancelled reviewed spend"
+        "Supply chain added the supplier and ordered. Only the reviewer cancelled reviewed spend"
     );
 
     job(db, ctx, MANAGER, "warehouse", true).await?;

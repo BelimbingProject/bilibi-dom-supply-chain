@@ -50,6 +50,7 @@ mod supplier_records;
 mod suppliers;
 mod tax_codes;
 mod validate;
+mod vendor_rights;
 mod web;
 
 pub(crate) use browse::prove_companies;
@@ -181,6 +182,9 @@ pub enum Refusal {
     ManagedByWorkflow,
     /// A contributed submit guard refused the purchase request with this message.
     SubmitRefused(String),
+    /// Adding or linking a vendor company needs Core's vendor rights, which the
+    /// built-in Supply chain role holds.
+    NeedsSupplyChain(vendor_rights::Adding),
 }
 impl Refusal {
     /// The reader-facing sentence, as Bilimbi's `Web.Refusals.text/1` words it.
@@ -231,6 +235,7 @@ impl Refusal {
                 "Open Approvals to decide or recall this submission.".into()
             }
             Self::SubmitRefused(message) => message.clone(),
+            Self::NeedsSupplyChain(adding) => adding.sentence(),
         }
     }
 }

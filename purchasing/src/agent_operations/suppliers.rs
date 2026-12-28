@@ -3,6 +3,7 @@
 //! tax-code writes on the plan's transaction.
 use super::support::{company_write, db, id, review, sql_refusal};
 use crate::agent_handler;
+use crate::vendor_rights::{self, Adding};
 use crate::tax_codes::{self};
 use crate::{
     suppliers, NewSupplier, NewTaxCode, Supplier, SupplierChanges, TaxCode, TaxCodeChanges,
@@ -77,6 +78,14 @@ async fn preview_supplier_create(
     .await?;
     let company_id = id(input, "company_id")?;
     let supplier = new_supplier(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        vendor_rights::check(tx, scope, Adding::Supplier).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        vendor_rights::check(sql, scope, Adding::Supplier).await
+    }
+    .map_err(db)?;
+    sql_refusal(scope, prepared)?;
     let prepared = if let Some(tx) = client.transaction() {
         suppliers::prepare_create(tx, company_id, &supplier).await
     } else {

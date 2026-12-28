@@ -8,7 +8,8 @@
 //! A toggle names its row only; the state it sets is the opposite of what
 //! that row showed, as Bilimbi's button carries `active={not active}`.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, id, or_empty, render, Core, Flash};
+use super::{can, capabilities, id, or_empty, render, Core, Flash};
+use crate::vendor_rights::Adding;
 use crate::suppliers::SharedParty;
 use crate::{Supplier, TaxCode, CONFIGURE};
 use askama::Template;
@@ -99,6 +100,7 @@ struct LinkForm<'a> {
 pub(super) struct Suppliers {
     core: Arc<Core>,
     can_manage_suppliers: bool,
+    can_link: bool,
     can_configure: bool,
     supplier_open: bool,
     tax_open: bool,
@@ -160,6 +162,7 @@ impl Suppliers {
         Ok(Self {
             core,
             can_manage_suppliers: false,
+            can_link: false,
             can_configure: false,
             supplier_open: false,
             tax_open: false,
@@ -196,7 +199,8 @@ impl Suppliers {
         let grants = super::capabilities(db, &self.core, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
-        self.supplier_open &= self.can_manage_suppliers;
+        self.supplier_open &= self.can_manage_suppliers && Adding::Supplier.allowed(&grants);
+        self.can_link = self.can_manage_suppliers && Adding::Link.allowed(&grants);
         self.tax_open &= self.can_configure;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
@@ -258,7 +262,7 @@ impl Suppliers {
         };
         let linking = self
             .linking_supplier()
-            .filter(|_| self.can_manage_suppliers)
+            .filter(|_| self.can_link)
             .map(|supplier| (supplier.id, supplier.company_id));
         self.linking = linking.map(|(id, _)| id);
         self.candidates = match linking {
@@ -328,11 +332,24 @@ impl Suppliers {
             "open_supplier" | "close_supplier" | "open_tax_code" | "close_tax_code"
             | "open_link" => {
                 self.rows_changed = false;
-                if !can(db, &self.core, scope, key).await? {
+                let granted = capabilities(db, &self.core, scope).await?;
+                let adding = match kind {
+                    "open_supplier" => Some(Adding::Supplier),
+                    "open_link" => Some(Adding::Link),
+                    _ => None,
+                };
+                if !granted.contains(key) {
                     self.supplier_open = false;
                     self.tax_open = false;
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
+                } else if let Some(adding) = adding.filter(|adding| !adding.allowed(&granted)) {
+                    // Core guards the company this adds or links; the refusal
+                    // names the role that holds that right.
+                    self.supplier_open = false;
+                    self.tax_open = false;
+                    self.linking = None;
+                    self.flash.error(adding.sentence());
                 } else {
                     self.supplier_open = kind == "open_supplier";
                     self.tax_open = kind == "open_tax_code";

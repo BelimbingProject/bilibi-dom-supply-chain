@@ -55,6 +55,17 @@ pub const PORTAL_SUPPLIER_MANAGE: &str = "supply-chain.purchasing.portal.supplie
 pub const PORTAL_FORWARDER_VIEW: &str = "supply-chain.purchasing.portal.forwarder.view";
 /// A forwarder's own writes: freight bills.
 pub const PORTAL_FORWARDER_MANAGE: &str = "supply-chain.purchasing.portal.forwarder.manage";
+/// The buying work: the supplier list, requests, orders and their follow-up.
+/// The Buyer job and the Platform's Supply chain role both hold exactly this
+/// from Purchasing, so they cannot drift apart.
+const BUYING: [&str; 6] = [
+    VIEW,
+    VIEW_REQUESTS,
+    MANAGE_SUPPLIERS,
+    MANAGE_ORDERS,
+    CANCEL_ORDERS,
+    crate::follow_up::MANAGE,
+];
 /// All non-portal Purchasing capabilities granted to the Tenant Owner role.
 pub const CAPABILITIES: [&str; 14] = [
     VIEW_REQUESTS,
@@ -244,10 +255,12 @@ inventory::submit! {
         },
         RoleDefinition {
             code: "purchasing_buyer", name: "Buyer",
-            description: "Maintain suppliers, turn requests into orders and follow up deliveries.",
+            description: "Maintain suppliers, turn requests into orders and follow up deliveries. Adding a supplier or forwarder company needs the Supply chain role.",
             grant_all: false,
-            capabilities: &[VIEW, VIEW_REQUESTS, MANAGE_SUPPLIERS, MANAGE_ORDERS, CANCEL_ORDERS, crate::follow_up::MANAGE],
+            capabilities: &BUYING,
         },
+        // The Platform's built-in role (it edits vendors) plus the buying work.
+        RoleDefinition::extension(bilibi_company::SUPPLY_CHAIN_ROLE, &BUYING),
         RoleDefinition {
             code: "purchasing_approver", name: "Purchasing approver",
             description: "Decide purchase requests, orders and returns and cancel reviewed orders.",

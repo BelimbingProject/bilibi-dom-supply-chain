@@ -5,6 +5,7 @@
 use crate::validate::{
     code, country_iso, email, optional_text, required_text, Checks, INVALID, TAKEN,
 };
+use crate::vendor_rights::{self, Adding};
 use crate::{FieldError, NewSupplier, Outcome, Refusal, Supplier, SupplierChanges};
 use bilibi_database::{Change, MutationTransaction, Result};
 use serde_json::{json, Value};
@@ -243,6 +244,9 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
+    if let Err(refusal) = vendor_rights::check(tx.sql(), scope, Adding::Supplier).await? {
+        return Ok(Outcome::Refused(refusal));
+    }
     let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -278,6 +282,9 @@ pub(crate) async fn create_for_party(
     party_id: i64,
     input: &NewSupplier,
 ) -> Result<Outcome<Supplier>> {
+    if let Err(refusal) = vendor_rights::check(tx.sql(), scope, Adding::Link).await? {
+        return Ok(Outcome::Refused(refusal));
+    }
     let valid = match prepare_create(tx.sql(), company_id, input).await? {
         Ok(valid) => valid,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
