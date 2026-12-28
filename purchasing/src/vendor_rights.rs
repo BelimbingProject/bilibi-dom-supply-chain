@@ -39,7 +39,7 @@ impl Adding {
     /// The sentence a refused person reads, naming the role to ask for.
     pub(crate) fn sentence(self) -> String {
         format!(
-            "You do not have permission to {}. Ask your administrator to give you the Supply chain role.",
+            "Ask your administrator for the Supply chain role to {}.",
             self.action()
         )
     }

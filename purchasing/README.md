@@ -230,9 +230,8 @@ Linking a new supplier row to an existing Core company
 (`create_supplier_for_party`) needs `supply-chain.purchasing.suppliers.manage`
 and only `admin.company.vendor.manage`. The built-in Supply chain role holds
 both Core rights. The Add supplier and Add forwarder dialogs check them on
-opening, and the writes check them again, refusing with "You do not have
-permission to add a supplier. Ask your administrator to give you the Supply
-chain role." (`Refusal::NeedsSupplyChain`).
+opening, and the writes check them again, refusing with "Ask your administrator
+for the Supply chain role to add a supplier." (`Refusal::NeedsSupplyChain`).
 
 When the vendor already exists in Core, `create_supplier_for_party` links it
 instead: `party_id` is proven through Core as a live, available company
