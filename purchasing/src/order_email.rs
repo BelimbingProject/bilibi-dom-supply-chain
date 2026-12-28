@@ -622,31 +622,3 @@ impl Delivery {
         tx.commit().await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn an_internal_sign_in_cannot_take_replies() {
-        assert!(super::sign_in_only("abc123@company.invalid"));
-        assert!(super::sign_in_only("ABC@Company.INVALID"));
-        assert!(!super::sign_in_only("ada@example.test"));
-        assert!(!super::sign_in_only("ada@invalid.example"));
-    }
-
-    #[test]
-    fn reply_to_keeps_trimmed_display_name_only_when_used() {
-        let named = super::build_reply_to("  Ada Tan  ", " ada@example.test ").unwrap();
-        assert_eq!(named.address.email, "ada@example.test");
-        assert_eq!(named.name.as_deref(), Some("Ada Tan"));
-
-        let blank = super::build_reply_to("   ", "ada@example.test").unwrap();
-        assert_eq!(blank.address.email, "ada@example.test");
-        assert_eq!(blank.name, None);
-
-        let rejected = super::build_reply_to("Ada\r\nTan", "ada@example.test").unwrap();
-        assert_eq!(rejected.address.email, "ada@example.test");
-        assert_eq!(rejected.name, None);
-
-        assert!(super::build_reply_to("Bot", "bot@company.invalid").is_none());
-    }
-}

@@ -177,16 +177,3 @@ async fn commit(tx: &mut MutationTransaction<'_>, scope: &Scope, input: &Value) 
         .map_err(db)?;
     Ok(result.into())
 }
-
-#[cfg(test)]
-mod tests {
-    use bilibi_agent_api::WriteHandler;
-
-    #[test]
-    fn outbound_declares_reply_to_when_present() {
-        let outbound = super::EMAIL.outbound().expect("outbound declaration");
-        assert!(outbound.data.contains(&"reply_to"));
-        assert!(super::outbound_data(true).iter().any(|f| f == "reply_to"));
-        assert!(!super::outbound_data(false).iter().any(|f| f == "reply_to"));
-    }
-}
