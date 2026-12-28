@@ -119,6 +119,12 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
         ),
         "an approver account stays with the Owner"
     );
+    // Later steps start from the same accounts as before this proof.
+    job(db, ctx, REQUESTER, "warehouse", false).await?;
+    ctx.services
+        .get::<Grants>("base/authz.grants")?
+        .assign_role(db, &ctx.admin, HELPER, role.id, false)
+        .await?;
     println!("A Tenant Admin maintains ordinary job holders but not the approver");
     Ok(())
 }
