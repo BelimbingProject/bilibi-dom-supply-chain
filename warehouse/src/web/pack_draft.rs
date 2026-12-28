@@ -188,23 +188,23 @@ impl PackDraft {
         Ok(())
     }
 
-    fn move_item(&mut self, key: usize, to: usize) {
+    fn move_item(&mut self, key: usize, to: usize) -> bool {
         let Some(source) = self
             .packages
             .iter()
             .position(|p| p.items.iter().any(|i| i.key == key))
         else {
-            return;
+            return false;
         };
         let Some(dest) = self.packages.iter().position(|p| p.key == to) else {
-            return;
+            return false;
         };
         if source == dest {
-            return;
+            return false;
         }
         let package = &mut self.packages[source];
         let Some(index) = package.items.iter().position(|i| i.key == key) else {
-            return;
+            return false;
         };
         let item = package.items.remove(index);
         // Keep a customised empty package until explicitly removed.
@@ -215,6 +215,7 @@ impl PackDraft {
         if discard {
             self.packages.remove(source);
         }
+        true
     }
 
     pub fn event(&mut self, payload: &Value) -> Result<()> {
@@ -222,50 +223,56 @@ impl PackDraft {
         if event == "pack_form" {
             return self.read(payload);
         }
-        let picker = self.picker.take();
         if event == "choose_package" {
             if let (Some(Picker::Move(key)), Ok(to)) =
-                (picker, text(payload, "destination").parse())
+                (self.picker, text(payload, "destination").parse())
             {
-                self.move_item(key, to);
+                if self.move_item(key, to) {
+                    self.picker = None;
+                }
             }
         } else if event == "choose_lot" {
             if let (Some(Picker::Add(to)), Ok(id)) =
-                (picker, text(payload, "allocation").parse::<i64>())
+                (self.picker, text(payload, "allocation").parse::<i64>())
             {
                 let left = self.balances().get(&id).copied().unwrap_or_default();
-                let key = self.key();
-                if let Some(pkg) = self
-                    .packages
-                    .iter_mut()
-                    .find(|p| p.key == to && left > Decimal::ZERO)
-                {
-                    pkg.items.push(Item {
-                        key,
-                        allocation: id,
-                        quantity: left.normalize().to_string(),
-                    });
+                if left > Decimal::ZERO {
+                    if let Some(index) = self.packages.iter().position(|p| p.key == to) {
+                        let key = self.key();
+                        self.packages[index].items.push(Item {
+                            key,
+                            allocation: id,
+                            quantity: left.normalize().to_string(),
+                        });
+                        self.picker = None;
+                    }
                 }
             }
         } else if event == "add_package" {
             let key = self.key();
             self.packages.push(Package::new(key));
+            self.picker = None;
         } else if let Ok(key) = text(payload, "key").parse::<usize>() {
             match event {
                 "move_item" => self.picker = Some(Picker::Move(key)),
                 "add_lot" => self.picker = Some(Picker::Add(key)),
-                "remove_package" if self.packages.len() > 1 => {
-                    self.packages.retain(|p| p.key != key)
+                "remove_package" => {
+                    if self.packages.len() > 1 {
+                        self.packages.retain(|p| p.key != key);
+                    }
+                    self.picker = None;
                 }
                 "remove_item" => {
                     for pkg in &mut self.packages {
                         pkg.items.retain(|i| i.key != key);
                     }
+                    self.picker = None;
                 }
                 "package_details" => {
                     if let Some(p) = self.packages.iter_mut().find(|p| p.key == key) {
                         p.details = true;
                     }
+                    self.picker = None;
                 }
                 _ => {}
             }

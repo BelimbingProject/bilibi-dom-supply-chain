@@ -89,7 +89,12 @@ impl PickDraft {
         }
     }
 
+    pub fn clear_focus(&mut self) {
+        self.focus.clear();
+    }
+
     pub fn event(&mut self, payload: &Value) -> Result<()> {
+        self.focus.clear();
         let event = text(payload, "type");
         let target = text(payload, "key");
         let fields = params::form_values_checked(payload, "pick", params::FIELD_LIMIT)

@@ -668,6 +668,9 @@ impl PickingListPage {
 impl LiveState<Scope, Error> for PickingListPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            if let Some(draft) = &mut self.picking {
+                draft.clear_focus();
+            }
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
