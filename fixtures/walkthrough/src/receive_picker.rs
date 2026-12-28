@@ -370,6 +370,80 @@ pub(super) async fn run(
             && !page.html.contains("Ask Purchasing to check"),
         "list access: the picker links to that company's purchase orders",
     )?;
+    // Multi-company receiver: the order list link follows only the active
+    // company, never another company where the reader holds Purchasing view.
+    let here = proof
+        .role(
+            db,
+            COMPANY,
+            "dock_receiver_here",
+            &[
+                receiving::VIEW,
+                receiving::MANAGE_RECEIPTS,
+                buying::RECEIVE_ORDERS,
+            ],
+        )
+        .await?;
+    let here_list = proof
+        .role(db, COMPANY, "order_desk_here", &[buying::VIEW])
+        .await?;
+    proof.give(db, here, COMPANY, true).await?;
+    let _ = users.set_desk(db, admin, COMPANY, MEMBER, true).await;
+    let both = proof.member(db).await?;
+    let active = both
+        .current_company()
+        .map(|id| id.get())
+        .ok_or(Error::Internal)?;
+    check(
+        active == COMPANY || active == OTHER_COMPANY,
+        "multi-company receiver has one of the two desks active",
+    )?;
+    let (active_list, other_company) = if active == COMPANY {
+        (here_list, OTHER_COMPANY)
+    } else {
+        proof.give(db, desk_role, OTHER_COMPANY, false).await?;
+        proof.give(db, here_list, COMPANY, true).await?;
+        (desk_role, COMPANY)
+    };
+    let active_no_list = proof.member(db).await?;
+    let page = proof.page(db, &active_no_list, &[], &[]).await?;
+    check(
+        empty(&page.html)
+            && page.html.contains("Ask Purchasing to check")
+            && !page.html.contains("View purchase orders")
+            && !page.html.contains(LIST),
+        "multi-company receiver without Purchasing view in the active company gets the hint and no order list link",
+    )?;
+    let miss_no_list = proof
+        .page(
+            db,
+            &active_no_list,
+            &[],
+            &[json!({"type": "filters", "filters[order_search]": "no-such-order"})],
+        )
+        .await?;
+    check(
+        miss_no_list.html.contains("Clear search")
+            && !miss_no_list.html.contains("View purchase orders")
+            && !miss_no_list.html.contains(LIST),
+        "multi-company search miss without Purchasing view in the active company offers only Clear search",
+    )?;
+    proof.give(db, active_list, active, true).await?;
+    let both_listed = proof.member(db).await?;
+    let page = proof.page(db, &both_listed, &[], &[]).await?;
+    let active_link = format!("{LIST}?company={active}");
+    let other_link = format!("{LIST}?company={other_company}");
+    check(
+        page.html.contains("View purchase orders")
+            && page.html.contains(&active_link)
+            && !page.html.contains(&other_link)
+            && !page.html.contains("Ask Purchasing to check"),
+        "multi-company receiver with Purchasing view in both companies links only to the active company",
+    )?;
+    proof.give(db, here, COMPANY, false).await?;
+    proof.give(db, here_list, COMPANY, false).await?;
+    let _ = users.set_desk(db, admin, COMPANY, MEMBER, false).await;
+    let kim = proof.member(db).await?;
     // Send a purchase order, return to the picker, receive part, find the rest.
     let order = proof.sent(db, OTHER_COMPANY, "PICKER-SENT", "10").await?;
     let page = proof.page(db, &kim, &[], &[]).await?;
@@ -510,18 +584,6 @@ pub(super) async fn run(
     // is not offered the second company's orders, and is not told they exist.
     proof.give(db, dock, OTHER_COMPANY, false).await?;
     proof.give(db, desk_role, OTHER_COMPANY, false).await?;
-    let here = proof
-        .role(
-            db,
-            COMPANY,
-            "dock_receiver_here",
-            &[
-                receiving::VIEW,
-                receiving::MANAGE_RECEIPTS,
-                buying::RECEIVE_ORDERS,
-            ],
-        )
-        .await?;
     proof.give(db, here, COMPANY, true).await?;
     let _ = users.set_desk(db, admin, COMPANY, MEMBER, true).await;
     let kim = proof.member(db).await?;
@@ -539,9 +601,6 @@ pub(super) async fn run(
     // Leave Kim ready for a browser: receiving in the first company, where
     // nothing is sent. `RECEIVE_PICKER_LEAVE=list` adds the order list there.
     if std::env::var("RECEIVE_PICKER_LEAVE").as_deref() == Ok("list") {
-        let here_list = proof
-            .role(db, COMPANY, "order_desk_here", &[buying::VIEW])
-            .await?;
         proof.give(db, here_list, COMPANY, true).await?;
     }
     Ok(())

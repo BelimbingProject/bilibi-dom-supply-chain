@@ -297,7 +297,7 @@ pub(crate) async fn run_proofs(
         co,
         crate::COMPANY,
         sup.id,
-        false,
+        None,
     )
     .await?;
 
@@ -394,7 +394,7 @@ pub(crate) async fn run_proofs(
         co,
         crate::COMPANY,
         sup.id,
-        true,
+        Some(admin),
     )
     .await?;
     submit_op[0].input["expected"] = json!(before_rule_token);

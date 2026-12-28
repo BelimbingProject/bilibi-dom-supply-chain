@@ -2,8 +2,8 @@
 //! saves exactly the lines the buyer filled in. Proof only: the form is the
 //! one on main, with no line editor.
 use super::{
-    check, saved, Db, Decimal, Error, HashMap, NewOrder, Purchasing, ReceiptLine, Result, Scope,
-    Services, SERVICE,
+    check, saved, vote, Db, Decimal, Error, HashMap, NewOrder, Purchasing, ReceiptLine, Result,
+    ReturnStatus, Scope, Services, SERVICE,
 };
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Map, Value};
@@ -80,8 +80,9 @@ async fn received(
         .collect())
 }
 
-/// `ruled` is true while a purchase return rule is published, when posting
-/// would route to approval: saving the draft must work all the same.
+/// `approver` is `Some` while a purchase return rule is published: saving the
+/// draft leaves quantities unchanged, submitting waits in Workflow without
+/// deducting yet, and approving deducts each line once.
 pub(super) async fn check_eight(
     db: &mut Db,
     services: &Services,
@@ -90,7 +91,7 @@ pub(super) async fn check_eight(
     company: i64,
     other_company: i64,
     supplier: i64,
-    ruled: bool,
+    approver: Option<&Scope>,
 ) -> Result<()> {
     let p = services.get::<Purchasing>(SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
@@ -207,21 +208,6 @@ pub(super) async fn check_eight(
         saved_lines == expected,
         "blanks are skipped and the draft holds exactly lines 1, 6 and 8",
     )?;
-    if ruled {
-        check(
-            received(&p, db, scope, company, sent.id)
-                .await?
-                .iter()
-                .all(|q| *q == Decimal::from(QUANTITY)),
-            "a draft under a published rule leaves every received quantity as it was",
-        )?;
-        return Ok(());
-    }
-    saved(
-        p.submit_return(db, scope, company, first_id).await?,
-        "post the three-line return",
-    )?;
-    let after: Vec<Decimal> = received(&p, db, scope, company, sent.id).await?;
     let expect_first: Vec<Decimal> = (0..LINES)
         .map(|index| {
             Decimal::from(QUANTITY)
@@ -233,8 +219,58 @@ pub(super) async fn check_eight(
                 }
         })
         .collect();
+    let expect_first_sum = Decimal::from(LINES as i64 * QUANTITY - 3 - 2 - 1);
+    if let Some(approver) = approver {
+        check(
+            received(&p, db, scope, company, sent.id)
+                .await?
+                .iter()
+                .all(|q| *q == Decimal::from(QUANTITY)),
+            "a draft under a published rule leaves every received quantity as it was",
+        )?;
+        let pending = saved(
+            p.submit_return(db, scope, company, first_id).await?,
+            "submit the three-line return for approval",
+        )?;
+        check(
+            pending.status == ReturnStatus::Submitted
+                && pending.approval_pending
+                && pending.approval_request_id.is_some()
+                && received(&p, db, scope, company, sent.id)
+                    .await?
+                    .iter()
+                    .all(|q| *q == Decimal::from(QUANTITY)),
+            "a pending ruled return waits in Workflow without deducting received quantities",
+        )?;
+        let posted = vote(
+            db,
+            services,
+            approver,
+            company,
+            first_id,
+            true,
+            "Approve three-line return",
+        )
+        .await?;
+        let after: Vec<Decimal> = received(&p, db, scope, company, sent.id).await?;
+        check(
+            posted.status == ReturnStatus::Posted
+                && !posted.approval_pending
+                && posted.approval_request_id.is_some()
+                && posted.posted_by_user_id == Some(approver.user())
+                && after == expect_first
+                && after.iter().copied().sum::<Decimal>() == expect_first_sum,
+            "approving the ruled three-line return deducts lines 1, 6 and 8 once",
+        )?;
+        return Ok(());
+    }
+    saved(
+        p.submit_return(db, scope, company, first_id).await?,
+        "post the three-line return",
+    )?;
+    let after: Vec<Decimal> = received(&p, db, scope, company, sent.id).await?;
     check(
-        after == expect_first,
+        after == expect_first && after.iter().copied().sum::<Decimal>() == expect_first_sum,
         "the return takes off exactly its three lines, once",
     )?;
 

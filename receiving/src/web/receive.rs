@@ -65,10 +65,9 @@ pub(super) struct Receive {
     no_companies: bool,
     /// The order read was refused or the company was gone.
     read_failed: bool,
-    /// Companies where the reader also holds Purchasing view: the only ones
-    /// the order list may be offered for.
-    listable: Vec<i64>,
-    current_company: Option<i64>,
+    /// The active company when the reader may both receive and view purchase
+    /// orders there: the only company the order list may be linked to.
+    listable_company: Option<i64>,
     order_search: String,
     can_manage: bool,
     form: HashMap<String, String>,
@@ -88,8 +87,7 @@ impl Receive {
             has_matches: false,
             no_companies: false,
             read_failed: false,
-            listable: vec![],
-            current_company: None,
+            listable_company: None,
             order_search: String::new(),
             can_manage: false,
             form: HashMap::new(),
@@ -119,9 +117,18 @@ impl Receive {
             .into_iter()
             .collect::<Vec<_>>()
         };
-        self.current_company = scope.current_company().map(|id| id.get());
         self.no_companies = order_companies.is_empty();
-        self.listable = super::purchasing_view_companies(p, db, scope, &order_companies).await?;
+        self.listable_company = match scope
+            .current_company()
+            .map(|id| id.get())
+            .filter(|id| order_companies.contains(id))
+        {
+            Some(company) => super::purchasing_view_companies(p, db, scope, &[company])
+                .await?
+                .into_iter()
+                .next(),
+            None => None,
+        };
         self.order = match self.order_id {
             Some(id) => match p.receipt_source(db, scope, id).await {
                 Ok(order) => order.filter(|o| {
@@ -356,22 +363,12 @@ impl Receive {
         }
         Ok((Some(note), actions))
     }
-    /// The purchase order list for the company the picker is about, only
-    /// where the reader holds Purchasing view there. One company per link;
-    /// several leave the list on all of them. The list takes one status at a
-    /// time, so it stays unfiltered.
+    /// The purchase order list for the active company, only when the reader
+    /// holds Purchasing view there. The list takes one status at a time, so it
+    /// stays unfiltered.
     fn orders_href(&self) -> Option<String> {
-        let current = self.current_company;
-        let company = match self.listable.as_slice() {
-            [] => return None,
-            [only] => Some(*only),
-            many => current.filter(|id| many.contains(id)),
-        };
-        Some(format!(
-            "{}?company={}",
-            ORDERS_PATH,
-            company.map(|id| id.to_string()).unwrap_or_default()
-        ))
+        self.listable_company
+            .map(|company| format!("{ORDERS_PATH}?company={company}"))
     }
     pub(super) fn render(&self) -> Result<String> {
         let value = |key: &str| self.form.get(key).cloned();
