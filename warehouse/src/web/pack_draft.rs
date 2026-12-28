@@ -292,6 +292,7 @@ impl PackDraft {
 struct Dialog<'a> {
     flash: FlashMap<'a>,
     editing: bool,
+    heading: &'static str,
     header: Vec<Field>,
     notes: Field,
     packages: Vec<PackageView>,
@@ -440,6 +441,11 @@ impl PackDraft {
         render(&Dialog {
             flash,
             editing: self.revision.is_some(),
+            heading: if self.revision.is_some() {
+                "Edit packages"
+            } else {
+                "Create packing list"
+            },
             header,
             notes,
             packages,

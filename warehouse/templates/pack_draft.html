@@ -1,6 +1,5 @@
 {% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "dialog.html" as dialog %}
-{% let title = if editing { "Edit packages" } else { "Create packing list" } %}
-{% call dialog::modal(id="create-packing-dialog", title=title, cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+{% call dialog::modal(id="create-packing-dialog", title=heading, cancel_event="close_pack", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
 <div class="space-y-5">
 {% if !editing %}
 {% call forms::form(id="pack-header", event="pack_form", change=true) %}
