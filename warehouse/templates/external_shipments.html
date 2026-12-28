@@ -7,14 +7,14 @@
 {% call ui::fact(title="Customer") %}{{ card.order.customer }}{% endcall %}
 {% call ui::fact(title="Customer PO") %}{{ card.order.customer_po.as_deref().unwrap_or("—") }}{% endcall %}
 {% call ui::fact(title="Status") %}{{ card.order.state }}{% endcall %}
-{% call ui::fact(title="Last read") %}{{ card.read|safe }}{% endcall %}
-{% call ui::fact(title="Compared") %}{% if let Some(at) = card.compared %}{{ at|safe }}{% else %}—{% endif %}{% endcall %}
+{% call ui::fact(title="Last read") %}{{ card.read }}{% endcall %}
+{% call ui::fact(title="Compared") %}{% if let Some(at) = card.compared %}{{ at }}{% else %}—{% endif %}{% endcall %}
 {% if let Some(key) = card.order.linked_order_key %}
 {% call ui::fact(title="Linked order") %}{{ key }}{% endcall %}
 {% endif %}
 {% call ui::fact(title="Shipping instruction") %}{{ card.order.shipping_instruction }}{% endcall %}
 {% endcall %}
-{{ card.lines|safe }}
+{{ card.lines }}
 {% endcall %}
 {% endfor %}
-{{ pager|safe }}
+{{ pager }}

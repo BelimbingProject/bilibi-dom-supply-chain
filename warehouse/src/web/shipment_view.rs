@@ -56,6 +56,7 @@ impl Shipments {
         list.search.clear();
         Ok(Self {
             list,
+            // no table: the reader supplies shipment lines for comparison only.
             columns: ListColumns::mount(
                 "shipment-lines",
                 vec![
