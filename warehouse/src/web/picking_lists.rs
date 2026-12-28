@@ -187,7 +187,7 @@ impl PickingLists {
 
     pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
-        if !self.rows_changed && self.tab() != "orders" {
+        if !self.rows_changed {
             return Ok(());
         }
         self.companies = allowed_companies(&self.core.warehouse, db, scope, VIEW).await?;
@@ -214,7 +214,7 @@ impl PickingLists {
         if orders {
             self.picking_lists.clear();
             self.list
-                .clamp_to_last_page(self.orders.total.div_ceil(self.list.page_size), true);
+                .clamp_to_last_page(self.orders.total.div_ceil(self.list.page_size.max(1)), true);
             self.shipments
                 .load(&self.core, db, scope, &listed, self.list.search.trim())
                 .await?;
@@ -463,13 +463,20 @@ impl PickingLists {
                 self.company_search.clear();
                 self.shipments.reset_page();
             }
-            "external_page" | "external_size" | "shipment_grid" => self.shipments.event(payload)?,
-            "sort" => {
+            "external_page" | "external_size" => {
+                self.rows_changed = self.tab() == "orders";
+                self.shipments.event(payload)?;
+            }
+            "shipment_grid" => {
                 self.rows_changed = false;
+                self.shipments.event(payload)?;
+            }
+            "sort" => {
+                self.rows_changed = self.tab() == "orders";
                 let _ = self.list.next_sort(text(payload, "sort"));
             }
             "page" => {
-                self.rows_changed = false;
+                self.rows_changed = self.tab() == "orders";
                 self.list
                     .put_page(payload.get("page").and_then(Value::as_str));
             }
@@ -484,9 +491,11 @@ impl PickingLists {
                 };
                 if let ColumnsOutcome::Sort(c) = cols.handle(&values) {
                     self.list.next_sort(&c);
+                    self.rows_changed = self.tab() == "orders";
                 }
             }
             "open_picking" => {
+                self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("create picking lists");
@@ -513,7 +522,10 @@ impl PickingLists {
                     self.create_lines = vec![DraftPickLine::default()];
                 }
             }
-            "close_picking" => self.creating = false,
+            "close_picking" => {
+                self.rows_changed = false;
+                self.creating = false;
+            }
             "picking_form" => {
                 read_picking_draft_form(
                     payload,
@@ -645,6 +657,7 @@ impl PickingLists {
                 }
             }
             "open_settings" => {
+                self.rows_changed = false;
                 self.grants(db, scope).await?;
                 if !self.can_configure {
                     self.flash.forbidden("configure warehouse settings");
@@ -666,7 +679,10 @@ impl PickingLists {
                     }
                 }
             }
-            "close_settings" => self.configuring = false,
+            "close_settings" => {
+                self.rows_changed = false;
+                self.configuring = false;
+            }
             "settings_form" => {
                 let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;

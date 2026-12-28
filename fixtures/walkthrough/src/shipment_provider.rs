@@ -75,13 +75,14 @@ impl ExternalShipmentProvider for Reader {
                     }],
                 });
             }
+            let offset = query.page.saturating_sub(1).saturating_mul(query.page_size);
             Ok(Some(ExternalShipmentPage {
                 total: matches.len() as u64,
                 warning,
                 orders: matches
                     .into_iter()
-                    .skip(((query.page - 1) * query.page_size) as usize)
-                    .take(query.page_size as usize)
+                    .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                    .take(usize::try_from(query.page_size).unwrap_or(usize::MAX))
                     .collect(),
             }))
         })

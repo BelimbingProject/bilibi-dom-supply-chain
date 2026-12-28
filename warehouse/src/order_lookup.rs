@@ -6,6 +6,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{ListState, SortDir};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use tokio_postgres::Client;
 
 #[derive(Default)]
 pub(crate) struct OrderPage {
@@ -59,12 +60,12 @@ impl Warehouse {
             "DESC"
         };
         let labels = if !search.is_empty() || column == Some("customer") {
-            self.order_customers(db, scope, companies).await?
+            self.order_customers(&**client, scope, companies).await?
         } else {
             Value::Array(Vec::new())
         };
-        let limit = list.map_or(0, |l| l.page_size as i64);
-        let offset = list.map_or(0, |l| l.offset() as i64);
+        let limit = list.map_or(0, |l| i64::try_from(l.page_size).unwrap_or(i64::MAX));
+        let offset = list.map_or(0, |l| i64::try_from(l.offset()).unwrap_or(i64::MAX));
         // Mirror open_quantity: each line can contribute at most its own
         // unallocated quantity. A short pick releases that quantity.
         let sql = format!(
@@ -114,8 +115,9 @@ impl Warehouse {
             .await?;
         let mut result = OrderPage::default();
         for row in rows {
-            result.total = row.try_get::<_, i64>("total")? as u64;
-            result.lists_count = row.try_get::<_, i64>("lists_count")? as usize;
+            result.total = u64::try_from(row.try_get::<_, i64>("total")?.max(0)).unwrap_or(0);
+            result.lists_count =
+                usize::try_from(row.try_get::<_, i64>("lists_count")?.max(0)).unwrap_or(0);
             if let Some(id) = row.try_get("id")? {
                 result.rows.push(OpenOrder {
                     id,
@@ -135,10 +137,13 @@ impl Warehouse {
 
     // Only Core can resolve display names. Send one label per distinct
     // reference back to the query, never one lookup per matching order.
-    async fn order_customers(&self, db: &Db, scope: &Scope, companies: &[i64]) -> Result<Value> {
-        let rows = db
-            .get()
-            .await?
+    async fn order_customers(
+        &self,
+        client: &Client,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<Value> {
+        let rows = client
             .query(
                 "SELECT DISTINCT coalesce(customer_kind,''), coalesce(customer_id,0),
                              coalesce(customer_code,'')
@@ -151,7 +156,8 @@ impl Warehouse {
             .iter()
             .map(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))
             .collect::<Result<Vec<_>>>()?;
-        let names = display_names::resolve_customers(&self.parties, db, scope, &refs).await?;
+        let names =
+            display_names::resolve_customers_on(&self.parties, client, scope, &refs).await?;
         Ok(Value::Array(refs.into_iter().map(|(kind,party,code)| {
             json!({"kind":kind,"party":party,"code":code,"label":names.display(kind,party,code)})
         }).collect()))

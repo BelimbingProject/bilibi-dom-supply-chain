@@ -143,7 +143,7 @@ impl Shipments {
         let mut matches = self.lookup(core, &client, scope, companies, search).await?;
         if self
             .list
-            .clamp_to_last_page(matches.total.div_ceil(self.list.page_size), true)
+            .clamp_to_last_page(matches.total.div_ceil(self.list.page_size.max(1)), true)
             && matches.total > 0
         {
             matches = self.lookup(core, &client, scope, companies, search).await?;
@@ -165,13 +165,17 @@ impl Shipments {
         search: &str,
     ) -> Result<Matches> {
         let mut found = Matches::default();
-        let size = self.list.page_size;
+        let size = self.list.page_size.max(1);
         for &company_id in companies {
-            let offset = self.list.offset().saturating_sub(found.total);
+            let offset = self
+                .list
+                .offset()
+                .min(i64::MAX as u64)
+                .saturating_sub(found.total);
             let mut query = ExternalShipmentQuery {
                 company_id,
                 search,
-                page: offset / size + 1,
+                page: (offset / size).saturating_add(1),
                 page_size: size,
             };
             let Some(page) = core
@@ -186,7 +190,9 @@ impl Shipments {
                 found.warn(warning);
             }
             found.total = found.total.saturating_add(page.total);
-            let needed = (size - found.orders.len() as u64).min(page.total.saturating_sub(offset));
+            let needed = size
+                .saturating_sub(found.orders.len() as u64)
+                .min(page.total.saturating_sub(offset));
             if needed == 0 {
                 continue;
             }
@@ -199,7 +205,7 @@ impl Shipments {
                 .collect();
             // A combined page can start partway through a company's page.
             if skip > 0 && orders.len() < needed as usize {
-                query.page += 1;
+                query.page = query.page.saturating_add(1);
                 if let Some(next) = core
                     .warehouse
                     .external_shipments(client, scope, query)
