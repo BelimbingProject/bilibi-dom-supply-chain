@@ -6,6 +6,7 @@
 //! recovery and currency-scaled maintenance.
 use crate::agent::Browser;
 use crate::overdue_orders::render_page;
+mod eight_lines;
 mod stale_form;
 pub(crate) mod workflow;
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
@@ -288,6 +289,18 @@ pub(crate) async fn run_proofs(
     )
     .await?;
 
+    eight_lines::check_eight(
+        db,
+        services,
+        &logged_manager,
+        &manager_login.token,
+        co,
+        crate::COMPANY,
+        sup.id,
+        None,
+    )
+    .await?;
+
     let fenced = saved(
         purchasing
             .create_return(
@@ -373,6 +386,17 @@ pub(crate) async fn run_proofs(
         .ok_or(Error::Internal)?
         .to_owned();
     let policy_id = publish_rule(db, services, admin, co).await?;
+    eight_lines::check_eight(
+        db,
+        services,
+        &logged_manager,
+        &manager_login.token,
+        co,
+        crate::COMPANY,
+        sup.id,
+        Some(admin),
+    )
+    .await?;
     submit_op[0].input["expected"] = json!(before_rule_token);
     check(
         plans

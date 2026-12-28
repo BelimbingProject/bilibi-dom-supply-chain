@@ -100,8 +100,9 @@ admin confirm two more requests, Forklift service and Pallet wrap, which stay ap
 The same fixture also runs the H7 amendment operation through the registry and plan services. It checks that preview leaves records unchanged and that amendment requires view access. It covers header and line changes, sent orders, retries, revoked grants and field errors. Changed tax rates appear in a fresh preview, and a second amendment of the same order in one plan rolls back both writes. The parity walkthrough saves one supplier from a browser session and another from an AI Connect connection, compares their saved values and audit history, and checks a plan that also writes Receiving tolerance. Session credentials are never printed.
 
 The [purchase-return walkthrough](fixtures/walkthrough/src/return_review.rs)
-exercises direct posting, Workflow review, stale previews, and quantity
-reservations after receipt corrections and rule withdrawal.
+exercises direct posting, Workflow review, stale previews, quantity
+reservations after receipt corrections and rule withdrawal, and the multi-line
+return form (including under a published approval rule).
 
 The S5 continuation uses the Receiving facade for mixed accepted/rejected deliveries, draft replacement, cancellation, posting and reversal; exact decimal inputs, tolerance boundaries and changes between draft and post; competing concurrent deliveries; revoked grants, tenant/company isolation, impersonation and archived companies; net summaries and posting cursors. It forces a late outbox failure and a Purchasing reversal refusal to verify rollback of business records, history, audit and events. A 101-line Unicode receipt proves bounded, complete per-line events without imposing a receipt line limit. SQL probes verify retained evidence cannot be rewritten, deleted or truncated.
 
