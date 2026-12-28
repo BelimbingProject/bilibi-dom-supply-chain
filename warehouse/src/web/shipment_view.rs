@@ -140,13 +140,13 @@ impl Shipments {
             return Ok(());
         }
         let client = db.get().await?;
-        let mut matches = self.lookup(core, &client, scope, companies, search).await?;
+        let mut matches = self.lookup(core, client, scope, companies, search).await?;
         if self
             .list
             .clamp_to_last_page(matches.total.div_ceil(self.list.page_size.max(1)), true)
             && matches.total > 0
         {
-            matches = self.lookup(core, &client, scope, companies, search).await?;
+            matches = self.lookup(core, client, scope, companies, search).await?;
         }
         if !matches.orders.is_empty() {
             let locale = core.locales.resolve(&**client, scope, None).await?.locale;

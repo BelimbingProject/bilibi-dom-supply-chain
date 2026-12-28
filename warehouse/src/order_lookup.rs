@@ -60,7 +60,7 @@ impl Warehouse {
             "DESC"
         };
         let labels = if !search.is_empty() || column == Some("customer") {
-            self.order_customers(&**client, scope, companies).await?
+            self.order_customers(client, scope, companies).await?
         } else {
             Value::Array(Vec::new())
         };

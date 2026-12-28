@@ -74,7 +74,7 @@ pub(crate) async fn resolve_customers(
         return Ok(CustomerNames::default());
     }
     let client = db.get().await?;
-    resolve_customers_on(parties, &**client, scope, refs).await
+    resolve_customers_on(parties, client, scope, refs).await
 }
 
 pub(crate) async fn resolve_customers_on(
