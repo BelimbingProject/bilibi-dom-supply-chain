@@ -1,7 +1,7 @@
 //! "Choose picking location" modal used when creating a picking list from a
 //! confirmed sales order before a default picking location is set.
 use super::{calls, or_empty, picking_address, Core};
-use crate::ConfirmedSalesOrder;
+use crate::order_lookup::OpenOrder;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, Field, InputKind};
@@ -103,28 +103,24 @@ pub(super) async fn start_from_sales_order(
     scope: &Scope,
     credential: &str,
     key: &str,
-    sales_orders: &[ConfirmedSalesOrder],
+    sales_orders: &[OpenOrder],
 ) -> Result<SalesOrderPickOutcome> {
-    let parts: Vec<&str> = key.split(':').collect();
-    let (Some(cid), Some(so_id)) = (
-        parts.first().and_then(|s| s.parse::<i64>().ok()),
-        parts.get(1).and_then(|s| s.parse::<i64>().ok()),
-    ) else {
+    let Some(order) = sales_orders
+        .iter()
+        .find(|order| key == format!("{}:{}", order.company_id, order.sales_order_id))
+    else {
         return Ok(SalesOrderPickOutcome::Error(
-            "Invalid sales order selection.".into(),
+            "Choose an open confirmed sales order.".into(),
         ));
     };
+    let (cid, so_id) = (order.company_id, order.sales_order_id);
     let loc = core
         .warehouse
         .get_default_picking_location(db, scope, cid)
         .await?
         .unwrap_or_default();
     if loc.is_empty() {
-        let sales_order_number = sales_orders
-            .iter()
-            .find(|o| o.company_id == cid && o.sales_order_id == so_id)
-            .map(|o| o.sales_order_number.clone())
-            .unwrap_or_else(|| format!("#{so_id}"));
+        let sales_order_number = order.sales_order_number.clone();
         let known = or_empty(core.warehouse.list_location_codes(db, scope, cid).await)?;
         let factory_locations = core.resolve_locations(db, scope, &[cid]).await;
         let mut by_code: BTreeMap<String, String> = BTreeMap::new();

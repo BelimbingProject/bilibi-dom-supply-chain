@@ -19,6 +19,7 @@ mod picking_lists;
 mod picking_so_modal;
 mod picking_view;
 mod record_actions;
+mod shipment_view;
 
 use crate::display_names::{resolve_customers, resolve_locations, CustomerNames, LocationNames};
 use crate::{PackingStatus, PickingStatus, TransferStatus, Warehouse};

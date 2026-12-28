@@ -16,7 +16,7 @@ use std::collections::HashMap;
 const REQUESTER: i64 = 3;
 const BUYER: i64 = 7;
 
-async fn job(
+pub(super) async fn job(
     db: &mut Db,
     ctx: &WalkthroughContext,
     user: i64,
@@ -72,7 +72,7 @@ fn forbidden<T>(result: Result<T>, risk: &str) {
     assert!(matches!(result, Err(Error::Forbidden)), "{risk}");
 }
 
-async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Result<Scope> {
+pub(super) async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Result<Scope> {
     ctx.services
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**db.get().await?, TENANT, user, "walkthrough".into())

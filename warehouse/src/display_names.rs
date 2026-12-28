@@ -9,6 +9,7 @@ use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_tenancy::{PartyProofs, Scope, PARTY_CODE_LOOKUP_LIMIT};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
+use tokio_postgres::Client;
 
 const FACTORY_LOCATION_LIST: &str = "factory.inventory.location.list";
 const FACTORY_LOCATION_LIMIT: i64 = 500;
@@ -72,6 +73,19 @@ pub(crate) async fn resolve_customers(
     if refs.is_empty() {
         return Ok(CustomerNames::default());
     }
+    let client = db.get().await?;
+    resolve_customers_on(parties, client, scope, refs).await
+}
+
+pub(crate) async fn resolve_customers_on(
+    parties: &PartyProofs,
+    client: &Client,
+    scope: &Scope,
+    refs: &[(Option<&str>, Option<i64>, Option<&str>)],
+) -> Result<CustomerNames> {
+    if refs.is_empty() {
+        return Ok(CustomerNames::default());
+    }
     let mut party_keys: BTreeSet<(&'static str, i64)> = BTreeSet::new();
     for &(kind, id, _) in refs {
         if let (Some(k), Some(pid)) = (normalize_kind(kind), id.filter(|id| *id > 0)) {
@@ -80,26 +94,27 @@ pub(crate) async fn resolve_customers(
     }
 
     let mut names = CustomerNames::default();
-    let client = db.get().await?;
-    for (k, pid) in party_keys {
-        let party = match k {
-            "company" => OrganisationId::new(pid).ok().map(PartyId::Organisation),
-            "person" => PersonId::new(pid).ok().map(PartyId::Person),
+    let keys: Vec<_> = party_keys
+        .into_iter()
+        .filter_map(|(kind, id)| match kind {
+            "company" => OrganisationId::new(id).ok().map(PartyId::Organisation),
+            "person" => PersonId::new(id).ok().map(PartyId::Person),
             _ => None,
-        };
-        let Some(party) = party else {
-            continue;
-        };
-        match parties.party_identity(&**client, scope, party).await {
-            Ok(ident) => {
-                let display = ident.name.trim();
-                if !display.is_empty() {
-                    names.by_party.insert((k, pid), display.to_owned());
+        })
+        .collect();
+    match parties.party_identities(client, scope, &keys).await {
+        Ok(found) => {
+            for ident in found {
+                let name = ident.name.trim();
+                if !name.is_empty() {
+                    names
+                        .by_party
+                        .insert((ident.record_kind(), ident.record_id()), name.to_owned());
                 }
             }
-            Err(Error::NotFound | Error::Forbidden) => {}
-            Err(err) => return Err(err),
         }
+        Err(Error::NotFound | Error::Forbidden) => {}
+        Err(err) => return Err(err),
     }
 
     let mut codes: BTreeSet<String> = BTreeSet::new();
@@ -114,14 +129,12 @@ pub(crate) async fn resolve_customers(
             .map(str::trim)
             .filter(|c| !c.is_empty() && c.chars().count() <= 255 && !c.contains('\0'))
         {
-            if codes.len() < PARTY_CODE_LOOKUP_LIMIT {
-                codes.insert(c.to_owned());
-            }
+            codes.insert(c.to_owned());
         }
     }
-    if !codes.is_empty() {
-        let list: Vec<String> = codes.into_iter().collect();
-        match parties.parties_by_codes(&**client, scope, &list).await {
+    let list: Vec<String> = codes.into_iter().collect();
+    for chunk in list.chunks(PARTY_CODE_LOOKUP_LIMIT) {
+        match parties.parties_by_codes(client, scope, chunk).await {
             Ok(found) => {
                 for ident in found {
                     let display = ident.name.trim();

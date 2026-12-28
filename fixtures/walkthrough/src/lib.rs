@@ -1761,3 +1761,6 @@ pub async fn run_job_roles(url: &str) -> Result<()> {
     let ctx = bootstrap(url).await?;
     job_roles::run(&ctx, &mut ctx.pool.open()).await
 }
+
+mod shipment_lookup;
+pub use shipment_lookup::run_shipment_lookup;

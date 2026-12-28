@@ -100,3 +100,51 @@ The packing draft starts with a package per unpacked lot. Move a lot to another 
 - **Detail pages:** `/supply-chain/picking-lists/{id}` (sequenced pick lines, lot allocations, packing list creation, draft edit, cancel, history) and `/supply-chain/packing-lists/{id}` (packages, packed lot items, edit shipping details, edit packages, complete packing, cancel, history, and PDF print link).
 - **Global search & records:** registers `supply_chain.warehouse.picking_list` and `supply_chain.warehouse.packing_list` in `base/grid`, `base/records`, and `base/search`.
 - **AI Connect (`/api/v1`, `/mcp`):** `supply_chain.warehouse.picking_location.{get,configure}`, `supply_chain.warehouse.sales_order.list`, `supply_chain.warehouse.picking_list.{list,get,create,update,pick,cancel}`, and `supply_chain.warehouse.packing_list.{list,get,create,update,complete,cancel}`. `picking_list.{update,pick,cancel}` and `packing_list.{update,complete,cancel}` enforce `expected_revision`.
+
+## Upgrade notes for agents
+
+Confirmed sales orders searches the full set of open orders by number, customer
+code and customer name. Existing installations need no schema, permissions or
+configuration changes. Without a reader the page shows only Warehouse orders.
+
+To add read-only shipment comparisons from an Extension:
+
+1. Mount this revision and depend on the mounted
+   `bilibi-supply-chain-warehouse` crate from the Extension adapter. Use its
+   exported types in [external_shipments.rs](src/external_shipments.rs).
+2. Implement `ExternalShipmentProvider::read`. Return an `ExternalShipmentFuture`
+   using the borrowed PostgreSQL client and sealed scope. Recheck
+   `bilibi_company::authorize_work_target(client, scope, query.company_id, VIEW)`
+   and any source permissions. Read only the caller's tenant and that company.
+   Return `Ok(None)` for a hidden source, including when the reader lacks access.
+3. Filter by the trimmed search text, including the external order number and
+   customer PO. With no search, list all visible shipments. Count matches before
+   paging and sort deterministically. Return `Ok(Some(ExternalShipmentPage { total,
+   warning, orders }))` for the requested one-based page and page size. Keep the
+   total even for an empty page. Warehouse combines companies in name order and
+   pages shipments independently of the open orders.
+4. Fill each `ExternalShipment` with reader-safe text, read and comparison times,
+   and `ExternalShipmentLine` quantities in the line's unit. Include each
+   `PostedSlip` number and quantity. The optional linked order key is display
+   text only. Signal an unavailable, stale or incomplete comparison with
+   `ShipmentWarning` so the page can distinguish a warning from a true miss.
+5. Register one contribution in the Extension module using its own provenance.
+   The [fixture adapter](../fixtures/walkthrough/src/shipment_provider.rs)
+   illustrates the contract.
+
+```rust
+inventory::submit! {
+    Contribution::new(
+        EXTERNAL_SHIPMENTS, "example/reader.shipments", provenance!(),
+        &ExternalShipments { provider: &Reader },
+    )
+}
+```
+
+Only a displayed open Warehouse order can start a pick. The comparison never
+supplies a draft or changes submission checks, allocations or events.
+
+Run `cargo run -p bilibi-supply-chain-walkthrough --bin shipment-lookup` with
+`BILIBI_ENV=development` and `DATABASE_URL` pointing at a fresh disposable
+database. Run the `warehouse` binary on another fresh database for picking
+without a provider.

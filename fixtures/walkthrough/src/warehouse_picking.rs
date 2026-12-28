@@ -156,7 +156,12 @@ pub(crate) async fn exercise_picking_and_packing(
         .await?;
     check(
         orders_body.html.contains("pick-so-999")
-            && orders_body.html.contains("Create picking list"),
+            && orders_body.html.contains("Create picking list")
+            && orders_body
+                .html
+                .contains("Search orders by number or customer")
+            && !orders_body.html.contains("external order number")
+            && !orders_body.html.contains("External shipments"),
         "confirmed sales orders tab renders Create picking list row action",
     )?;
     let open_modal = json!({
@@ -263,6 +268,14 @@ pub(crate) async fn exercise_picking_and_packing(
         "Walkthrough Gasket 100",
         Decimal::from(10),
     )
+    .await?;
+    // The new order must be in the displayed native results before picking it.
+    live.update(LiveRequest {
+        db,
+        scope: manager,
+        credential,
+        input: LiveInput::Refresh,
+    })
     .await?;
     let one_click = json!({
         "type": "create_from_sales_order",

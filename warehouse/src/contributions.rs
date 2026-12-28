@@ -116,7 +116,11 @@ inventory::submit! {
             Service {
                 id: SERVICE,
                 factory: |s| {
+                    let modules = bilibi_module_registry::discover()?;
+                    let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
                     let warehouse = Arc::new(Warehouse {
+                        shipments: catalog.entries::<crate::ExternalShipments>(crate::EXTERNAL_SHIPMENTS)?
+                            .first().map(|entry| entry.get()).transpose()?,
                         mutations: s.get::<MutationBoundary>("base/database.mutations")?,
                         events: s.get::<Events>(bilibi_events::SERVICE)?,
                         settings: s.get::<Settings>("base/settings.store")?,
