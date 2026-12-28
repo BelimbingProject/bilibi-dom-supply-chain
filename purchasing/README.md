@@ -736,6 +736,9 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
   "supplier_party_id": 17,
   "currency_code": "MYR",
   "order_status": "submitted",
+  "subtotal": "77.06",
+  "tax_total": "4.62",
+  "total": "81.68",
   "from_status": "approved",
   "amendment_count": 1,
   "order_event_id": 81,
@@ -747,6 +750,8 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
     "id": 101,
     "quantity": "3.2500",
     "unit_price": "17.1250",
+    "line_total": "55.66",
+    "tax_amount": "3.34",
     "currency_code": "MYR",
     "order_status": "submitted",
     "superseded_by_amendment_id": 16,
@@ -765,6 +770,21 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 - `snapshot_key` is `status:<order_event_id>`, `approved:<order_event_id>`, `amendment:<amendment_id>`, `return:<return_id>` (for a return that keeps status unchanged), or `received:<seq>` (for a receipt or reversal that keeps status unchanged), respectively. The Base idempotency key is `<snapshot_key>:line:<line_id>` (line `0` for the empty part). Together with tenant and publisher it identifies one immutable fact. Repeated API calls are still judged by the facade's transition/count rules, not treated as new approvals or amendments.
 - These are lifecycle snapshots, not a continuously updated draft mirror. A returned draft can delete/replace lines without an amendment. Consumers needing exact snapshot membership must reconcile all parts of a completed batch, identified by tenant, publisher, event name and `snapshot_key`. Commit/stage incomplete parts successfully: refusing an early part while waiting for later parts would block them behind it.
 - Delivery is at least once and ordered per subscriber, tenant, **publisher** and subject. Using `order:<id>` in both Purchasing and Receiving does not order the two publishers together; Payables must tolerate a receipt arriving before its order fact. New subscribers replay retained events through Base Events; an absent Finance subscriber does not block Purchasing. Consumers own their serde types and projection; the JSON contract is the only dependency. See the Platform's `apps/base/events/README.md` for delivery, grants and replay.
+
+### Upgrade notes for agents
+
+Keep subscribing to version 1 of all three order events. New snapshots add
+five exact decimal strings in the order currency. Read `lines[].line_total`
+for the line amount before tax at the agreed price and `lines[].tax_amount`
+for its tax. Each superseded line keeps its own amounts. To show the order
+page’s figures, read `subtotal`, `tax_total` and `total` once per snapshot.
+Every part repeats these current order amounts, including parts for replaced
+lines. Use `total` as published because older orders can retain a total that
+differs from the sum of rounded lines.
+
+Existing readers can ignore the additions. Make the five fields optional
+when reading earlier v1 events. Replaying those events leaves the amounts
+unknown until a new snapshot arrives. No migration is required.
 
 ### Refresh existing order suppliers
 
