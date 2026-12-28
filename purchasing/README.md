@@ -60,7 +60,7 @@ records; the schema is private.
 | `browse_price_agreements` | `supply-chain.purchasing.view` | One page of agreements plus the count. Search matches supplier name, supplier code or item reference. `list_price_agreements` stays capped |
 | `browse_requests` | `supply-chain.purchasing.requests.view` | One page of requests with lines plus the count. Search matches number, title, category or a line description. `list_requests` stays capped |
 | `browse_returns` | `supply-chain.purchasing.view` | One page of returns with lines plus the count. Search matches return number, order number or reason. `list_returns` stays capped |
-| `browse_delivery_notices` | `supply-chain.purchasing.view` | One page of notices for one company plus the count. Search matches notice number, order number, supplier, reference or forwarder. `list_delivery_notices` stays capped |
+| `browse_delivery_notices` | `supply-chain.purchasing.view` | One page of notices for one company plus the count. Search matches notice number, order number, supplier, reference or forwarder. |
 | `get_delivery_notice` | `supply-chain.purchasing.view` | One notice with lines, history and freight bills, or `None` |
 | `open_notice_document` | `supply-chain.purchasing.view` | Opens one delivery document PDF stream on a company's notice for reading, or `Error::NotFound` |
 | `supplier_ids_matching` | `supply-chain.purchasing.view` | Supplier ids whose name or code matches the search. A blank search matches nothing |

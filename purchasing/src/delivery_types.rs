@@ -290,24 +290,6 @@ pub struct FreightChanges {
     pub notes: Option<String>,
 }
 
-/// Which delivery notices a staff list returns: one status or all of them,
-/// one order or every order, and at most `limit`.
-#[derive(Clone, Copy, Debug)]
-pub struct DeliveryQuery {
-    pub status: Option<DeliveryStatus>,
-    pub order_id: Option<i64>,
-    pub limit: i64,
-}
-impl Default for DeliveryQuery {
-    fn default() -> Self {
-        Self {
-            status: None,
-            order_id: None,
-            limit: crate::DEFAULT_LIMIT,
-        }
-    }
-}
-
 /// The four document slots on a delivery notice.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,

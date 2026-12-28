@@ -232,42 +232,6 @@ pub(crate) async fn list(
     Ok(goods)
 }
 
-/// Returns in every positive `companies` id. An empty slice reads nothing.
-/// Company 0 is never queried.
-pub(crate) async fn list_in(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    companies: &[i64],
-    query: ReturnQuery,
-) -> Result<Vec<GoodsReturn>> {
-    if companies.is_empty() {
-        return Ok(Vec::new());
-    }
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::NotFound);
-    }
-    let limit = query.limit.clamp(1, MAX_LIMIT);
-    let status = query.status.map(ReturnStatus::as_str);
-    let rows = client
-        .query(
-            &format!(
-                "SELECT {COLUMNS} FROM supply_chain_purchasing_returns \
-                 WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
-                   AND ($3::text IS NULL OR status=$3) AND ($4::bigint IS NULL OR order_id=$4) \
-                 ORDER BY inserted_at DESC, id DESC LIMIT $5"
-            ),
-            &[&tenant, &companies, &status, &query.order_id, &limit],
-        )
-        .await?;
-    let mut goods = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let mut one = from_row(row)?;
-        one.lines = lines_of(client, tenant, one.id).await?;
-        goods.push(one);
-    }
-    Ok(goods)
-}
-
 const RETURN_COLUMNS: &str = "r.id,r.return_number,r.order_id,r.status,r.reason,r.created_by_user_id,r.created_by_impersonator_id,r.submitted_by_user_id,r.submitted_at,r.posted_by_user_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,(SELECT o.order_number FROM supply_chain_purchasing_orders o WHERE o.id=r.order_id AND o.company_id=r.company_id AND o.tenant_id=r.tenant_id),r.company_id,r.version,r.approval_request_id,r.approval_pending";
 
 fn return_sort(browse: &crate::ListBrowse) -> String {
