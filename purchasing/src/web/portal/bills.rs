@@ -94,7 +94,7 @@ impl PortalPage {
             },
             Err(error) => Outcome::Refused(Refusal::Invalid(vec![error])),
         };
-        self.report(outcome);
+        self.report(outcome, "saved");
         Ok(())
     }
 
@@ -114,7 +114,8 @@ impl PortalPage {
             reference: Some(posted(payload, "reference")),
             notes: Some(posted(payload, "notes")),
         };
-        let outcome = if posted(payload, "action") == "submit" {
+        let submitting = posted(payload, "action") == "submit";
+        let outcome = if submitting {
             self.purchasing
                 .portal_submit_freight_bill(db, portal, id, &changes)
                 .await?
@@ -126,7 +127,12 @@ impl PortalPage {
         self.bill_refusals.remove(&id);
         let mut draft = Draft::posted(payload);
         let retain = matches!(&outcome, Outcome::Refused(Refusal::Invalid(_)));
-        Self::feedback(&mut self.flash, &mut draft, outcome);
+        Self::feedback(
+            &mut self.flash,
+            &mut draft,
+            outcome,
+            if submitting { "submitted" } else { "saved" },
+        );
         if retain {
             self.bill_refusals.insert(id, draft);
         }
@@ -327,5 +333,37 @@ mod tests {
         assert_eq!(input.notes, "Second shipment");
         assert_eq!(draft.errors("amount"), ["Too many decimal places"]);
         assert!(Draft::default().new_bill().is_err());
+    }
+
+    #[test]
+    fn feedback_names_the_completed_portal_action() {
+        let mut flash = super::super::super::Flash::default();
+        let mut draft = Draft::default();
+        let bill = FreightBill {
+            id: 1,
+            company_id: 1,
+            bill_number: 7,
+            notice_id: 2,
+            notice_number: 3,
+            forwarder_id: 4,
+            forwarder_code: "FWD".into(),
+            status: FreightStatus::Submitted,
+            currency_code: "MYR".into(),
+            minor_units: 2,
+            amount: rust_decimal::Decimal::new(10000, 2),
+            reference: None,
+            notes: None,
+            version: 2,
+            submitted_at: None,
+            decided_at: None,
+            decision_reason: None,
+            decided_by_user_id: None,
+            created_by_user_id: 5,
+            inserted_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+            events: Vec::new(),
+        };
+        PortalPage::feedback(&mut flash, &mut draft, Outcome::Saved(bill), "submitted");
+        assert_eq!(flash.map().success, "Freight bill #7 submitted.");
     }
 }

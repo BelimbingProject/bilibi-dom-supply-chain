@@ -90,7 +90,7 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
     render(&table)
 }
 
-fn delivery_badge(status: DeliveryStatus) -> Result<Html> {
+pub(super) fn delivery_badge(status: DeliveryStatus) -> Result<Html> {
     let kind = match status {
         DeliveryStatus::Submitted => BadgeKind::Warning,
         DeliveryStatus::Accepted => BadgeKind::Success,
@@ -100,7 +100,7 @@ fn delivery_badge(status: DeliveryStatus) -> Result<Html> {
     render(&Badge::status(kind, &super::orders::label(status.as_str())))
 }
 
-fn freight_badge(status: FreightStatus) -> Result<Html> {
+pub(super) fn freight_badge(status: FreightStatus) -> Result<Html> {
     let kind = match status {
         FreightStatus::Submitted => BadgeKind::Warning,
         FreightStatus::Accepted => BadgeKind::Success,
@@ -286,7 +286,7 @@ impl PortalPage {
                 if let Outcome::Saved(notice) = &outcome {
                     self.redirect = Some(format!("/portal/supply-chain/notices/{}", notice.id));
                 }
-                self.report(outcome);
+                self.report(outcome, "saved");
             }
             "save_notice" if self.operation == "notice" => {
                 self.form = Draft::posted(payload);
@@ -294,7 +294,8 @@ impl PortalPage {
                     expected_version: Some(Draft::version(payload)?),
                     ..self.form.changes()
                 };
-                let outcome = if posted(payload, "action") == "submit" {
+                let submitting = posted(payload, "action") == "submit";
+                let outcome = if submitting {
                     self.purchasing
                         .portal_submit_notice(db, portal, self.id, &changes)
                         .await?
@@ -303,14 +304,14 @@ impl PortalPage {
                         .portal_update_notice(db, portal, self.id, &changes)
                         .await?
                 };
-                self.report(outcome);
+                self.report(outcome, if submitting { "submitted" } else { "saved" });
             }
             "cancel_notice" if self.operation == "notice" => {
-                let outcome = self
+                let out = self
                     .purchasing
                     .portal_cancel_notice(db, portal, self.id)
                     .await?;
-                self.report(outcome);
+                self.report(out, "cancelled");
             }
             "upload_document" if self.operation == "notice" => {
                 let document = DeliveryDocumentKind::parse(&posted(payload, "document_kind"))
@@ -333,9 +334,7 @@ impl PortalPage {
                     )
                     .await
                 {
-                    Ok(outcome) => {
-                        Self::feedback(&mut self.flash, &mut Draft::default(), outcome);
-                    }
+                    Ok(out) => Self::feedback(&mut self.flash, &mut Draft::default(), out, "saved"),
                     Err(Error::Refused(message)) => self.flash.error(message),
                     Err(error) => return Err(error),
                 }
@@ -354,14 +353,14 @@ impl PortalPage {
         Ok(())
     }
 
-    fn report<T: Named>(&mut self, outcome: Outcome<T>) {
-        Self::feedback(&mut self.flash, &mut self.form, outcome);
+    fn report<T: Named>(&mut self, outcome: Outcome<T>, verb: &str) {
+        Self::feedback(&mut self.flash, &mut self.form, outcome, verb);
     }
 
-    fn feedback<T: Named>(flash: &mut super::Flash, form: &mut Draft, outcome: Outcome<T>) {
-        match outcome {
+    fn feedback<T: Named>(flash: &mut super::Flash, form: &mut Draft, out: Outcome<T>, verb: &str) {
+        match out {
             Outcome::Saved(value) => {
-                flash.success(format!("{} #{} saved.", value.noun(), value.number()));
+                flash.success(format!("{} #{} {verb}.", value.noun(), value.number()));
                 *form = Draft::default();
             }
             Outcome::Refused(Refusal::Invalid(errors)) => {
