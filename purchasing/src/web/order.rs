@@ -586,6 +586,12 @@ impl OrderPage {
                 "confirmed_on" => a.confirmed_on.cmp(&b.confirmed_on),
                 _ => a.line_number.cmp(&b.line_number),
             });
+            // Undated lines stay last in both directions.
+            match self.lines.list.sort_by.as_deref() {
+                Some("requested_on") => lines.sort_by_key(|l| l.requested_on.is_none()),
+                Some("confirmed_on") => lines.sort_by_key(|l| l.confirmed_on.is_none()),
+                _ => {}
+            }
             let rows = lines
                 .into_iter()
                 .map(|l| {

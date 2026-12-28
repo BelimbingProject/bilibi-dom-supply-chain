@@ -750,7 +750,67 @@ pub(super) async fn split_deliveries(
         "reversing the receipt restores only the correct line",
     )?;
     check_paste_dates(db, services, manager).await?;
+    check_date_sort(db, services, manager, supplier).await?;
     println!("Split delivery: /supply-chain/purchase-orders/{id}");
+    Ok(())
+}
+
+/// Sorting order lines by a date keeps the undated ones last, in line order,
+/// whichever way the dates run.
+async fn check_date_sort(db: &mut Db, services: &Services, scope: &Scope, supplier: i64) -> Result<()> {
+    use buying::NewOrder;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let pages = services
+        .get::<PageService<Scope, bilibi_database::Error>>("supply_chain/purchasing.pages")?;
+    let line = |name: &str, day: Option<&str>| NewOrderLine {
+        requested_on: day.map(Into::into),
+        confirmed_on: day.map(Into::into),
+        ..order_line(name, "1", "box", "2.50", None)
+    };
+    let draft = NewOrder {
+        supplier_id: Some(supplier),
+        currency_code: "MYR".into(),
+        reference: "Date sort".into(),
+        lines: vec![
+            line("Undated first", None),
+            line("Later", Some("2030-02-01")),
+            line("Undated second", None),
+            line("Sooner", Some("2030-01-01")),
+        ],
+        ..NewOrder::default()
+    };
+    let id = bought(p.create_order(db, scope, COMPANY, &draft).await?)?.id;
+    let path = HashMap::from([("id".into(), id.to_string())]);
+    for column in ["requested_on", "confirmed_on"] {
+        for (direction, dated) in [("asc", ["Sooner", "Later"]), ("desc", ["Later", "Sooner"])] {
+            let query = HashMap::from([
+                ("lines_sort".into(), column.into()),
+                ("lines_dir".into(), direction.into()),
+            ]);
+            let html = pages
+                .0
+                .render(PageRequest {
+                    operation: "order",
+                    scope: Some(scope),
+                    path: &path,
+                    query: &query,
+                    body: &[],
+                    framed: false,
+                    db,
+                })
+                .await?
+                .html;
+            let at: Vec<_> = dated
+                .into_iter()
+                .chain(["Undated first", "Undated second"])
+                .map(|name| html.find(name))
+                .collect();
+            check(
+                at.iter().all(Option::is_some) && at.is_sorted(),
+                &format!("{column} {direction} keeps undated lines last"),
+            )?;
+        }
+    }
     Ok(())
 }
 
