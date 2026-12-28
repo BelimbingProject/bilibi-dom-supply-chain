@@ -14,7 +14,7 @@
 <div id="order-picker" class="p-4">
 {{ picker }}
 {%- if let Some(note) = note %}
-<div id="order-picker-empty" class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+<div id="order-picker-empty" class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
 {%- if !actions.is_empty() %}<div id="order-picker-actions" class="flex flex-wrap gap-2">{{ actions }}</div>{% endif %}
 <p class="text-sm text-ink-muted">{{ note }}</p>
 </div>
