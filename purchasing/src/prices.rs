@@ -328,36 +328,6 @@ pub(crate) async fn list(
     rows.iter().map(from_row).collect()
 }
 
-/// Agreements in every positive `companies` id. An empty slice reads nothing.
-/// Company 0 is never queried.
-pub(crate) async fn list_in(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    companies: &[i64],
-    supplier_id: Option<i64>,
-    limit: i64,
-) -> Result<Vec<PriceAgreement>> {
-    if companies.is_empty() {
-        return Ok(Vec::new());
-    }
-    if companies.iter().any(|company| *company < 1) {
-        return Err(bilibi_database::Error::NotFound);
-    }
-    let limit = limit.clamp(1, MAX_LIMIT);
-    let sql = format!(
-        "SELECT {COLUMNS} FROM supply_chain_purchasing_price_agreements \
-         WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 \
-           AND ($3::bigint IS NULL OR supplier_id=$3) \
-         ORDER BY supplier_id, external_item_ref, currency_code, min_quantity, effective_on DESC LIMIT $4"
-    );
-    client
-        .query(&sql, &[&tenant, &companies, &supplier_id, &limit])
-        .await?
-        .iter()
-        .map(from_row)
-        .collect()
-}
-
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -677,32 +647,6 @@ impl Purchasing {
             company_id,
             supplier_id,
             after_id,
-            if limit == 0 { DEFAULT_LIMIT } else { limit },
-        )
-        .await
-    }
-
-    /// Price agreements in each company of `companies`. An empty slice returns
-    /// no rows. Company 0 is not found. Every id must be an operating company
-    /// where the actor holds [`VIEW`]. A current company is not required.
-    pub async fn list_price_agreements_in(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        companies: &[i64],
-        supplier_id: Option<i64>,
-        limit: i64,
-    ) -> Result<Vec<PriceAgreement>> {
-        if companies.is_empty() {
-            return Ok(Vec::new());
-        }
-        let client = db.get().await?;
-        crate::prove_companies(&**client, scope, companies, VIEW).await?;
-        list_in(
-            &**client,
-            scope.tenant(),
-            companies,
-            supplier_id,
             if limit == 0 { DEFAULT_LIMIT } else { limit },
         )
         .await

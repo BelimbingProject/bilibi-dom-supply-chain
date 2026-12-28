@@ -66,9 +66,9 @@ pub use contributions::{
 };
 pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
-    DeliveryQuery, DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges,
-    FreightEvent, FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill,
-    NoticeBalance, SupplierOrder,
+    DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges, FreightEvent,
+    FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill, NoticeBalance,
+    SupplierOrder,
 };
 pub use order_approval::{
     default_order_approval_rules, CASE as ORDER_APPROVAL_CASE, DECIDE as ORDER_APPROVAL_DECIDE,
@@ -768,27 +768,6 @@ impl Purchasing {
         let client = db.get().await?;
         authorize(&**client, scope, company_id, VIEW_REQUESTS).await?;
         requests::list(&**client, scope, company_id, query).await
-    }
-
-    /// Purchase requests in each company of `companies`. An empty slice returns
-    /// no rows. Company 0 is not found. Every id must be an operating company
-    /// where the actor holds [`VIEW_REQUESTS`]. A current company is not required.
-    pub async fn list_requests_in(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        companies: &[i64],
-        query: RequestQuery,
-    ) -> Result<Vec<Request>> {
-        if !(1..=MAX_LIMIT).contains(&query.limit) {
-            return Err(Error::Invalid);
-        }
-        if companies.is_empty() {
-            return Ok(Vec::new());
-        }
-        let client = db.get().await?;
-        prove_companies(&**client, scope, companies, VIEW_REQUESTS).await?;
-        requests::list_in(&**client, scope, companies, query).await
     }
 
     /// One purchase request with its lines and its status history, oldest
@@ -1504,20 +1483,6 @@ impl Purchasing {
             "supply_chain.purchasing.forwarder.update",
             |tx| forwarders::update(&mut tx, scope.tenant(), company_id, forwarder_id, changes)
         )
-    }
-
-    /// The company's delivery notices, newest number first, with lines,
-    /// history and freight bills. Capability [`VIEW`].
-    pub async fn list_delivery_notices(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        query: DeliveryQuery,
-    ) -> Result<Vec<DeliveryNotice>> {
-        let client = db.get().await?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        delivery::list_notices(&**client, scope, company_id, query).await
     }
 
     /// Staff accept or reject a submitted notice; a rejection needs a reason.

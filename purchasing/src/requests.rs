@@ -180,31 +180,17 @@ pub(crate) async fn list(
     company_id: i64,
     query: RequestQuery,
 ) -> Result<Vec<Request>> {
-    list_in(client, scope, &[company_id], query).await
-}
-
-/// Requests in every positive `companies` id, newest first. An empty slice
-/// reads nothing. Company 0 is never queried.
-pub(crate) async fn list_in(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    companies: &[i64],
-    query: RequestQuery,
-) -> Result<Vec<Request>> {
-    if companies.is_empty() {
-        return Ok(Vec::new());
-    }
-    if companies.iter().any(|company| *company < 1) {
+    if company_id < 1 {
         return Err(Error::NotFound);
     }
-    let full = full_view(client, scope, companies).await?;
+    let full = full_view(client, scope, &[company_id]).await?;
     let visible = visible_rows();
     let status = query.status.map(RequestStatus::as_str);
     let mut requests = client
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM supply_chain_purchasing_requests r \
-                 WHERE tenant_id=$1 AND {visible} AND company_id = ANY($4) AND company_id > 0 \
+                 WHERE tenant_id=$1 AND {visible} AND company_id = $4 \
                  AND ($5::text IS NULL OR status=$5) \
                  ORDER BY inserted_at DESC, id DESC LIMIT $6"
             ),
@@ -212,7 +198,7 @@ pub(crate) async fn list_in(
                 &scope.tenant(),
                 &scope.user(),
                 &full,
-                &companies,
+                &company_id,
                 &status,
                 &query.limit,
             ],

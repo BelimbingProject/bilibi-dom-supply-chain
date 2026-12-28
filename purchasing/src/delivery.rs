@@ -6,8 +6,7 @@
 //! further limited to the party ids its `PortalScope` binds (see
 //! `delivery_portal`), and a staff caller to the one company it authorized.
 use crate::delivery_types::{
-    DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryQuery, DeliveryStatus, NewDeliveryLine,
-    NewDeliveryNotice,
+    DeliveryEvent, DeliveryLine, DeliveryNotice, DeliveryStatus, NewDeliveryLine, NewDeliveryNotice,
 };
 use crate::validate::{date, optional_text, Checks, INVALID};
 use crate::{FieldError, OrderStatus, Outcome, Refusal};
@@ -264,31 +263,6 @@ pub(crate) async fn load_notice_details(
             .collect();
     }
     Ok(())
-}
-
-pub(crate) async fn list_notices(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-    query: DeliveryQuery,
-) -> Result<Vec<DeliveryNotice>> {
-    let tenant = scope.tenant();
-    let status = query.status.map(DeliveryStatus::as_str);
-    let mut notices = client
-        .query(
-            &format!(
-                "{NOTICE_SELECT} WHERE n.tenant_id=$1 AND n.company_id=$2 \
-                 AND ($3::text IS NULL OR n.status=$3) AND ($4::bigint IS NULL OR n.order_id=$4) \
-                 ORDER BY n.notice_number DESC LIMIT $5"
-            ),
-            &[&tenant, &company_id, &status, &query.order_id, &query.limit],
-        )
-        .await?
-        .iter()
-        .map(notice_from_row)
-        .collect::<Result<Vec<_>>>()?;
-    load_notice_details(client, scope, &mut notices, false, None).await?;
-    Ok(notices)
 }
 
 fn notice_sort(browse: &crate::ListBrowse) -> String {
