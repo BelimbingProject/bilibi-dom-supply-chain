@@ -27,7 +27,7 @@ fn kept<T>(outcome: Outcome<T>) -> Result<T> {
         _ => Err(Error::Invalid),
     }
 }
-async fn facts(db: &Db, order: i64, suffix: &str) -> Result<Vec<Value>> {
+pub(super) async fn facts(db: &Db, order: i64, suffix: &str) -> Result<Vec<Value>> {
     Ok(db.get().await?.query(
         "SELECT payload FROM base_events WHERE publisher='supply_chain/purchasing' AND subject=$1 AND name=$2 ORDER BY id",
         &[&format!("order:{order}"), &format!("supply_chain/purchasing.{suffix}")],
@@ -401,10 +401,16 @@ pub(super) async fn run(
             manager,
             COMPANY,
             sent.id,
-            &[ReceiptLine {
-                line_id: sent.lines[0].id,
-                quantity: decimal("0.5"),
-            }],
+            &[
+                ReceiptLine {
+                    line_id: sent.lines[0].id,
+                    quantity: decimal("0.5"),
+                },
+                ReceiptLine {
+                    line_id: sent.lines[1].id,
+                    quantity: decimal("2"),
+                },
+            ],
             decimal("0"),
         )
         .await?,
@@ -436,15 +442,48 @@ pub(super) async fn run(
             &NewGoodsReturn {
                 order_id: Some(sent.id),
                 reason: "S7 unchanged-status partial return".into(),
-                lines: vec![ReturnLineInput {
-                    order_line_id: sent.lines[0].id,
-                    quantity: "0.25".into(),
-                }],
+                lines: vec![
+                    ReturnLineInput {
+                        order_line_id: sent.lines[1].id,
+                        quantity: "1.2345".into(),
+                    },
+                    ReturnLineInput {
+                        order_line_id: sent.lines[0].id,
+                        quantity: "0.25".into(),
+                    },
+                ],
             },
         )
         .await?,
     )?;
+    check(
+        facts(db, sent.id, "goods_returned").await?.is_empty(),
+        "receipt reversal and draft return publish no goods_returned",
+    )?;
     kept(p.submit_return(db, manager, COMPANY, ret.id).await?)?;
+    let returned = facts(db, sent.id, "goods_returned").await?;
+    check(
+        returned.len() == 2
+            && ret.lines.iter().all(|line| {
+                let Some(order_line) = sent.lines.iter().find(|item| item.id == line.order_line_id)
+                else {
+                    return false;
+                };
+                returned.iter().any(|fact| {
+                    fact["company_id"] == COMPANY
+                        && fact["order_id"] == sent.id
+                        && fact["order_line_id"] == line.order_line_id
+                        && fact["return_id"] == ret.id
+                        && fact["return_number"] == ret.return_number
+                        && fact["return_line_id"] == line.id
+                        && fact["unit"] == order_line.unit
+                        && fact["quantity"]
+                            .as_str()
+                            .is_some_and(|s| decimal(s) == line.quantity)
+                })
+            }),
+        "each returned line publishes its own quantity and order unit",
+    )?;
     let after_return = facts(db, sent.id, "order_status_changed").await?;
     let return_key = format!("return:{}", ret.id);
     check(
@@ -466,8 +505,9 @@ pub(super) async fn run(
         matches!(
             p.submit_return(db, admin, COMPANY, ret.id).await?,
             Outcome::Refused(_)
-        ) && facts(db, sent.id, "order_status_changed").await?.len() == after_return.len(),
-        "re-posting return is refused and emits no duplicate snapshot",
+        ) && facts(db, sent.id, "order_status_changed").await?.len() == after_return.len()
+            && facts(db, sent.id, "goods_returned").await? == returned,
+        "re-posting a return emits neither a duplicate snapshot nor a second stock movement",
     )?;
 
     crate::order_review::withdraw_rule(db, services, admin, COMPANY).await?;

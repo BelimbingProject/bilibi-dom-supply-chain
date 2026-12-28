@@ -314,6 +314,9 @@ inventory::submit! {
     Contribution::new(EVENTS, crate::order_events::STATUS_CHANGED, provenance!(), &EventType { version: 1 })
 }
 inventory::submit! {
+    Contribution::new(EVENTS, crate::order_events::GOODS_RETURNED, provenance!(), &EventType { version: 1 })
+}
+inventory::submit! {
     Contribution::new(EVENTS, crate::party_sync::SUPPLIER_REGISTERED, provenance!(), &EventType { version: 1 })
 }
 

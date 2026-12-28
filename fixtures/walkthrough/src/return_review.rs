@@ -754,6 +754,11 @@ pub(crate) async fn run_proofs(
 
     // Approve while the competing draft is still open.
     let snaps_before_approve = outbox_snapshots(db, closed_order_id).await?.len();
+    let returned = crate::order_events::facts(db, closed_order_id, "goods_returned").await?;
+    check(
+        returned.len() == 1 && returned[0]["return_id"] == posted_direct.id,
+        "only the direct post on the closed order announced returned goods before approval",
+    )?;
     let approved_return = vote(
         db,
         services,
@@ -769,6 +774,11 @@ pub(crate) async fn run_proofs(
         .await?
         .ok_or(Error::NotFound)?;
     let snaps_after_approve = outbox_snapshots(db, closed_order_id).await?;
+    let returned = crate::order_events::facts(db, closed_order_id, "goods_returned").await?;
+    check(
+        returned.len() == 2 && returned[1]["return_id"] == approved_return.id,
+        "final approval announces the returned goods once",
+    )?;
     let return_snap_key = format!("return:{}", pending_across_withdraw.id);
     check(
         approved_return.status == ReturnStatus::Posted
