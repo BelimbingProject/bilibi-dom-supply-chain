@@ -10,13 +10,17 @@ use crate::money;
 use crate::order_events::{self};
 use crate::order_lifecycle::{self};
 use crate::orders::{self};
-use crate::{NewOrder, NewOrderCharge, NewOrderLine, Order, OrderFromRequest, MANAGE_ORDERS};
+use crate::{
+    NewOrder, NewOrderCharge, NewOrderLine, Order, OrderChanges, OrderFromRequest, MANAGE_ORDERS,
+};
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.order.create";
+pub(crate) const UPDATE: &str = "supply_chain.purchasing.order.update";
 pub(crate) const CREATE_FROM_REQUEST: &str = "supply_chain.purchasing.order.create_from_request";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.order.submit";
 pub(crate) const SEND: &str = "supply_chain.purchasing.order.send";
@@ -24,19 +28,32 @@ pub(crate) const CLOSE: &str = "supply_chain.purchasing.order.close";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.order.cancel";
 
 pub(crate) fn revision(order: &Order) -> String {
-    // A receipt can change line balances without updating the order header.
+    // Include header facts, charges and line balances so same-second draft
+    // edits and receipts always invalidate a stale revision.
     let received = order
         .lines
         .iter()
         .map(|line| (line.id, line.received_quantity))
         .collect::<Vec<_>>();
-    json!([
-        order.status.as_str(),
-        order.submitted_at,
-        order.updated_at,
-        received
-    ])
-    .to_string()
+    let charges = order.charges.iter().map(|c| c.id).collect::<Vec<_>>();
+    let digest = Sha256::digest(
+        json!([
+            order.status.as_str(),
+            order.version,
+            order.submitted_at,
+            order.updated_at,
+            order.supplier_id,
+            &order.currency_code,
+            &order.reference,
+            &order.notes,
+            &order.expected_on,
+            &order.custom_fields,
+            charges,
+            received
+        ])
+        .to_string(),
+    );
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(super) fn order_record(order: &Order) -> Value {
@@ -120,6 +137,20 @@ fn from_request(input: &Value) -> OrderFromRequest {
         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         ..OrderFromRequest::default()
+    }
+}
+
+fn order_changes(input: &Value) -> OrderChanges {
+    let text_opt = |field| input.get(field).and_then(Value::as_str).map(str::to_owned);
+    OrderChanges {
+        supplier_id: input["supplier_id"].as_i64(),
+        currency_code: text_opt("currency_code"),
+        reference: text_opt("reference"),
+        notes: text_opt("notes"),
+        expected_on: text_opt("expected_on"),
+        lines: input.get("lines").map(order_lines),
+        charges: input.get("charges").map(order_charges),
+        custom_fields: custom_fields(input),
     }
 }
 
@@ -270,6 +301,90 @@ async fn commit_create(
     saved(
         scope,
         order_lifecycle::create(tx, scope, company_id, &order).await,
+        |order| order_record(&order),
+    )
+}
+
+async fn preview_update(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let mut reviewed = review_record(
+        client,
+        scope,
+        input,
+        MANAGE_ORDERS,
+        "Edit draft purchase order",
+        "order_id",
+    )
+    .await?;
+    let company_id = id(input, "company_id")?;
+    let order_id = id(input, "order_id")?;
+    let current = current_order(client, scope, company_id, order_id).await?;
+    check_revision(input, &revision(&current))?;
+    let changes = order_changes(input);
+    let prepared = if let Some(tx) = client.transaction() {
+        order_lifecycle::prepare_update(tx, None, scope, company_id, &current, &changes).await
+    } else {
+        let sql = client.sql_client().await.map_err(db)?;
+        order_lifecycle::prepare_update(sql, None, scope, company_id, &current, &changes).await
+    }
+    .map_err(db)?;
+    let prepared = sql_refusal(scope, prepared)?;
+    if let Some(lines) = &prepared.lines {
+        let pricing = orders::pricing_revision(lines);
+        check_pricing(input, &pricing)?;
+        preview_order_lines(client, scope, &mut reviewed, lines, &prepared.currency_code).await?;
+        reviewed["pricing_revision"] = json!(pricing);
+    }
+    reviewed["supplier_id"] = json!(prepared.supplier_id);
+    reviewed["currency_code"] = json!(prepared.currency_code);
+    reviewed["reference"] = json!(prepared.header.reference);
+    reviewed["notes"] = json!(prepared.header.notes);
+    reviewed["expected_on"] = json!(prepared.header.expected_on);
+    reviewed["record"] = order_record(&current);
+    Ok(reviewed)
+}
+
+async fn commit_update(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Output> {
+    let company_id = id(input, "company_id")?;
+    let order_id = id(input, "order_id")?;
+    let changes = order_changes(input);
+    if !super::guard::open(tx, scope, company_id, MANAGE_ORDERS)
+        .await
+        .map_err(db)?
+    {
+        return Err(archived());
+    }
+    let current = orders::get(tx.sql(), scope, company_id, order_id)
+        .await
+        .map_err(db)?
+        .ok_or(bilibi_agent_api::Error::NotFound)?;
+    check_revision(input, &revision(&current))?;
+    if input.get("expected_pricing").is_some() && changes.lines.is_some() {
+        let prepared = order_lifecycle::prepare_update(
+            tx.sql(),
+            Some(tx.sql()),
+            scope,
+            company_id,
+            &current,
+            &changes,
+        )
+        .await
+        .map_err(db)?;
+        let prepared = sql_refusal(scope, prepared)?;
+        if let Some(lines) = &prepared.lines {
+            check_pricing(input, &orders::pricing_revision(lines))?;
+        }
+    }
+    saved(
+        scope,
+        order_lifecycle::update(tx, scope, company_id, order_id, &changes).await,
         |order| order_record(&order),
     )
 }
@@ -564,6 +679,7 @@ async fn commit_cancel(
 }
 
 agent_handler!(OrderCreate, preview_create, commit_create);
+agent_handler!(OrderUpdate, preview_update, commit_update);
 agent_handler!(
     OrderFromRequestOp,
     preview_from_request,
@@ -575,6 +691,7 @@ agent_handler!(OrderClose, preview_close, commit_close);
 agent_handler!(OrderCancel, preview_cancel, commit_cancel);
 
 pub(crate) static ORDER_CREATE: OrderCreate = OrderCreate;
+pub(crate) static ORDER_UPDATE: OrderUpdate = OrderUpdate;
 pub(crate) static ORDER_FROM_REQUEST: OrderFromRequestOp = OrderFromRequestOp;
 pub(crate) static ORDER_SUBMIT: OrderSubmit = OrderSubmit;
 pub(crate) static ORDER_SEND: OrderSend = OrderSend;
@@ -615,6 +732,23 @@ pub(crate) fn create_schema() -> Value {
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
         "lines":{"type":"array","items": line_schema()},
         "charges":{"type":"array","items": charge_schema()}
+    }})
+}
+
+pub(crate) fn update_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["company_id","order_id","expected_revision"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "order_id":{"type":"integer","minimum":1},
+        "expected_revision":{"type":"string","description":"The revision from the list row or order detail being edited."},
+        "expected_pricing":{"type":"string","description":"Optional pricing_revision from a prior preview; when supplied with lines, commit refuses if tax rates or agreement prices changed."},
+        "supplier_id":{"type":"integer","minimum":1},
+        "currency_code": text_prop(),
+        "reference":{"type":"string","description":"Omit to keep; blank clears."},
+        "notes":{"type":"string","description":"Omit to keep; blank clears."},
+        "expected_on":{"type":"string","description":"YYYY-MM-DD; omit to keep, blank clears."},
+        "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to keep stored values."},
+        "lines":{"type":"array","items": line_schema(),"description":"Complete replacement lines for the draft. Omit to keep current lines."},
+        "charges":{"type":"array","items": charge_schema(),"description":"Complete replacement expected charges for the draft. Omit to keep current charges."}
     }})
 }
 

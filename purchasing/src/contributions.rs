@@ -360,6 +360,7 @@ inventory::submit! {
             ("confirm", crate::agent_operations::orders::CANCEL),
             ("create_order", crate::agent_operations::orders::CREATE_FROM_REQUEST),
             ("save_order", crate::agent_operations::orders::CREATE),
+            ("edit_save", crate::agent_operations::orders::UPDATE),
             ("amend_review", crate::agent_operations::AMEND),
             ("amend_commit", crate::agent_operations::AMEND),
             ("save_agreement", crate::agent_contracts::PRICE_SAVE),

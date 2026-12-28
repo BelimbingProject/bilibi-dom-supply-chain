@@ -298,6 +298,32 @@ pub(crate) async fn request_form(
     Ok((definitions, controls))
 }
 
+/// Pre-populates form values for active custom fields from a stored JSON map.
+pub(crate) fn fill_form(
+    values: &Map<String, Value>,
+    form: &str,
+    definitions: &[Definition],
+    target: &mut HashMap<String, String>,
+) {
+    for definition in definitions {
+        let key = format!("{form}[cf_{}]", definition.key);
+        let text = match values.get(&definition.key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+            Some(Value::Bool(flag)) => flag.to_string(),
+            Some(Value::Number(number)) => number.to_string(),
+            _ => String::new(),
+        };
+        if !text.is_empty() {
+            target.insert(key, text);
+        }
+    }
+}
+
 /// The patch a form posted for the active fields. Empty text clears a key.
 pub(crate) fn patch(
     posted: &HashMap<String, String>,

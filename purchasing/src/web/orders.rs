@@ -4,8 +4,7 @@ use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
-    ListPage, NewOrder, NewOrderLine, Order, OrderStatus, PriceAgreement, Supplier, TaxCode,
-    MANAGE_ORDERS,
+    ListPage, NewOrder, Order, OrderStatus, PriceAgreement, Supplier, TaxCode, MANAGE_ORDERS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -26,7 +25,10 @@ use std::{
 mod due;
 mod lines;
 mod tabs;
-use lines::{LineGuide, LINES};
+use lines::LINES;
+pub(super) use lines::{
+    draft_order_lines, paste_order_lines, take_order_lines, LineGuide, ORDER_LINE_FIELDS,
+};
 use tabs::TABS;
 
 const DELIVERY_FILTERS: [&str; 2] = ["all", "overdue"];
@@ -404,18 +406,7 @@ impl Orders {
                 }
                 self.capture_order(payload);
                 let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-                let lines = self.lines.take(&self.form, |v| NewOrderLine {
-                    description: v("description"),
-                    external_item_ref: v("external_item_ref"),
-                    quantity: v("quantity"),
-                    unit: v("unit"),
-                    unit_price: v("unit_price"),
-                    unit_weight: v("unit_weight"),
-                    tax_code_id: params::positive_id(Some(&v("tax_code_id"))),
-                    requested_on: Some(v("requested_on")),
-                    confirmed_on: Some(v("confirmed_on")),
-                    already_billed_quantity: String::new(),
-                });
+                let lines = take_order_lines(&mut self.lines, &self.form);
                 let input = NewOrder {
                     supplier_id: id(payload, "order[supplier_id]"),
                     currency_code: value("order[currency_code]"),

@@ -666,6 +666,96 @@ pub(crate) async fn run_proofs(
             && returned.version == 2,
         "rejection returns initial order to draft with incremented version",
     )?;
+    // Correct the returned draft through the shared order.update operation.
+    let op_registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let draft_detail = op_registry
+        .read(
+            db,
+            &logged_manager,
+            "supply_chain.purchasing.order.get",
+            &json!({"company_id": crate::COMPANY, "order_id": agent_draft.id}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let draft_rev = draft_detail["result"]["record"]["revision"]
+        .as_str()
+        .ok_or(Error::Internal)?
+        .to_owned();
+    let stale_edit = [PlannedOperation {
+        key: "supply_chain.purchasing.order.update".into(),
+        input: json!({
+            "company_id": crate::COMPANY,
+            "order_id": agent_draft.id,
+            "expected_revision": "stale-revision",
+            "reference": "STALE-REF",
+        }),
+    }];
+    let stale_preview = plans
+        .preview(db, &browser, &stale_edit)
+        .await
+        .map_err(|_| Error::Internal)?;
+    check(
+        stale_preview["valid"] == false
+            && plans
+                .commit(db, &logged_manager, &browser, &stale_edit)
+                .await
+                .is_err(),
+        "order.update refuses stale expected_revision on preview and commit",
+    )?;
+    let mut edit_op = [PlannedOperation {
+        key: "supply_chain.purchasing.order.update".into(),
+        input: json!({
+            "company_id": crate::COMPANY,
+            "order_id": agent_draft.id,
+            "expected_revision": draft_rev,
+            "reference": "PACK-FIXED",
+            "notes": "Adjusted pack quantity",
+            "lines": [{
+                "description": "Shop Towel Roll",
+                "external_item_ref": "TOWEL-1",
+                "quantity": "3",
+                "unit": "roll",
+                "unit_price": "24.00",
+            }],
+        }),
+    }];
+    let edit_preview = plans
+        .preview(db, &browser, &edit_op)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let edit_quoted = &edit_preview["results"][0]["preview"]["result"];
+    check(
+        edit_preview["valid"] == true
+            && edit_quoted["total"] == "72.00"
+            && edit_quoted["pricing_revision"].is_string(),
+        "order.update previews corrected draft lines and total without writing",
+    )?;
+    edit_op[0].input["expected_pricing"] = json!("wrong-pricing");
+    check(
+        plans
+            .commit(db, &logged_manager, &browser, &edit_op)
+            .await
+            .is_err(),
+        "order.update refuses commit when expected_pricing does not match",
+    )?;
+    edit_op[0].input["expected_pricing"] = edit_quoted["pricing_revision"].clone();
+    plans
+        .commit(db, &logged_manager, &browser, &edit_op)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let edited = purchasing
+        .get_order(db, &logged_manager, crate::COMPANY, agent_draft.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        edited.status == OrderStatus::Draft
+            && edited.reference.as_deref() == Some("PACK-FIXED")
+            && edited.notes.as_deref() == Some("Adjusted pack quantity")
+            && edited.lines.len() == 1
+            && edited.lines[0].quantity.normalize().to_string() == "3"
+            && edited.total.to_string() == "72.00",
+        "order.update saves corrected draft header and lines while keeping draft status",
+    )?;
     // Now that the rule was withdrawn, resubmitting confirms directly!
     let direct_after_return = saved(
         purchasing
@@ -677,6 +767,37 @@ pub(crate) async fn run_proofs(
         direct_after_return.status == OrderStatus::Approved
             && direct_after_return.approved_by_user_id.is_none(),
         "resubmission after rule withdrawal confirms directly",
+    )?;
+    // Once approved, order.update must refuse edits.
+    let approved_detail = op_registry
+        .read(
+            db,
+            &logged_manager,
+            "supply_chain.purchasing.order.get",
+            &json!({"company_id": crate::COMPANY, "order_id": agent_draft.id}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let approved_edit = [PlannedOperation {
+        key: "supply_chain.purchasing.order.update".into(),
+        input: json!({
+            "company_id": crate::COMPANY,
+            "order_id": agent_draft.id,
+            "expected_revision": approved_detail["result"]["record"]["revision"],
+            "reference": "AFTER-APPROVAL",
+        }),
+    }];
+    let approved_preview = plans
+        .preview(db, &browser, &approved_edit)
+        .await
+        .map_err(|_| Error::Internal)?;
+    check(
+        approved_preview["valid"] == false
+            && plans
+                .commit(db, &logged_manager, &browser, &approved_edit)
+                .await
+                .is_err(),
+        "order.update refuses editing a non-draft order",
     )?;
 
     // 5. Amended order recall/rejection & recovery without destroying the order.
