@@ -1,15 +1,17 @@
 //! Durable facts around Bilimbi's order lifecycle and amendments. Publication
 //! runs after the complete facade operation, never inside a low-level SQL
 //! transition: receipt reversal changes lines after reopening the header.
-use crate::{money, orders, Order, OrderLine, OrderStatus, Outcome};
+use crate::{money, orders, GoodsReturn, Order, OrderLine, OrderStatus, Outcome};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_events::{Events, NewEvent};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub(crate) const APPROVED: &str = "supply_chain/purchasing.order_approved";
 pub(crate) const AMENDED: &str = "supply_chain/purchasing.order_amended";
 pub(crate) const STATUS_CHANGED: &str = "supply_chain/purchasing.order_status_changed";
+pub(crate) const GOODS_RETURNED: &str = "supply_chain/purchasing.goods_returned";
 
 /// Tells consumers which Core party supplies each linked order, without
 /// replaying approvals, receipts or quantities.
@@ -112,10 +114,10 @@ pub(crate) async fn publish_return(
     tx: &mut MutationTransaction<'_>,
     company: i64,
     before: Option<OrderBefore>,
-    return_id: i64,
+    goods: &GoodsReturn,
     outcome: &Outcome<Order>,
 ) -> Result<()> {
-    publish_with(events, tx, company, before, outcome, Some(return_id)).await
+    publish_with(events, tx, company, before, outcome, Some(goods)).await
 }
 
 async fn publish_with(
@@ -124,7 +126,7 @@ async fn publish_with(
     company: i64,
     before: Option<OrderBefore>,
     outcome: &Outcome<Order>,
-    return_id: Option<i64>,
+    goods: Option<&GoodsReturn>,
 ) -> Result<()> {
     let (Some(before), Outcome::Saved(order)) = (before, outcome) else {
         return Ok(());
@@ -134,16 +136,17 @@ async fn publish_with(
     if order.opening {
         return Ok(());
     }
-    let result = snapshot(events, tx, company, before, order, return_id).await;
-    if let Err(error) = result {
-        // Events may refuse during preflight, before mutate poisons the tx.
-        // Even a caller that catches the failure must not commit the order.
-        let _ = tx
-            .mutate::<(), _>(|_| Box::pin(async { Err(Error::Internal) }))
-            .await;
-        return Err(error);
+    async {
+        snapshot(events, tx, company, before, order, goods.map(|g| g.id)).await?;
+        if let Some(goods) = goods {
+            returned_lines(events, tx, order, goods).await?;
+        }
+        Ok(())
     }
-    Ok(())
+    .await
+    // Events can refuse before mutate. Even callers that catch a publication
+    // error must roll back the order and any earlier events.
+    .inspect_err(|_| tx.poison())
 }
 
 /// The saved order already has the page's current lines and totals. Fetch
@@ -295,6 +298,47 @@ async fn snapshot(
                 }),
             }).await?;
         }
+    }
+    Ok(())
+}
+
+/// The snapshot gives net receipts on all lines. Stock needs the quantity
+/// sent back on each posted return line, in that order line's unit.
+async fn returned_lines(
+    events: &Events,
+    tx: &mut MutationTransaction<'_>,
+    order: &Order,
+    goods: &GoodsReturn,
+) -> Result<()> {
+    let units: HashMap<_, _> = order
+        .lines
+        .iter()
+        .map(|line| (line.id, &line.unit))
+        .collect();
+    let subject = format!("order:{}", order.id);
+    for line in &goods.lines {
+        let unit = units.get(&line.order_line_id).ok_or(Error::Internal)?;
+        let key = format!("goods-returned:{}:line:{}", goods.id, line.id);
+        events
+            .record(
+                tx,
+                NewEvent {
+                    name: GOODS_RETURNED,
+                    subject: &subject,
+                    key: &key,
+                    payload: json!({
+                        "company_id": order.company_id,
+                        "order_id": order.id,
+                        "order_line_id": line.order_line_id,
+                        "return_id": goods.id,
+                        "return_number": goods.return_number,
+                        "return_line_id": line.id,
+                        "quantity": line.quantity.to_string(),
+                        "unit": unit,
+                    }),
+                },
+            )
+            .await?;
     }
     Ok(())
 }

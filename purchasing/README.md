@@ -466,7 +466,8 @@ buyers can recall it.
 
 Posting subtracts the quantities, reopens a closed order to partially received,
 and publishes an updated `order_status_changed` snapshot even if the order
-status stays the same. A posted return is final.
+status stays the same. It also records [one event per returned line](#goods-returned-v1).
+A posted return is final.
 
 Rejection cancels the return, records the decision reason in its history, and
 releases the reservation. Recall requires `orders.manage` and returns it to
@@ -701,9 +702,9 @@ open, so rounding changes neither; both tables refuse later writes.
     `"supplier_id"` and `"currency_code"`. Decimals are strings; absent
     values are `null`. A line of no order of the company is `NotFound`.
 - **Domain events.** Finance Payables (NP2) can copy the order facts below and Receiving's `supply_chain/receiving.*` facts into its own projection. Cross-domain consumers use these events, not the legacy order-line port or SQL on Purchasing's tables.
-- **Factory** inventory is reached only through a line's
-  `external_item_ref`, a free reference the company fills from any
-  catalogue; Purchasing never resolves it.
+- **Inventory** can match [returned goods](#goods-returned-v1) to receipts by
+  order line. Purchasing never resolves a line's free-form `external_item_ref`
+  against an inventory catalogue.
 - **Request submit guards.** Extensions contribute a [`RequestSubmitGuard`](src/request_guard.rs)
   under `REQUEST_SUBMIT_GUARDS` (`"supply_chain/purchasing.request_submit_guards"`)
   to validate a draft purchase request before submission. Every contributed guard
@@ -712,9 +713,35 @@ open, so rounding changes neither; both tables refuse later writes.
   (`bilibi_ports::PortClient`). Returning `Ok(Err(message))` refuses the submission
   with `Refusal::SubmitRefused(message)`.
 
+## Goods returned v1
+
+Purchasing records one `supply_chain/purchasing.goods_returned` event per
+posted return line after the order snapshots, in the same transaction.
+Direct posting and final Workflow approval both publish it. Drafts, pending
+approvals, refusals, cancellations and receipt reversals publish none.
+
+The subject is `order:<order_id>`. Deduplicate deliveries by tenant, publisher
+and key `goods-returned:<return_id>:line:<return_line_id>`. Each payload
+stands alone.
+
+```json
+{
+  "company_id": 7, "order_id": 42, "order_line_id": 91,
+  "return_id": 13, "return_number": 5, "return_line_id": 27,
+  "quantity": "1.2345", "unit": "box"
+}
+```
+
+`quantity` is the positive amount sent back in the order line's `unit`, as an
+exact decimal string with up to four places. The order snapshot separately
+reports the remaining received quantity. Inventory needs a subscriber to
+reduce stock against receipts for this tenant, company and order line.
+Receiving and Purchasing publish independently, so a return may arrive
+before its receipts. Hold unmatched returns for reconciliation.
+
 ## Order events v1
 
-Purchasing declares three Base event types. Each facade write records its events on the same `MutationTransaction`, under the writable company and order locks; order rows, history, amendments, audit and outbox commit or roll back together. This includes the reviewed amendment operation and Receiving's caller-owned receipt transactions. Publication failures forbid commit even if a caller catches the error. The publisher has no Finance dependency, subscriber or cross-domain call.
+Purchasing publishes three kinds of order snapshot. Each facade write records its events on the same `MutationTransaction`, under the writable company and order locks; order rows, history, amendments, audit and outbox commit or roll back together. This includes the reviewed amendment operation and Receiving's caller-owned receipt transactions. Publication failures forbid commit even if a caller catches the error. The publisher has no Finance dependency, subscriber or cross-domain call.
 
 | Event name | When recorded |
 | --- | --- |

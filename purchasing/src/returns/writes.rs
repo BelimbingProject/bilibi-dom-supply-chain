@@ -371,7 +371,7 @@ async fn post_locked(
         tx,
         company_id,
         earlier,
-        goods.id,
+        &goods,
         &Outcome::Saved(order),
     )
     .await?;
