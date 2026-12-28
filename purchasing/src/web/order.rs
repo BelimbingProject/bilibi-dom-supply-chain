@@ -1,8 +1,7 @@
 //! Purchase order detail (Bilimbi `Purchasing.Web.OrderLive`). Transitions
 //! retain their action and reason on the server until the dialog answers.
-use super::lists::{sort, TwoLineCell};
 use super::order_panels::{resolve_panels, Grid, OrderPanel, HEADER_ACTION_SLOT};
-use super::orders::{badge, label, supplier};
+use super::orders::{badge, supplier};
 use super::{capabilities_in, render, text, Core, Flash};
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
@@ -11,20 +10,21 @@ use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BackLink, Button, EmptyState, FlashMap, FlexRow, Html, ListState, LivePanelAnchor,
-    LivePanelStack, RowMode,
+    params, BackLink, Button, EmptyState, FlashMap, Html, ListState, LivePanelAnchor,
+    LivePanelStack,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 mod actions;
+mod draft_edit;
 mod email;
 
 #[derive(Template)]
 #[template(path = "order_line_description.html")]
-struct LineDescription {
-    description: Html,
-    dates: String,
+pub(super) struct LineDescription {
+    pub(super) description: Html,
+    pub(super) dates: String,
 }
 
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
@@ -82,6 +82,7 @@ struct View<'a> {
     amendments: Html,
     dialog: Html,
     missing: Html,
+    draft_editor: Html,
     amendment_editor: Html,
     bottom_panels: Html,
 }
@@ -101,11 +102,11 @@ struct Subtitle<'a> {
 }
 #[derive(Template)]
 #[template(path = "order_amendment_cell.html")]
-struct AmendmentCell<'a> {
-    reason: &'a str,
-    added: usize,
-    replaced: usize,
-    compact: bool,
+pub(super) struct AmendmentCell<'a> {
+    pub(super) reason: &'a str,
+    pub(super) added: usize,
+    pub(super) replaced: usize,
+    pub(super) compact: bool,
 }
 
 pub(super) struct OrderPage {
@@ -119,6 +120,7 @@ pub(super) struct OrderPage {
     email: crate::order_email::Last,
     can_manage_suppliers: bool,
     pending: Option<Pending>,
+    draft_edit: Option<draft_edit::DraftEditor>,
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
     lines: Grid,
@@ -147,6 +149,7 @@ impl OrderPage {
             email: Default::default(),
             can_manage_suppliers: false,
             pending: None,
+            draft_edit: None,
             amendment: None,
             flash: Flash::default(),
             lines: Grid::new(
@@ -299,9 +302,15 @@ impl OrderPage {
             self.amendments
                 .columns
                 .load(&o.amendments, |a| a.id.to_string());
+            if o.status != OrderStatus::Draft || o.opening {
+                self.draft_edit = None;
+            } else if let Some(editor) = &mut self.draft_edit {
+                editor.refresh(db, &self.core, scope).await?;
+            }
         } else {
             self.actors.clear();
             self.pending = None;
+            self.draft_edit = None;
             self.amendment = None;
         }
         if let Some(company_id) = policy_company {
@@ -336,6 +345,9 @@ impl OrderPage {
             "clear-flash" => {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
                 if let Some(editor) = &mut self.amendment {
+                    editor.clear_flash(payload);
+                }
+                if let Some(editor) = &mut self.draft_edit {
                     editor.clear_flash(payload);
                 }
             }
@@ -548,6 +560,10 @@ impl OrderPage {
             amendments: Html::EMPTY,
             dialog: Html::EMPTY,
             bottom_panels,
+            draft_editor: match &self.draft_edit {
+                Some(editor) => editor.render(self.today)?,
+                None => Html::EMPTY,
+            },
             amendment_editor: match &self.amendment {
                 Some(editor) => editor.render(&self.display)?,
                 None => Html::EMPTY,
@@ -573,178 +589,10 @@ impl OrderPage {
                 currency: &o.currency_code,
             })?;
             view.facts = self.facts(o)?;
-            let compact = self.lines.columns.mode() == RowMode::Compact;
-            let mut lines: Vec<_> = o.lines.iter().collect();
-            sort(&mut lines, &self.lines.list, |a, b, c| match c {
-                "description" => a.description.cmp(&b.description),
-                "quantity" => a.quantity.cmp(&b.quantity),
-                "price" => a.unit_price.cmp(&b.unit_price),
-                "tax" => a.tax_rate.cmp(&b.tax_rate),
-                "total" => a.line_total.cmp(&b.line_total),
-                "received" => a.received_quantity.cmp(&b.received_quantity),
-                "requested_on" => a.requested_on.cmp(&b.requested_on),
-                "confirmed_on" => a.confirmed_on.cmp(&b.confirmed_on),
-                _ => a.line_number.cmp(&b.line_number),
-            });
-            // Undated lines stay last in both directions.
-            match self.lines.list.sort_by.as_deref() {
-                Some("requested_on") => lines.sort_by_key(|l| l.requested_on.is_none()),
-                Some("confirmed_on") => lines.sort_by_key(|l| l.confirmed_on.is_none()),
-                _ => {}
-            }
-            let rows = lines
-                .into_iter()
-                .map(|l| {
-                    Ok(FlexRow::new(l.id.to_string())
-                        .slot("number", Html::text(&l.line_number.to_string()))
-                        .slot(
-                            "description",
-                            render(&LineDescription {
-                                description: render(&TwoLineCell {
-                                    first: &l.description,
-                                    second: l.external_item_ref.as_deref().filter(|_| !compact),
-                                })?,
-                                dates: [
-                                    ("Requested", &l.requested_on),
-                                    ("Confirmed", &l.confirmed_on),
-                                ]
-                                .into_iter()
-                                .filter_map(|(label, day)| {
-                                    day.as_deref().map(|iso| {
-                                        format!(
-                                            "{label} {}",
-                                            super::format_date(&self.display, iso)
-                                        )
-                                    })
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                            })?,
-                        )
-                        .slot("quantity", {
-                            let billed = (!l.already_billed_quantity.is_zero()).then(|| {
-                                format!(
-                                    "{} already billed",
-                                    super::format_qty(l.already_billed_quantity)
-                                )
-                            });
-                            render(&TwoLineCell {
-                                first: &format!("{} {}", super::format_qty(l.quantity), l.unit),
-                                second: billed.as_deref().filter(|_| !compact),
-                            })?
-                        })
-                        .cell(
-                            "requested_on",
-                            super::date_cell(&self.display, l.requested_on.as_deref()),
-                        )
-                        .cell(
-                            "confirmed_on",
-                            super::date_cell(&self.display, l.confirmed_on.as_deref()),
-                        )
-                        .slot("price", Html::text(&super::format_price(l.unit_price)))
-                        .slot(
-                            "tax",
-                            Html::text(&l.tax_rate.map_or("—".into(), super::format_qty)),
-                        )
-                        .slot(
-                            "total",
-                            Html::text(&bilibi_locale::money(l.line_total, o.minor_units)),
-                        )
-                        .slot(
-                            "received",
-                            Html::text(&super::format_qty(l.received_quantity)),
-                        ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            view.lines = self.lines.table(
-                "Order lines",
-                rows,
-                EmptyState::missing(
-                    "No lines",
-                    "A draft needs at least one line before it is submitted.",
-                ),
-            )?;
+            view.lines = self.lines_table(o)?;
             view.actions = self.actions(o)?;
-            let actor = |u, imp| super::actor_label(&self.actors, u, imp);
-            let mut events: Vec<_> = o.events.iter().collect();
-            sort(&mut events, &self.history.list, |a, b, c| match c {
-                "status" => a.to_status.as_str().cmp(b.to_status.as_str()),
-                "from" => a
-                    .from_status
-                    .map(OrderStatus::as_str)
-                    .cmp(&b.from_status.map(OrderStatus::as_str)),
-                "actor" => actor(a.actor_user_id, a.actor_impersonator_id)
-                    .cmp(&actor(b.actor_user_id, b.actor_impersonator_id)),
-                "reason" => a.reason.cmp(&b.reason),
-                _ => a.occurred_at.cmp(&b.occurred_at),
-            });
-            let rows = events
-                .into_iter()
-                .map(|e| {
-                    Ok(FlexRow::new(format!("order-event-{}", e.id))
-                        .slot(
-                            "at",
-                            self.instant(format!("order-event-at-{}", e.id), e.occurred_at)?,
-                        )
-                        .slot("status", badge(e.to_status)?)
-                        .slot(
-                            "from",
-                            Html::text(&e.from_status.map_or("—".into(), |s| label(s.as_str()))),
-                        )
-                        .slot(
-                            "actor",
-                            Html::text(&actor(e.actor_user_id, e.actor_impersonator_id)),
-                        )
-                        .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            view.history = self.history.table(
-                "History",
-                rows,
-                EmptyState::missing("No history", "Status changes appear here."),
-            )?;
-            let mut amendments: Vec<_> = o.amendments.iter().collect();
-            sort(&mut amendments, &self.amendments.list, |a, b, c| match c {
-                "actor" => actor(a.amended_by_user_id, a.amended_by_impersonator_id)
-                    .cmp(&actor(b.amended_by_user_id, b.amended_by_impersonator_id)),
-                "at" => a.occurred_at.cmp(&b.occurred_at),
-                "reason" => a.reason.cmp(&b.reason),
-                _ => a.amendment_number.cmp(&b.amendment_number),
-            });
-            let rows = amendments
-                .into_iter()
-                .map(|a| {
-                    Ok(FlexRow::new(format!("order-amendment-{}", a.id))
-                        .slot(
-                            "number",
-                            Html::text(&format!("Amendment {}", a.amendment_number)),
-                        )
-                        .slot(
-                            "actor",
-                            Html::text(&actor(a.amended_by_user_id, a.amended_by_impersonator_id)),
-                        )
-                        .slot(
-                            "at",
-                            self.instant(format!("order-amendment-at-{}", a.id), a.occurred_at)?,
-                        )
-                        .slot(
-                            "reason",
-                            render(&AmendmentCell {
-                                reason: &a.reason,
-                                added: a.lines.len(),
-                                replaced: a.superseded_line_ids.len(),
-                                compact: self.amendments.columns.mode() == RowMode::Compact,
-                            })?,
-                        ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if !o.amendments.is_empty() {
-                view.amendments = self.amendments.table(
-                    "Amendments",
-                    rows,
-                    EmptyState::missing("No amendments", "Recorded amendments appear here."),
-                )?;
-            }
+            view.history = self.history_table(o)?;
+            view.amendments = self.amendments_table(o)?;
             view.dialog = match self.pending.as_ref() {
                 Some(Pending {
                     email: Some((question, detail)),
@@ -768,37 +616,17 @@ impl LiveState<Scope, Error> for OrderPage {
                             .map_err(|_| Error::Internal)?;
                     }
                     self.pending = None;
+                    self.draft_edit = None;
                     self.amendment = None;
                     true
                 }
+                LiveInput::Event(p) if text(p, "type").starts_with("edit_") => {
+                    self.edit_event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
                 LiveInput::Event(p) if text(p, "type").starts_with("amend_") => {
-                    self.grant(request.db, request.scope).await?;
-                    if !self.can_manage {
-                        self.amendment = None;
-                        self.flash.forbidden("change purchase orders");
-                    } else if text(p, "type") == "amend_cancel" {
-                        self.amendment = None;
-                    } else if text(p, "type") == "amend_open" {
-                        self.pending = None;
-                        if let Some(o) = &self.order {
-                            let company = o.company_id;
-                            let taxes = self
-                                .core
-                                .purchasing
-                                .list_tax_codes(request.db, request.scope, company, false)
-                                .await?;
-                            self.amendment =
-                                Some(super::order_amend::Editor::new(company, o, taxes));
-                        }
-                    } else if let Some(editor) = &mut self.amendment {
-                        if editor
-                            .event(request.db, &self.core, request.scope, request.credential, p)
-                            .await?
-                        {
-                            self.amendment = None;
-                            self.flash.success("Order amended.");
-                        }
-                    }
+                    self.amend_event(request.db, request.scope, request.credential, p)
+                        .await?;
                     true
                 }
                 LiveInput::Event(p) => {

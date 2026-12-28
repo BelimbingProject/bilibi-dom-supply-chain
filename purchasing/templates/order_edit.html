@@ -1,0 +1,14 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "dialog.html" as dialog -%}
+{% call dialog::modal(id="order-edit-dialog", title=title, cancel_event="edit_close", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+{% call forms::form(id="order-edit-form", event="edit_form", submit_event="edit_save", change=true, actions=actions) %}
+{% call forms::field_row(fields=header_fields) %}{% endcall %}
+{% call forms::input(field=notes) %}{% endcall %}
+{%- for field in custom %}{{ field }}{% endfor -%}
+{%- if !item_ref_suggestions.is_empty() %}
+<datalist id="order-item-ref-suggestions">{% for item in item_ref_suggestions %}<option value="{{ item }}"></option>{% endfor %}</datalist>
+{%- endif %}
+{{ lines }}
+{% endcall %}
+{% endcall %}

@@ -79,6 +79,24 @@ impl LineEditor {
         }
     }
 
+    /// Replaces the draft rows with `count` existing lines (or one blank row
+    /// when `count` is zero) and copies each line's field values into `form`.
+    pub(super) fn load(
+        &mut self,
+        form: &mut HashMap<String, String>,
+        count: usize,
+        mut fill: impl FnMut(usize, &mut dyn FnMut(&str, String)),
+    ) {
+        self.draft = LineDraft::with_rows(count);
+        let prefix = format!("{}[lines][", self.kind.form);
+        form.retain(|key, _| !key.starts_with(&prefix));
+        for (index, &row) in self.draft.rows().iter().enumerate().take(count) {
+            fill(index, &mut |field, value| {
+                form.insert(self.name(row, field), value);
+            });
+        }
+    }
+
     pub(super) fn name(&self, row: u32, field: &str) -> String {
         line_draft::name(self.kind.form, row, field)
     }

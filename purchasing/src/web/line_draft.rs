@@ -30,6 +30,18 @@ impl Default for LineDraft {
 }
 
 impl LineDraft {
+    /// Starts with `count` rows (or one empty row when `count` is zero).
+    pub(super) fn with_rows(count: usize) -> Self {
+        if count == 0 {
+            return Self::default();
+        }
+        let next = u32::try_from(count).unwrap_or(u32::MAX);
+        Self {
+            rows: (0..next).collect(),
+            next,
+        }
+    }
+
     pub(super) fn rows(&self) -> &[u32] {
         &self.rows
     }
