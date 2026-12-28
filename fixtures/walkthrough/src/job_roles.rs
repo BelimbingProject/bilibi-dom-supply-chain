@@ -83,35 +83,75 @@ pub(super) async fn actor(db: &Db, ctx: &WalkthroughContext, user: i64) -> Resul
 /// refused for a holder of the approver job, which stays with the Owner.
 async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
     use bilibi_user::{AccountError, AccountField};
-    const HELPER: i64 = REQUESTER;
+    const HELPER: i64 = MANAGER;
+    const TARGET: i64 = BUYER;
     let role = bilibi_authz::roles::coded_roles(&**db.get().await?, &ctx.admin)
         .await?
         .into_iter()
         .find(|r| r.code == "tenant_admin")
         .ok_or(Error::NotFound)?;
-    ctx.services
-        .get::<Grants>("base/authz.grants")?
+    let grants = ctx.services.get::<Grants>("base/authz.grants")?;
+    job(db, ctx, HELPER, "warehouse", false).await?;
+    grants
         .assign_role(db, &ctx.admin, HELPER, role.id, true)
         .await?;
     let helper = actor(db, ctx, HELPER).await?;
+    let helper_caps =
+        bilibi_authz::effective_grants_in_company(&**db.get().await?, &helper, Some(COMPANY))
+            .await?
+            .allowed;
+    assert!(
+        helper_caps
+            .iter()
+            .copied()
+            .filter(|k| k.starts_with("supply-chain."))
+            .all(|k| k == buy::MANAGE_APPROVAL_RULES),
+        "helper must hold no Supply Chain job capabilities"
+    );
+    job(db, ctx, TARGET, bilibi_company::SUPPLY_CHAIN_ROLE, false).await?;
+    let plain = actor(db, ctx, TARGET).await?;
+    assert!(
+        !bilibi_authz::effective_grants_in_company(&**db.get().await?, &plain, Some(COMPANY))
+            .await?
+            .allowed
+            .iter()
+            .any(|k| k.starts_with("supply-chain.")),
+        "target must start without Supply Chain capabilities"
+    );
     let users = ctx
         .services
         .get::<bilibi_user::UserService>("core/user.accounts")?;
-    for (user, job) in [(MANAGER, "Warehouse"), (BUYER, "Buyer")] {
-        let account = users.account(db, &helper, user).await?;
-        let name = format!("{job} holder");
+    for (code, label) in [
+        ("purchase_requester", "Purchase requester"),
+        ("purchasing_buyer", "Buyer"),
+        (bilibi_company::SUPPLY_CHAIN_ROLE, "Supply chain"),
+        ("warehouse", "Warehouse"),
+    ] {
+        job(db, ctx, TARGET, code, true).await?;
+        let held = actor(db, ctx, TARGET).await?;
+        assert!(
+            bilibi_authz::effective_grants_in_company(&**db.get().await?, &held, Some(COMPANY))
+                .await?
+                .allowed
+                .iter()
+                .any(|k| k.starts_with("supply-chain.")),
+            "{label} must grant Supply Chain capabilities"
+        );
+        let account = users.account(db, &helper, TARGET).await?;
+        let name = format!("{label} holder");
         let renamed = users
             .update_account(
                 db,
                 &helper,
-                user,
+                TARGET,
                 account.version,
                 AccountField::Name,
                 &name,
             )
             .await
-            .unwrap_or_else(|_| panic!("a Tenant Admin must be able to rename a {job} holder"));
+            .unwrap_or_else(|_| panic!("a Tenant Admin must be able to rename a {label} holder"));
         assert_eq!(renamed.name, name);
+        job(db, ctx, TARGET, code, false).await?;
     }
     let account = users.account(db, &helper, VIEWER).await?;
     assert!(
@@ -130,10 +170,11 @@ async fn account_help(db: &mut Db, ctx: &WalkthroughContext) -> Result<()> {
         ),
         "an approver account stays with the Owner"
     );
-    ctx.services
-        .get::<Grants>("base/authz.grants")?
+    job(db, ctx, TARGET, bilibi_company::SUPPLY_CHAIN_ROLE, true).await?;
+    grants
         .assign_role(db, &ctx.admin, HELPER, role.id, false)
         .await?;
+    job(db, ctx, HELPER, "warehouse", true).await?;
     println!("A Tenant Admin maintains ordinary job holders but not the approver");
     Ok(())
 }
