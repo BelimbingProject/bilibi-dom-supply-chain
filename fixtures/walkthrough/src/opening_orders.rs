@@ -757,7 +757,12 @@ pub(super) async fn split_deliveries(
 
 /// Sorting order lines by a date keeps the undated ones last, in line order,
 /// whichever way the dates run.
-async fn check_date_sort(db: &mut Db, services: &Services, scope: &Scope, supplier: i64) -> Result<()> {
+async fn check_date_sort(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    supplier: i64,
+) -> Result<()> {
     use buying::NewOrder;
     let p = services.get::<Purchasing>(buying::SERVICE)?;
     let pages = services
