@@ -154,7 +154,9 @@ disposable database. It exercises Staff, the company-limited jobs (a Buyer
 refused on creating or linking a new supplier company with the Supply chain
 role named while still able to attach an unlinked supplier to an existing Core
 vendor, then Supply chain adding the supplier), a
-second desk, approval, cancellation, receipt posting, transfers, picking and packing.
+second desk, approval, cancellation, receipt posting, transfers, picking,
+packing, and Tenant Admin account updates on the ordinary jobs (refused on
+Purchasing approver).
 
 ## Authorization and company scope
 
