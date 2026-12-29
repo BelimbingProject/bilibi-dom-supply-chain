@@ -3,6 +3,7 @@
 //! Base Workflow when a rule is active, or cancel an open return not awaiting
 //! Workflow approval.
 use super::lists::{columns, table};
+use super::order_panels::{resolve_panels, HostedPanel};
 use super::returns::{label, PATH};
 use super::{capabilities_in, render, text, Core, Flash};
 use crate::{GoodsReturn, ReturnStatus, MANAGE_ORDERS};
@@ -10,9 +11,9 @@ use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, BackLink, Button, ButtonVariant, EmptyState, Fact, Facts, FlashMap, FlexRow, Html,
-    ListColumns, ListSpec, ListState, RecordLink,
+    ListColumns, ListSpec, ListState, LivePanelStack, RecordLink,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -33,6 +34,7 @@ struct DetailView<'a> {
     facts: Html,
     lines: Html,
     actions: Html,
+    panels: Html,
     missing: Html,
 }
 
@@ -47,6 +49,7 @@ pub(super) struct ReturnPage {
     blocked: Option<String>,
     review: Option<crate::return_approval::SubmitReview>,
     actors: HashMap<i64, String>,
+    panels: Vec<HostedPanel>,
     flash: Flash,
 }
 
@@ -62,6 +65,7 @@ impl ReturnPage {
             blocked: None,
             review: None,
             actors: HashMap::new(),
+            panels: Vec::new(),
             flash: Flash::default(),
         }
     }
@@ -95,7 +99,18 @@ impl ReturnPage {
             Err(error) => return Err(error),
         };
         self.grant(db, scope).await?;
+        self.panels.clear();
         if let Some(goods) = &self.goods {
+            self.panels = resolve_panels(
+                db,
+                scope,
+                &self.core.panels,
+                super::RETURN_PANELS,
+                goods.id,
+                goods.company_id,
+                goods.status.as_str(),
+            )
+            .await?;
             let purchasing = &self.core.purchasing;
             if let Some(order) = purchasing
                 .get_order_in_tenant(db, scope, goods.order_id)
@@ -241,6 +256,7 @@ impl ReturnPage {
                 facts: Html::EMPTY,
                 lines: Html::EMPTY,
                 actions: Html::EMPTY,
+                panels: Html::EMPTY,
                 missing,
             }
             .render()
@@ -382,6 +398,15 @@ impl ReturnPage {
                 blocked: self.blocked.clone(),
             })?
         };
+        let panel_ids: Vec<&str> = self.panels.iter().map(|p| p.spec.id.as_str()).collect();
+        let panels = if panel_ids.is_empty() {
+            Html::EMPTY
+        } else {
+            render(&LivePanelStack {
+                parts: &[],
+                panel_ids: &panel_ids,
+            })?
+        };
         DetailView {
             flash: self.flash.map(),
             goods: self.goods.as_ref(),
@@ -389,6 +414,7 @@ impl ReturnPage {
             facts,
             lines,
             actions,
+            panels,
             missing,
         }
         .render()
@@ -420,5 +446,9 @@ impl LiveState<Scope, Error> for ReturnPage {
                 ..LiveBody::default()
             })
         })
+    }
+
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
 }

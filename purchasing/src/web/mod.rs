@@ -49,11 +49,16 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) struct RecordPanel {
+    pub(crate) kind: &'static str,
     pub(crate) id: String,
     pub(crate) slot: &'static str,
     pub(crate) embed: &'static str,
     pub(crate) access: Access,
 }
+
+/// The record kinds another module may put a panel on.
+const ORDER_PANELS: &str = "supply_chain/purchasing.order";
+const RETURN_PANELS: &str = "supply_chain/purchasing.return";
 
 pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
     let mut panels = Vec::new();
@@ -62,22 +67,24 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
         .filter(|entry| entry.consumer == EMBEDS)
     {
         let embed = entry.get::<Embed>()?;
-        if matches!(
-            embed.context,
-            EmbedContext::Record {
-                kind: "supply_chain/purchasing.order"
-            }
-        ) {
-            panels.push(RecordPanel {
-                id: format!(
-                    "purchasing-order-panel-{}",
-                    entry.id.replace(['.', '/'], "-")
-                ),
-                slot: embed.slot,
-                embed: entry.id,
-                access: embed.access,
-            });
-        }
+        let EmbedContext::Record { kind } = embed.context else {
+            continue;
+        };
+        let record = match kind {
+            ORDER_PANELS => "order",
+            RETURN_PANELS => "return",
+            _ => continue,
+        };
+        panels.push(RecordPanel {
+            kind,
+            id: format!(
+                "purchasing-{record}-panel-{}",
+                entry.id.replace(['.', '/'], "-")
+            ),
+            slot: embed.slot,
+            embed: entry.id,
+            access: embed.access,
+        });
     }
     panels.sort_by(|a, b| a.embed.cmp(b.embed));
     Ok(panels)

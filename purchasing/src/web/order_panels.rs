@@ -1,7 +1,6 @@
-//! Resolves registered `EMBEDS` header and footer panels for a Purchasing order.
+//! Resolves registered `EMBEDS` panels for a Purchasing order or return.
 use super::lists::{columns, table};
 use super::RecordPanel;
-use crate::Order;
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::contributions::Viewer;
@@ -104,17 +103,22 @@ impl Grid {
 }
 
 #[derive(Clone)]
-pub(super) struct OrderPanel {
+pub(super) struct HostedPanel {
     pub(super) slot: &'static str,
     pub(super) spec: PanelSpec,
 }
 
+/// The panels of one record that the viewer may open.
 pub(super) async fn resolve_panels(
     db: &Db,
     scope: &Scope,
     available: &[RecordPanel],
-    order: &Order,
-) -> Result<Vec<OrderPanel>> {
+    kind: &str,
+    id: i64,
+    company_id: i64,
+    status: &str,
+) -> Result<Vec<HostedPanel>> {
+    let available: Vec<&RecordPanel> = available.iter().filter(|p| p.kind == kind).collect();
     if available.is_empty() {
         return Ok(Vec::new());
     }
@@ -139,17 +143,17 @@ pub(super) async fn resolve_panels(
         owner: is_owner,
     };
     Ok(available
-        .iter()
+        .into_iter()
         .filter(|panel| panel.access.admits(&viewer))
-        .map(|panel| OrderPanel {
+        .map(|panel| HostedPanel {
             slot: panel.slot,
             spec: PanelSpec {
                 id: panel.id.clone(),
                 embed: panel.embed.into(),
                 path: [
-                    ("id".into(), order.id.to_string()),
-                    ("company_id".into(), order.company_id.to_string()),
-                    ("status".into(), order.status.as_str().to_owned()),
+                    ("id".into(), id.to_string()),
+                    ("company_id".into(), company_id.to_string()),
+                    ("status".into(), status.to_owned()),
                     ("panel".into(), panel.id.clone()),
                 ]
                 .into(),
