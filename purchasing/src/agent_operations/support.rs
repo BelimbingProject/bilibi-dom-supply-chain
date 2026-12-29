@@ -42,14 +42,6 @@ macro_rules! agent_handler {
     };
 }
 
-pub(crate) fn revision(
-    status: &str,
-    submitted_at: Option<std::time::SystemTime>,
-    updated_at: std::time::SystemTime,
-) -> String {
-    json!([status, submitted_at, updated_at]).to_string()
-}
-
 pub(crate) fn check_revision(input: &Value, revision: &str) -> AgentResult<()> {
     if input["expected_revision"].as_str() == Some(revision) {
         Ok(())
