@@ -739,7 +739,12 @@ impl WriteHandler for RequestAttachFiles {
     }
 }
 
-agent_handler!(RequestSubmit, preview_submit, commit_submit);
+agent_handler!(
+    RequestSubmit,
+    preview_submit,
+    commit_submit,
+    review_binding = "expected"
+);
 agent_handler!(RequestCancel, preview_cancel, commit_cancel);
 pub(crate) static REQUEST_CREATE: RequestCreate = RequestCreate;
 pub(crate) static REQUEST_ATTACH_FILES: RequestAttachFiles = RequestAttachFiles;
@@ -781,7 +786,7 @@ pub(crate) fn submit_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","request_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "request_id":{"type":"integer","minimum":1},
-        "expected":{"type":"string","maxLength":64,"description":"Copy expected from the preview to confirm or submit the request."}
+        "expected":{"type":"string","maxLength":64}
     }})
 }
 

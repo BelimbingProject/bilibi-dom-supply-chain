@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 #[macro_export]
 macro_rules! agent_handler {
-    ($type:ident, $preview:path, $commit:path) => {
+    ($type:ident, $preview:path, $commit:path $(, review_binding = $field:literal)?) => {
         pub(crate) struct $type;
         impl bilibi_agent_api::WriteHandler for $type {
             fn owner(&self) -> &'static str {
@@ -17,6 +17,11 @@ macro_rules! agent_handler {
             fn audit_as_operation(&self) -> bool {
                 true
             }
+            $(
+                fn review_binding(&self) -> Option<&'static str> {
+                    Some($field)
+                }
+            )?
             fn preview<'a>(
                 &'a self,
                 client: &'a dyn bilibi_agent_api::OperationClient,

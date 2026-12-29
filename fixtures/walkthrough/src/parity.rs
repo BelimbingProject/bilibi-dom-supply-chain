@@ -339,39 +339,19 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     let req_id = req_created["result"]["record"]["id"]
         .as_i64()
         .ok_or("missing created request id")?;
-    let submit_preview = plans
-        .preview(
-            db,
-            &agent,
-            &[PlannedOperation {
-                key: "supply_chain.purchasing.request.submit".into(),
-                input: json!({"company_id": 1, "request_id": req_id}),
-            }],
-        )
-        .await?;
-    let quoted = &submit_preview["results"][0]["preview"]["result"];
-    let expected = quoted["expected"]
-        .as_str()
-        .ok_or("request.submit preview missing expected")?
-        .to_owned();
-    if quoted["requires_approval"] != false {
-        return Err(format!(
-            "request.submit preview expected requires_approval=false: {submit_preview}"
-        )
-        .into());
-    }
-    let req_submitted = plans
-        .submit(
-            db,
-            &agent_scope,
-            &agent,
-            &PlannedOperation {
-                key: "supply_chain.purchasing.request.submit".into(),
-                input: json!({"company_id": 1, "request_id": req_id, "expected": expected}),
-            },
-        )
-        .await?;
-    let sub_rec = &req_submitted["result"]["record"];
+    let submit = [PlannedOperation {
+        key: "supply_chain.purchasing.request.submit".into(),
+        input: json!({"company_id": 1, "request_id": req_id}),
+    }];
+    let submit_preview = plans.preview_for_door(db, &agent, &submit).await?;
+    assert_eq!(
+        submit_preview["results"][0]["preview"]["result"]["requires_approval"],
+        false
+    );
+    let req_submitted =
+        crate::agent::commit_review(db, &plans, &agent_scope, &agent, &submit, &submit_preview)
+            .await?;
+    let sub_rec = &req_submitted["results"][0]["result"]["result"]["record"];
     if sub_rec["status"] != "approved"
         || sub_rec.get("justification").is_some()
         || sub_rec.get("lines").is_some()

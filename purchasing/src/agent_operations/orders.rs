@@ -725,7 +725,12 @@ agent_handler!(
     preview_from_request,
     commit_from_request
 );
-agent_handler!(OrderSubmit, preview_submit, commit_submit);
+agent_handler!(
+    OrderSubmit,
+    preview_submit,
+    commit_submit,
+    review_binding = "expected"
+);
 agent_handler!(OrderSend, preview_send, commit_send);
 agent_handler!(OrderClose, preview_close, commit_close);
 agent_handler!(OrderCancel, preview_cancel, commit_cancel);
@@ -815,11 +820,7 @@ pub(crate) fn id_schema() -> Value {
 
 pub(crate) fn submit_schema() -> Value {
     let mut schema = id_schema();
-    schema["properties"]["expected"] = json!({
-        "type":"string",
-        "maxLength":64,
-        "description":"Copy expected from the preview to confirm or submit the order."
-    });
+    schema["properties"]["expected"] = json!({"type":"string","maxLength":64});
     schema
 }
 
