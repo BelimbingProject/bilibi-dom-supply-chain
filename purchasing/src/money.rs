@@ -98,6 +98,29 @@ impl MinorUnits {
     }
 }
 
+/// The sort key for order alias `o`, before paging. PostgreSQL numeric
+/// round uses the same tie rule as `round`. Tax starts from the rounded line.
+pub(crate) fn order_total_sql() -> String {
+    format!(
+        "COALESCE(
+            (SELECT k.total FROM supply_chain_purchasing_order_kept_totals k
+             WHERE k.tenant_id=o.tenant_id AND k.order_id=o.id AND o.status<>'draft'
+               AND o.submitted_at IS NOT DISTINCT FROM k.submitted_at),
+            (SELECT SUM(net + round(net * rate * 0.01, places))
+             FROM (
+                 SELECT round(l.quantity * l.unit_price, places) AS net,
+                        COALESCE(l.tax_rate, 0) AS rate, places
+                 FROM supply_chain_purchasing_order_lines l
+                 CROSS JOIN (SELECT COALESCE(
+                     (SELECT minor_units FROM currencies WHERE code=upper(trim(o.currency_code))),
+                     {DEFAULT_MINOR_UNITS}) AS places) currency
+                 WHERE l.order_id=o.id AND l.tenant_id=o.tenant_id
+                   AND l.superseded_by_amendment_id IS NULL
+             ) priced),
+            0)"
+    )
+}
+
 /// Sets the money of each order from its current lines. An order that left
 /// draft before rounding keeps the totals people saw then (migration 010),
 /// for as long as it keeps that submission.
