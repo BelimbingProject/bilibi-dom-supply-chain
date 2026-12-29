@@ -229,6 +229,52 @@ pub(crate) async fn create(
     ))
 }
 
+pub(crate) async fn prepare_update(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    current: &Receipt,
+    input: &ReceiptChanges,
+) -> Result<std::result::Result<(Header, Option<Vec<ReceiptLine>>), Refusal>> {
+    if let Err(reason) = draft(current, "draft") {
+        return Ok(Err(reason));
+    }
+    let company = current.company_id;
+    let header = match Header::checked(
+        Some(input.received_on.as_deref().unwrap_or(&current.received_on)),
+        input
+            .supplier_reference
+            .as_deref()
+            .unwrap_or(current.supplier_reference.as_deref().unwrap_or("")),
+        input
+            .notes
+            .as_deref()
+            .unwrap_or(current.notes.as_deref().unwrap_or("")),
+    ) {
+        Ok(header) => header,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let lines = if let Some(inputs) = &input.lines {
+        if inputs.is_empty() {
+            return Ok(Err(Refusal::NoLines));
+        }
+        let order = match order(service, client, scope, company, current.order_id).await? {
+            Ok(order) => order,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let tolerance = records::settings(client, scope.tenant(), company)
+            .await?
+            .over_receipt_tolerance_percent;
+        match validate::lines(&order, inputs, tolerance) {
+            Ok(lines) => Some(lines),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    } else {
+        None
+    };
+    Ok(Ok((header, lines)))
+}
+
 pub(crate) async fn update(
     service: &Receiving,
     tx: &mut MutationTransaction<'_>,
@@ -240,30 +286,7 @@ pub(crate) async fn update(
     let current = refuse!(records::locked(tx, scope, company, id)
         .await?
         .ok_or(Refusal::ReceiptNotFound));
-    refuse!(draft(&current, "draft"));
-    let header = refuse!(Header::checked(
-        Some(input.received_on.as_deref().unwrap_or(&current.received_on)),
-        input
-            .supplier_reference
-            .as_deref()
-            .unwrap_or(current.supplier_reference.as_deref().unwrap_or("")),
-        input
-            .notes
-            .as_deref()
-            .unwrap_or(current.notes.as_deref().unwrap_or("")),
-    ));
-    let lines = if let Some(inputs) = &input.lines {
-        if inputs.is_empty() {
-            return Ok(Outcome::Refused(Refusal::NoLines));
-        }
-        let order = refuse!(order(service, tx.sql(), scope, company, current.order_id).await?);
-        let tolerance = records::settings(tx.sql(), scope.tenant(), company)
-            .await?
-            .over_receipt_tolerance_percent;
-        Some(refuse!(validate::lines(&order, inputs, tolerance)))
-    } else {
-        None
-    };
+    let (header, lines) = refuse!(prepare_update(service, tx.sql(), scope, &current, input).await?);
     let scope = scope.clone();
     tx.mutate(move |sql| Box::pin(async move {
         let h = header;

@@ -9,15 +9,13 @@
 //! cancelling wait for the shared confirmation dialog, which acts on the
 //! action held on the server.
 use super::attachments::{uploads, UPLOAD_FILES};
-use super::line_editor::{refusal_text, FieldKind, LineEditor, LineField, LineKind};
+use super::line_editor::refusal_text;
 use super::lists::{browse_of, columns, paged_table, realign, with_pages, TwoLineCell};
 use super::request_actions::RequestActions;
-use super::{can, can_open_approval_rules, capabilities, or_empty, render, text, Core, Flash};
+use super::request_draft::RequestDraft;
+use super::{can, can_open_approval_rules, capabilities, or_empty, render, Core, Flash};
 use crate::contributions::REQUESTS_PATH;
-use crate::{
-    ListPage, NewRequest, NewRequestLine, Request, RequestStatus, Supplier, MANAGE_ORDERS,
-    MANAGE_REQUESTS,
-};
+use crate::{ListPage, Request, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
 use askama::Template;
 use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
@@ -25,8 +23,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, Button, ColumnsOutcome, EmptyState, Field, Filter, FlashMap, FlexRow, Html,
-    InputKind, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs, Uploads,
+    params, Badge, Button, ColumnsOutcome, EmptyState, Filter, FlashMap, FlexRow, Html,
+    ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs, Uploads,
 };
 use serde_json::Value;
 use std::{
@@ -34,47 +32,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// The New purchase request dialog's line inputs, in the order of its columns
-/// and of a pasted row.
-static LINES: LineKind = LineKind {
-    form: "request",
-    noun: "purchase request",
-    fields: &[
-        LineField {
-            name: "description",
-            title: "Description",
-            aria: "description",
-            kind: FieldKind::Text,
-        },
-        LineField {
-            name: "quantity",
-            title: "Quantity",
-            aria: "quantity",
-            kind: FieldKind::Text,
-        },
-        LineField {
-            name: "unit",
-            title: "Unit",
-            aria: "unit",
-            kind: FieldKind::Text,
-        },
-        LineField {
-            name: "estimated_unit_price",
-            title: "Est. unit price",
-            aria: "estimated unit price",
-            kind: FieldKind::Text,
-        },
-        LineField {
-            name: "external_item_ref",
-            title: "Item reference",
-            aria: "item reference",
-            kind: FieldKind::Text,
-        },
-    ],
-    add_event: "add_request_line",
-    remove_event: "remove_request_line",
-    paste_event: "paste_request_lines",
-};
 const TABS: [&str; 6] = [
     "all",
     "draft",
@@ -116,13 +73,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 struct View<'a> {
     flash: FlashMap<'a>,
     actions: Html,
-    creating: bool,
-    header_fields: Vec<Field>,
-    justification: Field,
-    custom: Vec<Html>,
-    lines: Html,
-    files: Html,
-    company: Html,
+    editor: Html,
     company_filter: Html,
     tabs: Html,
     requests: Html,
@@ -139,12 +90,8 @@ pub(super) struct Requests {
     can_manage: bool,
     creating: bool,
     actions: RequestActions,
-    /// The draft form's header values and its line rows, as last posted.
-    form: HashMap<String, String>,
-    lines: LineEditor,
+    draft: RequestDraft,
     uploads: Uploads,
-    definitions: Vec<bilibi_custom_fields::Definition>,
-    custom_controls: Vec<Html>,
     requests: Vec<Request>,
     total: i64,
     suppliers: Vec<Supplier>,
@@ -193,11 +140,8 @@ impl Requests {
             can_manage: false,
             creating: false,
             actions: RequestActions::default(),
-            form: HashMap::new(),
-            lines: LineEditor::new(&LINES),
+            draft: RequestDraft::new(),
             uploads: uploads(),
-            definitions: Vec::new(),
-            custom_controls: Vec::new(),
             requests: Vec::new(),
             total: 0,
             suppliers: Vec::new(),
@@ -222,8 +166,9 @@ impl Requests {
         let granted = capabilities(db, &self.core, scope).await?;
         self.can_manage_rules = can_open_approval_rules(&granted);
         self.can_manage = granted.contains(MANAGE_REQUESTS);
-        (self.definitions, self.custom_controls) =
-            crate::custom::request_form(db, scope, self.can_manage, &self.form).await?;
+        if self.creating && self.can_manage {
+            self.draft.refresh(db, scope).await?;
+        }
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
             purchasing,
@@ -244,7 +189,7 @@ impl Requests {
         self.companies = reached.companies;
         if self.creating {
             super::ensure_form_company(
-                &mut self.form,
+                &mut self.draft.form,
                 "request[company_id]",
                 &self.companies,
                 scope.current_company().map(|id| id.get()),
@@ -351,7 +296,7 @@ impl Requests {
             }
             "request_form" => {
                 self.rows_changed = false;
-                self.capture(payload);
+                self.draft.capture(payload);
             }
             "add_request_line" | "remove_request_line" | "paste_request_lines" => {
                 self.rows_changed = false;
@@ -361,27 +306,7 @@ impl Requests {
                     self.flash.forbidden("work on purchase requests");
                     return Ok(());
                 }
-                let refused = match kind {
-                    "add_request_line" => self.lines.add().err(),
-                    "remove_request_line" => {
-                        if let Ok(row) = text(payload, "line").parse::<u32>() {
-                            self.lines.remove(&mut self.form, row);
-                        }
-                        None
-                    }
-                    _ => {
-                        let pasted = self
-                            .lines
-                            .paste(&mut self.form, |_, cell, _| Ok(cell.to_owned()));
-                        if pasted.is_ok() {
-                            self.flash = Flash::default();
-                        }
-                        pasted.err()
-                    }
-                };
-                if let Some(sentence) = refused {
-                    self.flash.error(sentence);
-                }
+                self.draft.line_event(payload, &mut self.flash);
             }
             // The capability is read again for every write event; the
             // shared operation checks it again when the write runs.
@@ -419,29 +344,14 @@ impl Requests {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        self.capture(payload);
-        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        // A row with nothing typed in it is not a line; any other row is sent
-        // whole, so a missing description is refused under its own line.
-        let lines = self.lines.take(&self.form, |v| NewRequestLine {
-            description: v("description"),
-            external_item_ref: v("external_item_ref"),
-            quantity: v("quantity"),
-            unit: v("unit"),
-            estimated_unit_price: v("estimated_unit_price"),
-        });
-        let request = NewRequest {
-            title: value("request[title]"),
-            justification: value("request[justification]"),
-            needed_on: value("request[needed_on]"),
-            currency_code: value("request[currency_code]"),
-            category: value("request[category]"),
-            lines,
-            custom_fields: crate::custom::patch(&self.form, "request", &self.definitions),
-        };
+        self.draft.capture(payload);
+        let request = self.draft.input();
         let company = super::chosen_company(
             &self.companies,
-            self.form.get("request[company_id]").map(String::as_str),
+            self.draft
+                .form
+                .get("request[company_id]")
+                .map(String::as_str),
         );
         let Some(company) = company else {
             self.creating = true;
@@ -466,8 +376,7 @@ impl Requests {
         match outcome {
             Ok(saved) => {
                 let _ = self.uploads.consume(UPLOAD_FILES);
-                self.form.clear();
-                self.lines = LineEditor::new(&LINES);
+                self.draft = RequestDraft::new();
                 self.creating = false;
                 self.flash.success(format!(
                     "Purchase request {} saved as a draft.",
@@ -483,34 +392,14 @@ impl Requests {
     }
 
     pub(super) fn render(&self) -> Result<String> {
-        let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let header_fields = vec![
-            Field::in_form("request", "title")
-                .label("Title")
-                .required()
-                .value(value("request[title]")),
-            Field::in_form("request", "needed_on")
-                .label("Needed by")
-                .kind(InputKind::Date)
-                .value(value("request[needed_on]")),
-            Field::in_form("request", "currency_code")
-                .label("Currency")
-                .attr("maxlength", "3")
-                .value(value("request[currency_code]")),
-            Field::in_form("request", "category")
-                .label("Category")
-                .attr("maxlength", "100")
-                .value(value("request[category]")),
-        ];
-        let justification = Field::in_form("request", "justification")
-            .label("Justification")
-            .kind(InputKind::Textarea)
-            .value(value("request[justification]"));
         let company = super::company_combobox(
             "request-company",
             "request[company_id]",
             &self.companies,
-            &value("request[company_id]"),
+            self.draft
+                .form
+                .get("request[company_id]")
+                .map_or("", String::as_str),
         )?;
         let company_filter = super::list_toolbar(
             "request-filters",
@@ -522,12 +411,6 @@ impl Requests {
             self.company_query.as_deref().unwrap_or(""),
             &self.company_search,
         )?;
-        let lines = self
-            .lines
-            .view(&self.form, |field, _, control| match field.name {
-                "quantity" | "estimated_unit_price" => control.attr("inputmode", "decimal"),
-                _ => control,
-            })?;
         let selected = self.company_query.as_deref().unwrap_or("");
         let mut actions = Html::EMPTY;
         if self.can_manage_rules {
@@ -553,19 +436,23 @@ impl Requests {
         View {
             flash: self.flash.map(),
             actions,
-            creating: self.creating,
-            header_fields,
-            justification,
-            custom: self.custom_controls.clone(),
-            lines,
-            files: render(
-                &self
-                    .uploads
-                    .input(UPLOAD_FILES, "request-files")
-                    .label("Photos or files")
-                    .wrapper_class("mt-4 mb-4"),
-            )?,
-            company,
+            editor: if self.creating && self.can_manage {
+                self.draft.render(
+                    &self.flash,
+                    Some((
+                        company,
+                        render(
+                            &self
+                                .uploads
+                                .input(UPLOAD_FILES, "request-files")
+                                .label("Photos or files")
+                                .wrapper_class("mt-4 mb-4"),
+                        )?,
+                    )),
+                )?
+            } else {
+                Html::EMPTY
+            },
             company_filter,
             tabs: self.tabs()?,
             requests: self.table()?,
@@ -731,12 +618,5 @@ impl LiveState<Scope, Error> for Requests {
 
     fn uploads(&mut self) -> Option<&mut Uploads> {
         Some(&mut self.uploads)
-    }
-}
-
-impl Requests {
-    fn capture(&mut self, payload: &Value) {
-        self.form = crate::custom::capture_form(payload, "request[");
-        self.lines.keep_known(&mut self.form);
     }
 }

@@ -6,6 +6,7 @@
 use super::attachments::{self, uploads, UPLOAD_FILES};
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;
+use super::request_draft::RequestDraft;
 use super::{render, Core, Flash};
 use crate::request_files::{self, FileReadState};
 use crate::{Request, RequestLine, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
@@ -46,6 +47,7 @@ pub(super) struct RequestPage {
     people: HashMap<i64, String>,
     custom_line: String,
     can_manage: bool,
+    editing: Option<RequestDraft>,
     file_states: HashMap<String, FileReadState>,
     uploads: Uploads,
     display: bilibi_datetime::DisplayContext,
@@ -63,6 +65,7 @@ impl RequestPage {
             people: HashMap::new(),
             custom_line: String::new(),
             can_manage: false,
+            editing: None,
             file_states: HashMap::new(),
             uploads: uploads(),
             display: bilibi_datetime::DisplayContext::anonymous(),
@@ -111,6 +114,9 @@ impl RequestPage {
                 .resolve_users(db, scope, people.into_iter().flatten())
                 .await?;
         }
+        if !self.can_manage {
+            self.editing = None;
+        }
         let fields = self
             .request
             .as_ref()
@@ -138,6 +144,20 @@ impl RequestPage {
                 ..Button::default()
             })?;
             header_actions.push(&approval_btn);
+        }
+        if self.can_manage
+            && self
+                .request
+                .as_ref()
+                .is_some_and(|r| r.status == RequestStatus::Draft)
+        {
+            header_actions.push(&render(&Button {
+                id: "edit-request",
+                event: "edit_request",
+                button_type: "button",
+                body: Html::text("Edit"),
+                ..Button::default()
+            })?);
         }
         header_actions.push(&back);
         let missing = render(
@@ -298,7 +318,10 @@ impl RequestPage {
             lines,
             attachments,
             actions: self.actions.controls(request, &self.suppliers, true)?,
-            dialog: self.actions.dialog(std::slice::from_ref(request))?,
+            dialog: match &self.editing {
+                Some(draft) => draft.render(&self.flash, None)?,
+                None => self.actions.dialog(std::slice::from_ref(request))?,
+            },
             missing,
         }
         .render()
@@ -406,6 +429,66 @@ impl RequestPage {
                 .clear(payload.get("key").and_then(serde_json::Value::as_str)),
             "request_lines_grid" => {}
             "dismiss" => self.actions.dismiss(),
+            "close_request" => self.editing = None,
+            kind @ ("edit_request"
+            | "request_form"
+            | "add_request_line"
+            | "remove_request_line"
+            | "paste_request_lines"
+            | "update_request") => {
+                let Some(request) = &self.request else {
+                    return Err(Error::NotFound);
+                };
+                self.actions
+                    .grant(db, scope, std::slice::from_ref(request), &mut self.flash)
+                    .await?;
+                if !self.actions.holds(request.company_id, MANAGE_REQUESTS) {
+                    self.editing = None;
+                    self.flash.forbidden("work on purchase requests");
+                    return Ok(None);
+                }
+                if kind == "edit_request" {
+                    if request.status == RequestStatus::Draft {
+                        self.actions.dismiss();
+                        self.editing = Some(RequestDraft::edit(db, scope, request).await?);
+                    }
+                    return Ok(None);
+                }
+                let Some(draft) = &mut self.editing else {
+                    return Ok(None);
+                };
+                match kind {
+                    "request_form" => draft.capture(payload),
+                    "update_request" => {
+                        draft.capture(payload);
+                        let mut input = super::calls::request(request.company_id, &draft.input());
+                        input["request_id"] = json!(request.id);
+                        input["expected_revision"] = json!(draft.revision);
+                        match super::calls::submit_fields(
+                            db,
+                            &self.core,
+                            scope,
+                            credential,
+                            "update_request",
+                            crate::agent_operations::requests::UPDATE,
+                            input,
+                        )
+                        .await?
+                        {
+                            Ok(_) => {
+                                self.editing = None;
+                                self.flash.success("Draft purchase request saved.");
+                                return Ok(None);
+                            }
+                            Err(fields) => {
+                                self.flash.error(super::line_editor::refusal_text(&fields))
+                            }
+                        }
+                    }
+                    _ => draft.line_event(payload, &mut self.flash),
+                }
+                draft.refresh(db, scope).await?;
+            }
             "attach_files" => {
                 let Some(request) = &self.request else {
                     return Err(Error::NotFound);

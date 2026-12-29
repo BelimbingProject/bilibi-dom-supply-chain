@@ -103,6 +103,9 @@ impl Table<'_> {
         table.caption = self.caption;
         table.framed = false;
         table.actions = false;
+        if self.id == "receipt-lines-table" {
+            table.phone_columns = vec!["description", "accepted", "rejected", "reason", "ordered"];
+        }
         if none {
             table.empty = Some(TableEmpty::State(empty));
         }

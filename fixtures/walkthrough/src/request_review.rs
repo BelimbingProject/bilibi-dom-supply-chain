@@ -517,6 +517,39 @@ pub(crate) async fn run_proofs(
         recalled.status == RequestStatus::Draft && recalled.approval_request_id.is_none(),
         "recall returns request to draft",
     )?;
+    crate::draft_edit::prove(
+        db,
+        services,
+        &logged_manager,
+        &manager_login.token,
+        crate::draft_edit::Edit {
+            service: "supply_chain/purchasing.pages",
+            operation: "request",
+            id: recalled.id,
+            original: "value=\"Precision bearing\"",
+            quantity: "request[lines][0][quantity]".into(),
+            save: json!({
+                "type":"update_request","request[title]":"Revised bearings",
+                "request[currency_code]":"JPY","request[lines][0][description]":"Precision bearing",
+                "request[lines][0][quantity]":"3","request[lines][0][unit]":"pcs",
+                "request[lines][0][estimated_unit_price]":"1",
+            }),
+        },
+    )
+    .await?;
+    let corrected = purchasing
+        .get_request(db, manager, co, fenced.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        corrected.status == RequestStatus::Draft
+            && corrected.title == "Revised bearings"
+            && corrected.lines.len() == 1
+            && corrected.lines[0].quantity.normalize().to_string() == "3"
+            && corrected.version == recalled.version
+            && corrected.request_number == recalled.request_number,
+        "edit the recalled request in place and refuse a stale change",
+    )?;
     let resubmitted = saved(
         purchasing
             .submit_request(db, manager, co, fenced.id)

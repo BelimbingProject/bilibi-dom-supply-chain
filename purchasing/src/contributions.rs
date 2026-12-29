@@ -352,6 +352,7 @@ inventory::submit! {
             ("save_tax_code", crate::agent_operations::suppliers::TAX_CREATE),
             ("toggle_tax_code", crate::agent_operations::suppliers::TAX_UPDATE),
             ("save_request", crate::agent_operations::requests::CREATE),
+            ("update_request", crate::agent_operations::requests::UPDATE),
             ("attach_files", crate::agent_operations::requests::ATTACH_FILES),
             ("confirm", crate::agent_operations::requests::SUBMIT),
             ("confirm", crate::agent_operations::requests::CANCEL),

@@ -112,6 +112,7 @@ async fn receipt_detail(
         }))
         .collect::<Vec<_>>());
     if receipt.status == ReceiptStatus::Draft {
+        value["revision"] = json!(super::writes::revision(&receipt));
         match super::service()?
             .purchasing
             .receipt_source_on(client, scope, company, receipt.order_id)

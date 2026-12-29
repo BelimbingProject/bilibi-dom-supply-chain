@@ -1,0 +1,17 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{%- import "dialog.html" as dialog -%}
+{% call dialog::modal(id="request-editor", title=title, close_icon=true, cancel_event="close_request", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
+{% call forms::form(id="request-form", event="request_form", submit_event=submit_event, change=true) %}
+{{ company }}
+{% call forms::field_row(fields=header_fields) %}{% endcall %}
+{% call forms::input(field=justification) %}{% endcall %}
+{%- for field in custom %}{{ field }}{% endfor -%}
+{{ lines }}
+{{ files }}
+<div class="flex flex-wrap items-center gap-2 pt-2">
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
+{% call ui::button(button_type="button", event="close_request") %}Cancel{% endcall %}
+</div>
+{% endcall %}
+{% endcall %}
