@@ -50,6 +50,9 @@ fn outbound_data(has_reply_to: bool) -> Vec<String> {
 }
 
 impl bilibi_agent_api::WriteHandler for OrderEmail {
+    fn review_binding(&self) -> Option<&'static str> {
+        Some("expected")
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
@@ -103,7 +106,7 @@ pub(crate) static EMAIL: OrderEmail = OrderEmail;
 
 pub(crate) fn schema() -> Value {
     let mut schema = orders::send_schema();
-    schema["properties"]["expected"] = json!({"type":"string","maxLength":64,"description":"Copy expected from the email preview to send this exact order and recipient."});
+    schema["properties"]["expected"] = json!({"type":"string","maxLength":64});
     schema
 }
 

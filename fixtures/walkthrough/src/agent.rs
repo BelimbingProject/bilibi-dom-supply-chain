@@ -1,7 +1,7 @@
 //! H7 running-service specimen on disposable walkthrough data. Real sessions,
 //! registry, dry runs, facades and audit; never prints credentials.
 use bilibi_agent_api::{
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
 use bilibi_authz::grants::Grants;
@@ -56,6 +56,35 @@ async fn preview(
     println!("H7 review: {plan}");
     Ok(plan)
 }
+
+/// Use the text review path. Only the plan key travels alongside the
+/// original operations. Copying a preview field would hide a broken review.
+pub(super) async fn commit_review(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    authority: &dyn PlanAuthority,
+    operations: &[PlannedOperation],
+    preview: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["operations"], json!(operations));
+    for step in preview["results"].as_array().expect("review steps") {
+        assert!(step["preview"]["result"].get("expected").is_none());
+    }
+    plans
+        .commit_with_review_for_door(
+            db,
+            scope,
+            authority,
+            operations,
+            CommitReview::Standard,
+            preview["request_key"].as_str().expect("missing plan key"),
+        )
+        .await
+        .map_err(bilibi_agent_api::DoorError::into_error)
+}
+
 async fn state(db: &Db, id: i64) -> Result<()> {
     let row = db.get().await?.query_one(
         "SELECT status,amendment_count,notes,(SELECT count(*) FROM supply_chain_purchasing_order_lines WHERE order_id=o.id AND superseded_by_amendment_id IS NULL),(SELECT count(*) FROM supply_chain_purchasing_order_amendments WHERE order_id=o.id),(SELECT count(*) FROM base_audit_mutations WHERE auditable_type='supply_chain.purchasing.order_amendment' AND tenant_id=1) FROM supply_chain_purchasing_orders o WHERE tenant_id=1 AND company_id=1 AND id=$1", &[&id],

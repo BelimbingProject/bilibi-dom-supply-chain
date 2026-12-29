@@ -1,20 +1,21 @@
 //! Real AI Connect identity and Queue, restricted to the development mailbox.
-use crate::agent::Browser;
+use crate::agent::{commit_review, Browser};
 use crate::parity::{Agent, CONNECTION_NAME};
 use crate::{
     bootstrap, supplier, NewOrder, NewOrderLine, Outcome, Purchasing, SupplierChanges, ADMIN,
     COMPANY, MANAGER, SERVICE,
 };
 use bilibi_agent_api::{
+    mcp,
     plans::{PlannedOperation, Plans},
-    Registry,
+    Registry, Reviews,
 };
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_base::queue::{Config, Executor};
 use bilibi_core::agent::{AgentAccess, Decision, CLIENT_ID};
 use bilibi_database::Db;
 use bilibi_supply_chain_purchasing::{OrderAmendment, OrderStatus, Refusal, MANAGE_ORDERS, VIEW};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -122,7 +123,7 @@ pub async fn run(url: &str) -> Result<()> {
             &json!({"company_id":COMPANY,"order_id":order.id}),
         )
         .await?;
-    let mut ops = [PlannedOperation {
+    let ops = [PlannedOperation {
         key: "supply_chain.purchasing.order.email".into(),
         input: json!({"company_id":COMPANY,"order_id":order.id,"expected_revision":detail["result"]["record"]["revision"]}),
     }];
@@ -136,6 +137,43 @@ pub async fn run(url: &str) -> Result<()> {
     };
     let before = mailbox_count()?;
     assert_eq!(before, 0, "Use an empty development mailbox");
+    let step_up = services.get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?;
+    let reviews = services.get::<Reviews>("base/agent_api.reviews")?;
+    let card = async |db: &mut Db, name: &str, arguments: Value| {
+        let session = mcp::Session {
+            scope: &scope,
+            authority: &agent,
+            step_up: &step_up,
+            reviews: &reviews,
+            chat: None,
+        };
+        mcp::card_call(db, &registry, &plans, session, name, arguments).await
+    };
+    let preview_card = async |db: &mut Db| -> Result<(Value, Value)> {
+        let opened = card(
+            db,
+            "review_entries",
+            json!({"key": ops[0].key, "entries": [ops[0].input]}),
+        )
+        .await?;
+        assert_eq!(opened["isError"], false);
+        let draft = &opened["structuredContent"];
+        assert!(draft["operation"]["input"]["properties"]
+            .get("expected")
+            .is_none());
+        let mut batch =
+            json!({"operations": ops, "review_id":draft["review_id"], "review_rows":[0]});
+        let preview = card(db, "plan", batch.clone()).await?;
+        assert_eq!(preview["structuredContent"]["valid"], true);
+        let check = &preview["structuredContent"]["submission"]["check"];
+        assert!(check.is_string());
+        batch["review_check"] = check.clone();
+        Ok((
+            batch,
+            preview["structuredContent"]["results"][0]["preview"]["result"].clone(),
+        ))
+    };
+    let mut previous = None;
     for address in ["old@example.test", "orders@example.test"] {
         saved(
             purchasing
@@ -151,11 +189,16 @@ pub async fn run(url: &str) -> Result<()> {
                 )
                 .await?,
         )?;
-        if ops[0].input.get("expected").is_some() {
-            assert!(plans.commit(db, &scope, &agent, &ops).await.is_err());
-            ops[0].input.as_object_mut().unwrap().remove("expected");
+        if let Some((review, batch)) = previous.take() {
+            // The recipient changed without changing the order revision.
+            assert!(commit_review(db, &plans, &scope, &agent, &ops, &review)
+                .await
+                .is_err());
+            let refused = card(db, "commit", batch).await?;
+            assert_eq!(refused["isError"], true);
+            assert_eq!(refused["structuredContent"]["committed"], false);
         }
-        let review = plans.preview(db, &agent, &ops).await?;
+        let review = plans.preview_for_door(db, &agent, &ops).await?;
         assert_eq!(review["valid"], true, "{review}");
         let mail = &review["results"][0]["preview"]["result"];
         assert_eq!(mail["to"], address);
@@ -176,7 +219,9 @@ pub async fn run(url: &str) -> Result<()> {
             assert!(body.contains(fact), "Missing {fact}");
         }
         assert!(!body.contains("Internal margin"));
-        ops[0].input["expected"] = mail["expected"].clone();
+        let (batch, preview) = preview_card(db).await?;
+        assert_eq!(preview["to"], address);
+        previous = Some((review, batch));
     }
     // Changing the Reply-To display name must invalidate the reviewed preview.
     let (user_name, person_name): (Option<String>, Option<String>) = {
@@ -208,8 +253,11 @@ pub async fn run(url: &str) -> Result<()> {
                 .await?;
         }
     }
-    assert!(plans.commit(db, &scope, &agent, &ops).await.is_err());
-    ops[0].input.as_object_mut().unwrap().remove("expected");
+    let (review, batch) = previous.unwrap();
+    assert!(commit_review(db, &plans, &scope, &agent, &ops, &review)
+        .await
+        .is_err());
+    assert_eq!(card(db, "commit", batch).await?["isError"], true);
     let renamed_review = plans.preview(db, &agent, &ops).await?;
     assert_eq!(
         renamed_review["results"][0]["preview"]["result"]["reply_to_name"],
@@ -232,15 +280,13 @@ pub async fn run(url: &str) -> Result<()> {
                 .await?;
         }
     }
-    let restored_review = plans.preview(db, &agent, &ops).await?;
+    let restored_review = plans.preview_for_door(db, &agent, &ops).await?;
     let original_name = restored_review["results"][0]["preview"]["result"]["reply_to_name"]
         .as_str()
         .ok_or("missing reply_to_name")?
         .to_owned();
-    ops[0].input["expected"] =
-        restored_review["results"][0]["preview"]["result"]["expected"].clone();
     assert_eq!(mailbox_count()?, before);
-    let queued = plans.commit(db, &scope, &agent, &ops).await?;
+    let queued = commit_review(db, &plans, &scope, &agent, &ops, &restored_review).await?;
     assert_eq!(
         queued["results"][0]["result"]["result"]["record"]["email_status"],
         "Being sent"
@@ -301,12 +347,9 @@ pub async fn run(url: &str) -> Result<()> {
     let warning = "An email was already tried, so check with the supplier before sending again.";
     assert_eq!(found["result"]["record"]["email_status"], warning);
     assert_eq!(found["result"]["record"]["status"], "approved");
-    ops[0].input.as_object_mut().unwrap().remove("expected");
-    let review = plans.preview(db, &agent, &ops).await?;
-    let mail = &review["results"][0]["preview"]["result"];
+    let (batch, mail) = preview_card(db).await?;
     assert_eq!(mail["warning"], warning);
-    ops[0].input["expected"] = mail["expected"].clone();
-    plans.commit(db, &scope, &agent, &ops).await?;
+    assert_eq!(card(db, "commit", batch).await?["isError"], false);
     assert_eq!(mailbox_count()?, before);
     work(&ctx, db, async |db| {
         let found = purchasing.get_order(db, manager, COMPANY, order.id).await?;

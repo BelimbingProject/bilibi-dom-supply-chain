@@ -1,5 +1,5 @@
 //! Shared Workflow helpers and direct-vs-ruled proofs for purchase orders.
-use crate::agent::Browser;
+use crate::agent::{commit_review, Browser};
 use bilibi_agent_api::{
     page::{Call, PageContracts},
     plans::{PlannedOperation, Plans},
@@ -475,37 +475,34 @@ pub(crate) async fn run_proofs(
             .await?,
         "create agent draft",
     )?;
-    let mut submit_op = [PlannedOperation {
+    let ops = [PlannedOperation {
         key: "supply_chain.purchasing.order.submit".into(),
         input: json!({"company_id": crate::COMPANY, "order_id": agent_draft.id}),
     }];
-    let preview_no_rule = plans
-        .preview(db, &browser, &submit_op)
+    let no_rule = plans
+        .preview_for_door(db, &browser, &ops)
         .await
         .map_err(|_| Error::Internal)?;
-    let quoted = &preview_no_rule["results"][0]["preview"]["result"];
+    let quoted = &no_rule["results"][0]["preview"]["result"];
     check(
-        preview_no_rule["valid"] == true
+        no_rule["valid"] == true
             && quoted["requires_approval"] == false
             && quoted["total"] == "50.00"
-            && quoted["currency_code"] == "MYR"
-            && quoted["expected"].is_string(),
+            && quoted["currency_code"] == "MYR",
         "order.submit preview reports requires_approval=false and exact total",
     )?;
     // Unreviewed commit (missing expected) is refused.
     check(
         plans
-            .commit(db, &logged_manager, &browser, &submit_op)
+            .commit(db, &logged_manager, &browser, &ops)
             .await
             .is_err(),
         "order.submit refuses commit without expected",
     )?;
-    // Publishing a rule after preview invalidates that preview's expected!
-    submit_op[0].input["expected"] = quoted["expected"].clone();
+    // Publishing a rule after preview invalidates the original plan.
     let policy_id = publish_rule(db, services, admin, crate::COMPANY).await?;
     check(
-        plans
-            .commit(db, &logged_manager, &browser, &submit_op)
+        commit_review(db, &plans, &logged_manager, &browser, &ops, &no_rule)
             .await
             .is_err(),
         "publishing an approval rule invalidates a prior no-rule submit preview",
@@ -539,23 +536,16 @@ pub(crate) async fn run_proofs(
         .await?;
 
     // Fresh preview with published rule reports requires_approval=true and commits to Workflow.
-    submit_op[0]
-        .input
-        .as_object_mut()
-        .unwrap()
-        .remove("expected");
-    let preview_ruled = plans
-        .preview(db, &browser, &submit_op)
+    let ruled = plans
+        .preview_for_door(db, &browser, &ops)
         .await
         .map_err(|_| Error::Internal)?;
-    let quoted_ruled = &preview_ruled["results"][0]["preview"]["result"];
+    let quoted_ruled = &ruled["results"][0]["preview"]["result"];
     check(
-        preview_ruled["valid"] == true && quoted_ruled["requires_approval"] == true,
+        ruled["valid"] == true && quoted_ruled["requires_approval"] == true,
         "order.submit preview reports requires_approval=true under published rule",
     )?;
-    submit_op[0].input["expected"] = quoted_ruled["expected"].clone();
-    plans
-        .commit(db, &logged_manager, &browser, &submit_op)
+    commit_review(db, &plans, &logged_manager, &browser, &ops, &ruled)
         .await
         .map_err(|_| Error::Internal)?;
     let pending = purchasing

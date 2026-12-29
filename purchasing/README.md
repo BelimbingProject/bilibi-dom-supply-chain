@@ -431,8 +431,9 @@ If the address is missing, someone with permission to manage suppliers
 In AI Connect, preview `supply_chain.purchasing.order.email` with `company_id`,
 `order_id` and `expected_revision` from `order.get`. Review `to`, `reply_to`
 (`null` when replies go to the no-reply sender), `reply_to_name` (`null` when
-no display name is set), `subject` and `body`. Include the preview’s `expected`
-value when committing. The recipient always comes from that buying company's
+no display name is set), `subject` and `body`. After approval, commit the
+unchanged operation. A change to the recipient, reply address or message
+requires a fresh review. The recipient comes from the buying company's
 supplier. To correct it, use `supply_chain.purchasing.supplier.update` with
 `email` and `expected_email` (the saved address, or an empty string for a
 missing address) and no other change.
@@ -895,10 +896,12 @@ Use `request.update` with the draft's `revision` as `expected_revision`.
 Omitted fields keep their values. Supplying `lines` replaces the full list.
 
 `request.submit` and `request.cancel` return the list summary fields. Preview `request.submit`, `order.submit` or `return.submit`
-and commit with `expected` from the preview to complete the record directly or
-submit it to Workflow. If `order.submit` returns `notify_confirmers: true`,
-commit sends the draft for direct confirmation instead. For a purchase return, the preview's `requires_approval`
-indicates which action will run. Preview again if the return or rule changes.
+and commit the unchanged operation after approval. AI Connect keeps the
+reviewed value with the plan or card and checks it again before saving.
+Leave `expected` out of the input. A change to the record or approval rule
+requires a fresh review. When `notify_confirmers` is true, the order goes to
+staff for confirmation. Otherwise, `requires_approval` tells you whether
+the record goes to Workflow or completes directly.
 Use `request.approval.*`, `order.approval.*` and `return.approval.*`
 (`.decide`, `.recall` and `.rules`) for Workflow review and company rules. See
 [Authorization and company scope](#authorization-and-company-scope) for rule permissions.

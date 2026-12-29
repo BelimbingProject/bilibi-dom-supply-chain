@@ -4,7 +4,7 @@
 //! fail-closed policy pointer, Workflow routing, preparer exclusion, recall,
 //! rejection, pending-round protection on rule withdrawal, unlinked submitted
 //! recovery and currency-scaled maintenance.
-use crate::agent::Browser;
+use crate::agent::{commit_review, Browser};
 use crate::overdue_orders::render_page;
 mod eight_lines;
 mod stale_form;
@@ -319,19 +319,19 @@ pub(crate) async fn run_proofs(
             .await?,
         "fenced draft return",
     )?;
-    let mut submit_op = [PlannedOperation {
+    let ops = [PlannedOperation {
         key: "supply_chain.purchasing.return.submit".into(),
         input: json!({"company_id": co, "return_id": fenced.id}),
     }];
     check(
         plans
-            .commit(db, &logged_manager, &browser, &submit_op)
+            .commit(db, &logged_manager, &browser, &ops)
             .await
             .is_err(),
         "return.submit refuses commit without expected",
     )?;
     let p_no_rule = plans
-        .preview(db, &browser, &submit_op)
+        .preview_for_door(db, &browser, &ops)
         .await
         .map_err(|_| Error::Internal)?;
     check(
@@ -341,10 +341,6 @@ pub(crate) async fn run_proofs(
             && p_no_rule["results"][0]["preview"]["result"]["currency_code"] == json!("MYR"),
         "return.submit preview reports requires_approval=false and rounded total",
     )?;
-    let stale_expected = p_no_rule["results"][0]["preview"]["result"]["expected"]
-        .as_str()
-        .ok_or(Error::Internal)?
-        .to_owned();
 
     // Mutate the draft lines and confirm the old token is refused.
     let _ = saved(
@@ -366,25 +362,18 @@ pub(crate) async fn run_proofs(
             .await?,
         "update draft return quantity",
     )?;
-    submit_op[0].input["expected"] = json!(stale_expected);
     check(
-        plans
-            .commit(db, &logged_manager, &browser, &submit_op)
+        commit_review(db, &plans, &logged_manager, &browser, &ops, &p_no_rule)
             .await
             .is_err(),
-        "return.submit refuses stale expected after draft lines change",
+        "return.submit refuses a changed draft",
     )?;
 
     // Fresh preview, then publish a rule and confirm commit refuses stale token.
-    submit_op[0].input = json!({"company_id": co, "return_id": fenced.id});
     let p_before_rule = plans
-        .preview(db, &browser, &submit_op)
+        .preview_for_door(db, &browser, &ops)
         .await
         .map_err(|_| Error::Internal)?;
-    let before_rule_token = p_before_rule["results"][0]["preview"]["result"]["expected"]
-        .as_str()
-        .ok_or(Error::Internal)?
-        .to_owned();
     let policy_id = publish_rule(db, services, admin, co).await?;
     eight_lines::check_eight(
         db,
@@ -397,13 +386,11 @@ pub(crate) async fn run_proofs(
         Some(admin),
     )
     .await?;
-    submit_op[0].input["expected"] = json!(before_rule_token);
     check(
-        plans
-            .commit(db, &logged_manager, &browser, &submit_op)
+        commit_review(db, &plans, &logged_manager, &browser, &ops, &p_before_rule)
             .await
             .is_err(),
-        "return.submit refuses stale no-rule expected after rule publication",
+        "return.submit refuses the earlier plan after rule publication",
     )?;
 
     // 3. Fail-closed on corrupted settings pointer (never silently auto-approves).
@@ -450,18 +437,15 @@ pub(crate) async fn run_proofs(
         "ruled draft return page offers Send for approval",
     )?;
 
-    submit_op[0].input = json!({"company_id": co, "return_id": fenced.id});
     let p_ruled = plans
-        .preview(db, &browser, &submit_op)
+        .preview_for_door(db, &browser, &ops)
         .await
         .map_err(|_| Error::Internal)?;
     check(
         p_ruled["results"][0]["preview"]["result"]["requires_approval"] == json!(true),
         "return.submit preview reports requires_approval=true under published rule",
     )?;
-    submit_op[0].input["expected"] = p_ruled["results"][0]["preview"]["result"]["expected"].clone();
-    plans
-        .commit(db, &logged_manager, &browser, &submit_op)
+    commit_review(db, &plans, &logged_manager, &browser, &ops, &p_ruled)
         .await
         .map_err(|_| Error::Internal)?;
 
