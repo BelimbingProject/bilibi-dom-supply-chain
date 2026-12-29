@@ -227,7 +227,7 @@ fn request_sort(browse: &ListBrowse) -> String {
     order_sql(expr, browse.descending, "r.id DESC")
 }
 
-async fn browse_requests(
+pub(crate) async fn browse_requests(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],

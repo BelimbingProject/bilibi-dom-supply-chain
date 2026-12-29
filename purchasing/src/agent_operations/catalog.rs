@@ -58,13 +58,31 @@ static OPERATIONS: &[Operation] = &[
     ),
     Operation {
         capability: crate::VIEW_REQUESTS,
+        output: || serde_json::json!({"type":"object","properties":{
+            "records":{"type":"array","items":{"type":"object"},"description":"Request summaries. Use id as request_id in request.get."},
+            "total":{"type":"integer","description":"Visible matches before paging."}
+        }}),
         ..read_op!(
-        reads::REQUESTS,
-        "List purchase requests",
-        "List this company's purchase requests and their lines.",
-        &["request", "purchasing"],
-        reads::request_schema,
-        &reads::REQUEST_LIST
+            reads::REQUESTS,
+            "List purchase requests",
+            "Search purchase requests. Returns a page of summaries and the total number of matches.",
+            &["request", "purchasing"],
+            reads::request_schema,
+            &reads::REQUEST_LIST
+        )
+    },
+    Operation {
+        capability: crate::VIEW_REQUESTS,
+        output: || serde_json::json!({"type":"object","properties":{
+            "record":{"type":"object","description":"Purchase request with lines, files and revision."}
+        }}),
+        ..read_op!(
+            reads::REQUEST,
+            "Read a purchase request",
+            "Read a purchase request with its justification, items, quantities and estimated prices.",
+            &["request", "purchasing", "lines"],
+            reads::request_get_schema,
+            &reads::REQUEST_GET
         )
     },
     read_op!(
@@ -304,7 +322,7 @@ static GUIDES: &[bilibi_agent_api::Guide] = &[bilibi_agent_api::Guide {
     summary: "Suppliers, tax codes, purchase requests and purchase orders share one operation each with the pages.",
     keywords: &["purchasing", "supplier", "request", "order"],
     capability: crate::VIEW,
-    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. Use requests.view for purchase requests and purchasing view for suppliers, tax codes, orders, price agreements and returns. Direct confirmation without a Workflow rule requires direct.approve. Read one order, including its history and amendments, with supply_chain.purchasing.order.get; read one price agreement with supply_chain.purchasing.price_agreement.get and one return, including its lines, with supply_chain.purchasing.return.get. Supplier and tax-code lists return every row by default. Request and order lists default to 100 rows, newest number first. For late deliveries use order.list with overdue true and sort next_due. Each outstanding line uses confirmed_on, then requested_on, then expected_on. Use supply_chain.purchasing.order.update to correct a draft purchase order (with expected_revision from order.list or order.get; omit fields, lines or charges to keep them, send blank reference, notes or expected_on to clear them, and pass pricing_revision from preview as expected_pricing when replacing lines). Amendment of an approved, sent or returned amended order stays supply_chain.purchasing.order.amend. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Every write requires the page view grant and the action grant. Create from request copies the approved request lines and starts the order with an empty custom_fields object. An opening order finished in a previous system before the company started here. No operation records one. It publishes no order facts, so a bill cannot match it, and it takes no amendment, no normal goods receipt and no purchase return. Preview supply_chain.purchasing.request.submit or supply_chain.purchasing.order.submit and commit with expected from the preview: when requires_approval is false it confirms the record directly; otherwise it submits to Workflow, where supply_chain.purchasing.request.approval.* and supply_chain.purchasing.order.approval.* (.decide, .recall and .rules) manage review and company rules. To email an approved order, use supply_chain.purchasing.order.email with expected_revision, review to, reply_to, reply_to_name, subject and body, then copy expected into the commit. Check order.get for the result. Use order.send only for orders already sent outside Bilibi. For order update, send, close or cancel, take expected_revision from the current list row or order detail. For order create, update and amend, pass pricing_revision from preview as expected_pricing to fence tax rates, agreement prices and the approval rule. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
+    body: "Use the supply_chain.purchasing.supplier, tax_code, request and order operations for the same writes the Supply chain pages perform. Use requests.view for purchase requests and purchasing view for suppliers, tax codes, orders, price agreements and returns. Direct confirmation without a Workflow rule requires direct.approve. Read one order, including its history and amendments, with supply_chain.purchasing.order.get; read one price agreement with supply_chain.purchasing.price_agreement.get and one return, including its lines, with supply_chain.purchasing.return.get. Supplier and tax-code lists return every row by default. Request and order lists default to 100 rows, newest number first. Page through request.list with limit and offset until you reach total. Use the row id as request_id in supply_chain.purchasing.request.get to see the lines. For late deliveries use order.list with overdue true and sort next_due. Each outstanding line uses confirmed_on, then requested_on, then expected_on. Use supply_chain.purchasing.order.update to correct a draft purchase order (with expected_revision from order.list or order.get; omit fields, lines or charges to keep them, send blank reference, notes or expected_on to clear them, and pass pricing_revision from preview as expected_pricing when replacing lines). Amendment of an approved, sent or returned amended order stays supply_chain.purchasing.order.amend. Each write serves every door and records history under its own operation. It lists no step-up. Preview writes nothing. Commit rechecks the live capability and the writable company lock, then runs the same private write the page uses, including request history and order facts. Every write requires the page view grant and the action grant. Create from request copies the approved request lines and starts the order with an empty custom_fields object. An opening order finished in a previous system before the company started here. No operation records one. It publishes no order facts, so a bill cannot match it, and it takes no amendment, no normal goods receipt and no purchase return. Preview supply_chain.purchasing.request.submit or supply_chain.purchasing.order.submit and commit with expected from the preview: when requires_approval is false it confirms the record directly; otherwise it submits to Workflow, where supply_chain.purchasing.request.approval.* and supply_chain.purchasing.order.approval.* (.decide, .recall and .rules) manage review and company rules. To email an approved order, use supply_chain.purchasing.order.email with expected_revision, review to, reply_to, reply_to_name, subject and body, then copy expected into the commit. Check order.get for the result. Use order.send only for orders already sent outside Bilibi. For order update, send, close or cancel, take expected_revision from the current list row or order detail. For order create, update and amend, pass pricing_revision from preview as expected_pricing to fence tax rates, agreement prices and the approval rule. Quantities, rates and prices are decimal strings. Unknown fields are refused. Do not invent suppliers, tax codes, currencies or units. A missing grant or a stale transition changes nothing.",
 }];
 
 inventory::submit! {
