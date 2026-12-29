@@ -270,7 +270,7 @@ impl Warehouse {
         let customers = if ask.search.is_empty() {
             Value::Array(Vec::new())
         } else {
-            customer_labels(self, &client, scope, companies).await?
+            customer_labels(self, client, scope, companies).await?
         };
         let dir = direction(ask.descending);
         let order = match ask.sort.as_str() {
