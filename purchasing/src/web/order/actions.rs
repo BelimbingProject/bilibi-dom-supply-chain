@@ -337,7 +337,16 @@ impl OrderPage {
                 .await?
             {
                 self.amendment = None;
-                self.flash.success("Order amended.");
+                if self
+                    .order
+                    .as_ref()
+                    .is_some_and(|order| order.status == OrderStatus::Sent)
+                {
+                    self.flash
+                        .success("Tell the supplier about the changes to this order.");
+                } else {
+                    self.flash.success("Order amended.");
+                }
             }
         }
         Ok(())

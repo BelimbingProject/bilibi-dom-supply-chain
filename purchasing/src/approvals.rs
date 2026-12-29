@@ -237,7 +237,14 @@ pub(crate) async fn ask_for_confirmation(
     if people.is_empty() {
         return Ok(false);
     }
-    let supplier = order.supplier.as_ref().ok_or(Error::NotFound)?;
+    let supplier = crate::suppliers::get(
+        tx.sql(),
+        scope.tenant(),
+        order.company_id,
+        order.supplier_id,
+    )
+    .await?
+    .ok_or(Error::NotFound)?;
     let detail = format!(
         "{} · {} {}",
         supplier.name,
@@ -261,12 +268,35 @@ pub(crate) async fn submission_policy(
     company: i64,
     case: &str,
 ) -> bilibi_database::Result<i64> {
+    match submission(sql, scope, company, case).await? {
+        Submission::Workflow(id) => Ok(id),
+        Submission::Direct => Ok(0),
+        Submission::Ask => Err(Error::Forbidden),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Submission {
+    Direct,
+    Workflow(i64),
+    Ask,
+}
+
+pub(crate) async fn submission(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    case: &str,
+) -> Result<Submission> {
     if let Some((id, _)) = crate::request_approval::engine()?
         .optional_approval_submission_policy_on(sql, scope, case, company)
         .await?
     {
-        return Ok(id);
+        return Ok(Submission::Workflow(id));
     }
-    crate::authorize(sql, scope, company, crate::CONFIRM_DIRECT).await?;
-    Ok(0)
+    match crate::authorize(sql, scope, company, crate::CONFIRM_DIRECT).await {
+        Ok(()) => Ok(Submission::Direct),
+        Err(Error::Forbidden) => Ok(Submission::Ask),
+        Err(error) => Err(error),
+    }
 }

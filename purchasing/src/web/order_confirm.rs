@@ -51,14 +51,14 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
         ),
         Action::Close => (
             format!("Close {subject}?"),
-            "You can’t receive more goods. Tell the supplier yourself.".into(),
+            "You can’t receive more goods and the supplier won’t be notified.".into(),
             "Close",
             "Closing…",
         ),
         Action::Cancel => (
             format!("Cancel {subject}?"),
             if order.sent_at.is_some() || order.status.is_open_delivery() {
-                "Bilibi won’t notify the supplier. Tell them about the cancellation.".into()
+                "Tell the supplier directly because Bilibi won’t send a cancellation.".into()
             } else {
                 "This cannot be undone.".into()
             },

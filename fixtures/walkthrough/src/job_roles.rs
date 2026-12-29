@@ -487,6 +487,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         p.submit_order(db, &buyer, COMPANY, order.id).await,
         "buyer confirming spend without a rule",
     );
+    ask_to_confirm(db, ctx, &order).await?;
     order_review::publish_rule(db, services, admin, COMPANY).await?;
     saved(p.submit_order(db, &buyer, COMPANY, order.id).await?);
     order_review::vote(db, services, &reviewer, COMPANY, order.id, true, "").await?;
@@ -687,5 +688,88 @@ async fn request_reads(
         registry.read(db, requester, GET, &lookup(another)).await,
         Err(bilibi_agent_api::Error::NotFound)
     ));
+    Ok(())
+}
+
+/// The same buyer refused by the direct facade may ask a confirmer via
+/// the reviewed operation. A repeat click must not notify twice.
+async fn ask_to_confirm(db: &mut Db, ctx: &WalkthroughContext, order: &buy::Order) -> Result<()> {
+    let accounts = ctx
+        .services
+        .get::<bilibi_user::UserService>("core/user.accounts")?;
+    let sessions = ctx
+        .services
+        .get::<bilibi_session::Sessions>("base/session.sessions")?;
+    let login = accounts
+        .login(
+            db,
+            "contractor@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let buyer = sessions.check(&**db.get().await?, &login.token).await?;
+    let pages = ctx
+        .services
+        .get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "order",
+            scope: Some(&buyer),
+            path: &HashMap::from([("id".into(), order.id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let submit = json!({"type":"transition","action":"submit"});
+    let mut counts = Vec::new();
+    for event in [
+        LiveInput::Refresh,
+        LiveInput::Event(&submit),
+        LiveInput::Event(&submit),
+    ] {
+        let view = page
+            .update(LiveRequest {
+                db,
+                scope: &buyer,
+                credential: &login.token,
+                input: event,
+            })
+            .await?;
+        assert!(!view.html.contains("Confirm order"));
+        assert!(
+            view.html.contains(if counts.is_empty() {
+                "Send for approval"
+            } else {
+                "Waiting for confirmation"
+            }),
+            "{}",
+            view.html
+        );
+        let count: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM notifications WHERE tenant_id=$1",
+                &[&buyer.tenant()],
+            )
+            .await?
+            .try_get(0)?;
+        counts.push(count);
+    }
+    assert!(counts[1] > counts[0]);
+    assert_eq!(counts[1], counts[2]);
+    let p = ctx.services.get::<buy::Purchasing>(buy::SERVICE)?;
+    let asked = p
+        .get_order(db, &buyer, COMPANY, order.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    assert_eq!(asked.status, buy::OrderStatus::Draft);
+    assert!(asked.confirmation_requested);
+    assert!(asked.approval_request_id.is_none());
     Ok(())
 }

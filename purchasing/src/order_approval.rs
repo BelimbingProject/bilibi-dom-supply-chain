@@ -141,29 +141,18 @@ pub(crate) async fn policy_on(
     crate::approvals::submission_policy(sql, scope, company_id, CASE).await
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Submission {
-    Direct,
-    Workflow(i64),
-    Ask,
-}
+pub(crate) use crate::approvals::Submission;
 
 pub(crate) async fn submission(
     sql: &Transaction<'_>,
     scope: &Scope,
     order: &Order,
 ) -> Result<Submission> {
-    if let Some((id, _)) = crate::request_approval::engine()?
-        .optional_approval_submission_policy_on(sql, scope, CASE, order.company_id)
-        .await?
-    {
-        return Ok(Submission::Workflow(id));
+    let route = crate::approvals::submission(sql, scope, order.company_id, CASE).await?;
+    if route == Submission::Ask && order.status != OrderStatus::Draft {
+        return Err(Error::Forbidden);
     }
-    match crate::authorize(sql, scope, order.company_id, crate::CONFIRM_DIRECT).await {
-        Ok(()) => Ok(Submission::Direct),
-        Err(Error::Forbidden) if order.status == OrderStatus::Draft => Ok(Submission::Ask),
-        Err(error) => Err(error),
-    }
+    Ok(route)
 }
 
 pub(crate) struct SubmitReview {
