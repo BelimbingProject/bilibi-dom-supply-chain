@@ -128,7 +128,7 @@ impl ReceiptDraft {
     /// (`receipt[...]`, `receipt[lines][<order_line_id>][...]`).
     pub(super) fn read_form(&mut self, payload: &Value) {
         self.form.clear();
-        self.draft = ReceiptDraft::default();
+        self.rows.clear();
         let entries = payload
             .as_object()
             .into_iter()
