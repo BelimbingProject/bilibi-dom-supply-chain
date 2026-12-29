@@ -1,7 +1,8 @@
 //! Validation rules for picking lists, pick confirmations (reusing shared lot
 //! allocation validation from `validate.rs`), and packing list packages.
 use crate::picking_types::{
-    ConfirmPickInput, NewPackingPackage, NewPickingListLine, PickingAllocation, PickingList,
+    ConfirmPickInput, ConfirmedSalesOrder, NewPackingPackage, NewPickingListLine,
+    PickingAllocation, PickingList, PickingListLine,
 };
 use crate::validate::{
     location_code, positive_quantity, text, validate_lot_allocations, Checks, LotAllocationInput,
@@ -129,6 +130,77 @@ pub(crate) fn picking_lines(
     Ok(valid)
 }
 
+/// A draft may split one order line across bins. Count every split, including
+/// rows added in the editor without an explicit sales order line number.
+pub(crate) fn allocate_sales_order(
+    so: &ConfirmedSalesOrder,
+    prior_lines: &[PickingListLine],
+    new_lines: &mut [ValidPickingLine],
+) -> std::result::Result<(), Refusal> {
+    if so.status != "confirmed" {
+        return Err(Refusal::SalesOrderNotOpen);
+    }
+    let mut available = BTreeMap::new();
+    for source in &so.lines {
+        available.insert(
+            source.line_number,
+            (source, source.ordered_quantity - source.allocated_quantity),
+        );
+    }
+    // The stored draft is already included in allocated_quantity.
+    for old in prior_lines {
+        if let Some((_, open)) = old
+            .source_order_line_number
+            .and_then(|n| available.get_mut(&n))
+        {
+            *open += old.requested_quantity - old.short_quantity;
+        }
+    }
+    for (index, line) in new_lines.iter_mut().enumerate() {
+        let invalid = |message: &str| {
+            Refusal::Invalid(vec![crate::FieldError {
+                field: "source_order_line_number",
+                line: Some(index + 1),
+                message: message.into(),
+            }])
+        };
+        let matches = |source: &crate::ConfirmedSalesOrderLine| {
+            line.item_ref == source.item_ref
+                && line.unit == source.unit
+                && line
+                    .product_id
+                    .is_none_or(|id| Some(id) == source.product_id)
+        };
+        let number = match line.source_order_line_number {
+            Some(number) => number,
+            None => {
+                let mut candidates = so.lines.iter().filter(|source| matches(source));
+                let source = candidates
+                    .next()
+                    .ok_or_else(|| invalid("must match an item and unit on the order"))?;
+                if candidates.next().is_some() {
+                    return Err(invalid("Use the original row for this repeated item"));
+                }
+                source.line_number
+            }
+        };
+        let (source, open) = available
+            .get_mut(&number)
+            .filter(|(source, _)| matches(source))
+            .ok_or_else(|| invalid("must match the item and unit on the order"))?;
+        if line.requested_quantity > *open {
+            return Err(Refusal::OverAllocatedSalesOrder {
+                line_number: number,
+                remaining: (*open).max(Decimal::ZERO),
+            });
+        }
+        *open -= line.requested_quantity;
+        line.source_order_line_number = Some(number);
+        line.product_id = source.product_id;
+    }
+    Ok(())
+}
+
 pub(crate) struct ValidShortPick {
     pub picking_list_line_id: i64,
     pub short_quantity: Decimal,
@@ -189,6 +261,19 @@ pub(crate) fn confirm_pick(
     let mut short_picks = Vec::with_capacity(input.short_picks.len());
     let mut totals_by_line: BTreeMap<i64, Decimal> = BTreeMap::new();
     for alloc in &allocations {
+        // Older drafts may have unlinked additions. Allow a short pick to
+        // clear one already in progress, but never pick against it.
+        if list.sales_order_id.is_some()
+            && by_id[&alloc.target_id].source_order_line_number.is_none()
+        {
+            return Err(Refusal::Invalid(vec![FieldError::new(
+                "picking_list_line_id",
+                format!(
+                    "Edit line {} or mark it short because it has no sales order line",
+                    by_id[&alloc.target_id].line_number
+                ),
+            )]));
+        }
         *totals_by_line.entry(alloc.target_id).or_default() += alloc.quantity;
     }
 

@@ -3,7 +3,7 @@ use crate::contributions::DEFAULT_PICKING_LOCATION_KEY;
 use crate::picking_records::{self, change, header_json, line_json, HEADER};
 use crate::picking_types::{
     ConfirmPickInput, ConfirmedSalesOrder, NewPickingList, NewPickingListLine, PickingList,
-    PickingListChanges, PickingListLine, PickingStatus,
+    PickingListChanges, PickingStatus,
 };
 use crate::picking_validate::{self, ValidPickingLine};
 use crate::validate::{self, Checks};
@@ -28,42 +28,6 @@ macro_rules! refuse {
 
 fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-fn check_sales_order_allocation(
-    so: &ConfirmedSalesOrder,
-    prior_lines: &[PickingListLine],
-    new_lines: &[ValidPickingLine],
-) -> std::result::Result<(), Refusal> {
-    let mut open_by_line: BTreeMap<i32, Decimal> = BTreeMap::new();
-    for l in &so.lines {
-        open_by_line.insert(l.line_number, l.ordered_quantity - l.allocated_quantity);
-    }
-    for old in prior_lines {
-        if let Some(sol) = old.source_order_line_number {
-            *open_by_line.entry(sol).or_default() += old.requested_quantity - old.short_quantity;
-        }
-    }
-    let mut req_by_sol: BTreeMap<i32, Decimal> = BTreeMap::new();
-    for vl in new_lines {
-        if let Some(sol) = vl.source_order_line_number {
-            *req_by_sol.entry(sol).or_default() += vl.requested_quantity;
-        }
-    }
-    for (sol, req) in req_by_sol {
-        let open = open_by_line
-            .get(&sol)
-            .copied()
-            .unwrap_or(Decimal::ZERO)
-            .max(Decimal::ZERO);
-        if req > open {
-            return Err(Refusal::OverAllocatedSalesOrder {
-                line_number: sol,
-                remaining: open,
-            });
-        }
-    }
-    Ok(())
 }
 
 async fn insert_picking_lines(
@@ -104,6 +68,7 @@ async fn insert_picking_lines(
             json!({}),
             json!({
                 "picking_list_id": picking_list_id,
+                "source_order_line_number": line.source_order_line_number,
                 "line_number": line.line_number,
                 "item_ref": line.item_ref,
                 "bin_code": line.bin_code,
@@ -260,15 +225,18 @@ pub(crate) async fn create(
                 }
             }
             staged_so = Some(so);
-        } else if effective_lines.is_empty() {
+        } else {
             return Ok(Outcome::Refused(Refusal::SalesOrderNotFound));
         }
     }
 
-    let valid_lines: Vec<ValidPickingLine> =
-        refuse!(picking_validate::picking_lines(&effective_lines));
+    let mut valid_lines = refuse!(picking_validate::picking_lines(&effective_lines));
     if let Some(so) = &staged_so {
-        refuse!(check_sales_order_allocation(so, &[], &valid_lines));
+        refuse!(picking_validate::allocate_sales_order(
+            so,
+            &[],
+            &mut valid_lines
+        ));
     }
     let scope_copy = scope.clone();
 
@@ -372,19 +340,22 @@ pub(crate) async fn update(
     };
     refuse!(checks.finish());
 
-    let new_lines: Option<Vec<ValidPickingLine>> = match &input.lines {
+    let mut new_lines: Option<Vec<ValidPickingLine>> = match &input.lines {
         Some(lines) => Some(refuse!(picking_validate::picking_lines(lines))),
         None => None,
     };
-    if let (Some(so_id), Some(lines)) = (current.sales_order_id, &new_lines) {
-        if let Some(so) =
-            picking_records::get_sales_order(tx.sql(), scope.tenant(), company, so_id).await?
-        {
-            if so.status != "confirmed" {
-                return Ok(Outcome::Refused(Refusal::SalesOrderNotOpen));
-            }
-            refuse!(check_sales_order_allocation(&so, &current.lines, lines));
-        }
+    if let (Some(so_id), Some(lines)) = (current.sales_order_id, &mut new_lines) {
+        let so =
+            refuse!(
+                picking_records::get_sales_order(tx.sql(), scope.tenant(), company, so_id)
+                    .await?
+                    .ok_or(Refusal::SalesOrderNotFound)
+            );
+        refuse!(picking_validate::allocate_sales_order(
+            &so,
+            &current.lines,
+            lines
+        ));
     }
 
     let tenant = scope.tenant();

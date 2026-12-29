@@ -79,6 +79,7 @@ Warehouse subscribes to `commerce/sales.order_confirmed` (v1 and v2) and `commer
 
 ### Picking, shared lot allocation & short picks
 
+- **Sales order quantities:** Every line on a linked pick reserves the matching order line. An added row can split a quantity across bins. If the item and unit match more than one order line, use the original row or supply `source_order_line_number`. All splits together must fit the open quantity. A short pick releases its share.
 - **Pick sequence:** each line carries an optional `bin_code` and a 1-based `pick_sequence`. When `pick_sequence` is omitted, lines are sequenced automatically by `bin_code NULLS LAST, line_number`.
 - **Shared lot allocation:** `confirm_pick` reuses `validate::validate_lot_allocations` (the same validator used by transfer-order shipping) so lot code rules, decimal precision (up to 4 places), and remaining-quantity caps stay identical across transfers and outbound picks.
 - **Partial & short picks:** pickers can confirm partial quantities across multiple pick waves (`draft` → `in_progress` → `picked` → `packed`, or `cancelled`), or close a shortage on any line by recording `short_quantity` with a required `reason`. Once every line satisfies `picked_quantity + short_quantity = requested_quantity`, the picking list moves to `picked` (or directly to `packed` if all picked allocations are already packed and no draft packing lists remain).
