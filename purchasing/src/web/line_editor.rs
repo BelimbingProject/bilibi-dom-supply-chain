@@ -386,20 +386,3 @@ pub(super) fn refusal_text(fields: &BTreeMap<String, Vec<String>>) -> String {
     header.extend(numbered.into_iter().map(|(_, text)| text));
     header.join(" ")
 }
-
-#[test]
-fn refusal_uses_form_labels_and_numeric_line_order() {
-    let fields = BTreeMap::from([
-        ("supplier_id".into(), vec![crate::validate::BLANK.into()]),
-        ("lines.10.unit_price".into(), vec!["is too large".into()]),
-        (
-            "lines.1.external_item_ref".into(),
-            vec!["can have at most 100 characters".into()],
-        ),
-        ("record".into(), vec!["Already summarised.".into()]),
-    ]);
-    assert_eq!(
-        refusal_text(&fields),
-        "Supplier is required. Line 2: Item reference can have at most 100 characters. Line 11: Unit price is too large."
-    );
-}

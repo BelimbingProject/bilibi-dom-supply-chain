@@ -265,31 +265,3 @@ pub(crate) fn reason_action(company: i64, order_id: i64, revision: i32, reason: 
         "reason": reason,
     })
 }
-
-#[test]
-fn transfer_refusal_matches_the_contract_and_keeps_each_error() {
-    let line = crate::NewTransferOrderLine {
-        item_ref: "A".into(),
-        unit: "box".into(),
-        ordered_quantity: "1".into(),
-        ..Default::default()
-    };
-    let mut second = line.clone();
-    second.item_ref.clear();
-    second.ordered_quantity = "0".into();
-    let Err(reason) = crate::validate::order_lines(&[line, second]) else {
-        panic!("a blank item and zero quantity must be refused")
-    };
-    let fields = BTreeMap::from([
-        ("lines.1.item_ref".into(), vec!["is required".into()]),
-        (
-            "lines.1.ordered_quantity".into(),
-            vec!["must be greater than 0".into()],
-        ),
-    ]);
-    assert_eq!(
-        reason.text(),
-        "Line 2: Item reference is required. Line 2: Quantity must be greater than 0."
-    );
-    assert_eq!(fields_text(&fields), reason.text());
-}

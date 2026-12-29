@@ -179,6 +179,7 @@ pub(crate) fn over_limit(
 ) -> String {
     let remaining = (ceiling - line.received_quantity)
         .max(Decimal::ZERO)
+        // money-rounding: a quantity limit must fit four places without exceeding the ceiling.
         .trunc_with_scale(4)
         .normalize();
     format!(

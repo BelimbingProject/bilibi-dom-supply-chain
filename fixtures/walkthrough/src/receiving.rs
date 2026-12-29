@@ -847,6 +847,17 @@ pub(super) async fn run(
 
     // Large receipts exceed both a 100-line array and 64 KiB combined payload.
     let large = sent(db, &p, manager, admin, s.id, 101).await?;
+    let skipped_rows = NewReceipt {
+        order_id: large.id,
+        lines: vec![line(large.lines[100].id, "0", "1", "")],
+        ..NewReceipt::default()
+    };
+    check(
+        matches!(r.create_receipt(db, manager, COMPANY, &skipped_rows).await?,
+            Outcome::Refused(reason) if reason.text() ==
+                "Line 101: Rejection reason is required when goods are rejected."),
+        "skipping untouched rows keeps the line number shown on the order",
+    )?;
     let large_input = NewReceipt {
         order_id: large.id,
         notes: "界".repeat(1000),

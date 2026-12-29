@@ -193,6 +193,20 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         ),
         (order("OLD-PO-1", vec![]), "line", "no line"),
         (
+            order(
+                "OLD-PO-1",
+                vec![
+                    steel("1"),
+                    NewOrderLine {
+                        external_item_ref: "A".repeat(101),
+                        ..steel("2")
+                    },
+                ],
+            ),
+            "Line 2: Item reference can have at most 100 characters.",
+            "a long item reference names the second line",
+        ),
+        (
             order("OLD-PO-1", vec![unpriced]),
             "Line 1: Unit price is required",
             "no unit price",
