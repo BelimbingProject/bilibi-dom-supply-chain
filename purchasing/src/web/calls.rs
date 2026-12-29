@@ -2,7 +2,7 @@
 //! reviewed operation AI Connect calls.
 use super::Core;
 use crate::contributions::PAGES;
-use crate::{NewOrder, NewOrderLine, NewRequest, OrderFromRequest};
+use crate::{NewOrder, NewOrderLine, NewRequest, OrderChanges, OrderFromRequest};
 use bilibi_agent_api::{page::Call, ContractFileRef};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -274,6 +274,41 @@ pub(crate) fn order(company: i64, input: &NewOrder) -> Value {
     });
     if let Some(supplier_id) = input.supplier_id {
         value["supplier_id"] = json!(supplier_id);
+    }
+    value
+}
+
+pub(crate) fn order_update(
+    company: i64,
+    order_id: i64,
+    expected_revision: &str,
+    input: &OrderChanges,
+) -> Value {
+    let mut value = json!({
+        "company_id": company,
+        "order_id": order_id,
+        "expected_revision": expected_revision,
+    });
+    if let Some(supplier_id) = input.supplier_id {
+        value["supplier_id"] = json!(supplier_id);
+    }
+    if let Some(currency_code) = &input.currency_code {
+        value["currency_code"] = json!(currency_code);
+    }
+    if let Some(reference) = &input.reference {
+        value["reference"] = json!(reference);
+    }
+    if let Some(notes) = &input.notes {
+        value["notes"] = json!(notes);
+    }
+    if let Some(expected_on) = &input.expected_on {
+        value["expected_on"] = json!(expected_on);
+    }
+    if let Some(lines) = &input.lines {
+        value["lines"] = order_lines(lines);
+    }
+    if !input.custom_fields.is_empty() {
+        value["custom_fields"] = json!(input.custom_fields);
     }
     value
 }

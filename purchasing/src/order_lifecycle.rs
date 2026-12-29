@@ -3,17 +3,19 @@
 //! draft, submitted, approved, sent, closed or cancelled, with a submitted
 //! order returned to draft for correction. Every creation and transition
 //! writes its history row in the same mutation. Private to the facade.
+mod draft;
+pub(crate) use draft::{prepare_update, update};
+
 use crate::approvals::{self, Document};
 use crate::orders::{
-    active_supplier, actor, currency_code, delete_draft_charges, delete_draft_lines,
-    insert_charges, insert_event, insert_header, insert_lines, locked, mark_charge_currencies,
-    require_status, saved, transition, update_header, validate_charges, validate_lines, Amendable,
-    Stamps, ValidCharge, ValidLine,
+    active_supplier, actor, currency_code, insert_charges, insert_event, insert_header,
+    insert_lines, locked, mark_charge_currencies, require_status, saved, transition,
+    validate_charges, validate_lines, Amendable, Stamps, ValidCharge, ValidLine,
 };
 use crate::validate::{optional_text, reason, Checks, BLANK};
 use crate::{
-    requests, FieldError, NewOrder, NewOrderLine, Order, OrderChanges, OrderStatus, Outcome,
-    Refusal, RequestStatus, APPROVE_ORDERS,
+    requests, FieldError, NewOrder, NewOrderLine, Order, OrderStatus, Outcome, Refusal,
+    RequestStatus, APPROVE_ORDERS,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -39,6 +41,34 @@ pub(crate) struct PreparedOrder {
     pub(crate) lines: Vec<ValidLine>,
     pub(crate) charges: Vec<ValidCharge>,
     pub(crate) stored: Value,
+}
+
+async fn check_custom_fields(
+    client: &(impl GenericClient + Sync),
+    lock: Option<&tokio_postgres::Transaction<'_>>,
+    scope: &Scope,
+    checks: &mut Checks,
+    submitted: &Map<String, Value>,
+    current: &Map<String, Value>,
+) -> Result<Value> {
+    match crate::custom::check_store(
+        client,
+        lock,
+        scope,
+        crate::custom::ORDER,
+        submitted,
+        current,
+    )
+    .await?
+    {
+        Ok(stored) => Ok(stored),
+        Err(errors) => {
+            for error in errors {
+                checks.take(Err::<(), _>(error));
+            }
+            Ok(Value::Object(current.clone()))
+        }
+    }
 }
 
 pub(crate) async fn prepare_insert(
@@ -93,24 +123,15 @@ pub(crate) async fn prepare_insert(
         &currency_code,
     )
     .await?;
-    let stored = match crate::custom::check_store(
+    let stored = check_custom_fields(
         client,
         lock,
         scope,
-        crate::custom::ORDER,
+        &mut checks,
         &input.custom_fields,
         current_fields,
     )
-    .await?
-    {
-        Ok(stored) => stored,
-        Err(errors) => {
-            for error in errors {
-                checks.take(Err::<(), _>(error));
-            }
-            Value::Object(current_fields.clone())
-        }
-    };
+    .await?;
     if let Err(errors) = checks.finish() {
         return Ok(Err(Refusal::Invalid(errors)));
     }
@@ -294,157 +315,6 @@ pub(crate) async fn create_from_request(
     // A request's custom fields belong to that record type. The new order starts empty.
     let request = Some(request.id);
     insert(tx, scope, company_id, &order, request, None, &Map::new()).await
-}
-
-pub(crate) async fn update(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company_id: i64,
-    order_id: i64,
-    input: &OrderChanges,
-) -> Result<Outcome<Order>> {
-    let tenant = scope.tenant();
-    let current = refuse!(locked(tx, scope, company_id, order_id).await?);
-    refuse!(require_status(&current, &[OrderStatus::Draft], "draft"));
-    // The supplier the draft will name, given or kept, is still active.
-    let supplier_id = input.supplier_id.unwrap_or(current.supplier_id);
-    refuse!(active_supplier(tx.sql(), tenant, company_id, supplier_id).await?);
-    let mut checks = Checks::default();
-    let currency_code = match &input.currency_code {
-        Some(value) => checks.take(currency_code(value)),
-        None => current.currency_code.clone(),
-    };
-    // A billed quantity was billed by this supplier in this currency. An
-    // empty currency was already refused as not a code.
-    if current
-        .lines
-        .iter()
-        .any(|line| !line.already_billed_quantity.is_zero())
-    {
-        for (field, changed) in [
-            ("supplier_id", supplier_id != current.supplier_id),
-            (
-                "currency_code",
-                !currency_code.is_empty() && currency_code != current.currency_code,
-            ),
-        ] {
-            if changed {
-                checks.take(Err::<(), _>(FieldError::new(
-                    field,
-                    "cannot change because the supplier has already billed this order",
-                )));
-            }
-        }
-    }
-    let mut amendable = Amendable::of(&current);
-    amendable.apply(
-        &mut checks,
-        input.reference.as_deref(),
-        input.notes.as_deref(),
-        input.expected_on.as_deref(),
-    );
-    let ask = (supplier_id > 0 && currency_code.len() == 3).then_some(crate::prices::PriceAsk {
-        supplier_id,
-        currency_code: &currency_code,
-        on: amendable.expected_on.as_deref(),
-    });
-    let valid_lines = match &input.lines {
-        Some(lines) => Some(
-            validate_lines(
-                tx.sql(),
-                tenant,
-                company_id,
-                &mut checks,
-                lines,
-                Some(&current.lines),
-                ask,
-            )
-            .await?,
-        ),
-        None => None,
-    };
-    let valid_charges = match &input.charges {
-        Some(charges) => Some(
-            validate_charges(
-                tx.sql(),
-                scope,
-                company_id,
-                &mut checks,
-                charges,
-                &currency_code,
-            )
-            .await?,
-        ),
-        None => None,
-    };
-    let stored = match crate::custom::store(
-        tx,
-        scope,
-        crate::custom::ORDER,
-        &input.custom_fields,
-        &current.custom_fields,
-    )
-    .await?
-    {
-        Ok(stored) => stored,
-        Err(errors) => {
-            for error in errors {
-                checks.take(Err::<(), _>(error));
-            }
-            serde_json::Value::Object(current.custom_fields.clone())
-        }
-    };
-    if let Err(errors) = checks.finish() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
-    }
-    if let Some(charges) = &valid_charges {
-        refuse!(mark_charge_currencies(tx, scope, charges).await?);
-    }
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let mut changes = Vec::new();
-            update_header(
-                sql,
-                company_id,
-                &current,
-                supplier_id,
-                &currency_code,
-                &amendable,
-                current.amendment_count,
-                &stored,
-                &mut changes,
-            )
-            .await?;
-            if let Some(valid_lines) = valid_lines {
-                delete_draft_lines(sql, &current, &mut changes).await?;
-                insert_lines(
-                    sql,
-                    tenant,
-                    company_id,
-                    current.id,
-                    None,
-                    &valid_lines,
-                    &mut changes,
-                )
-                .await?;
-            }
-            if let Some(valid_charges) = valid_charges {
-                delete_draft_charges(sql, &current, &mut changes).await?;
-                insert_charges(
-                    sql,
-                    tenant,
-                    company_id,
-                    current.id,
-                    &valid_charges,
-                    &mut changes,
-                )
-                .await?;
-            }
-            Ok(((), changes))
-        })
-    })
-    .await?;
-    saved(tx, scope, company_id, order_id).await
 }
 
 pub(crate) async fn check_submit(
