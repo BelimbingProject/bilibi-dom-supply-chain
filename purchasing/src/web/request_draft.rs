@@ -229,7 +229,7 @@ impl RequestDraft {
                     .currency
                     .clone()
                     .ok_or(Error::Internal)?
-                    .value(&value("request[currency_code]")),
+                    .value(value("request[currency_code]")),
             )?,
             render(
                 &Field::in_form("request", "category")
