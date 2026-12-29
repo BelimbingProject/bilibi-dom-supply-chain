@@ -186,7 +186,7 @@ pub async fn run(
             &purchasing
                 .create_price_agreement(db, manager, COMPANY, &tier(sup, "BAD", "10", max, "1"))
                 .await?,
-            "Max quantity",
+            "Below quantity",
             label,
         )?;
     }
@@ -204,7 +204,7 @@ pub async fn run(
                 },
             )
             .await?,
-        "Max quantity",
+        "Below quantity",
         "update with a ceiling below the new minimum",
     )?;
     refused(
@@ -220,7 +220,7 @@ pub async fn run(
                 },
             )
             .await?,
-        "Max quantity",
+        "Below quantity",
         "update with a ceiling at the stored minimum",
     )?;
     // A stored ceiling is kept when an update omits it, and removed by a blank.
@@ -651,8 +651,7 @@ pub async fn run(
             return Err(Error::Internal);
         }
     }
-    let expected_no_match =
-        "No active price agreement matched this supplier, currency, item reference, and quantity; enter a unit price.";
+    let expected_no_match = "is required because no price agreement matches this line";
     match purchasing
         .create_order(
             db,

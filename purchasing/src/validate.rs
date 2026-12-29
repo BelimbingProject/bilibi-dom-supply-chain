@@ -1,13 +1,10 @@
-//! Input rules in Ecto's words, as Bilimbi's changesets report them: a blank
-//! required value, a value over its length, an invalid format. Each field
-//! reports its first failing rule, so a page shows one message beside it.
+//! Each field reports its first failing rule beside the input.
 use crate::FieldError;
 use rust_decimal::Decimal;
 
-pub(crate) const BLANK: &str = "can't be blank";
-pub(crate) const TAKEN: &str = "has already been taken";
-pub(crate) const INVALID: &str = "is invalid";
-pub(crate) const INVALID_FORMAT: &str = "has invalid format";
+pub(crate) const BLANK: &str = "is required";
+pub(crate) const TAKEN: &str = "is already used";
+pub(crate) const INVALID: &str = "is not valid";
 pub(crate) const LINE_TOTAL_LIMIT: Decimal =
     Decimal::from_parts(1_661_992_960, 1_808_227_885, 5, false, 0);
 
@@ -17,7 +14,7 @@ fn too_long(field: &'static str, value: &str, max: usize) -> Check<()> {
     if value.chars().count() > max {
         Err(FieldError::new(
             field,
-            format!("should be at most {max} character(s)"),
+            format!("can have at most {max} characters"),
         ))
     } else {
         Ok(())
@@ -46,8 +43,6 @@ pub(crate) fn optional_text(field: &'static str, value: &str, max: usize) -> Che
 
 /// An email with one `@`, no whitespace, and a domain that contains a dot
 /// and a letter-only ending.
-/// TODO(copy): a value such as `accounts@maju` used to pass the older
-/// one-`@` rule. The field still shows the existing "has invalid format".
 pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Option<String>> {
     let Some(value) = optional_text(field, value, max)? else {
         return Ok(None);
@@ -69,23 +64,25 @@ pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Optio
     if well_formed {
         Ok(Some(value))
     } else {
-        Err(FieldError::new(field, INVALID_FORMAT))
+        Err(FieldError::new(field, INVALID))
     }
 }
 
 /// A code of letters, digits, dots, hyphens and underscores, starting with a
 /// letter or digit.
-/// TODO(copy): the field shows the existing "has invalid format".
 pub(crate) fn code(field: &'static str, value: &str, max: usize) -> Check<String> {
     let value = required_text(field, value, max)?;
     let mut chars = value.chars();
-    let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if ok {
-        Ok(value)
-    } else {
-        Err(FieldError::new(field, INVALID_FORMAT))
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err(FieldError::new(field, "must start with a letter or digit"));
     }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return Err(FieldError::new(
+            field,
+            "can contain only letters, digits, dots, hyphens and underscores",
+        ));
+    }
+    Ok(value)
 }
 
 /// An ISO 3166-1 alpha-2 code, upper-cased as Bilimbi stores it.
@@ -97,7 +94,7 @@ pub(crate) fn country_iso(field: &'static str, value: &str) -> Check<Option<Stri
     if value.len() == 2 && value.bytes().all(|c| c.is_ascii_uppercase()) {
         Ok(Some(value))
     } else {
-        Err(FieldError::new(field, INVALID_FORMAT))
+        Err(FieldError::new(field, "must be two letters"))
     }
 }
 
@@ -116,7 +113,7 @@ pub(crate) fn decimal(field: &'static str, value: &str, places: u32) -> Check<Op
     if number.round_dp(places) != number {
         return Err(FieldError::new(
             field,
-            format!("has more than {places} decimal places"),
+            format!("can have at most {places} decimal places"),
         ));
     }
     Ok(Some(number))
@@ -151,7 +148,7 @@ pub(crate) fn quantity(field: &'static str, value: &str) -> Check<Decimal> {
         return Err(FieldError::new(field, "must be greater than 0"));
     }
     if quantity >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new(field, "must be less than 1E+16"));
+        return Err(FieldError::new(field, "is too large"));
     }
     Ok(quantity)
 }
@@ -162,10 +159,10 @@ pub(crate) fn optional_non_negative(field: &'static str, value: &str) -> Check<O
         return Ok(None);
     };
     if number < Decimal::ZERO {
-        return Err(FieldError::new(field, "must be greater than or equal to 0"));
+        return Err(FieldError::new(field, "cannot be negative"));
     }
     if number >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new(field, "must be less than 1E+16"));
+        return Err(FieldError::new(field, "is too large"));
     }
     Ok(Some(number))
 }
@@ -179,7 +176,7 @@ pub(crate) fn optional_currency(field: &'static str, value: &str) -> Check<Optio
     if value.len() == 3 && value.bytes().all(|c| c.is_ascii_uppercase()) {
         Ok(Some(value))
     } else {
-        Err(FieldError::new(field, INVALID_FORMAT))
+        Err(FieldError::new(field, "must be three letters"))
     }
 }
 
@@ -260,22 +257,77 @@ impl Checks {
     }
 }
 
-/// Formats one field error into reader-facing copy without doubling terminal punctuation.
-pub(crate) fn format_field_error(error: &FieldError) -> String {
-    let field = error.field.replace('_', " ");
-    let label = match error.line {
-        Some(_) => format!("Lines {field}"),
-        None => {
-            let mut chars = field.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
-            }
-        }
+/// Both the facade and the web contract use these form labels. Unknown keys
+/// can come from the contract and must not appear in the message.
+pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> String {
+    let label = match field {
+        "active" => "Active",
+        "address_line1" => "Address line 1",
+        "address_line2" => "Address line 2",
+        "address_line3" => "Address line 3",
+        "admin1_code" => "Division code",
+        "allocation_method" => "Allocation method",
+        "already_billed_quantity" => "Already billed quantity",
+        "amount" => "Amount",
+        "category" => "Category",
+        "charge_type" => "Charge type",
+        "code" => "Code",
+        "company_id" => "Company",
+        "confirmed_on" => "Confirmed date",
+        "contact_name" => "Contact name",
+        "country_iso" => "Country (ISO code)",
+        "currency_code" => "Currency",
+        "custom_fields" => return message.to_owned(),
+        "description" => "Description",
+        "effective_on" => "Effective from",
+        "effective_until" => "Effective until",
+        "email" => "Email",
+        "estimated_unit_price" => "Estimated unit price",
+        "expected_on" => "Expected delivery",
+        "external_item_ref" => "Item reference",
+        "files" => "Photos or files",
+        "forwarder_id" => "Forwarder",
+        "item_ref" => "Item reference",
+        "justification" => "Justification",
+        "line" => "Order line",
+        "line_id" => "Order line",
+        "lines" => "Lines",
+        "locality" => "Locality",
+        "max_quantity" => "Below quantity",
+        "min_quantity" => "Minimum quantity",
+        "name" => "Name",
+        "needed_on" => "Needed by",
+        "notes" => "Notes",
+        "notice_id" => "Delivery notice",
+        "on" => "Date",
+        "opening_reference" => "Reference",
+        "order_id" => "Purchase order",
+        "order_line_id" => "Order line",
+        "party_id" => "Vendor",
+        "party_kind" => "Vendor type",
+        "phone" => "Phone",
+        "postcode" => "Postcode",
+        "price_agreement_id" => "Price agreement",
+        "quantity" => "Quantity",
+        "rate" => "Rate (%)",
+        "reason" => "Reason",
+        "received_quantity" => "Accepted quantity",
+        "record" => "Record",
+        "reference" => "Reference",
+        "request_id" => "Purchase request",
+        "requested_on" => "Requested date",
+        "supplier_id" => "Supplier",
+        "tax_code_id" => "Tax code",
+        "title" => "Title",
+        "tolerance_percent" => "Tolerance",
+        "unit" => "Unit",
+        "unit_price" => "Unit price",
+        "unit_weight" => "Unit weight",
+        _ => "Value",
     };
-    if error.message.ends_with(['.', '!', '?']) {
-        format!("{label}: {}", error.message)
-    } else {
-        format!("{label} {}.", error.message)
+    let text = bilibi_ui::summary_sentence(label, message);
+    match line {
+        Some(number) => format!("Line {number}: {text}"),
+        None => text,
     }
 }

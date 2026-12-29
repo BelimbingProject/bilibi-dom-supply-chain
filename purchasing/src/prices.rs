@@ -130,10 +130,10 @@ struct Valid {
 fn money(field: &'static str, value: &str) -> std::result::Result<Decimal, FieldError> {
     let number = decimal(field, value, 4)?.ok_or_else(|| FieldError::new(field, BLANK))?;
     if number < Decimal::ZERO {
-        return Err(FieldError::new(field, "must be greater than or equal to 0"));
+        return Err(FieldError::new(field, "cannot be negative"));
     }
     if number >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new(field, "must be less than 1E+16"));
+        return Err(FieldError::new(field, "is too large"));
     }
     Ok(number)
 }
@@ -144,7 +144,7 @@ fn ceiling(value: &str, min: Decimal) -> std::result::Result<Option<Decimal>, Fi
         return Ok(None);
     };
     if max >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new("max_quantity", "must be less than 1E+16"));
+        return Err(FieldError::new("max_quantity", "is too large"));
     }
     if max <= min {
         return Err(FieldError::new(
@@ -190,7 +190,7 @@ fn validate_new(input: &NewPriceAgreement) -> std::result::Result<Valid, Vec<Fie
     {
         checks.take(Err::<String, _>(FieldError::new(
             "effective_until",
-            "is before the effective date",
+            "cannot be earlier than Effective from",
         )));
     }
     checks.finish().map(|()| valid)
@@ -352,14 +352,14 @@ fn order_quantity(quantity: Decimal) -> std::result::Result<(), FieldError> {
     if quantity.round_dp(4) != quantity {
         return Err(FieldError::new(
             "quantity",
-            "has more than 4 decimal places",
+            "can have at most 4 decimal places",
         ));
     }
     if quantity <= Decimal::ZERO {
         return Err(FieldError::new("quantity", "must be greater than 0"));
     }
     if quantity >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new("quantity", "must be less than 1E+16"));
+        return Err(FieldError::new("quantity", "is too large"));
     }
     Ok(())
 }
@@ -536,7 +536,7 @@ pub(crate) async fn update(
     {
         checks.take(Err::<String, _>(FieldError::new(
             "effective_until",
-            "is before the effective date",
+            "cannot be earlier than Effective from",
         )));
     }
     if let Err(errors) = checks.finish() {

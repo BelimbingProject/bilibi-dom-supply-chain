@@ -70,7 +70,7 @@ pub(crate) async fn configure_in_transit_location(
     if !location_valid(&value) {
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
             "in_transit_location_code",
-            "must be 1 to 64 characters without control characters",
+            "must be 1 to 64 characters",
         )])));
     }
     let target = company_target(company)?;

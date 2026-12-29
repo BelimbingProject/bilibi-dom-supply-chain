@@ -93,36 +93,34 @@ fn flash(error: bilibi_agent_api::Error) -> Result<std::result::Result<Wrote, St
 }
 
 fn fields_text(fields: &BTreeMap<String, Vec<String>>) -> String {
-    if let Some(messages) = fields.get("record") {
-        return messages.join(" ");
+    let mut errors = Vec::new();
+    for (field, messages) in fields {
+        let (line, key) = field
+            .strip_prefix("lines.")
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(index, key)| {
+                let number = index.parse::<usize>().ok()?.checked_add(1)?;
+                Some((Some(number), key))
+            })
+            .unwrap_or((None, field.as_str()));
+        for message in messages {
+            let text = if field == "record" {
+                message.clone()
+            } else {
+                crate::validate::field_message(key, line, message)
+            };
+            errors.push((line, text));
+        }
     }
-    if fields.is_empty() {
+    if errors.is_empty() {
         return "Check the values entered.".into();
     }
-    fields
-        .iter()
-        .flat_map(|(field, messages)| {
-            let label = label(field);
-            messages
-                .iter()
-                .map(move |message| format!("{label} {message}."))
-        })
+    errors.sort_by_key(|(line, _)| *line);
+    errors
+        .into_iter()
+        .map(|(_, text)| text)
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn label(field: &str) -> String {
-    let name = field
-        .strip_prefix("lines.")
-        .and_then(|rest| rest.split_once('.'))
-        .map(|(_, name)| format!("Lines {name}"))
-        .unwrap_or_else(|| field.to_owned())
-        .replace('_', " ");
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 pub(crate) fn tolerance(company: i64, percent: &str) -> Value {

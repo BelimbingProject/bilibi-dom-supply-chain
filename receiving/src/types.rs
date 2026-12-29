@@ -332,24 +332,12 @@ impl Refusal {
             Self::Invalid(errors) if errors.is_empty() => "Check the values entered.".into(),
             Self::Invalid(errors) => errors
                 .iter()
-                .map(|e| {
-                    let field = e.field.replace('_', " ");
-                    let label = if e.line.is_some() {
-                        format!("Lines {field}")
-                    } else {
-                        let mut chars = field.chars();
-                        chars
-                            .next()
-                            .map(|c| c.to_uppercase().chain(chars).collect())
-                            .unwrap_or_default()
-                    };
-                    format!("{label} {}.", e.message)
-                })
+                .map(|e| crate::validate::field_message(e.field, e.line, &e.message))
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::ReceiptNotFound => "That goods receipt is no longer available.".into(),
             Self::OrderNotFound => "That purchase order is no longer available.".into(),
-            Self::NoLines => "Enter a received or rejected quantity on at least one line.".into(),
+            Self::NoLines => "Enter an accepted or rejected quantity on at least one line.".into(),
             Self::ReceiptReversed => "This receipt was already reversed.".into(),
             Self::ReversalNotReversible => {
                 "A reversal is not reversed; record the goods again with a new receipt.".into()

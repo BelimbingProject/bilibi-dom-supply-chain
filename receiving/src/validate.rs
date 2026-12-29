@@ -1,6 +1,6 @@
 //! Bilimbi Receipt/ReceiptLine/Setting changeset rules, private to Receiving.
 use crate::{FieldError, NewReceiptLine, ReceiptLine, Refusal};
-use bilibi_supply_chain_purchasing::ReceiptSource;
+use bilibi_supply_chain_purchasing::{ReceiptSource, ReceiptSourceLine};
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 
@@ -15,7 +15,7 @@ pub(crate) fn text(
     let value = value.trim();
     if value.is_empty() {
         return if required {
-            Err(FieldError::new(field, "can't be blank"))
+            Err(FieldError::new(field, "is required"))
         } else {
             Ok(None)
         };
@@ -23,7 +23,7 @@ pub(crate) fn text(
     if value.chars().count() > max {
         return Err(FieldError::new(
             field,
-            format!("should be at most {max} character(s)"),
+            format!("can have at most {max} characters"),
         ));
     }
     Ok(Some(value.into()))
@@ -35,12 +35,12 @@ pub(crate) fn number(field: &'static str, value: &str, default_zero: bool) -> Ch
         Decimal::ZERO
     } else {
         if value.is_empty() {
-            return Err(FieldError::new(field, "can't be blank"));
+            return Err(FieldError::new(field, "is required"));
         }
         // Ecto accepts exponent notation, but not Rust's digit separators.
         // Check the mantissa exactly before from_scientific, whose base
         // parser otherwise rounds excess precision before applying the exponent.
-        let invalid = || FieldError::new(field, "is invalid");
+        let invalid = || FieldError::new(field, "is not valid");
         if value.contains('_') {
             return Err(invalid());
         }
@@ -61,13 +61,13 @@ pub(crate) fn number(field: &'static str, value: &str, default_zero: bool) -> Ch
         }
     };
     if n < Decimal::ZERO {
-        return Err(FieldError::new(field, "must be greater than or equal to 0"));
+        return Err(FieldError::new(field, "cannot be negative"));
     }
     if n >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new(field, "must be less than 1E+16"));
+        return Err(FieldError::new(field, "is too large"));
     }
     if n.round_dp(4) != n {
-        return Err(FieldError::new(field, "has more than 4 decimal places"));
+        return Err(FieldError::new(field, "can have at most 4 decimal places"));
     }
     Ok(n)
 }
@@ -77,7 +77,7 @@ pub(crate) fn tolerance(value: &str) -> Check<Decimal> {
     if n > Decimal::ONE_HUNDRED {
         Err(FieldError::new(
             "over_receipt_tolerance_percent",
-            "must be less than or equal to 100",
+            "cannot be more than 100",
         ))
     } else {
         Ok(n)
@@ -87,9 +87,9 @@ pub(crate) fn tolerance(value: &str) -> Check<Decimal> {
 /// Validate bytes before slicing: non-ASCII input must refuse, not panic.
 pub(crate) fn date(field: &'static str, value: &str) -> Check<String> {
     let value = value.trim();
-    let invalid = || FieldError::new(field, "is invalid");
+    let invalid = || FieldError::new(field, "is not valid");
     if value.is_empty() {
-        return Err(FieldError::new(field, "can't be blank"));
+        return Err(FieldError::new(field, "is required"));
     }
     let b = value.as_bytes();
     if b.len() != 10
@@ -146,6 +146,50 @@ impl Checks {
     }
 }
 
+/// The web form skips untouched rows but still shows purchase order line numbers.
+/// Agent field paths and saved receipt lines use positions in the submitted list.
+pub(crate) fn draft_lines(
+    scope: &bilibi_tenancy::Scope,
+    order: &ReceiptSource,
+    inputs: &[NewReceiptLine],
+    tolerance: Decimal,
+) -> std::result::Result<Vec<ReceiptLine>, Refusal> {
+    let mut result = lines(order, inputs, tolerance);
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        if let Err(Refusal::Invalid(errors)) = &mut result {
+            for error in errors {
+                if let Some(row) = error.line.and_then(|n| inputs.get(n - 1)) {
+                    if let Some(source) = order.lines.iter().find(|l| l.id == row.order_line_id) {
+                        error.line = usize::try_from(source.line_number).ok();
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Show the largest quantity the person can enter, including the tolerance.
+/// A fractional limit must never round up beyond what the order accepts.
+pub(crate) fn over_limit(
+    line: &ReceiptSourceLine,
+    accepted: Decimal,
+    ceiling: Decimal,
+    tolerance: Decimal,
+) -> String {
+    let remaining = (ceiling - line.received_quantity)
+        .max(Decimal::ZERO)
+        // money-rounding: a quantity limit must fit four places without exceeding the ceiling.
+        .trunc_with_scale(4)
+        .normalize();
+    format!(
+        "for {} must be {remaining} or less ({} entered, {}% tolerance)",
+        line.description,
+        accepted.normalize(),
+        tolerance.normalize()
+    )
+}
+
 pub(crate) fn lines(
     order: &ReceiptSource,
     inputs: &[NewReceiptLine],
@@ -159,7 +203,7 @@ pub(crate) fn lines(
     if !inputs.iter().all(|input| seen.insert(input.order_line_id)) {
         return Err(Refusal::Invalid(vec![FieldError::new(
             "lines",
-            "names each order line once",
+            "cannot repeat an order line",
         )]));
     }
     let mut checks = Checks::default();
@@ -203,28 +247,30 @@ pub(crate) fn lines(
         if checks.0.len() == before {
             let ceiling = line.quantity * (Decimal::ONE_HUNDRED + tolerance) / Decimal::ONE_HUNDRED;
             let refusal = if received + rejected <= Decimal::ZERO {
-                Some((
+                Some(FieldError::new(
                     "received_quantity",
-                    "or the rejected quantity must be greater than 0",
+                    "or rejected quantity must be greater than 0",
                 ))
             } else if rejected > Decimal::ZERO && rejection_reason.is_none() {
-                Some(("rejection_reason", "can't be blank when goods are rejected"))
+                Some(FieldError::new(
+                    "rejection_reason",
+                    "is required when goods are rejected",
+                ))
             } else if rejected == Decimal::ZERO && rejection_reason.is_some() {
-                Some(("rejection_reason", "applies only to rejected goods"))
+                Some(FieldError::new(
+                    "rejection_reason",
+                    "applies only to rejected goods",
+                ))
             } else if line.received_quantity + received > ceiling {
-                Some((
+                Some(FieldError::new(
                     "received_quantity",
-                    if tolerance == Decimal::ZERO {
-                        "exceeds what the order line has left to receive"
-                    } else {
-                        "exceeds what the order line has left to receive, beyond the tolerance"
-                    },
+                    over_limit(line, received, ceiling, tolerance),
                 ))
             } else {
                 None
             };
-            if let Some((field, message)) = refusal {
-                checks.line(line_number, Err::<(), _>(FieldError::new(field, message)));
+            if let Some(error) = refusal {
+                checks.line(line_number, Err::<(), _>(error));
             }
         }
         valid.push(ReceiptLine {
@@ -244,4 +290,45 @@ pub(crate) fn lines(
     }
     checks.finish()?;
     Ok(valid)
+}
+
+/// Both the facade and the web contract use these form labels. Unknown keys
+/// can come from the contract and must not appear in the message.
+pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> String {
+    let label = match field {
+        "allocation_method" => "Allocation method",
+        "amount" => "Amount",
+        "charge_type" => "Charge type",
+        "charges" => "Charges",
+        "company_id" => "Company",
+        "currency_code" => "Currency",
+        "description" => "Description",
+        "effective_on" => "Effective on",
+        "files" => "Photos or files",
+        "line_id" => "Order line",
+        "lines" => "Lines",
+        "notes" => "Notes",
+        "order_id" => "Purchase order",
+        "order_line_id" => "Order line",
+        "over_receipt_tolerance_percent" => "Tolerance",
+        "quantity" => "Quantity",
+        "reason" => "Reason",
+        "receipt_id" => "Goods receipt",
+        "receipt_ids" => "Goods receipts",
+        "received_on" => "Received on",
+        "received_quantity" => "Accepted quantity",
+        "reference" => "Reference",
+        "rejected_quantity" => "Rejected quantity",
+        "rejection_reason" => "Rejection reason",
+        "supplier_id" => "Supplier",
+        "supplier_reference" => "Delivery note",
+        "unit" => "Unit",
+        "unit_weight" => "Unit weight",
+        _ => "Value",
+    };
+    let text = bilibi_ui::summary_sentence(label, message);
+    match line {
+        Some(number) => format!("Line {number}: {text}"),
+        None => text,
+    }
 }

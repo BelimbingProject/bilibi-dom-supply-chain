@@ -694,7 +694,11 @@ fn field_errors(errors: &[FieldError]) -> BTreeMap<String, Vec<String>> {
     for error in errors {
         map.entry(error.field.to_owned())
             .or_default()
-            .push(error.message.clone());
+            .push(crate::validate::field_message(
+                error.field,
+                error.line,
+                &error.message,
+            ));
     }
     map
 }

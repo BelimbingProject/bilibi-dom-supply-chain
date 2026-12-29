@@ -225,7 +225,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
     for (input, text, label) in [
         (
             opening("OLD-1", "2024-03-15", "10.0001"),
-            "left to receive",
+            "Accepted quantity",
             "over the ordered quantity",
         ),
         (
@@ -235,12 +235,12 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         ),
         (
             opening("OLD-1", "", "4"),
-            "Received on can't be blank",
+            "Received on is required",
             "no received date",
         ),
         (
             opening(" ", "2024-03-15", "4"),
-            "Reference can't be blank",
+            "Reference is required",
             "no reference",
         ),
     ] {

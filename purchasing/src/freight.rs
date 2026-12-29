@@ -179,12 +179,12 @@ pub(crate) fn transition_refusal(status: FreightStatus, target: &'static str) ->
 
 fn parse_amount(text: &str) -> std::result::Result<Decimal, FieldError> {
     let amount =
-        Decimal::from_str(text.trim()).map_err(|_| FieldError::new("amount", "is invalid"))?;
+        Decimal::from_str(text.trim()).map_err(|_| FieldError::new("amount", "is not valid"))?;
     if amount < Decimal::ZERO
         || amount.scale() > 4
         || amount >= Decimal::from(10_000_000_000_000_000i64)
     {
-        return Err(FieldError::new("amount", "is invalid"));
+        return Err(FieldError::new("amount", "is not valid"));
     }
     Ok(amount)
 }
@@ -194,7 +194,7 @@ fn currency(value: &str) -> std::result::Result<String, FieldError> {
     if value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()) {
         Ok(value)
     } else {
-        Err(FieldError::new("currency_code", "is invalid"))
+        Err(FieldError::new("currency_code", "is not valid"))
     }
 }
 
@@ -229,7 +229,7 @@ pub(crate) async fn create(
         Err(_) => {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
-                "is invalid",
+                "is not valid",
             )])))
         }
     }
@@ -371,7 +371,7 @@ pub(crate) async fn update(
         {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
-                "is invalid",
+                "is not valid",
             )])));
         }
     }
@@ -476,7 +476,7 @@ pub(crate) async fn decide(
     if !accept && reason.is_none_or(|reason| reason.trim().is_empty()) {
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
             "reason",
-            "can't be blank",
+            "is required",
         )])));
     }
     let company_id = locked.company_id;

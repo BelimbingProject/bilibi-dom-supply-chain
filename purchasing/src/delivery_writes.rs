@@ -304,7 +304,7 @@ pub(crate) async fn decide_notice(
     if !accept && reason.is_none_or(|reason| reason.trim().is_empty()) {
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
             "reason",
-            "can't be blank",
+            "is required",
         )])));
     }
     if reason.is_some_and(|reason| reason.chars().count() > 1000) {

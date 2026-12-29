@@ -116,6 +116,28 @@ pub(crate) async fn run(
         "same source and destination refused",
     )?;
 
+    let invalid = warehouse
+        .create_transfer_order(
+            db,
+            manager,
+            COMPANY,
+            &NewTransferOrder {
+                source_location_code: "MAIN".into(),
+                destination_location_code: "SITE-B".into(),
+                lines: vec![
+                    order_line("BOLT-M8", "M8 Bolt", "pcs", "10"),
+                    order_line("", "M6 Bolt", "pcs", "0"),
+                ],
+                ..NewTransferOrder::default()
+            },
+        )
+        .await?;
+    check(
+        matches!(invalid, Outcome::Refused(reason) if reason.text() ==
+        "Line 2: Item reference is required. Line 2: Quantity must be greater than 0."),
+        "a transfer names both fields on the second line",
+    )?;
+
     let no_transit_draft = kept(
         warehouse
             .create_transfer_order(

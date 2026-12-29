@@ -781,14 +781,14 @@ async fn linkable(
         .find(|party| party.kind == kind && party.id == id)
     else {
         return Ok(Err(
-            "must be a current vendor of this company; add it as a vendor in Core first".into(),
+            "must be linked to this company as a vendor first".into()
         ));
     };
     if let Some((holder, code)) = &party.holder {
         let tenant = scope.tenant();
         if crate::supplier_records::any(client, tenant, supplier.company_id, *holder).await? {
             return Ok(Err(format!(
-                "belongs to supplier {code}, which has orders or other records, so it cannot be moved"
+                "cannot be moved because supplier {code} has orders or other records"
             )));
         }
     }

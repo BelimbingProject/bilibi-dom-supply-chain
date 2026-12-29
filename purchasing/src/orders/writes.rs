@@ -83,19 +83,16 @@ pub(crate) fn pricing_revision(lines: &[ValidLine]) -> String {
 
 /// numeric(20, 4): sixteen digits before the point.
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0);
-const NO_PRICE_AGREEMENT: &str = "No active price agreement matched this supplier, currency, item reference, and quantity; enter a unit price.";
+const NO_PRICE_AGREEMENT: &str = "is required because no price agreement matches this line";
 
 fn unit_price(value: &str) -> std::result::Result<Decimal, FieldError> {
     let price = crate::validate::decimal("unit_price", value, 4)?
         .ok_or_else(|| FieldError::new("unit_price", crate::validate::BLANK))?;
     if price < Decimal::ZERO {
-        return Err(FieldError::new(
-            "unit_price",
-            "must be greater than or equal to 0",
-        ));
+        return Err(FieldError::new("unit_price", "cannot be negative"));
     }
     if price >= AMOUNT_LIMIT {
-        return Err(FieldError::new("unit_price", "must be less than 1E+16"));
+        return Err(FieldError::new("unit_price", "is too large"));
     }
     Ok(price)
 }
@@ -195,7 +192,7 @@ pub(crate) async fn validate_lines(
             valid.tax_rate = checks.take_line(
                 number,
                 rates.get(&id).copied().map(Some).ok_or_else(|| {
-                    FieldError::new("tax_code_id", "is not an active tax code of this company")
+                    FieldError::new("tax_code_id", "must be active for this company")
                 }),
             );
         }
@@ -257,7 +254,7 @@ fn keep_billing_history(checks: &mut Checks, previous: &[OrderLine], lines: &mut
     }
 }
 
-/// An optional ISO date or an `is invalid` refusal of `field`.
+/// An optional ISO date or an `is not valid` refusal of `field`.
 pub(crate) fn date(
     field: &'static str,
     value: &str,
@@ -378,7 +375,7 @@ pub(crate) async fn validate_charges(
             {
                 checks.take_line(
                     number,
-                    Err::<(), _>(FieldError::new("supplier_id", "is not an active supplier")),
+                    Err::<(), _>(FieldError::new("supplier_id", "must be active")),
                 );
             }
         }
@@ -544,10 +541,7 @@ pub(crate) fn currency_code(value: &str) -> std::result::Result<String, FieldErr
     if value.len() == 3 && value.bytes().all(|c| c.is_ascii_uppercase()) {
         Ok(value)
     } else {
-        Err(FieldError::new(
-            "currency_code",
-            crate::validate::INVALID_FORMAT,
-        ))
+        Err(FieldError::new("currency_code", INVALID))
     }
 }
 

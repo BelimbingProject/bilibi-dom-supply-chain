@@ -73,10 +73,8 @@ records; the schema is private.
 
 A write answers `Outcome::Saved(record)`, `Outcome::Refused(refusal)` or
 `Outcome::CompanyArchived`. `Refusal` is every reason short of
-authorization a page names: `Invalid` (one `FieldError` per field, in
-Bilimbi's words: "can't be blank", "has already been taken", "has invalid
-format", "has more than 4 decimal places", "is invalid"; a line's field
-carries its 1-based `line`), `SupplierNotFound`, `SupplierInactive`,
+authorization a page names: `Invalid` (one `FieldError` per field, with a
+1-based `line` for line errors and form labels in `Refusal::text()`), `SupplierNotFound`, `SupplierInactive`,
 `SupplierEmail`, `MailUnavailable`, `EmailPending`, `EmailTotals`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`,

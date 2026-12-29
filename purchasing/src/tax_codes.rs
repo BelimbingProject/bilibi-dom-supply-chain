@@ -83,16 +83,13 @@ fn rate(value: &str) -> std::result::Result<Decimal, FieldError> {
     }
     let rate = Decimal::from_str_exact(value).map_err(|_| FieldError::new("rate", INVALID))?;
     if rate < Decimal::ZERO {
-        return Err(FieldError::new(
-            "rate",
-            "must be greater than or equal to 0",
-        ));
+        return Err(FieldError::new("rate", "cannot be negative"));
     }
     if rate > Decimal::ONE_HUNDRED {
-        return Err(FieldError::new("rate", "must be less than or equal to 100"));
+        return Err(FieldError::new("rate", "cannot be more than 100"));
     }
     if rate.round_dp(4) != rate {
-        return Err(FieldError::new("rate", "has more than 4 decimal places"));
+        return Err(FieldError::new("rate", "can have at most 4 decimal places"));
     }
     Ok(rate)
 }
