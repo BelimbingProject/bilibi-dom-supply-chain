@@ -78,12 +78,18 @@ pub(crate) async fn check_store(
     let stored = match result {
         Ok(stored) => stored,
         Err(errors) => {
+            // Only name fields this reader can see, using this operation's connection.
+            let visible = service()?.active(client, scope, record_type).await?;
             return Ok(Err(errors
                 .into_iter()
                 .map(|error| {
+                    let label = visible
+                        .iter()
+                        .find(|field| field.key == error.field)
+                        .map_or("Custom field", |field| field.label.as_str());
                     FieldError::new(
                         "custom_fields",
-                        format!("{} {}", error.field, error.message),
+                        bilibi_ui::summary_sentence(label, &error.message),
                     )
                 })
                 .collect()));

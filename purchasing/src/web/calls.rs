@@ -179,40 +179,11 @@ fn flash(error: bilibi_agent_api::Error) -> Result<std::result::Result<Wrote, St
 }
 
 fn fields_text(fields: &BTreeMap<String, Vec<String>>) -> String {
-    if let Some(messages) = fields.get("record") {
-        return messages.join(" ");
-    }
-    if fields.is_empty() {
-        return "Check the values entered.".into();
-    }
-    fields
-        .iter()
-        .flat_map(|(field, messages)| {
-            let label = label(field);
-            messages.iter().map(move |message| {
-                if message.ends_with(['.', '!', '?']) {
-                    format!("{label}: {message}")
-                } else {
-                    format!("{label} {message}.")
-                }
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn label(field: &str) -> String {
-    let name = field
-        .strip_prefix("lines.")
-        .and_then(|rest| rest.split_once('.'))
-        .map(|(_, name)| format!("Lines {name}"))
-        .unwrap_or_else(|| field.to_owned())
-        .replace('_', " ");
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+    // The operation's record sentence preserves validation order.
+    fields.get("record").map_or_else(
+        || super::line_editor::refusal_text(fields),
+        |messages| messages.join(" "),
+    )
 }
 
 pub(crate) fn fields(company: i64, form: &HashMap<String, String>) -> Value {

@@ -347,28 +347,8 @@ fn words<'a>(items: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-fn format_error(label: &str, message: &str) -> String {
-    if label.is_empty() {
-        message.to_owned()
-    } else if message.ends_with(['.', '!', '?']) {
-        format!("{label}: {message}")
-    } else {
-        format!("{label} {message}.")
-    }
-}
-
-fn field_label(field: &str) -> String {
-    let words = field.replace('_', " ");
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 /// The sentence for a refused save. Line errors name the 1-based line the
-/// dialog shows, in line order; header and custom-field errors keep their
-/// field names, and a record-level refusal keeps the operation's sentence.
+/// dialog shows, in line order. Keep record-level refusals verbatim.
 pub(super) fn refusal_text(fields: &BTreeMap<String, Vec<String>>) -> String {
     let mut header = Vec::new();
     let mut numbered: Vec<(usize, String)> = Vec::new();
@@ -381,14 +361,15 @@ pub(super) fn refusal_text(fields: &BTreeMap<String, Vec<String>>) -> String {
             .and_then(|rest| rest.split_once('.'))
             .and_then(|(index, name)| Some((index.parse::<usize>().ok()?.checked_add(1)?, name)))
         {
-            let label = format!("Line {number} {}", name.replace('_', " "));
             for message in messages {
-                numbered.push((number, format_error(&label, message)));
+                numbered.push((
+                    number,
+                    crate::validate::field_message(name, Some(number), message),
+                ));
             }
         } else {
-            let label = field_label(field);
             for message in messages {
-                header.push(format_error(&label, message));
+                header.push(crate::validate::field_message(field, None, message));
             }
         }
     }

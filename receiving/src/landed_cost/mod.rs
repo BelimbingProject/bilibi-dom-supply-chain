@@ -43,12 +43,12 @@ macro_rules! refuse {
 fn validate_currency(field: &'static str, raw: &str) -> std::result::Result<String, FieldError> {
     let code = raw.trim().to_ascii_uppercase();
     if code.is_empty() {
-        return Err(FieldError::new(field, "can't be blank"));
+        return Err(FieldError::new(field, "is required"));
     }
     if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) {
         Ok(code)
     } else {
-        Err(FieldError::new(field, "has invalid format"))
+        Err(FieldError::new(field, "is not valid"))
     }
 }
 
@@ -216,7 +216,7 @@ pub(crate) async fn create(
                     checks.take(Err::<(), _>(FieldError {
                         field: "allocation_method",
                         line: Some(line_no),
-                        message: "is invalid".into(),
+                        message: "is not valid".into(),
                     }));
                     AllocationMethod::Value
                 }

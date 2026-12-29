@@ -16,7 +16,7 @@ pub(crate) fn text(
     let value = value.trim();
     if value.is_empty() {
         return if required {
-            Err(FieldError::new(field, "can't be blank"))
+            Err(FieldError::new(field, "is required"))
         } else {
             Ok(None)
         };
@@ -24,7 +24,7 @@ pub(crate) fn text(
     if value.chars().count() > max {
         return Err(FieldError::new(
             field,
-            format!("should be at most {max} character(s)"),
+            format!("can have at most {max} characters"),
         ));
     }
     if value.chars().any(char::is_control) {
@@ -42,7 +42,7 @@ pub(crate) fn multiline_text(
     let value = value.trim();
     if value.is_empty() {
         return if required {
-            Err(FieldError::new(field, "can't be blank"))
+            Err(FieldError::new(field, "is required"))
         } else {
             Ok(None)
         };
@@ -50,7 +50,7 @@ pub(crate) fn multiline_text(
     if value.chars().count() > max {
         return Err(FieldError::new(
             field,
-            format!("should be at most {max} character(s)"),
+            format!("can have at most {max} characters"),
         ));
     }
     if value
@@ -70,13 +70,13 @@ pub(crate) fn location_code(
     let normalized = value.trim().to_uppercase();
     if normalized.is_empty() {
         return if required {
-            Err(FieldError::new(field, "can't be blank"))
+            Err(FieldError::new(field, "is required"))
         } else {
             Ok(None)
         };
     }
     if normalized.chars().count() > 64 {
-        return Err(FieldError::new(field, "should be at most 64 character(s)"));
+        return Err(FieldError::new(field, "can have at most 64 characters"));
     }
     if normalized.chars().any(char::is_control) {
         return Err(FieldError::new(field, "cannot contain control characters"));
@@ -87,9 +87,9 @@ pub(crate) fn location_code(
 pub(crate) fn positive_quantity(field: &'static str, value: &str) -> Check<Decimal> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(FieldError::new(field, "can't be blank"));
+        return Err(FieldError::new(field, "is required"));
     }
-    let invalid = || FieldError::new(field, "is invalid");
+    let invalid = || FieldError::new(field, "is not valid");
     if value.contains('_') {
         return Err(invalid());
     }
@@ -112,19 +112,19 @@ pub(crate) fn positive_quantity(field: &'static str, value: &str) -> Check<Decim
         return Err(FieldError::new(field, "must be greater than 0"));
     }
     if n >= Decimal::from(10_000_000_000_000_000_i64) {
-        return Err(FieldError::new(field, "must be less than 1E+16"));
+        return Err(FieldError::new(field, "is too large"));
     }
     if n.round_dp(4) != n {
-        return Err(FieldError::new(field, "has more than 4 decimal places"));
+        return Err(FieldError::new(field, "can have at most 4 decimal places"));
     }
     Ok(n)
 }
 
 pub(crate) fn date(field: &'static str, value: &str) -> Check<String> {
     let value = value.trim();
-    let invalid = || FieldError::new(field, "is invalid");
+    let invalid = || FieldError::new(field, "is not valid");
     if value.is_empty() {
-        return Err(FieldError::new(field, "can't be blank"));
+        return Err(FieldError::new(field, "is required"));
     }
     let b = value.as_bytes();
     if b.len() != 10
@@ -433,4 +433,60 @@ pub(crate) fn receipt_lines(
         }
     }
     Ok(valid)
+}
+
+/// Both the facade and the web contract use these form labels. Unknown keys
+/// can come from the contract and must not appear in the message.
+pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> String {
+    let label = match field {
+        "bin_code" => "Bin",
+        "carrier_reference" => "Carrier reference",
+        "company_id" => "Company",
+        "customer_code" => "Customer code",
+        "customer_kind" => "Customer type",
+        "default_picking_location_code" => "Default picking location",
+        "description" => "Description",
+        "destination_location_code" => "Destination location",
+        "dimension_unit" => "Dimension unit",
+        "expected_receive_on" => "Expected receive date",
+        "expected_ship_on" => "Expected ship date",
+        "gross_weight" => "Gross weight",
+        "height" => "Height",
+        "in_transit_location_code" => "In-transit location",
+        "item_ref" => "Item reference",
+        "length" => "Length",
+        "lines" => "Lines",
+        "lot_code" => "Lot code",
+        "net_weight" => "Net weight",
+        "notes" => "Notes",
+        "ordered_quantity" => "Quantity",
+        "package_type" => "Package type",
+        "pick_sequence" => "Pick sequence",
+        "picking_allocation_id" => "Picked lot",
+        "picking_list_id" => "Picking list",
+        "picking_list_line_id" => "Picking list line",
+        "quantity" => "Quantity",
+        "reason" => "Reason",
+        "received_on" => "Receive date",
+        "reference" => "Reference",
+        "requested_quantity" => "Quantity",
+        "sales_order_number" => "Sales order ref",
+        "shipment_line_id" => "Shipment line",
+        "shipped_on" => "Ship date",
+        "short_quantity" => "Short quantity",
+        "source_location_code" => "Source location",
+        "source_order_line_number" => "Sales order line",
+        "transfer_order_id" => "Transfer order",
+        "transfer_order_line_id" => "Transfer order line",
+        "unit" => "Unit",
+        "warehouse_location_code" => "Warehouse location",
+        "weight_unit" => "Weight unit",
+        "width" => "Width",
+        _ => "Value",
+    };
+    let text = bilibi_ui::summary_sentence(label, message);
+    match line {
+        Some(number) => format!("Line {number}: {text}"),
+        None => text,
+    }
 }
