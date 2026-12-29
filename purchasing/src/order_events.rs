@@ -231,6 +231,9 @@ async fn snapshot(
         .map(|line| {
             json!({
                 "id": line.id,
+                "external_item_ref": line.external_item_ref,
+                "requested_on": line.requested_on,
+                "confirmed_on": line.confirmed_on,
                 "quantity": line.quantity.to_string(),
                 "unit_price": line.unit_price.to_string(),
                 "line_total": line.line_total.to_string(),
@@ -289,6 +292,7 @@ async fn snapshot(
                     "order_number": order.order_number, "supplier_id": order.supplier_id,
                     "supplier_party_kind": supplier.party_kind, "supplier_party_id": supplier.party_id,
                     "currency_code": order.currency_code, "order_status": order.status.as_str(),
+                    "expected_on": order.expected_on,
                     "subtotal": order.subtotal.to_string(), "tax_total": order.tax_total.to_string(),
                     "total": order.total.to_string(),
                     "from_status": from.as_str(), "amendment_count": order.amendment_count,

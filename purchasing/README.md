@@ -786,6 +786,7 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
   "supplier_party_id": 17,
   "currency_code": "MYR",
   "order_status": "submitted",
+  "expected_on": "2027-01-15",
   "subtotal": "77.06",
   "tax_total": "4.62",
   "total": "81.68",
@@ -798,6 +799,9 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
   "part_count": 2,
   "lines": [{
     "id": 101,
+    "external_item_ref": "Ev-B/02",
+    "requested_on": "2027-01-10",
+    "confirmed_on": "2027-01-12",
     "quantity": "3.2500",
     "unit_price": "17.1250",
     "line_total": "55.66",
@@ -823,16 +827,23 @@ All three use version **1** and subject **`order:<order_id>`**. The Base envelop
 
 ### Upgrade notes for agents
 
-Keep subscribing to version 1 of all three order events. New snapshots add
-five exact decimal strings in the order currency. Read `lines[].line_total`
-for the line amount before tax at the agreed price and `lines[].tax_amount`
-for its tax. Each superseded line keeps its own amounts. To show the order
-page’s figures, read `subtotal`, `tax_total` and `total` once per snapshot.
+Keep subscribing to version 1 of all three order events. Copy each line’s
+`external_item_ref` (up to 100 characters) exactly as saved, including case.
+Each superseded line keeps its own reference. For an outstanding line, use
+`confirmed_on`, then `requested_on`, then the order’s `expected_on` as the
+delivery date (`YYYY-MM-DD`). All four fields are null when unset and absent
+on earlier v1 events. Treat either as unknown. Replaying an old event cannot
+recover these values. A later snapshot supplies them for the same line ID.
+
+Read `lines[].line_total` for the line amount before tax at the agreed
+price and `lines[].tax_amount` for its tax. Each superseded line keeps its
+own amounts. To show the order page’s figures, read `subtotal`, `tax_total`
+and `total` once per snapshot.
 Every part repeats these current order amounts, including parts for replaced
 lines. Use `total` as published because older orders can retain a total that
 differs from the sum of rounded lines.
 
-Existing readers can ignore the additions. Make the five fields optional
+Existing readers can ignore the additions. Make the five amount fields optional
 when reading earlier v1 events. Replaying those events leaves the amounts
 unknown until a new snapshot arrives. No migration is required.
 
