@@ -364,6 +364,22 @@ fn tolerance(value: Decimal) -> std::result::Result<Decimal, FieldError> {
     }
 }
 
+/// The line trigger needs the status before a reduction. Use the new absolute
+/// quantities for affected lines and include unchanged lines on short closures.
+pub(crate) fn fully_received_after(order: &Order, applied: &[(OrderLine, Decimal)]) -> bool {
+    let received: std::collections::HashMap<_, _> = applied
+        .iter()
+        .map(|(line, quantity)| (line.id, *quantity))
+        .collect();
+    order.lines.iter().all(|line| {
+        received
+            .get(&line.id)
+            .copied()
+            .unwrap_or(line.received_quantity)
+            >= line.quantity
+    })
+}
+
 /// Goods received against a sent or partially received order: each receipt
 /// line adds to a current line's received quantity, up to the ordered
 /// quantity raised by `tolerance_percent`. A sent order becomes partially
@@ -405,17 +421,10 @@ pub(crate) async fn record_receipt(
     tx.mutate(move |sql| {
         Box::pin(async move {
             let mut changes = Vec::new();
-            let mut lines = order.lines.clone();
             for (line, received) in &applied {
-                let updated = set_received(sql, order.id, line, *received, &mut changes).await?;
-                if let Some(slot) = lines.iter_mut().find(|slot| slot.id == updated.id) {
-                    *slot = updated;
-                }
+                set_received(sql, order.id, line, *received, &mut changes).await?;
             }
-            if lines
-                .iter()
-                .all(|line| line.received_quantity >= line.quantity)
-            {
+            if fully_received_after(&order, &applied) {
                 transition_in(
                     sql,
                     tenant,
@@ -451,8 +460,7 @@ pub(crate) async fn record_receipt(
 
 /// Goods taken back when a receipt is reversed: each line subtracts from a
 /// current line's received quantity, never below zero, with a reason. A
-/// closed order goes back to partially received with the reason in its
-/// history.
+/// closed order reopens only if a current line is short.
 pub(crate) async fn reverse_receipt(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -478,7 +486,7 @@ pub(crate) async fn reverse_receipt(
         Box::pin(async move {
             let mut changes = Vec::new();
             // The lines change after the transition, which the line rules read.
-            if order.status == OrderStatus::Closed {
+            if order.status == OrderStatus::Closed && !fully_received_after(&order, &applied) {
                 transition_in(
                     sql,
                     tenant,

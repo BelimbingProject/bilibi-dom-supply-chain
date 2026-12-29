@@ -29,7 +29,7 @@ require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `
 
 Statuses are `draft`, `posted`, `cancelled`; kinds are `receipt`, `reversal`. A draft posts or cancels. Posting refreshes snapshots against the current order and requires `sent`/`partially_received`. A reversal is a separate numbered posted receipt with positive-direction quantities copied from the original, not a negative edit; the original stays posted. An original is reversed once; a reversal cannot be reversed. Correct it with a new receipt. Cancelling and reversing require a reason of at most 500 codepoints.
 
-`configure` appends a tolerance version (0–100 percent, four places); unset means zero with absent setter/time. Draft accepted quantities plus quantities already received must fit ordered quantity × (100 + tolerance) / 100. Posting rechecks the current tolerance through Purchasing. Rejected-only postings leave the order unchanged. Purchasing closes an order received in full and reopens a closed order to `partially_received` when reversed, even if no received quantity remains.
+`configure` appends a tolerance version (0–100 percent, four places); unset means zero with absent setter/time. Draft accepted quantities plus quantities already received must fit ordered quantity × (100 + tolerance) / 100. Posting rechecks the current tolerance through Purchasing. Rejected-only postings leave the order unchanged. Purchasing closes an order received in full and reopens a closed order to `partially_received` only if a reversal leaves a current line below its ordered quantity.
 
 ## Opening receipts
 

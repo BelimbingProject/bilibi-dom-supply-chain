@@ -285,7 +285,8 @@ async fn post_locked(
     let earlier = before(tx, company_id, order.id).await?;
     let tenant = scope.tenant();
     let actor = actor(scope);
-    let reopen = order.status == OrderStatus::Closed;
+    let reopen = order.status == OrderStatus::Closed
+        && !crate::order_changes::fully_received_after(&order, &applied);
     let order_id = order.id;
     let return_id = current.id;
     let from_status = current.status.as_str();
@@ -700,7 +701,7 @@ impl Purchasing {
     /// Posts a draft (or unlinked submitted) purchase return directly when the
     /// company has no published purchase-return approval rule (also requiring
     /// [`crate::CONFIRM_DIRECT`]), reducing received quantities, reopening a
-    /// closed order and publishing the updated order snapshot in one
+    /// closed order only if short and publishing the updated snapshot in one
     /// transaction. When a rule is published, routes the return into a
     /// `base/workflow` approval round instead.
     pub async fn submit_return(

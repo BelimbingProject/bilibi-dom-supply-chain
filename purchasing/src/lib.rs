@@ -1351,7 +1351,7 @@ impl Purchasing {
     /// Takes back goods recorded as received against a partially received
     /// or closed order when a receipt is reversed: each line subtracts from
     /// a current line's received quantity, never below zero, and a `reason`
-    /// is required. A closed order goes back to partially received.
+    /// is required. A closed order reopens only if a line is short.
     /// Receiving's seam. Capability [`RECEIVE_ORDERS`].
     pub async fn reverse_receipt(
         &self,
