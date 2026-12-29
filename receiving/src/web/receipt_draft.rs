@@ -209,7 +209,9 @@ impl ReceiptDraft {
                     ),
                     ordered: format!("{} {}", super::format_qty(line.quantity), line.unit),
                     received: super::format_qty(line.received_quantity),
-                    outstanding: super::format_qty(line.quantity - line.received_quantity),
+                    outstanding: super::format_qty(
+                        (line.quantity - line.received_quantity).max(rust_decimal::Decimal::ZERO),
+                    ),
                     inputs: LINE_FIELDS.map(|name| {
                         let control = Field::named(format!("receipt[lines][{}][{name}]", line.id))
                             .id(format!("receipt_lines_{}_{name}", line.id))
