@@ -123,9 +123,9 @@ impl Warehouse {
         let dir = direction(ask.descending);
         let order = match ask.sort.as_str() {
             "company" => format!("company_name {dir} NULLS LAST, id DESC"),
-            "route" => format!(
-                "source_location_code {dir}, destination_location_code {dir}, id DESC"
-            ),
+            "route" => {
+                format!("source_location_code {dir}, destination_location_code {dir}, id DESC")
+            }
             "expected" => format!("expected_ship_on {dir} NULLS LAST, id DESC"),
             "lines" => format!("line_count {dir}, id DESC"),
             "in_transit" => format!("transit_qty {dir}, id DESC"),

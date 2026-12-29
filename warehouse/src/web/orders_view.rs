@@ -212,7 +212,8 @@ pub(super) fn render_in_transit_table(
     ctx.list
         .clamp_to_last_page(total.div_ceil(ctx.list.page_size.max(1)), true);
     let counts = PageCounts::new(ctx.list.page, ctx.list.page_size, total);
-    let rows = in_transit.iter()
+    let rows = in_transit
+        .iter()
         .map(|r| {
             Ok(FlexRow::new(r.shipment_line_id.to_string())
                 .slot("company", Html::text((ctx.company_name)(r.company_id)))

@@ -274,7 +274,8 @@ pub(super) fn render_picking_lists_table(
     }
     list.clamp_to_last_page(total.div_ceil(list.page_size.max(1)), true);
     let counts = bilibi_ui::PageCounts::new(list.page, list.page_size, total);
-    let rows = lists.iter()
+    let rows = lists
+        .iter()
         .map(|p| {
             let req: Decimal = p.lines.iter().map(|l| l.requested_quantity).sum();
             let picked: Decimal = p.lines.iter().map(|l| l.picked_quantity).sum();

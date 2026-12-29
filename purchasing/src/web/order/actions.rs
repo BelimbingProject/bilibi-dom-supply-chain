@@ -270,8 +270,7 @@ impl OrderPage {
                 });
                 Ok(())
             };
-        if !o.opening && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
-        {
+        if !o.opening && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived) {
             let href = format!("/supply-chain/receive?order={}", o.id);
             buttons.insert(
                 0,

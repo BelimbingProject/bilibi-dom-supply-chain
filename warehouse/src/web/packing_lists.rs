@@ -17,8 +17,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Button, Choice, Cluster, ColumnsOutcome, EmptyState, Filter, FilterToolbar, FlashMap,
     FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink,
-    SortDir,
-    TableEmpty, ToolbarControl,
+    SortDir, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
