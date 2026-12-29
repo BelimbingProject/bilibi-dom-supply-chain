@@ -11,6 +11,7 @@ use bilibi_supply_chain_receiving as goods;
 use bilibi_supply_chain_warehouse as stock;
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use serde_json::json;
 use std::collections::HashMap;
 
 const REQUESTER: i64 = 3;
@@ -296,20 +297,7 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
             .len(),
         1
     );
-    let listed = registry
-        .read(
-            db,
-            &requester,
-            "supply_chain.purchasing.request.list",
-            &serde_json::json!({"company_id": COMPANY}),
-        )
-        .await
-        .expect("list personal requests");
-    let rows = listed["result"]["records"]
-        .as_array()
-        .expect("request list");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["id"], mine.id);
+    request_reads(db, &registry, &p, &requester, &input, mine.id, another.id).await?;
     assert!(p
         .get_request_in_tenant(db, &requester, another.id)
         .await?
@@ -630,5 +618,74 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     warehouse::run(services, db, &worker, admin, &requester).await?;
     println!("Warehouse transferred stock, picked goods and completed packing");
     account_help(db, ctx).await?;
+    Ok(())
+}
+
+// The other user's matching draft lies between the two pages. Neither
+// its existence nor its lines should be visible to the requester.
+async fn request_reads(
+    db: &mut Db,
+    registry: &bilibi_agent_api::Registry,
+    purchasing: &buy::Purchasing,
+    requester: &Scope,
+    input: &buy::NewRequest,
+    mine: i64,
+    another: i64,
+) -> Result<()> {
+    const LIST: &str = "supply_chain.purchasing.request.list";
+    const GET: &str = "supply_chain.purchasing.request.get";
+    for _ in 0..100 {
+        saved(
+            purchasing
+                .create_request(db, requester, COMPANY, input)
+                .await?,
+        );
+    }
+    let mut query = json!({"company_id": COMPANY, "status": "draft", "search": "8 mm"});
+    let first = registry
+        .read(db, requester, LIST, &query)
+        .await
+        .expect("first page");
+    let rows = first["result"]["records"].as_array().expect("request list");
+    assert_eq!(first["result"]["total"], 101);
+    assert_eq!(rows.len(), 100);
+    assert!(rows
+        .iter()
+        .all(|row| row["id"] != mine && row["id"] != another));
+
+    query["offset"] = json!(100);
+    query["limit"] = json!(1);
+    let last = registry
+        .read(db, requester, LIST, &query)
+        .await
+        .expect("last page");
+    assert_eq!(last["result"]["total"], 101);
+    assert_eq!(last["result"]["records"][0]["id"], mine);
+    query["search"] = json!("nonmatching description");
+    query["offset"] = json!(0);
+    let empty = registry
+        .read(db, requester, LIST, &query)
+        .await
+        .expect("empty result");
+    assert_eq!(empty["result"]["total"], 0);
+    assert_eq!(empty["result"]["records"], json!([]));
+
+    let lookup = |id: i64| json!({"company_id": COMPANY, "request_id": id});
+    let detail = registry
+        .read(db, requester, GET, &lookup(mine))
+        .await
+        .expect("own request");
+    let record = &detail["result"]["record"];
+    assert_eq!(record["id"], mine);
+    assert_eq!(record["revision"], last["result"]["records"][0]["revision"]);
+    assert_eq!(
+        record["lines"][0]["description"],
+        input.lines[0].description
+    );
+    assert_eq!(record["lines"][0]["unit"], "kg");
+    assert!(matches!(
+        registry.read(db, requester, GET, &lookup(another)).await,
+        Err(bilibi_agent_api::Error::NotFound)
+    ));
     Ok(())
 }
