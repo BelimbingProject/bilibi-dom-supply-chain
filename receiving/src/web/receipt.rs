@@ -283,7 +283,7 @@ impl ReceiptPage {
                                 !order.lines.iter().any(|l| l.id == saved.order_line_id)
                             }) {
                                 self.flash
-                                    .error("The order changed. Check the new lines before saving.");
+                                    .error("Check the amended order lines before saving.");
                             }
                             self.editing = Some(super::receipt_draft::Editing::new(receipt, order));
                         }

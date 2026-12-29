@@ -470,9 +470,9 @@ pub(crate) fn update_schema() -> Value {
     properties.remove("files");
     properties.insert("request_id".into(), json!({"type":"integer","minimum":1}));
     properties.insert("expected_revision".into(),json!({"type":"string","description":"Copy revision from the purchase request being edited."}));
-    schema["properties"]["lines"]["description"] = json!("Replace all lines. Omit to keep them.");
+    schema["properties"]["lines"]["description"] = json!("Include all lines when replacing them.");
     schema["properties"]["custom_fields"]["description"] =
-        json!("Patch the custom fields. Omit to keep them.");
+        json!("Include only the custom fields you want to change.");
     schema
 }
 

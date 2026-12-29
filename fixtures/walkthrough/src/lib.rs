@@ -1783,5 +1783,6 @@ pub async fn run_job_roles(url: &str) -> Result<()> {
     job_roles::run(&ctx, &mut ctx.pool.open()).await
 }
 
+mod draft_edit;
 mod shipment_lookup;
 pub use shipment_lookup::run_shipment_lookup;

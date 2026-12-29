@@ -383,7 +383,7 @@ pub(crate) fn update_schema() -> Value {
         "expected_revision".into(),
         json!({"type":"string","description":"Copy revision from the goods receipt being edited."}),
     );
-    schema["properties"]["lines"]["description"] = json!("Replace all lines. Omit to keep them.");
+    schema["properties"]["lines"]["description"] = json!("Include all lines when replacing them.");
     schema
 }
 

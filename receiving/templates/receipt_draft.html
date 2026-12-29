@@ -10,7 +10,7 @@
 {%- for line in lines %}
 <div id="receipt-form-line-{{ line.id }}">
 {% call forms::section(labelledby=line.heading_id, heading=line.heading) %}
-<p class="mb-3 text-sm text-ink-muted tabular-nums">Ordered {{ line.ordered }} · Received {{ line.received }} · Outstanding {{ line.outstanding }}</p>
+<p class="mb-2 text-sm text-ink-muted tabular-nums">Ordered {{ line.ordered }} · Received {{ line.received }} · Outstanding {{ line.outstanding }}</p>
 {% call forms::field_row(fields=line.inputs, columns=3) %}{% endcall %}
 {% endcall %}
 </div>
