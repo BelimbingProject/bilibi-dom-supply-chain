@@ -145,13 +145,24 @@ fn figures(o: &Order) -> Option<Figures> {
     })
 }
 
-fn details(o: &Order) -> std::result::Result<String, Refusal> {
+pub(crate) fn figures_valid(order: &Order) -> bool {
+    figures(order).is_some()
+}
+
+/// The supplier copy, shared by the email and the printable sheet.
+pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
     use std::fmt::Write;
     let sums = figures(o).ok_or(Refusal::EmailTotals)?;
     let money = |amount| bilibi_locale::money(amount, o.minor_units);
     let mut text = format!("Purchase order #{} · {}\n", o.order_number, o.currency_code);
     if o.amendment_count > 0 {
         let _ = writeln!(text, "Amendment {}", o.amendment_count);
+    }
+    if let Some(reference) = &o.reference {
+        let _ = writeln!(text, "Supplier reference: {reference}");
+    }
+    if let Some(address) = &o.deliver_to {
+        let _ = writeln!(text, "Deliver to: {address}");
     }
     if let Some(date) = &o.expected_on {
         let _ = writeln!(text, "Expected delivery: {date}");
@@ -168,6 +179,15 @@ fn details(o: &Order) -> std::result::Result<String, Refusal> {
             money(l.line_total),
             money(l.tax_amount)
         );
+        for (label, value) in [
+            ("Item code", &l.external_item_ref),
+            ("Requested delivery", &l.requested_on),
+            ("Confirmed delivery", &l.confirmed_on),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(text, "{label}: {value}");
+            }
+        }
     }
     let _ = write!(
         text,

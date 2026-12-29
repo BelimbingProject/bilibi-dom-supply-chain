@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 const PAGE: i64 = 100;
 
 struct Bound {
+    authentication: Arc<Authentication>,
     notifications: Arc<NotificationBoundary>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
@@ -25,14 +26,19 @@ static BOUND: OnceLock<Bound> = OnceLock::new();
 /// Called once, by the facade's service factory: the lifecycle writes run
 /// from static AI Connect handlers too, which have no service argument.
 pub(crate) fn bind(
-    _authentication: Arc<Authentication>,
+    authentication: Arc<Authentication>,
     notifications: Arc<NotificationBoundary>,
 ) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { notifications }).map_err(|_| {
-        bilibi_module_registry::RegistryError::Service(
-            "duplicate purchasing approvals binding".into(),
-        )
-    })
+    BOUND
+        .set(Bound {
+            authentication,
+            notifications,
+        })
+        .map_err(|_| {
+            bilibi_module_registry::RegistryError::Service(
+                "duplicate purchasing approvals binding".into(),
+            )
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -195,7 +201,11 @@ pub(crate) async fn approvers(
                 Some(company),
             )
             .await?;
-            if effective.allowed.contains(capability) && effective.allowed.contains(VIEW) {
+            if effective.allowed.contains(capability)
+                && effective.allowed.contains(VIEW)
+                && (capability != crate::CONFIRM_DIRECT
+                    || effective.allowed.contains(crate::MANAGE_ORDERS))
+            {
                 people.push(account);
                 if people.len() == MAX_RECIPIENTS {
                     return Ok(people);
@@ -204,6 +214,49 @@ pub(crate) async fn approvers(
         }
     }
     Ok(people)
+}
+
+/// Ask those who can actually open and confirm this draft. This is an
+/// invitation to review, never a decision or a synthetic Workflow approval.
+pub(crate) async fn ask_for_confirmation(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    order: &Order,
+) -> Result<bool> {
+    let services = bound()?;
+    let mut people = approvers(
+        &services.authentication,
+        tx,
+        scope,
+        order.company_id,
+        crate::CONFIRM_DIRECT,
+    )
+    .await?;
+    people.retain(|&user| user != scope.user());
+    let people = services.notifications.eligible(tx, &people).await?;
+    if people.is_empty() {
+        return Ok(false);
+    }
+    let supplier = crate::suppliers::get(
+        tx.sql(),
+        scope.tenant(),
+        order.company_id,
+        order.supplier_id,
+    )
+    .await?
+    .ok_or(Error::NotFound)?;
+    let detail = format!(
+        "{} · {} {}",
+        supplier.name,
+        bilibi_locale::money(order.total, order.minor_units),
+        order.currency_code
+    );
+    let notice = Document::order(order).notice("needs confirmation", &scope.user_name, &detail);
+    services
+        .notifications
+        .notify(tx, scope, &people, &notice)
+        .await?;
+    Ok(true)
 }
 
 /// A missing rule used to let every preparer confirm spend. Keep direct
@@ -215,12 +268,35 @@ pub(crate) async fn submission_policy(
     company: i64,
     case: &str,
 ) -> bilibi_database::Result<i64> {
+    match submission(sql, scope, company, case).await? {
+        Submission::Workflow(id) => Ok(id),
+        Submission::Direct => Ok(0),
+        Submission::Ask => Err(Error::Forbidden),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Submission {
+    Direct,
+    Workflow(i64),
+    Ask,
+}
+
+pub(crate) async fn submission(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    case: &str,
+) -> Result<Submission> {
     if let Some((id, _)) = crate::request_approval::engine()?
         .optional_approval_submission_policy_on(sql, scope, case, company)
         .await?
     {
-        return Ok(id);
+        return Ok(Submission::Workflow(id));
     }
-    crate::authorize(sql, scope, company, crate::CONFIRM_DIRECT).await?;
-    Ok(0)
+    match crate::authorize(sql, scope, company, crate::CONFIRM_DIRECT).await {
+        Ok(()) => Ok(Submission::Direct),
+        Err(Error::Forbidden) => Ok(Submission::Ask),
+        Err(error) => Err(error),
+    }
 }

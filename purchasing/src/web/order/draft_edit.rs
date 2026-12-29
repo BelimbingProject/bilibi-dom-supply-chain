@@ -66,6 +66,10 @@ impl DraftEditor {
                 order.expected_on.clone().unwrap_or_default(),
             ),
             (
+                "order[deliver_to]".into(),
+                order.deliver_to.clone().unwrap_or_default(),
+            ),
+            (
                 "order[notes]".into(),
                 order.notes.clone().unwrap_or_default(),
             ),
@@ -212,6 +216,7 @@ impl DraftEditor {
                     currency_code: Some(value("order[currency_code]")),
                     reference: Some(value("order[reference]")),
                     notes: Some(value("order[notes]")),
+                    deliver_to: Some(value("order[deliver_to]")),
                     expected_on: Some(value("order[expected_on]")),
                     lines: Some(lines),
                     charges: None,
@@ -270,6 +275,7 @@ impl DraftEditor {
             render(&supplier_combo)?,
             render(&currency_combo)?,
             render(&field("reference", "Supplier reference"))?,
+            render(&field("deliver_to", "Deliver to").attr("maxlength", "500"))?,
             render(&field("expected_on", "Expected delivery").kind(InputKind::Date))?,
         ];
         let today = today.to_string();

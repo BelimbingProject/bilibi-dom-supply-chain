@@ -9,7 +9,9 @@ use crate::{OrderFromRequest, Request, RequestStatus, Supplier, MANAGE_ORDERS, M
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Button, ButtonVariant, Choice, ConfirmDialog, Field, Html, InputKind};
+use bilibi_ui::{
+    Button, ButtonVariant, Choice, Combobox, ConfirmDialog, Field, Html, InputKind, RecordLink,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
@@ -35,7 +37,8 @@ struct Controls {
     id: i64,
     page: bool,
     submit: Html,
-    order: Vec<Field>,
+    order: Vec<Html>,
+    links: Vec<Html>,
     cancel: Vec<Field>,
 }
 
@@ -46,6 +49,8 @@ pub(super) struct RequestActions {
     /// Active approval policy ID per company (`0` when no rule is published).
     /// Absent when a broken policy pointer failed closed.
     policies: HashMap<i64, i64>,
+    orders: HashMap<i64, Vec<crate::orders::LinkedOrder>>,
+    currency: Combobox,
     pending: Option<Pending>,
 }
 
@@ -77,6 +82,28 @@ impl RequestActions {
         for &company in &companies {
             let granted = capabilities_in(db, scope, company).await?;
             self.grants.insert(company, granted);
+        }
+        let visible: Vec<_> = companies
+            .iter()
+            .copied()
+            .filter(|&company| self.holds(company, crate::VIEW))
+            .collect();
+        let ids: Vec<_> = requests.iter().map(|r| r.id).collect();
+        self.orders =
+            crate::orders::for_requests(&**db.get().await?, scope, &visible, &ids).await?;
+        if requests
+            .iter()
+            .any(|r| r.status == RequestStatus::Approved && self.holds(r.company_id, MANAGE_ORDERS))
+        {
+            self.currency = crate::request_approval::currencies()?
+                .combobox(
+                    &**db.get().await?,
+                    scope,
+                    "order-from-currency",
+                    "currency_code",
+                    "",
+                )
+                .await?;
         }
         submittable.retain(|&company| self.holds(company, MANAGE_REQUESTS));
         if !submittable.is_empty() {
@@ -313,31 +340,47 @@ impl RequestActions {
         } else {
             Html::EMPTY
         };
+        let orders = self.orders.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let mut links = Vec::new();
+        for linked in orders {
+            links.push(render(&RecordLink {
+                workspace: false,
+                kind: crate::MODULE,
+                record_id: &linked.id.to_string(),
+                href: &super::orders::address(linked.id),
+                class: "text-link hover:underline",
+                body: Html::text(&format!(
+                    "PO #{} ({})",
+                    linked.number,
+                    super::orders::label(linked.status.as_str())
+                )),
+            })?);
+        }
         let order = if can_order && status == Approved {
+            let choices: Vec<_> = suppliers
+                .iter()
+                .filter(|s| s.company_id == request.company_id)
+                .map(|s| Choice::new(&s.name, s.id.to_string()).detail(&s.code))
+                .collect();
+            let mut supplier = Combobox::new(format!("order-from-{id}-supplier"), "supplier_id")
+                .aria_label("Supplier")
+                .placeholder("Supplier")
+                .wrapper_class("w-40")
+                .options(choices);
+            supplier.attrs.required = true;
+            let mut currency = self
+                .currency
+                .clone()
+                .id(format!("order-from-{id}-currency"))
+                .aria_label("Currency")
+                .placeholder("Currency")
+                .wrapper_class("w-72 max-w-full")
+                .value(request.currency_code.clone().unwrap_or_default());
+            currency.attrs.required = true;
             vec![
-                hidden("order-from", "request_id", id.to_string()),
-                Field::named("supplier_id")
-                    .id(format!("order-from-{id}-supplier"))
-                    .required()
-                    .kind(InputKind::Select)
-                    .aria_label("Supplier")
-                    .prompt("Supplier…")
-                    .options(
-                        suppliers
-                            .iter()
-                            .filter(|supplier| supplier.company_id == request.company_id)
-                            .map(|supplier| Choice::new(&supplier.name, supplier.id.to_string()))
-                            .collect(),
-                    )
-                    .wrapper_class("w-40"),
-                Field::named("currency_code")
-                    .id(format!("order-from-{id}-currency"))
-                    .required()
-                    .aria_label("Currency")
-                    .placeholder("Currency")
-                    .attr("maxlength", "3")
-                    .value(request.currency_code.clone().unwrap_or_default())
-                    .wrapper_class("w-24"),
+                render(&hidden("order-from", "request_id", id.to_string()))?,
+                render(&supplier)?,
+                render(&currency)?,
             ]
         } else {
             Vec::new()
@@ -351,13 +394,14 @@ impl RequestActions {
         } else {
             Vec::new()
         };
-        if submit.is_empty() && order.is_empty() && cancel.is_empty() {
+        if links.is_empty() && submit.is_empty() && order.is_empty() && cancel.is_empty() {
             return Ok(Html::EMPTY);
         }
         render(&Controls {
             id,
             page,
             submit,
+            links,
             order,
             cancel,
         })

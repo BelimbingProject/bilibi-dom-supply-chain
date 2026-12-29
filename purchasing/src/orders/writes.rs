@@ -97,6 +97,14 @@ fn unit_price(value: &str) -> std::result::Result<Decimal, FieldError> {
     Ok(price)
 }
 
+/// A copied request price is an estimate, never a buyer's override.
+#[derive(Clone, Copy)]
+pub(crate) enum LineSource<'a> {
+    Entered,
+    Estimates,
+    Replacement(&'a [OrderLine]),
+}
+
 /// Checks every line against the rules and the company's active tax codes,
 /// each line's errors numbered from 1.
 pub(crate) async fn validate_lines(
@@ -105,9 +113,13 @@ pub(crate) async fn validate_lines(
     company_id: i64,
     checks: &mut Checks,
     lines: &[NewOrderLine],
-    previous: Option<&[OrderLine]>,
+    source: LineSource<'_>,
     ask: Option<crate::prices::PriceAsk<'_>>,
 ) -> Result<Vec<ValidLine>> {
+    let previous = match source {
+        LineSource::Replacement(lines) => Some(lines),
+        _ => None,
+    };
     let rates: HashMap<i64, Decimal> = tax_codes::list(client, tenant, company_id, true)
         .await?
         .into_iter()
@@ -123,13 +135,20 @@ pub(crate) async fn validate_lines(
         let parsed_quantity = quantity("quantity", &line.quantity);
         let quantity_ok = parsed_quantity.is_ok();
         let line_quantity = checks.take_line(number, parsed_quantity);
-        let (price, agreement) = if line.unit_price.trim().is_empty() {
+        let (price, agreement) = if line.unit_price.trim().is_empty()
+            || (matches!(source, LineSource::Estimates)
+                && ask.is_some()
+                && external_item_ref.is_some())
+        {
             match (ask, external_item_ref.as_deref()) {
                 (Some(ask), Some(item)) if quantity_ok => {
                     match crate::prices::quote(client, tenant, company_id, ask, item, line_quantity)
                         .await?
                     {
                         Ok(Some(quote)) => (quote.unit_price, Some(quote.price_agreement_id)),
+                        Ok(None) if matches!(source, LineSource::Estimates) => {
+                            (checks.take_line(number, unit_price(&line.unit_price)), None)
+                        }
                         Ok(None) => (
                             checks.take_line(
                                 number,
@@ -484,13 +503,13 @@ pub(crate) async fn insert_header(
     let row = sql
         .query_one(
             &format!(
-                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,custom_fields,opening,opening_reference,inserted_at,updated_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,$11,$12::text IS NOT NULL,$12,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
+                "INSERT INTO supply_chain_purchasing_orders(tenant_id,company_id,purchase_request_id,supplier_id,currency_code,reference,notes,expected_on,created_by_user_id,created_by_impersonator_id,custom_fields,opening,opening_reference,deliver_to,inserted_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::date,$9,$10,$11,$12::text IS NOT NULL,$12,$13,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {COLUMNS}"
             ),
             &[
                 &tenant, &company_id, &request_id, &supplier_id, &currency_code,
                 &amendable.reference, &amendable.notes, &amendable.expected_on, &actor.0, &actor.1,
-                custom_fields, &opening_reference,
+                custom_fields, &opening_reference, &amendable.deliver_to,
             ],
         )
         .await?;
@@ -500,6 +519,7 @@ pub(crate) async fn insert_header(
 /// The facts an amendment may change (Bilimbi `amendable_changeset/2`).
 #[derive(Clone, Default)]
 pub(crate) struct Amendable {
+    pub(crate) deliver_to: Option<String>,
     pub(crate) reference: Option<String>,
     pub(crate) notes: Option<String>,
     pub(crate) expected_on: Option<String>,
@@ -507,6 +527,7 @@ pub(crate) struct Amendable {
 impl Amendable {
     pub(crate) fn of(order: &Order) -> Self {
         Self {
+            deliver_to: order.deliver_to.clone(),
             reference: order.reference.clone(),
             notes: order.notes.clone(),
             expected_on: order.expected_on.clone(),
@@ -519,7 +540,11 @@ impl Amendable {
         reference: Option<&str>,
         notes: Option<&str>,
         expected_on: Option<&str>,
+        deliver_to: Option<&str>,
     ) {
+        if let Some(value) = deliver_to {
+            self.deliver_to = checks.take(optional_text("deliver_to", value, 500));
+        }
         if let Some(value) = reference {
             self.reference = checks.take(optional_text("reference", value, 100));
         }
@@ -639,7 +664,7 @@ pub(crate) async fn transition_in(
     let row = sql
         .query_one(
             &format!(
-                "UPDATE supply_chain_purchasing_orders SET status=$3{stamps},updated_at=now() AT TIME ZONE 'UTC' \
+                "UPDATE supply_chain_purchasing_orders SET status=$3{stamps},confirmation_requested=false,updated_at=now() AT TIME ZONE 'UTC' \
                  WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
             ),
             &params,
@@ -788,13 +813,13 @@ pub(crate) async fn update_header(
     let row = sql
         .query_one(
             &format!(
-                "UPDATE supply_chain_purchasing_orders SET supplier_id=$3,currency_code=$4,reference=$5,notes=$6,expected_on=$7::text::date,amendment_count=$8,custom_fields=$9,updated_at=now() AT TIME ZONE 'UTC' \
+                "UPDATE supply_chain_purchasing_orders SET supplier_id=$3,currency_code=$4,reference=$5,notes=$6,expected_on=$7::text::date,amendment_count=$8,custom_fields=$9,deliver_to=$10,confirmation_requested=false,updated_at=now() AT TIME ZONE 'UTC' \
                  WHERE company_id=$1 AND id=$2 RETURNING {COLUMNS}"
             ),
             &[
                 &company_id, &current.id, &supplier_id, &currency_code,
                 &amendable.reference, &amendable.notes, &amendable.expected_on, &amendment_count,
-                custom_fields,
+                custom_fields, &amendable.deliver_to,
             ],
         )
         .await?;

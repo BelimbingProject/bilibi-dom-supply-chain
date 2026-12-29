@@ -196,3 +196,35 @@ pub(crate) async fn receivable(
         })
         .collect()
 }
+
+pub(crate) struct LinkedOrder {
+    pub id: i64,
+    pub number: i64,
+    pub status: OrderStatus,
+}
+
+/// Look up only the requests on this page. A requests-only reader cannot
+/// infer supplier activity at a different desk.
+pub(crate) async fn for_requests(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    requests: &[i64],
+) -> Result<HashMap<i64, Vec<LinkedOrder>>> {
+    let mut links = HashMap::new();
+    if companies.is_empty() || requests.is_empty() {
+        return Ok(links);
+    }
+    crate::prove_companies(client, scope, companies, crate::VIEW).await?;
+    for row in client.query(
+        "SELECT purchase_request_id, id, order_number, status FROM supply_chain_purchasing_orders
+         WHERE tenant_id=$1 AND company_id=ANY($2) AND purchase_request_id=ANY($3)
+         ORDER BY purchase_request_id, order_number DESC",
+        &[&scope.tenant(),&companies,&requests],
+    ).await? {
+        links.entry(row.try_get(0)?).or_insert_with(Vec::new).push(LinkedOrder {
+            id:row.try_get(1)?, number:row.try_get(2)?, status:status(row.try_get(3)?)?,
+        });
+    }
+    Ok(links)
+}

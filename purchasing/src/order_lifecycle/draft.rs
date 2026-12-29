@@ -71,13 +71,14 @@ pub(crate) async fn prepare_update(
         input.reference.as_deref(),
         input.notes.as_deref(),
         input.expected_on.as_deref(),
+        input.deliver_to.as_deref(),
     );
     let ask = (supplier_id > 0 && currency_code.len() == 3).then_some(crate::prices::PriceAsk {
         supplier_id,
         currency_code: &currency_code,
         on: amendable.expected_on.as_deref(),
     });
-    let valid_lines = match &input.lines {
+    let mut valid_lines = match &input.lines {
         Some(lines) => Some(
             validate_lines(
                 client,
@@ -85,13 +86,29 @@ pub(crate) async fn prepare_update(
                 company_id,
                 &mut checks,
                 lines,
-                Some(&current.lines),
+                crate::orders::LineSource::Replacement(&current.lines),
                 ask,
             )
             .await?,
         ),
         None => None,
     };
+    // The editor resubmits all lines even for an address-only edit. Keep
+    // the original price source only while the facts it priced still match.
+    if supplier_id == current.supplier_id
+        && currency_code == current.currency_code
+        && amendable.expected_on == current.expected_on
+    {
+        for (line, old) in valid_lines.iter_mut().flatten().zip(&current.lines) {
+            if line.price_agreement_id.is_none()
+                && line.same_goods_as(old)
+                && line.quantity == old.quantity
+                && line.unit_price == old.unit_price
+            {
+                line.price_agreement_id = old.price_agreement_id;
+            }
+        }
+    }
     let valid_charges = match &input.charges {
         Some(charges) => Some(
             validate_charges(

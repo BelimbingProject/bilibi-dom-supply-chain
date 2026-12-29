@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
 // Keep ORDER_COLUMNS in supplier_order aligned with COLUMNS.
-pub(crate) const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference,version,approval_request_id,approval_pending";
+pub(crate) const COLUMNS: &str = "id,company_id,order_number,status,purchase_request_id,supplier_id,currency_code,reference,notes,to_char(expected_on,'YYYY-MM-DD'),amendment_count,created_by_user_id,created_by_impersonator_id,submitted_by_user_id,submitted_at,approved_by_user_id,approved_at,sent_at,closed_at,cancelled_at,inserted_at,updated_at,custom_fields,opening,opening_reference,version,approval_request_id,approval_pending,deliver_to,confirmation_requested";
 pub(crate) const LINE_COLUMNS: &str = "id,line_number,description,external_item_ref,quantity,unit,unit_price,tax_code_id,tax_rate,received_quantity,amendment_id,superseded_by_amendment_id,price_agreement_id,unit_weight,already_billed_quantity,to_char(requested_on,'YYYY-MM-DD'),to_char(confirmed_on,'YYYY-MM-DD')";
 const LINE_COUNT: usize = 17;
 const CHARGE_COLUMNS: &str =
@@ -31,7 +31,7 @@ const AMENDMENT_COLUMNS: &str =
 mod browse;
 mod writes;
 pub use browse::DeliveryFilter;
-pub(crate) use browse::{browse, receivable};
+pub(crate) use browse::{browse, for_requests, receivable, LinkedOrder};
 pub(crate) use writes::*;
 
 fn status(value: &str) -> Result<OrderStatus> {
@@ -61,6 +61,8 @@ pub(crate) fn from_row(row: &Row) -> Result<Order> {
         version: row.try_get(25)?,
         approval_request_id: row.try_get(26)?,
         approval_pending: row.try_get(27)?,
+        deliver_to: row.try_get(28)?,
+        confirmation_requested: row.try_get(29)?,
         created_by_user_id: row.try_get(11)?,
         created_by_impersonator_id: row.try_get(12)?,
         submitted_by_user_id: row.try_get(13)?,
@@ -130,7 +132,7 @@ pub(crate) fn to_json(order: &Order) -> Value {
         "id": order.id, "order_number": order.order_number, "status": order.status.as_str(),
         "purchase_request_id": order.purchase_request_id, "supplier_id": order.supplier_id,
         "currency_code": order.currency_code, "reference": order.reference,
-        "notes": order.notes, "expected_on": order.expected_on,
+        "confirmation_requested":order.confirmation_requested, "deliver_to":order.deliver_to, "notes": order.notes, "expected_on": order.expected_on,
         "amendment_count": order.amendment_count, "version": order.version,
         "approval_request_id": order.approval_request_id, "approval_pending": order.approval_pending,
         "created_by_user_id": order.created_by_user_id,
@@ -574,7 +576,7 @@ pub(crate) async fn supplier_order(
     let mut lines = Vec::new();
     let mut balances = HashMap::new();
     let mut form_lines = HashMap::new();
-    const ORDER_COLUMNS: usize = 28;
+    const ORDER_COLUMNS: usize = 30;
     for row in &rows {
         if row.try_get::<_, Option<i64>>(ORDER_COLUMNS)?.is_some() {
             let line = line_at(row, ORDER_COLUMNS)?;

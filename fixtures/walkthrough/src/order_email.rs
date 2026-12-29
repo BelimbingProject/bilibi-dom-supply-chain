@@ -90,8 +90,13 @@ pub async fn run(url: &str) -> Result<()> {
         supplier_id: Some(vendor.id),
         currency_code: "MYR".into(),
         notes: "Internal margin".into(),
+        reference: "Q-124".into(),
+        deliver_to: "Bay 3, North Road".into(),
         lines: vec![NewOrderLine {
             description: "Door hinges".into(),
+            external_item_ref: "HINGE-8".into(),
+            requested_on: Some("2027-01-02".into()),
+            confirmed_on: Some("2027-01-03".into()),
             quantity: "4".into(),
             unit: "pairs".into(),
             unit_price: "7.125".into(),
@@ -159,7 +164,18 @@ pub async fn run(url: &str) -> Result<()> {
         assert!(mail["reply_to_name"]
             .as_str()
             .is_some_and(|n| !n.is_empty()));
-        assert!(mail["body"].as_str().unwrap().contains("28.50"));
+        let body = mail["body"].as_str().unwrap();
+        for fact in [
+            "28.50",
+            "Q-124",
+            "Bay 3, North Road",
+            "HINGE-8",
+            "2027-01-02",
+            "2027-01-03",
+        ] {
+            assert!(body.contains(fact), "Missing {fact}");
+        }
+        assert!(!body.contains("Internal margin"));
         ops[0].input["expected"] = mail["expected"].clone();
     }
     // Changing the Reply-To display name must invalidate the reviewed preview.

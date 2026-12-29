@@ -77,6 +77,7 @@ pub(crate) async fn prepare_amendment(
         input.reference.as_deref(),
         input.notes.as_deref(),
         input.expected_on.as_deref(),
+        None,
     );
     let ask = (current.supplier_id > 0 && current.currency_code.len() == 3).then_some(
         crate::prices::PriceAsk {
@@ -91,7 +92,7 @@ pub(crate) async fn prepare_amendment(
         company_id,
         &mut checks,
         &input.lines,
-        Some(&current.lines),
+        crate::orders::LineSource::Replacement(&current.lines),
         ask,
     )
     .await?;

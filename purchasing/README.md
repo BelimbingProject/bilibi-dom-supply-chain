@@ -36,9 +36,9 @@ records; the schema is private.
 | `get_order` | `supply-chain.purchasing.view` | One order with supplier, current lines, totals, history and amendments, or `None` |
 | `find_order_by_number` | `supply-chain.purchasing.view` | The order with that number in the company, as `get_order` returns it |
 | `get_order_line` | `supply-chain.purchasing.view` | One current or superseded line with its order's ID, number, status, supplier and currency (`OrderLineFacts`), or `None` |
-| `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `expected_on`, lines (with optional `unit_weight`, `requested_on` and `confirmed_on`), optional expected `charges`, and an optional `custom_fields` patch for `purchase_order`. A blank line price is filled from an active agreement |
+| `create_order` | `supply-chain.purchasing.orders.manage` | A draft: `supplier_id`, `currency_code`, optional `reference`, `notes`, `deliver_to`, `expected_on`, lines (with optional `unit_weight`, `requested_on` and `confirmed_on`), optional expected `charges`, and an optional `custom_fields` patch for `purchase_order`. A blank line price is filled from an active agreement |
 | `record_opening_order` | `supply-chain.purchasing.opening-orders.record` | An order that finished before the company started here, sent in one step; see [Opening orders](#opening-orders) |
-| `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request; without `lines` its lines are copied at a unit price of zero. The order's `custom_fields` start empty |
+| `create_order_from_request` | `supply-chain.purchasing.orders.manage` | A draft from an approved request. Omit `lines` to use supplier agreements first, then estimates. The order's `custom_fields` start empty |
 | `update_order` | `supply-chain.purchasing.orders.manage` | Changes a draft's given fields (`OrderChanges`); `lines`, when given, replaces every line. An empty `custom_fields` patch keeps the stored object |
 | `submit_order` | `supply-chain.purchasing.orders.manage` | Confirms a draft directly when the company has no published purchase-order approval rule, or submits it to Workflow when a rule is published; needs a line and an active supplier |
 | `send_order` | `supply-chain.purchasing.orders.manage` | Approved to sent |
@@ -109,7 +109,7 @@ A Tenant Admin can rename these accounts and send their password email for Purch
    decide each stage. **Every direct confirmation described below requires
    `supply-chain.purchasing.direct.approve`** when no rule is published. This
    includes line amendments and posting returns. Only Tenant Owner receives the
-   exception by default. Without it, no rule means the preparer cannot submit.
+   exception by default. Without it, a buyer can ask someone with that right to confirm a draft order.
 3. Run the normal upgrade and built-in role reconciliation (`seed-production`).
    Check reported code and name collisions. Assign jobs to the people identified
    above and verify each desk before resuming work. Reconciliation preserves
@@ -345,7 +345,25 @@ an empty object; the request's values are not copied. A line's total (quantity t
 must stay under 10^20 ("makes the line total too large"), so an order's
 totals always fit the decimal type they are computed in. The database
 numbers each company's orders 1, 2, 3, ... without gaps, and records the
-request an order was made from; a request may be ordered more than once.
+request an order was made from. A request may be ordered more than once.
+Readers with access to orders see links to each order and its status on the
+request. The action becomes **Create another order** after the first draft.
+
+When copying lines, the request's needed date becomes each requested date
+and the order's expected delivery unless the buyer supplies an expected date.
+The usual supplier, item, quantity, currency and expected-date lookup sets
+the price and agreement ID. Without a match the draft uses the estimate,
+or zero if missing or in a different currency. Explicit replacement lines
+keep the usual manual pricing rules. Requests carry no tax code or supplier
+promise. Use **Edit draft** to set tax, confirmed dates and the optional
+**Deliver to** address (up to 500 characters) before confirmation.
+
+With no published rule, **Send for approval** on a draft notifies staff
+who can see, manage and directly confirm orders in that company. The order
+remains a draft. Editing it clears the request for confirmation. Repeat
+clicks on an unchanged draft send no further notices. The recipient reviews
+the current order and chooses **Confirm order**. The raw `submit_order`
+facade still requires direct approval authority when no rule exists.
 
 | From | To | Function | Who |
 | --- | --- | --- | --- |
@@ -419,7 +437,11 @@ supplier. To correct it, use `supply_chain.purchasing.supplier.update` with
 `email` and `expected_email` (the saved address, or an empty string for a
 missing address) and no other change.
 
-The email includes current lines, prices, tax, totals and expected delivery.
+**Print** and the email use the same order details. These include the
+supplier reference, delivery address, expected delivery, item codes, line
+descriptions, requested and confirmed dates, quantities, prices, tax and
+totals. The buyer chooses the address on the draft. No address is inferred.
+Closing or cancelling an order does not email the supplier.
 Internal notes, custom fields and freight estimates stay out. Its wording is
 packaged, so the email sent is the one reviewed. When an order still has the
 total saved by migration 010 and its lines add up to a different figure, a
@@ -483,6 +505,7 @@ the change, whether it comes from a page, AI Connect or a facade call.
 
 | What happens | Who gets a notification |
 | --- | --- |
+| A buyer asks someone else to confirm a draft without a published rule | Staff able to confirm that order |
 | A purchase request, purchase order or purchase return completes with no published rule | Nobody |
 | A record is sent for approval | Workflow lists it under **Approvals** and notifies the approvers |
 | Someone else returns a purchase request or purchase order to draft, rejects it, or cancels it while submitted | The person who submitted it, with the reason |
@@ -873,7 +896,8 @@ Omitted fields keep their values. Supplying `lines` replaces the full list.
 
 `request.submit` and `request.cancel` return the list summary fields. Preview `request.submit`, `order.submit` or `return.submit`
 and commit with `expected` from the preview to complete the record directly or
-submit it to Workflow. For a purchase return, the preview's `requires_approval`
+submit it to Workflow. If `order.submit` returns `notify_confirmers: true`,
+commit sends the draft for direct confirmation instead. For a purchase return, the preview's `requires_approval`
 indicates which action will run. Preview again if the return or rule changes.
 Use `request.approval.*`, `order.approval.*` and `return.approval.*`
 (`.decide`, `.recall` and `.rules`) for Workflow review and company rules. See
@@ -882,7 +906,7 @@ Use `request.approval.*`, `order.approval.*` and `return.approval.*`
 history (`events`), `amendments`, and `email_status` while approved. To
 edit a draft (`order.update`), [email](#email-an-approved-order), mark sent, close or cancel an order, use
 `revision` from `order.list` or `order.get` as `expected_revision`. For
-`order.create`, `order.update` (when replacing lines) and `order.amend`, pass `pricing_revision` from preview as
+`order.create`, `order.create_from_request`, `order.update` (when replacing lines) and `order.amend`, pass `pricing_revision` from preview as
 `expected_pricing` to fence tax rates, agreement prices and the approval rule. If the revision or pricing is stale, review the current
 record before trying again. See the [shared write requirements](../README.md#mount).
 
@@ -915,8 +939,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   With `orders.manage`, a draft or unlinked submitted return offers **Cancel return**. When quantities are available, it offers **Post return** with no published rule or **Send for approval** with a published rule. When a shortage blocks submission, the page shows the order line and the available and requested quantities in place of the submit action. A pending return shows **Waiting for approval**. Its Workflow summary shows a shortage under **Cannot post**.
 
   **Open approval** links to the Workflow round wherever a link is recorded, including after a decision. A posted return shows **Posted by** for direct posting or **Approved by** for Workflow approval. See [return handling](#purchase-returns) for status and quantity effects.
-- **Purchase request**: opened from record search, the request number or a notification. A draft offers **Edit** with its existing fields, lines and spreadsheet paste, including after recall. The page also offers the actions on the list row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
-- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Edit draft** (using the shared line editor, searchable supplier and currency comboboxes, price-agreement hints, spreadsheet paste and `supply_chain.purchasing.order.update`, preserving existing expected charges), and **Confirm order** when the company has no published approval rule, or **Send for approval** when a rule is published; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Email supplier** and **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** with `orders.cancel` and the authority that matches the history. A reviewed order needs `orders.approve`. Other orders need `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
+- **Purchase request**: opened from record search, the request number or a notification. A draft offers **Edit** with its existing fields, lines and spreadsheet paste, including after recall. The page also offers the actions on the list row (`web/request_actions.rs`: **Confirm request** when no rule is published, **Send for approval** when a rule is published, **Create order** when approved, and **Cancel request** when open and not waiting in Workflow), and shows the title, status, who requested it, who confirmed or decided it and why, category, estimated total, Workflow approval link (**Open approval** when present), lines (with estimated unit price) and custom field values. The list and record show linked orders and their statuses. After the first order, **Create order** becomes **Create another order**. The list remains the only menu item. Custom fields on the new-request form are the tenant's fields for `purchase_request`.
+- **Purchase order** (Bilimbi `OrderLive`): header and facts (including expected charges and who confirmed or approved the order), custom field values by their labels, current lines and received quantities, totals, history with actors and policy-formatted timestamps, and recorded amendments with added/replaced line counts. Lines, history and amendments use FlexTables with independent `lines_`, `history_` and `amendments_` sort query names, column settings and compact mode. Draft orders offer **Edit draft** (using the shared line editor, searchable supplier and currency comboboxes, price-agreement hints, spreadsheet paste and `supply_chain.purchasing.order.update`, preserving existing expected charges), and **Confirm order** for direct confirmers without a published rule, or **Send for approval** for other buyers and companies with a rule; orders linked to Workflow offer **Open approval** (`/workflow/approvals/{id}`); approved orders offer **Email supplier** and **Mark as sent**; sent and partially received orders offer **Close**. Nonfinal orders not waiting in Workflow offer **Cancel order** with `orders.cancel` and the authority that matches the history. A reviewed order needs `orders.approve`. Other orders need `orders.manage`. The facade refuses cancellation after receipts. Every transition waits for a server-held confirmation and rechecks its capability when confirmed. Terminal orders retain their history and show the final-status sentence; readers without either write capability see the withheld-control sentence. Missing or other-company records show the unavailable state. Record links and detail announcements support workspace following. The order detail also mounts registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/purchasing.order" }` admitted for the viewer (`Access`): `slot: "record.purchasing_order.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the sections via `LivePanelStack` (receiving `id`, `company_id`, `status`, and `panel` in `request.path`).
 
 The new-record forms (supplier, tax code, purchase request, purchase order, price agreement and purchase return) open from the header and close on Cancel, Escape or a saved record. They are not left on the page above the list. Forms pass text to the shared operation intact because validation counts Unicode codepoints. Oversized optional fields receive the same refusal as facade calls. Draft line grids scroll within the form at phone widths.
 

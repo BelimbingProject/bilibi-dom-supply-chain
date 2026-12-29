@@ -176,7 +176,10 @@ impl Purchasing {
             Some(
                 crate::order_approval::policy_on(tx, scope, company_id)
                     .await
-                    .map_err(Error::Backend)?,
+                    .map_err(|error| match error {
+                        bilibi_database::Error::Forbidden => bilibi_agent_api::invalid("record", "Ask the company owner to confirm line changes or set up an approval rule."),
+                        other => Error::Backend(other),
+                    })?,
             )
         } else {
             None

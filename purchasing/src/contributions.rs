@@ -128,6 +128,7 @@ inventory::submit! {
         ("supply-chain-purchasing-019-order-emails",include_str!("../migrations/019-order-emails.sql")),
         ("supply-chain-purchasing-020-order-line-dates",include_str!("../migrations/020-order-line-dates.sql")),
         ("supply-chain-purchasing-021-request-attachments",include_str!("../migrations/021-request-attachments.sql")),
+        ("supply-chain-purchasing-022-order-delivery",include_str!("../migrations/022-order-delivery.sql")),
 ],
         services: &[
             Service {
@@ -344,6 +345,7 @@ inventory::submit! {
         contracts: &[
             ("supplier_email", crate::agent_operations::suppliers::UPDATE),
             ("transition", crate::agent_operations::email::KEY),
+            ("transition", crate::agent_operations::orders::SUBMIT),
             ("save_supplier", crate::agent_operations::suppliers::CREATE),
             ("toggle_supplier", crate::agent_operations::suppliers::UPDATE),
             ("save_link", crate::agent_operations::suppliers::UPDATE),
