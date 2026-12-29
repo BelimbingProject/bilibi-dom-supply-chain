@@ -227,7 +227,7 @@ async fn populate_order_lines(
     Ok(())
 }
 
-async fn populate_lines_multi(
+pub(crate) async fn populate_lines_multi(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     orders: &mut [TransferOrder],

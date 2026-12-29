@@ -17,12 +17,12 @@ use super::picking_view::{
 };
 use super::shipment_view::Shipments;
 use super::{
-    allowed_companies, capabilities, company_choices, or_empty, pick_company, picking_address,
-    render, text, CompanyName, Core, Flash,
+    allowed_companies, capabilities, company_choices, pick_company, picking_address, render, text,
+    CompanyName, Core, Flash,
 };
 use crate::display_names::{CustomerNames, LocationNames};
 use crate::order_lookup::OrderPage;
-use crate::{PickingList, PickingListQuery, PickingStatus, CONFIGURE, PICKING_MANAGE, VIEW};
+use crate::{PickingList, PickingStatus, CONFIGURE, PICKING_MANAGE, VIEW};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -219,22 +219,22 @@ impl PickingLists {
                 .load(&self.core, db, scope, &listed, self.list.search.trim())
                 .await?;
         } else {
-            let status = PickingStatus::parse(self.status_filter());
-            self.picking_lists = or_empty(
+            self.locations = self.core.resolve_locations(db, scope, &listed).await;
+            let page = super::or_page(
                 self.core
                     .warehouse
-                    .list_picking_lists_in(
+                    .page_picking_lists(
                         db,
                         scope,
                         &listed,
-                        PickingListQuery {
-                            status,
-                            limit: crate::MAX_LIMIT,
-                        },
+                        PickingStatus::parse(self.status_filter()),
+                        &self.locations.labels(),
+                        &super::lists::browse(&self.list),
                     )
                     .await,
             )?;
-            self.orders.lists_count = self.picking_lists.len();
+            self.orders.lists_count = usize::try_from(page.total.max(0)).unwrap_or(0);
+            self.picking_lists = page.rows;
         }
         let customer_refs: Vec<_> = self
             .picking_lists
@@ -263,7 +263,6 @@ impl PickingLists {
             self.order_columns
                 .load(&self.orders.rows, |o| o.id.to_string());
         } else {
-            self.locations = self.core.resolve_locations(db, scope, &listed).await;
             self.list_columns
                 .load(&self.picking_lists, |p| p.id.to_string());
         }
@@ -366,8 +365,7 @@ impl PickingLists {
                 &self.list_columns,
                 &self.picking_lists,
                 &self.locations,
-                &self.customers,
-                &needle,
+                self.orders.lists_count as u64,
                 self.framed,
                 company_lookup,
             )?
@@ -472,11 +470,11 @@ impl PickingLists {
                 self.shipments.event(payload)?;
             }
             "sort" => {
-                self.rows_changed = self.tab() == "orders";
+                self.rows_changed = true;
                 let _ = self.list.next_sort(text(payload, "sort"));
             }
             "page" => {
-                self.rows_changed = self.tab() == "orders";
+                self.rows_changed = true;
                 self.list
                     .put_page(payload.get("page").and_then(Value::as_str));
             }
@@ -491,7 +489,7 @@ impl PickingLists {
                 };
                 if let ColumnsOutcome::Sort(c) = cols.handle(&values) {
                     self.list.next_sort(&c);
-                    self.rows_changed = self.tab() == "orders";
+                    self.rows_changed = true;
                 }
             }
             "open_picking" => {

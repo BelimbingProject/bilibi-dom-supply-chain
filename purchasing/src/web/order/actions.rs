@@ -270,6 +270,20 @@ impl OrderPage {
                 });
                 Ok(())
             };
+        if !o.opening && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
+        {
+            let href = format!("/supply-chain/receive?order={}", o.id);
+            buttons.insert(
+                0,
+                render(&Button {
+                    id: "order-receive-goods",
+                    href: &href,
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Receive goods"),
+                    ..Button::default()
+                })?,
+            );
+        }
         if self.can_manage && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
         {
             add("order-close", "Close", Action::Close, "Closing reason")?;

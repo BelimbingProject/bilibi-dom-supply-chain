@@ -281,6 +281,16 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+fn or_page<T>(result: Result<crate::list_page::Page<T>>) -> Result<crate::list_page::Page<T>> {
+    match result {
+        Err(Error::Forbidden | Error::NotFound) => Ok(crate::list_page::Page {
+            total: 0,
+            rows: Vec::new(),
+        }),
+        other => other,
+    }
+}
+
 fn or_none<T>(result: Result<Option<T>>) -> Result<Option<T>> {
     match result {
         Err(Error::Forbidden | Error::NotFound) => Ok(None),

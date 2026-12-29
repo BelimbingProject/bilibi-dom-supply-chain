@@ -30,6 +30,16 @@ pub(super) fn columns(columns: &[(&str, &str)], right: &[&str]) -> Vec<BuiltinCo
         .collect()
 }
 
+pub(super) fn browse(list: &ListState) -> crate::list_page::Browse {
+    crate::list_page::Browse {
+        search: list.search.clone(),
+        sort: list.sort_by.clone().unwrap_or_default(),
+        descending: list.sort_dir == Some(SortDir::Desc),
+        offset: i64::try_from(list.offset()).unwrap_or(i64::MAX),
+        limit: i64::try_from(list.page_size.max(1)).unwrap_or(25).clamp(1, 100),
+    }
+}
+
 pub(super) fn sort<T>(
     rows: &mut [T],
     list: &ListState,

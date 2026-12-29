@@ -1,14 +1,14 @@
 //! Packing lists list page (`/supply-chain/packing-lists`).
-use super::lists::{columns, sort};
+use super::lists::{browse, columns};
 use super::{
-    allowed_companies, company_choices, or_empty, packing_address, packing_badge, pick_company,
+    allowed_companies, company_choices, or_page, packing_address, packing_badge, pick_company,
     picking_address, render, text, CompanyName, Core, Flash,
 };
 use crate::display_names::LocationNames;
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
-use crate::{PackingList, PackingListQuery, PackingStatus, VIEW};
+use crate::{PackingList, PackingStatus, VIEW};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -16,7 +16,8 @@ use bilibi_ui::{
     list_state::{ParamNames, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Button, Choice, Cluster, ColumnsOutcome, EmptyState, Filter, FilterToolbar, FlashMap,
-    FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, Pagination, RecordLink, SortDir,
+    FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink,
+    SortDir,
     TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
@@ -82,6 +83,7 @@ pub(super) struct PackingLists {
     company_query: Option<String>,
     company_search: String,
     packing_lists: Vec<PackingList>,
+    total: i64,
     locations: LocationNames,
     flash: Flash,
 }
@@ -117,6 +119,7 @@ impl PackingLists {
             company_query: query.get("company").cloned(),
             company_search: String::new(),
             packing_lists: Vec::new(),
+            total: 0,
             locations: LocationNames::default(),
             flash: Flash::default(),
         })
@@ -154,25 +157,24 @@ impl PackingLists {
             Some(id) => vec![id],
             None => allowed,
         };
-        let status = PackingStatus::parse(self.status_filter());
-        self.packing_lists = or_empty(
+        self.locations = self.core.resolve_locations(db, scope, &listed).await;
+        let page = or_page(
             self.core
                 .warehouse
-                .list_packing_lists_in(
+                .page_packing_lists(
                     db,
                     scope,
                     &listed,
-                    PackingListQuery {
-                        status,
-                        picking_list_id: None,
-                        limit: crate::MAX_LIMIT,
-                    },
+                    PackingStatus::parse(self.status_filter()),
+                    &self.locations.labels(),
+                    &browse(&self.list),
                 )
                 .await,
         )?;
+        self.total = page.total;
+        self.packing_lists = page.rows;
         self.table_columns
             .load(&self.packing_lists, |p| p.id.to_string());
-        self.locations = self.core.resolve_locations(db, scope, &listed).await;
         Ok(())
     }
 
@@ -234,44 +236,16 @@ impl PackingLists {
         }
         let toolbar = render(&FilterToolbar::new("packing-filters", controls))?;
 
-        let needle = self.list.search.trim().to_lowercase();
         let locations = &self.locations;
         fn warehouse_label<'a>(locations: &'a LocationNames, pk: &'a PackingList) -> &'a str {
             locations.display(pk.company_id, &pk.warehouse_location_code)
         }
-        let mut filtered: Vec<&PackingList> = self
+        let total = u64::try_from(self.total.max(0)).unwrap_or(0);
+        self.list
+            .clamp_to_last_page(total.div_ceil(self.list.page_size.max(1)), true);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let rows = self
             .packing_lists
-            .iter()
-            .filter(|pk| {
-                needle.is_empty()
-                    || format!("pkg-{}", pk.packing_number).contains(&needle)
-                    || format!("pkl-{}", pk.picking_number).contains(&needle)
-                    || warehouse_label(locations, pk)
-                        .to_lowercase()
-                        .contains(&needle)
-                    || pk.warehouse_location_code.to_lowercase().contains(&needle)
-                    || pk
-                        .sales_order_number
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&needle)
-            })
-            .collect();
-        sort(&mut filtered, &self.list, |a, b, col| match col {
-            "company" => self
-                .company_name(a.company_id)
-                .cmp(self.company_name(b.company_id)),
-            "picking" => a.picking_number.cmp(&b.picking_number),
-            "warehouse" => warehouse_label(locations, a).cmp(warehouse_label(locations, b)),
-            "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
-            "packages" => a.packages.len().cmp(&b.packages.len()),
-            "status" => a.status.as_str().cmp(b.status.as_str()),
-            _ => a.packing_number.cmp(&b.packing_number),
-        });
-        let page = self.list.paginate(&filtered);
-        let rows = page
-            .entries
             .iter()
             .map(|pk| {
                 Ok(FlexRow::new(pk.id.to_string())
@@ -314,7 +288,7 @@ impl PackingLists {
             rows,
         )
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-        .pagination(Pagination::new("packing-pager", page.counts, &PAGE_SIZES));
+        .pagination(Pagination::new("packing-pager", counts, &PAGE_SIZES));
         table.event = "packing_grid";
         table.sort_event = "sort";
         table.zoom = self.table_columns.zoom;
@@ -322,7 +296,7 @@ impl PackingLists {
         table.caption = "Packing lists";
         table.framed = false;
         table.actions = false;
-        if page.entries.is_empty() {
+        if self.packing_lists.is_empty() {
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No packing lists yet",
                 "Open a picked picking list and choose Create packing list to pack goods into packages.",
@@ -370,11 +344,9 @@ impl LiveState<Scope, Error> for PackingLists {
                         self.list.apply_filters(&values);
                     }
                     "sort" => {
-                        self.rows_changed = false;
                         let _ = self.list.next_sort(text(payload, "sort"));
                     }
                     "page" => {
-                        self.rows_changed = false;
                         self.list
                             .put_page(payload.get("page").and_then(Value::as_str));
                     }
@@ -384,6 +356,7 @@ impl LiveState<Scope, Error> for PackingLists {
                             .map_err(Error::refused)?;
                         if let ColumnsOutcome::Sort(c) = self.table_columns.handle(&values) {
                             self.list.next_sort(&c);
+                            self.rows_changed = true;
                         }
                     }
                     _ => {}

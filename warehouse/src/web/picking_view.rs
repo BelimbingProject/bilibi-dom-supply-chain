@@ -265,64 +265,16 @@ pub(super) fn render_picking_lists_table(
     columns: &ListColumns,
     lists: &[PickingList],
     locations: &LocationNames,
-    customers: &CustomerNames,
-    needle: &str,
+    total: u64,
     framed: bool,
     company_name: impl Fn(i64) -> String,
 ) -> Result<Html> {
     fn warehouse_label<'a>(locations: &'a LocationNames, p: &'a PickingList) -> &'a str {
         locations.display(p.company_id, &p.warehouse_location_code)
     }
-    fn list_customer_label<'a>(customers: &'a CustomerNames, p: &'a PickingList) -> &'a str {
-        customers
-            .display(
-                p.customer_kind.as_deref(),
-                p.customer_id,
-                p.customer_code.as_deref(),
-            )
-            .unwrap_or("")
-    }
-    let mut filtered: Vec<&PickingList> = lists
-        .iter()
-        .filter(|p| {
-            needle.is_empty()
-                || format!("pkl-{}", p.picking_number).contains(needle)
-                || warehouse_label(locations, p)
-                    .to_lowercase()
-                    .contains(needle)
-                || p.warehouse_location_code.to_lowercase().contains(needle)
-                || p.sales_order_number
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-                || list_customer_label(customers, p)
-                    .to_lowercase()
-                    .contains(needle)
-                || p.customer_code
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-        })
-        .collect();
-    sort(&mut filtered, list, |a, b, col| match col {
-        "company" => company_name(a.company_id).cmp(&company_name(b.company_id)),
-        "warehouse" => warehouse_label(locations, a).cmp(warehouse_label(locations, b)),
-        "sales_order" => a.sales_order_number.cmp(&b.sales_order_number),
-        "lines" => a.lines.len().cmp(&b.lines.len()),
-        "progress" => {
-            let pa: Decimal = a.lines.iter().map(|l| l.picked_quantity).sum();
-            let pb: Decimal = b.lines.iter().map(|l| l.picked_quantity).sum();
-            pa.cmp(&pb)
-        }
-        "status" => a.status.as_str().cmp(b.status.as_str()),
-        _ => a.picking_number.cmp(&b.picking_number),
-    });
-    let page = list.paginate(&filtered);
-    let rows = page
-        .entries
-        .iter()
+    list.clamp_to_last_page(total.div_ceil(list.page_size.max(1)), true);
+    let counts = bilibi_ui::PageCounts::new(list.page, list.page_size, total);
+    let rows = lists.iter()
         .map(|p| {
             let req: Decimal = p.lines.iter().map(|l| l.requested_quantity).sum();
             let picked: Decimal = p.lines.iter().map(|l| l.picked_quantity).sum();
@@ -362,7 +314,7 @@ pub(super) fn render_picking_lists_table(
         rows,
     )
     .sorted(list.sort_by.as_deref(), list.sort_dir)
-    .pagination(Pagination::new("picking-pager", page.counts, &PAGE_SIZES));
+    .pagination(Pagination::new("picking-pager", counts, &PAGE_SIZES));
     table.event = "picking_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -370,7 +322,7 @@ pub(super) fn render_picking_lists_table(
     table.caption = "Picking lists";
     table.framed = false;
     table.actions = false;
-    if page.entries.is_empty() {
+    if lists.is_empty() {
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No picking lists yet",
             "Create a picking list from a confirmed sales order or enter lines manually.",

@@ -176,6 +176,18 @@ impl LocationNames {
             .unwrap_or(code)
     }
 
+    /// Labels for a list query. Codes are already upper case.
+    pub(crate) fn labels(&self) -> Value {
+        Value::Array(
+            self.0
+                .iter()
+                .map(|((company, code), name)| {
+                    json!({"company": company, "code": code, "label": name})
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn for_company(&self, company_id: i64) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .0
