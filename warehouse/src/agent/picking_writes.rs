@@ -209,6 +209,28 @@ async fn commit_configure(
     )
 }
 
+async fn preview_allocation(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    order_id: i64,
+    prior: &[crate::PickingListLine],
+    lines: &[NewPickingListLine],
+) -> Result<()> {
+    let order = if let Some(tx) = client.transaction() {
+        picking_records::get_sales_order(tx, scope.tenant(), company, order_id).await
+    } else {
+        let conn = client.sql_client().await.map_err(db)?;
+        picking_records::get_sales_order(conn, scope.tenant(), company, order_id).await
+    }
+    .map_err(db)?
+    .ok_or_else(|| super::support::refusal(scope, crate::Refusal::SalesOrderNotFound))?;
+    let mut valid = crate::picking_validate::picking_lines(lines)
+        .map_err(|r| super::support::refusal(scope, r))?;
+    crate::picking_validate::allocate_sales_order(&order, prior, &mut valid)
+        .map_err(|r| super::support::refusal(scope, r))
+}
+
 async fn preview_create(
     client: &dyn OperationClient,
     scope: &Scope,
@@ -223,6 +245,17 @@ async fn preview_create(
     )
     .await?;
     let data = new_picking_list(input)?;
+    if let Some(order_id) = data.sales_order_id.filter(|_| !data.lines.is_empty()) {
+        preview_allocation(
+            client,
+            scope,
+            id(input, "company_id")?,
+            order_id,
+            &[],
+            &data.lines,
+        )
+        .await?;
+    }
     reviewed["warehouse_location_code"] = json!(data.warehouse_location_code.trim().to_uppercase());
     reviewed["sales_order_id"] = json!(data.sales_order_id);
     reviewed["line_count"] = json!(data.lines.len());
@@ -277,10 +310,13 @@ async fn preview_update(
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    let _changes = picking_changes(input)?;
+    let changes = picking_changes(input)?;
     let current = load_picking(client, scope, company_id, picking_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
+    }
+    if let (Some(order_id), Some(lines)) = (current.sales_order_id, &changes.lines) {
+        preview_allocation(client, scope, company_id, order_id, &current.lines, lines).await?;
     }
     reviewed["record"] = picking_summary_json(&current);
     Ok(reviewed)

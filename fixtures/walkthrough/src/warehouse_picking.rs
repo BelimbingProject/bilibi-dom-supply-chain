@@ -7,8 +7,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_warehouse::{
     ConfirmPickInput, NewPackingList, NewPackingPackage, NewPackingPackageLine, NewPickAllocation,
-    NewPickingList, NewPickingListLine, Outcome, PackingListChanges, PackingStatus, PickingStatus,
-    ShortPickInput, Warehouse, PACKING_COMPLETED,
+    NewPickingList, NewPickingListLine, Outcome, PackingListChanges, PackingStatus,
+    PickingListChanges, PickingStatus, ShortPickInput, Warehouse, PACKING_COMPLETED,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -303,6 +303,68 @@ pub(crate) async fn exercise_picking_and_packing(
         from_so_default.warehouse_location_code == "MAIN-WH"
             && from_so_default.sales_order_id == Some(1000),
         "configured default picking location keeps 1-click sales order picking creation",
+    )?;
+
+    // Edit draft keeps the first source and sends no source on Add line.
+    let split = |first: &str, second: &str| PickingListChanges {
+        lines: Some(vec![
+            NewPickingListLine {
+                source_order_line_number: Some(1),
+                item_ref: "GASKET-100".into(),
+                unit: "pcs".into(),
+                bin_code: "A".into(),
+                requested_quantity: first.into(),
+                ..Default::default()
+            },
+            NewPickingListLine {
+                item_ref: "GASKET-100".into(),
+                unit: "pcs".into(),
+                bin_code: "B".into(),
+                requested_quantity: second.into(),
+                ..Default::default()
+            },
+        ]),
+        ..Default::default()
+    };
+    refused(
+        warehouse
+            .update_picking_list(db, manager, COMPANY, one_click_id, &split("10", "10"))
+            .await?,
+        "an added row cannot double the ordered quantity",
+    )?;
+    let edited = kept(
+        warehouse
+            .update_picking_list(db, manager, COMPANY, one_click_id, &split("6", "4"))
+            .await?,
+    )?;
+    check(
+        edited.lines.len() == 2
+            && edited
+                .lines
+                .iter()
+                .all(|l| l.source_order_line_number == Some(1)),
+        "both bins reserve the same sales order line",
+    )?;
+    refused(
+        warehouse
+            .create_picking_list(
+                db,
+                manager,
+                COMPANY,
+                &NewPickingList {
+                    warehouse_location_code: "MAIN-WH".into(),
+                    sales_order_id: Some(1000),
+                    lines: vec![NewPickingListLine {
+                        item_ref: "GASKET-100".into(),
+                        unit: "pcs".into(),
+                        requested_quantity: "1".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await?,
+        "a second list cannot reserve the same stock by omitting its source",
     )?;
 
     // 2. Create a picking list with bin codes (verify default pick sequence sorts by bin).
