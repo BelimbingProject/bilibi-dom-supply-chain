@@ -6,6 +6,7 @@
 {% call forms::input(field=supplier_reference) %}{% endcall %}
 </div>
 {% call forms::input(field=notes) %}{% endcall %}
+<p class="mb-2 text-xs text-ink-muted">Leave a line blank to skip it.</p>
 <div id="receipt-form-lines" class="space-y-2">
 {%- for line in lines %}
 <div id="receipt-form-line-{{ line.id }}">
