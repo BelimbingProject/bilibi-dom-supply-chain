@@ -129,6 +129,7 @@ inventory::submit! {
         ("supply-chain-purchasing-020-order-line-dates",include_str!("../migrations/020-order-line-dates.sql")),
         ("supply-chain-purchasing-021-request-attachments",include_str!("../migrations/021-request-attachments.sql")),
         ("supply-chain-purchasing-022-order-delivery",include_str!("../migrations/022-order-delivery.sql")),
+        ("supply-chain-purchasing-023-reduce-excess-receipts",include_str!("../migrations/023-reduce-excess-receipts.sql")),
 ],
         services: &[
             Service {

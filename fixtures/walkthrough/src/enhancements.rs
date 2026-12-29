@@ -300,7 +300,7 @@ pub async fn run(
         purchasing.send_order(db, manager, COMPANY, filled.id).await,
     ))?;
     let received = saved(show(
-        "manager receives the priced order in full",
+        "manager receives 12 against 10 within tolerance",
         purchasing
             .record_receipt(
                 db,
@@ -309,9 +309,9 @@ pub async fn run(
                 filled.id,
                 &[ReceiptLine {
                     line_id: filled_line.id,
-                    quantity: Decimal::new(10, 0),
+                    quantity: Decimal::new(12, 0),
                 }],
-                Decimal::ZERO,
+                Decimal::new(20, 0),
             )
             .await,
     ))?;
@@ -319,6 +319,59 @@ pub async fn run(
         "after full receipt the order is {}",
         received.status.as_str()
     );
+    let corrected = saved(show(
+        "reversing one excess unit keeps the order closed",
+        purchasing
+            .reverse_receipt(
+                db,
+                manager,
+                COMPANY,
+                filled.id,
+                &[ReceiptLine {
+                    line_id: filled_line.id,
+                    quantity: Decimal::ONE,
+                }],
+                "Count corrected",
+            )
+            .await,
+    ))?;
+    let excess = saved(show(
+        "draft a return of the last excess unit",
+        purchasing
+            .create_return(
+                db,
+                manager,
+                COMPANY,
+                &NewGoodsReturn {
+                    order_id: Some(filled.id),
+                    reason: "Extra unit".into(),
+                    lines: vec![ReturnLineInput {
+                        order_line_id: filled_line.id,
+                        quantity: "1".into(),
+                    }],
+                },
+            )
+            .await,
+    ))?;
+    saved(show(
+        "returning the last excess unit keeps the order closed",
+        purchasing
+            .submit_return(db, manager, COMPANY, excess.id)
+            .await,
+    ))?;
+    let full = purchasing
+        .get_order(db, manager, COMPANY, filled.id)
+        .await?
+        .ok_or(Error::Internal)?;
+    for (order, count) in [(&corrected, 11), (&full, 10)] {
+        if order.status.as_str() != "closed"
+            || order.lines[0].received_quantity != Decimal::from(count)
+            || order.events.len() != received.events.len()
+            || order.closed_at != received.closed_at
+        {
+            return Err(Error::Internal);
+        }
+    }
     let goods = saved(show(
         "manager drafts a return of 4",
         purchasing

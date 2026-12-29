@@ -376,8 +376,8 @@ facade still requires direct approval authority when no rule exists.
 | approved, sent, returned submitted | same, approved or submitted | `amend_order` (reason) | orders.manage |
 | sent | partially received or closed | `record_receipt` | orders.receive |
 | partially received | closed | `record_receipt`, `close_order` (reason) | orders.receive, orders.manage |
-| partially received, closed | partially received | `reverse_receipt` (reason) | orders.receive |
-| closed | partially received | [Posting a purchase return](#purchase-returns) | See return handling |
+| partially received, closed | partially received if short, otherwise stays closed | `reverse_receipt` (reason) | orders.receive |
+| closed | partially received if short, otherwise stays closed | [Posting a purchase return](#purchase-returns) | See return handling |
 | draft, unlinked/returned submitted, approved, sent, partially received | cancelled | `cancel_order` (reason; nothing received; refused while waiting in Workflow) | orders.cancel and either orders.approve after reviewer approval or orders.manage otherwise |
 
 - **History and optional approval.** Every creation and transition appends an `OrderEvent` (actor,
@@ -397,8 +397,9 @@ facade still requires direct approval authority when no rule exists.
   "... and the tolerance"). A sent order becomes partially received; one
   whose current lines are all received in full closes ("every line
   received in full"). `reverse_receipt` subtracts, never below zero
-  ("exceeds what was received"), and takes a closed order back to partially
-  received with the reason in its history. The goods receipt itself is
+  ("exceeds what was received"), and reopens a closed order only if a
+  current line is short. A reduction of excess alone keeps the original
+  closing date and status history. The goods receipt itself is
   Receiving's record.
 - **Totals.** A line's `line_total` is quantity times unit price, rounded to
   the currency's decimals (Core Currency's `minor_units`, half away from
@@ -485,8 +486,8 @@ decision is refused with the order line and the available and requested
 quantities. The return stays pending, and reviewers can still reject it or
 buyers can recall it.
 
-Posting subtracts the quantities, reopens a closed order to partially received,
-and publishes an updated `order_status_changed` snapshot even if the order
+Posting subtracts the quantities and reopens a closed order only if a current
+line is short. It publishes an updated `order_status_changed` snapshot even if the order
 status stays the same. It also records [one event per returned line](#goods-returned-v1).
 A posted return is final.
 

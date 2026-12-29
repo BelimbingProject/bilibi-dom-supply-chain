@@ -1,6 +1,6 @@
 //! Purchase returns: goods sent back against received order lines. Posting
-//! reduces received quantity and, when the order is closed, reopens it to
-//! partially received first. With no published purchase-return approval rule,
+//! reduces received quantity and reopens a closed order only if a line
+//! falls short. With no published purchase-return approval rule,
 //! an authorized buyer posts in one step; with a rule, submission opens a
 //! `base/workflow` round (`supply_chain.purchase_return`).
 use crate::orders::locked;
