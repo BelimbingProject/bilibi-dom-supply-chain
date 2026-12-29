@@ -23,7 +23,7 @@
 {%- endif %}
 <div class="overflow-x-auto">
 <table id="landed-cost-charges-form" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Description</th><th class="px-1 py-1">Type</th><th class="px-1 py-1">Currency</th><th class="px-1 py-1">Amount</th><th class="px-1 py-1">Method</th></tr></thead>
+<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Description</th><th class="px-1 py-1">Type</th><th class="px-1 py-1">Currency<span class="mt-0.5 block font-normal">A blank currency uses the currency of the header.</span></th><th class="px-1 py-1">Amount</th><th class="px-1 py-1">Method</th></tr></thead>
 <tbody>
 {%- for row in charge_rows %}
 <tr>{% for field in row %}<td class="px-1 py-0.5">{% call forms::input(field=field) %}{% endcall %}</td>{% endfor %}</tr>
@@ -31,7 +31,7 @@
 </tbody>
 </table>
 </div>
-<p class="mb-3 mt-1 text-xs text-ink-muted">Blank lines are skipped. A blank currency uses the header currency.</p>
+<p class="mb-3 mt-1 text-xs text-ink-muted">Leave a line blank to skip it.</p>
 <div class="flex items-center gap-4 pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
 {% call ui::button(button_type="button", event="close_landed_cost") %}Cancel{% endcall %}

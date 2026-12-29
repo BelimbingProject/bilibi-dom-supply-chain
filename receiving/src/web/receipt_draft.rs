@@ -230,6 +230,10 @@ impl ReceiptDraft {
                             .value(row.and_then(|r| r.get(name)).cloned().unwrap_or_default());
                         if name == "rejection_reason" {
                             control.attr("maxlength", "500")
+                        } else if name == "rejected_quantity" {
+                            control
+                                .attr("inputmode", "decimal")
+                                .hint("Give a reason for a rejected quantity.")
                         } else {
                             control.attr("inputmode", "decimal")
                         }

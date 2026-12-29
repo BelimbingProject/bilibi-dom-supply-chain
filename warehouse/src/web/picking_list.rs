@@ -382,7 +382,7 @@ impl PickingListPage {
                     form_id: "picking-cancel-form",
                     reason_id: "picking-cancel-reason",
                     consequence: &consequence,
-                    detail: "It keeps its number and history and can no longer be picked. This cannot be undone.",
+                    detail: "The number and history stay, and the list can no longer be picked. This cannot be undone.",
                     confirm: "Cancel picking list",
                     working: "Cancelling…",
                     confirm_event: "confirm_cancel_picking",
