@@ -7,7 +7,7 @@ use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use bilibi_ui::params::positive_id;
 use std::collections::BTreeSet;
 
-const KIND: &str = "supply_chain.receiving.receipt";
+const RECEIPT_KIND: &str = "supply_chain.receiving.receipt";
 const TABLE: &str = "supply_chain_receiving_receipts";
 
 struct ReceiptOwner;
@@ -80,7 +80,7 @@ impl RecordOwner for ReceiptOwner {
 
 bilibi_records::declare!(
     "supply_chain/receiving",
-    RecordKind::new(KIND, TABLE, &ReceiptOwner)
+    RecordKind::new(RECEIPT_KIND, TABLE, &ReceiptOwner)
         .singular("goods receipt")
         .page("/supply-chain/receipts/{id}")
 );
@@ -106,7 +106,7 @@ static GRID: GridContribution = GridContribution {
         ],
     )
     .label_field("number")
-    .record_types(&[KIND])],
+    .record_types(&[RECEIPT_KIND])],
     record_fields: &[],
     links: &[],
 };
