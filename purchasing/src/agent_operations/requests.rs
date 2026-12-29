@@ -17,6 +17,10 @@ use bilibi_database::{Db, MutationTransaction};
 use bilibi_media::UploadRef;
 use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) const UPDATE: &str = "supply_chain.purchasing.request.update";
 pub(crate) const CREATE: &str = "supply_chain.purchasing.request.create";
@@ -25,11 +29,16 @@ pub(crate) const SUBMIT: &str = "supply_chain.purchasing.request.submit";
 pub(crate) const CANCEL: &str = "supply_chain.purchasing.request.cancel";
 
 pub(crate) fn revision(request: &Request) -> String {
-    super::support::revision(
-        request.status.as_str(),
+    // Draft edits keep the Workflow version and can share the same updated_at second.
+    let lines = request.lines.iter().map(line_record).collect::<Vec<_>>();
+    let facts = json!([
+        requests::to_json(request),
         request.submitted_at,
         request.updated_at,
-    )
+        lines
+    ]);
+    let digest = Sha256::digest(facts.to_string());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(super) fn request_row(request: &Request) -> Value {

@@ -557,8 +557,12 @@ pub(crate) async fn run_proofs(
         "resubmit recalled request",
     )?;
     check(
-        resubmitted.status == RequestStatus::Submitted && resubmitted.approval_request_id.is_some(),
-        "resubmitted request opens a new Workflow round",
+        resubmitted.status == RequestStatus::Submitted
+            && resubmitted.approval_request_id.is_some()
+            && resubmitted.title == corrected.title
+            && resubmitted.lines.len() == 1
+            && resubmitted.lines[0].quantity == corrected.lines[0].quantity,
+        "resubmitted request opens a new Workflow round with the saved correction",
     )?;
     let rejected = decide(db, services, admin, co, fenced.id, false, "Defer to Q2").await?;
     check(
