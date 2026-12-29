@@ -52,7 +52,7 @@ macro_rules! provenance {
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/events", "base/locale", "base/media", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/party_ids", "base/events", "base/grid", "base/locale", "base/media", "base/menu", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "core/currency", "supply_chain/purchasing"],
         migrations: &[
             ("supply-chain-receiving-001-receipts", include_str!("../migrations/001-receipts.sql")),
             ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),

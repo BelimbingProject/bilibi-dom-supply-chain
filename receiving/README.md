@@ -2,6 +2,10 @@
 
 A company's goods receipts against purchase orders, ported from Bilimbi `Bilimbi.SupplyChain.Receiving` at `4b4f95c8effbd719077b35b9f792f3de413d8dba`. S5 owns the schema and facade; S6 adds the three pages and their menu item. See [Pages and menu](#pages-and-menu) for browser and AI Connect usage.
 
+## Record links
+
+Goods receipts and reversals use the Base Records kind `supply_chain.receiving.receipt`. The picker shows the receipt number. Links, notes and documents use the same company and viewing permission as the receipt page. The receipt’s own posting attachments stay with the receipt.
+
 ## Facade
 
 Resolve `Receiving` at `supply_chain/receiving.receiving`. Every call takes a sealed `Scope` and explicit company ID. Receipt reads require `supply-chain.receiving.view`. Writes return `Outcome::Saved`, `Outcome::Refused` (with Bilimbi's sentence in `Refusal::text()`) or `Outcome::CompanyArchived`; missing capability/company remains `Error::Forbidden`/`NotFound`, as in Purchasing. Schema, SQL, validation and lifecycle helpers are private.

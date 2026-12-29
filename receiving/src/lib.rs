@@ -8,6 +8,7 @@ mod files;
 mod landed_cost;
 mod lifecycle;
 mod opening;
+mod record_kind;
 mod records;
 mod types;
 mod validate;
