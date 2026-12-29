@@ -14,6 +14,7 @@ mod landed_cost;
 mod landed_costs;
 mod lists;
 mod receipt;
+mod receipt_draft;
 mod receipt_panels;
 mod receipts;
 mod receive;

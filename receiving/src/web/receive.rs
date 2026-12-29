@@ -2,9 +2,10 @@
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
 //! page keeps it in its address (`?order=<id>`).
 use super::attachments::{uploads, UPLOAD_FILES};
+use super::receipt_draft::ReceiptDraft;
 use super::{capabilities, label, render, text, Core, Flash};
 use crate::contributions::RECEIPTS_PATH;
-use crate::{NewReceipt, NewReceiptLine, MANAGE_RECEIPTS};
+use crate::MANAGE_RECEIPTS;
 use askama::Template;
 use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
@@ -12,22 +13,17 @@ use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, Choice, EmptyState, Field, FilterToolbar, FlashMap, Html, InputKind,
-    StatusKind, ToolbarControl, Uploads,
+    params, BackLink, Button, Choice, EmptyState, FilterToolbar, FlashMap, Html, StatusKind,
+    ToolbarControl, Uploads,
 };
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 /// The order statuses goods are received against (Bilimbi
 /// `Receiving.receivable_order_statuses/0`).
 const RECEIVABLE: [OrderStatus; 2] = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
 /// Purchasing's order list, the page this picker points a reader to.
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
-const LINE_FIELDS: [&str; 3] = ["received_quantity", "rejected_quantity", "rejection_reason"];
-
 #[derive(Template)]
 #[template(path = "receive.html")]
 struct View<'a> {
@@ -39,25 +35,10 @@ struct View<'a> {
     note: Option<&'static str>,
     actions: Html,
     order: Option<&'a ReceiptSource>,
-    received_on: Field,
-    supplier_reference: Field,
-    notes: Field,
-    lines: Vec<LineRow<'a>>,
-    files: Html,
+    editor: Html,
     unavailable: Html,
     forbidden: Html,
 }
-struct LineRow<'a> {
-    id: i64,
-    number: i32,
-    description: &'a str,
-    reference: Option<&'a str>,
-    ordered: String,
-    received: String,
-    outstanding: String,
-    inputs: [Field; 3],
-}
-
 pub(super) struct Receive {
     core: Arc<Core>,
     order_id: Option<i64>,
@@ -73,10 +54,9 @@ pub(super) struct Receive {
     listable_company: Option<i64>,
     order_search: String,
     can_manage: bool,
-    form: HashMap<String, String>,
+    draft: ReceiptDraft,
     /// Today where the order's company is, the receipt date the form starts on.
     today: String,
-    rows: HashMap<i64, HashMap<String, String>>,
     uploads: Uploads,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -94,9 +74,8 @@ impl Receive {
             listable_company: None,
             order_search: String::new(),
             can_manage: false,
-            form: HashMap::new(),
+            draft: ReceiptDraft::default(),
             today: String::new(),
-            rows: HashMap::new(),
             uploads: uploads(),
             flash: Flash::default(),
             redirect: None,
@@ -134,6 +113,7 @@ impl Receive {
                 .next(),
             None => None,
         };
+        let previous = self.order.as_ref().map(|o| o.id);
         self.order = match self.order_id {
             Some(id) => match p.receipt_source(db, scope, id).await {
                 Ok(order) => order.filter(|o| {
@@ -146,6 +126,11 @@ impl Receive {
             },
             None => None,
         };
+        if let Some(order) = &self.order {
+            if previous != Some(order.id) {
+                self.draft.fill_outstanding(order);
+            }
+        }
         let company = match &self.order {
             Some(order) => bilibi_party_ids::OrganisationId::new(order.company_id).ok(),
             None => scope.current_company(),
@@ -207,14 +192,14 @@ impl Receive {
                 if let Some(value) = posted.get("order") {
                     let next = params::positive_id(Some(value.as_str()));
                     if next != self.order_id {
-                        self.rows.clear();
+                        self.draft = ReceiptDraft::default();
                         let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                     self.order_id = next;
                 }
             }
             "clear_search" => self.order_search.clear(),
-            "receipt_form" => self.read_form(payload),
+            "receipt_form" => self.draft.read_form(payload),
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
                 if !self.can_manage {
@@ -230,15 +215,8 @@ impl Receive {
                 };
                 let order_id = order.id;
                 let company = order.company_id;
-                self.read_form(payload);
-                let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-                let input = NewReceipt {
-                    order_id,
-                    received_on: Some(value("received_on")),
-                    supplier_reference: value("supplier_reference"),
-                    notes: value("notes"),
-                    lines: self.lines(),
-                };
+                self.draft.read_form(payload);
+                let input = self.draft.input(order_id);
                 let outcome = {
                     let ready = self.uploads.ready(UPLOAD_FILES);
                     let refs: Vec<ContractFileRef<'_>> =
@@ -272,59 +250,6 @@ impl Receive {
             _ => return Err(Error::Invalid),
         }
         Ok(())
-    }
-    /// The header fields and the per-order-line rows the form posted
-    /// (`receipt[...]`, `receipt[lines][<order_line_id>][...]`).
-    fn read_form(&mut self, payload: &Value) {
-        self.form.clear();
-        self.rows.clear();
-        let entries = payload
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| Some((k, v.as_str()?)));
-        for (key, value) in entries {
-            let Some(inner) = key
-                .strip_prefix("receipt[")
-                .and_then(|k| k.strip_suffix(']'))
-            else {
-                continue;
-            };
-            if let Some(rest) = inner.strip_prefix("lines][") {
-                if let Some((id, field)) = rest.split_once("][") {
-                    if let (Some(id), true) =
-                        (params::positive_id(Some(id)), LINE_FIELDS.contains(&field))
-                    {
-                        self.rows
-                            .entry(id)
-                            .or_default()
-                            .insert(field.into(), value.into());
-                    }
-                }
-            } else if ["received_on", "supplier_reference", "notes"].contains(&inner) {
-                self.form.insert(inner.into(), value.into());
-            }
-        }
-    }
-    /// One line per posted row with an accepted or rejected quantity, in
-    /// order-line order (Bilimbi `Forms.lines_from_params/1`).
-    fn lines(&self) -> Vec<NewReceiptLine> {
-        let rows: BTreeMap<_, _> = self.rows.iter().collect();
-        rows.into_iter()
-            .filter_map(|(id, row)| {
-                let v = |field: &str| row.get(field).cloned().unwrap_or_default();
-                let (received, rejected) = (v("received_quantity"), v("rejected_quantity"));
-                (!received.trim().is_empty() || !rejected.trim().is_empty()).then(|| {
-                    NewReceiptLine {
-                        order_line_id: *id,
-                        received_quantity: received,
-                        rejected_quantity: rejected,
-                        rejection_reason: v("rejection_reason"),
-                        unit_weight: v("unit_weight"),
-                    }
-                })
-            })
-            .collect()
     }
     /// What an empty picker says and offers: one distinct answer for no
     /// company, a failed read, no order and a search that found none, and
@@ -385,12 +310,6 @@ impl Receive {
             .map(|company| format!("{ORDERS_PATH}?company={company}"))
     }
     pub(super) fn render(&self) -> Result<String> {
-        let value = |key: &str| self.form.get(key).cloned();
-        let field = |name: &str, title: &str| {
-            Field::in_form("receipt", name)
-                .label(title)
-                .value(value(name).unwrap_or_default())
-        };
         let picked = self
             .orders
             .iter()
@@ -413,46 +332,18 @@ impl Receive {
             )],
         ))?;
         let (note, actions) = self.way_out()?;
-        let lines = self.order.as_ref().map_or(vec![], |order| {
-            order
-                .lines
-                .iter()
-                .map(|line| {
-                    let row = self.rows.get(&line.id);
-                    LineRow {
-                        id: line.id,
-                        number: line.line_number,
-                        description: &line.description,
-                        reference: line.external_item_ref.as_deref(),
-                        ordered: format!("{} {}", super::format_qty(line.quantity), line.unit),
-                        received: super::format_qty(line.received_quantity),
-                        outstanding: super::format_qty(line.quantity - line.received_quantity),
-                        inputs: LINE_FIELDS.map(|name| {
-                            let control =
-                                Field::named(format!("receipt[lines][{}][{name}]", line.id))
-                                    .id(format!("receipt_lines_{}_{name}", line.id))
-                                    .aria_label(format!(
-                                        "Line {} {}",
-                                        line.line_number,
-                                        match name {
-                                            "received_quantity" => "accepted quantity",
-                                            "rejected_quantity" => "rejected quantity",
-                                            _ => "rejection reason",
-                                        }
-                                    ))
-                                    .value(
-                                        row.and_then(|r| r.get(name)).cloned().unwrap_or_default(),
-                                    );
-                            if name == "rejection_reason" {
-                                control.attr("maxlength", "500").wrapper_class("w-full")
-                            } else {
-                                control.attr("inputmode", "decimal").wrapper_class("w-24")
-                            }
-                        }),
-                    }
-                })
-                .collect()
-        });
+        let editor = if let Some(order) = &self.order {
+            let files = render(
+                &self
+                    .uploads
+                    .input(UPLOAD_FILES, "receipt-files")
+                    .label("Photos or files")
+                    .wrapper_class("mt-4 mb-4"),
+            )?;
+            self.draft.render(order, &self.today, Some(files))?
+        } else {
+            Html::EMPTY
+        };
         View {
             flash: self.flash.map(),
             back: render(&BackLink {
@@ -465,20 +356,7 @@ impl Receive {
             note,
             actions,
             order: self.order.as_ref(),
-            received_on: field("received_on", "Received on")
-                .required()
-                .kind(InputKind::Date)
-                .value(value("received_on").unwrap_or_else(|| self.today.clone())),
-            supplier_reference: field("supplier_reference", "Delivery note"),
-            notes: field("notes", "Notes").kind(InputKind::Textarea),
-            lines,
-            files: render(
-                &self
-                    .uploads
-                    .input(UPLOAD_FILES, "receipt-files")
-                    .label("Photos or files")
-                    .wrapper_class("mt-4 mb-4"),
-            )?,
+            editor,
             unavailable: if self.order_id.is_some() && self.order.is_none() {
                 render(
                     &EmptyState::missing(
@@ -506,7 +384,7 @@ impl LiveState<Scope, Error> for Receive {
                 LiveInput::Params(q) => {
                     let next = chosen(q);
                     if next != self.order_id {
-                        self.rows.clear();
+                        self.draft = ReceiptDraft::default();
                         let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                     self.order_id = next;

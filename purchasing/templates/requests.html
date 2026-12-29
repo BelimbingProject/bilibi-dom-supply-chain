@@ -4,29 +4,12 @@
     rendered by src/web/requests.rs through the shared models; this file lays
     them out. -#}
 {%- import "components.html" as ui -%}
-{%- import "forms.html" as forms -%}
 {%- import "feedback.html" as feedback -%}
-{%- import "dialog.html" as dialog -%}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="purchasing-requests") %}
 {% call ui::header(actions=actions) %}Purchase requests{% endcall %}
-{%- if creating %}
-{% call dialog::modal(id="request-editor", title="New purchase request", cancel_event="close_request", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
-{% call forms::form(id="request-form", event="request_form", submit_event="save_request", change=true) %}
-{{ company }}
-{% call forms::field_row(fields=header_fields) %}{% endcall %}
-{% call forms::input(field=justification) %}{% endcall %}
-{%- for field in custom %}{{ field }}{% endfor -%}
-{{ lines }}
-{{ files }}
-<div class="flex flex-wrap items-center gap-2 pt-2">
-{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft{% endcall %}
-{% call ui::button(button_type="button", event="close_request") %}Cancel{% endcall %}
-</div>
-{% endcall %}
-{% endcall %}
-{%- endif %}
+{{ editor }}
 {{ company_filter }}
 {{ tabs }}
 {% call ui::card(id="requests", inner_class="p-0") %}{{ requests }}{% endcall %}

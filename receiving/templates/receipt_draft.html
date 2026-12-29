@@ -1,0 +1,24 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+{% call forms::form(id="receipt-form", event="receipt_form", submit_event=submit_event, change=true) %}
+<div class="grid gap-x-4 sm:grid-cols-2">
+{% call forms::input(field=received_on) %}{% endcall %}
+{% call forms::input(field=supplier_reference) %}{% endcall %}
+</div>
+{% call forms::input(field=notes) %}{% endcall %}
+<div id="receipt-form-lines" class="space-y-2">
+{%- for line in lines %}
+<div id="receipt-form-line-{{ line.id }}">
+{% call forms::section(labelledby=line.heading_id, heading=line.heading) %}
+<p class="mb-3 text-sm text-ink-muted tabular-nums">Ordered {{ line.ordered }} · Received {{ line.received }} · Outstanding {{ line.outstanding }}</p>
+{% call forms::field_row(fields=line.inputs, columns=3) %}{% endcall %}
+{% endcall %}
+</div>
+{%- endfor %}
+</div>
+{{ files }}
+<div class="flex flex-wrap items-center gap-2 pt-2">
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Save draft receipt{% endcall %}
+{% if editing %}{% call ui::button(button_type="button", event="close_receipt") %}Cancel{% endcall %}{% endif %}
+</div>
+{% endcall %}

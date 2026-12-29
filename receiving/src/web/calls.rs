@@ -140,6 +140,7 @@ pub(crate) fn receipt(company: i64, input: &NewReceipt) -> Value {
             "received_quantity": line.received_quantity,
             "rejected_quantity": line.rejected_quantity,
             "rejection_reason": line.rejection_reason,
+            "unit_weight":line.unit_weight,
         })).collect::<Vec<_>>(),
     });
     if let Some(received_on) = &input.received_on {

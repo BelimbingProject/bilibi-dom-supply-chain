@@ -616,19 +616,21 @@ pub(crate) async fn create(
     saved(tx, scope, company_id, id).await
 }
 
-pub(crate) async fn update(
-    tx: &mut MutationTransaction<'_>,
+pub(crate) struct PreparedUpdate {
+    next: Request,
+    valid_lines: Option<Vec<ValidLine>>,
+    stored: Value,
+}
+
+pub(crate) async fn prepare_update(
+    client: &(impl GenericClient + Sync),
+    lock: Option<&tokio_postgres::Transaction<'_>>,
     scope: &Scope,
-    company_id: i64,
-    request_id: i64,
+    current: &Request,
     input: &RequestChanges,
-) -> Result<Outcome<Request>> {
-    let current = match locked(tx, scope, company_id, request_id).await? {
-        Ok(request) => request,
-        Err(refusal) => return Ok(Outcome::Refused(refusal)),
-    };
-    if let Err(refusal) = require_status(&current, &[RequestStatus::Draft], "draft") {
-        return Ok(Outcome::Refused(refusal));
+) -> Result<std::result::Result<PreparedUpdate, Refusal>> {
+    if let Err(refusal) = require_status(current, &[RequestStatus::Draft], "draft") {
+        return Ok(Err(refusal));
     }
     let mut checks = Checks::default();
     let mut next = current.clone();
@@ -651,8 +653,9 @@ pub(crate) async fn update(
         .lines
         .as_ref()
         .map(|lines| validate_lines(&mut checks, lines));
-    let stored = match crate::custom::store(
-        tx,
+    let stored = match crate::custom::check_store(
+        client,
+        lock,
         scope,
         crate::custom::REQUEST,
         &input.custom_fields,
@@ -669,8 +672,46 @@ pub(crate) async fn update(
         }
     };
     if let Err(errors) = checks.finish() {
-        return Ok(Outcome::Refused(Refusal::Invalid(errors)));
+        return Ok(Err(Refusal::Invalid(errors)));
     }
+    if next.currency_code != current.currency_code {
+        if let Some(code) = &next.currency_code {
+            if let Err(reason) =
+                crate::request_approval::check_currency_read(client, scope, code).await?
+            {
+                return Ok(Err(Refusal::Invalid(vec![FieldError::new(
+                    "currency_code",
+                    reason.message(),
+                )])));
+            }
+        }
+    }
+    Ok(Ok(PreparedUpdate {
+        next,
+        valid_lines,
+        stored,
+    }))
+}
+
+pub(crate) async fn update(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    request_id: i64,
+    input: &RequestChanges,
+) -> Result<Outcome<Request>> {
+    let current = match locked(tx, scope, company_id, request_id).await? {
+        Ok(request) => request,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let PreparedUpdate {
+        next,
+        valid_lines,
+        stored,
+    } = match prepare_update(tx.sql(), Some(tx.sql()), scope, &current, input).await? {
+        Ok(prepared) => prepared,
+        Err(reason) => return Ok(Outcome::Refused(reason)),
+    };
     if let Some(code) = &next.currency_code {
         if next.currency_code != current.currency_code {
             if let Err(refusal) = crate::request_approval::currencies()?

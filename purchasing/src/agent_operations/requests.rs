@@ -18,6 +18,7 @@ use bilibi_media::UploadRef;
 use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Map, Value};
 
+pub(crate) const UPDATE: &str = "supply_chain.purchasing.request.update";
 pub(crate) const CREATE: &str = "supply_chain.purchasing.request.create";
 pub(crate) const ATTACH_FILES: &str = "supply_chain.purchasing.request.attach_files";
 pub(crate) const SUBMIT: &str = "supply_chain.purchasing.request.submit";
@@ -360,6 +361,119 @@ async fn commit_submit(
         requests::submit(tx, scope, company_id, request_id, Some(expected)),
         |request| request_row(&request)
     )
+}
+
+fn changes(input: &Value) -> crate::RequestChanges {
+    crate::RequestChanges {
+        title: input
+            .get("title")
+            .map(|_| bilibi_agent_api::text_field(input, "title")),
+        needed_on: input
+            .get("needed_on")
+            .map(|_| bilibi_agent_api::text_field(input, "needed_on")),
+        justification: input
+            .get("justification")
+            .map(|_| bilibi_agent_api::text_field(input, "justification")),
+        category: input
+            .get("category")
+            .map(|_| bilibi_agent_api::text_field(input, "category")),
+        currency_code: input
+            .get("currency_code")
+            .map(|_| bilibi_agent_api::text_field(input, "currency_code")),
+        custom_fields: custom_fields(input),
+        lines: input.get("lines").map(|_| lines(input)),
+    }
+}
+
+async fn edited_record(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> Result<Request> {
+    let company = id(input, "company_id")?;
+    let record_id = id(input, "request_id")?;
+    let current = requests::get(sql, scope, company, record_id)
+        .await
+        .map_err(db)?
+        .ok_or(bilibi_agent_api::Error::NotFound)?;
+    super::support::check_revision(input, &revision(&current))?;
+    Ok(current)
+}
+
+async fn review_changes(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let current = edited_record(sql, scope, input).await?;
+    requests::prepare_update(sql, None, scope, &current, &changes(input))
+        .await
+        .map_err(db)?
+        .map_err(|reason| super::support::refusal(scope, reason))?;
+    Ok(request_record(current))
+}
+
+async fn preview_update(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let mut reviewed = review_record(
+        client,
+        scope,
+        input,
+        MANAGE_REQUESTS,
+        "Edit draft purchase request",
+        "request_id",
+    )
+    .await?;
+    reviewed["record"] = if let Some(tx) = client.transaction() {
+        review_changes(tx, scope, input).await?
+    } else {
+        review_changes(client.sql_client().await.map_err(db)?, scope, input).await?
+    };
+    reviewed["changes"] = input.clone();
+    Ok(reviewed)
+}
+
+async fn commit_update(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Output> {
+    let company = id(input, "company_id")?;
+    let record_id = id(input, "request_id")?;
+
+    if !super::guard::open(tx, scope, company, MANAGE_REQUESTS)
+        .await
+        .map_err(db)?
+    {
+        return Err(super::support::archived());
+    }
+    edited_record(tx.sql(), scope, input).await?;
+    super::support::saved(
+        scope,
+        requests::update(tx, scope, company, record_id, &changes(input)).await,
+        request_record,
+    )
+}
+
+agent_handler!(RequestUpdate, preview_update, commit_update);
+pub(crate) static REQUEST_UPDATE: RequestUpdate = RequestUpdate;
+
+pub(crate) fn update_schema() -> Value {
+    let mut schema = create_schema();
+    schema["required"] = json!(["company_id", "request_id", "expected_revision"]);
+    let properties = schema["properties"]
+        .as_object_mut()
+        .expect("create properties");
+    properties.remove("files");
+    properties.insert("request_id".into(), json!({"type":"integer","minimum":1}));
+    properties.insert("expected_revision".into(),json!({"type":"string","description":"Copy revision from the purchase request being edited."}));
+    schema["properties"]["lines"]["description"] = json!("Replace all lines. Omit to keep them.");
+    schema["properties"]["custom_fields"]["description"] =
+        json!("Patch the custom fields. Omit to keep them.");
+    schema
 }
 
 async fn preview_cancel(
