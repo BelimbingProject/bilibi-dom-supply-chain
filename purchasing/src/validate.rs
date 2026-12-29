@@ -73,13 +73,16 @@ pub(crate) fn email(field: &'static str, value: &str, max: usize) -> Check<Optio
 pub(crate) fn code(field: &'static str, value: &str, max: usize) -> Check<String> {
     let value = required_text(field, value, max)?;
     let mut chars = value.chars();
-    let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if ok {
-        Ok(value)
-    } else {
-        Err(FieldError::new(field, INVALID))
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err(FieldError::new(field, "must start with a letter or digit"));
     }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return Err(FieldError::new(
+            field,
+            "can contain only letters, digits, dots, hyphens and underscores",
+        ));
+    }
+    Ok(value)
 }
 
 /// An ISO 3166-1 alpha-2 code, upper-cased as Bilimbi stores it.
@@ -91,7 +94,7 @@ pub(crate) fn country_iso(field: &'static str, value: &str) -> Check<Option<Stri
     if value.len() == 2 && value.bytes().all(|c| c.is_ascii_uppercase()) {
         Ok(Some(value))
     } else {
-        Err(FieldError::new(field, INVALID))
+        Err(FieldError::new(field, "must be two letters"))
     }
 }
 
@@ -173,7 +176,7 @@ pub(crate) fn optional_currency(field: &'static str, value: &str) -> Check<Optio
     if value.len() == 3 && value.bytes().all(|c| c.is_ascii_uppercase()) {
         Ok(Some(value))
     } else {
-        Err(FieldError::new(field, INVALID))
+        Err(FieldError::new(field, "must be three letters"))
     }
 }
 

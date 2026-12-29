@@ -576,9 +576,9 @@ pub async fn run(url: &str) -> Result<()> {
         .await?
     {
         Outcome::Refused(Refusal::Invalid(errors)) => {
-            let code = errors
-                .iter()
-                .any(|error| error.field == "code" && error.message == "is not valid");
+            let code = errors.iter().any(|error| {
+                error.field == "code" && error.message.contains("only letters, digits")
+            });
             let email = errors
                 .iter()
                 .any(|error| error.field == "email" && error.message == "is not valid");

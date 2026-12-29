@@ -11,7 +11,7 @@ use super::lists::{columns, sort, table, TwoLineCell};
 use super::{can, capabilities, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
 use crate::vendor_rights::Adding;
-use crate::{Supplier, TaxCode, CONFIGURE};
+use crate::{validate::field_message, Supplier, TaxCode, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -847,7 +847,8 @@ fn supplier_fields(
             let mut field =
                 Field::in_form("supplier", key).value(form.get(*key).cloned().unwrap_or_default());
             if let Some(messages) = errors.get(*key) {
-                field = field.errors(messages.clone());
+                let errors = messages.iter().map(|m| field_message(key, None, m));
+                field = field.errors(errors.collect());
             }
             match *key {
                 "code" => field.label("Code").required().hint("Fixed once saved."),
@@ -860,9 +861,7 @@ fn supplier_fields(
                 "address_line3" => field.label("Address line 3"),
                 "locality" => field.label("Locality"),
                 "postcode" => field.label("Postcode"),
-                "country_iso" => field
-                    .label("Country (ISO code)")
-                    .hint("Two letters, such as the code Core Geonames lists."),
+                "country_iso" => field.label("Country (ISO code)"),
                 _ => field.label("Division code"),
             }
         })

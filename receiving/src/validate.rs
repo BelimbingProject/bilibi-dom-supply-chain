@@ -321,7 +321,7 @@ pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> 
         "rejected_quantity" => "Rejected quantity",
         "rejection_reason" => "Rejection reason",
         "supplier_id" => "Supplier",
-        "supplier_reference" => "Supplier reference",
+        "supplier_reference" => "Delivery note",
         "unit" => "Unit",
         "unit_weight" => "Unit weight",
         _ => "Value",
