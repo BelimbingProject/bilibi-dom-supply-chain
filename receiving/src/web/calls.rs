@@ -153,3 +153,18 @@ pub(crate) fn action(company: i64, id: i64, reason: Option<&str>) -> Value {
     }
     value
 }
+
+#[test]
+fn receipt_fields_use_the_editor_labels_and_one_based_rows() {
+    let fields = BTreeMap::from([
+        (
+            "lines.2.received_quantity".into(),
+            vec!["cannot be negative".into()],
+        ),
+        (
+            "lines.1.rejection_reason".into(),
+            vec!["is required when goods are rejected".into()],
+        ),
+    ]);
+    assert_eq!(fields_text(&fields), "Line 2: Rejection reason is required when goods are rejected. Line 3: Accepted quantity cannot be negative.");
+}

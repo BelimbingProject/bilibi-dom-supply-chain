@@ -172,9 +172,10 @@ pub(super) async fn run(
         .into_iter()
         .map(|item| item.posting_id)
         .max();
-    refused(
-        r.create_receipt(db, manager, COMPANY, &receipt(&order, "10.0001", "0"))
-            .await?,
+    check(
+        matches!(r.create_receipt(db, manager, COMPANY, &receipt(&order, "10.0001", "0"))
+            .await?, Outcome::Refused(reason)
+            if reason.text() == "Line 1: Accepted quantity for Receipt item 1 must be 10 or less (10.0001 entered, 0% tolerance)."),
         "zero tolerance, one ten-thousandth over",
     )?;
     for invalid in ["-0.0001", "100.0001", "2.00001", "", "1_0", "1e-5", "1e-+2"] {
@@ -381,8 +382,9 @@ pub(super) async fn run(
     )?;
     kept(r.configure(db, manager, COMPANY, "0").await?)?;
     let before = evidence(db).await?;
-    refused(
-        r.post_receipt(db, manager, COMPANY, over.id).await?,
+    check(
+        matches!(r.post_receipt(db, manager, COMPANY, over.id).await?, Outcome::Refused(reason)
+            if reason.text() == "Line 1: Accepted quantity for Receipt item 1 must be 10 or less (11 entered, 0% tolerance)."),
         "lowering tolerance after drafting refuses posting",
     )?;
     check(
