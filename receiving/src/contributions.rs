@@ -114,6 +114,7 @@ inventory::submit! {
         contracts: &[
             ("save_settings", crate::agent::CONFIGURE_KEY),
             ("save_receipt", crate::agent::CREATE),
+            ("update_receipt", crate::agent::UPDATE),
             ("attach_files", crate::agent::ATTACH_FILES),
             ("confirm", crate::agent::POST),
             ("confirm", crate::agent::CANCEL),

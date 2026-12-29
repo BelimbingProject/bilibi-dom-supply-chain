@@ -8,7 +8,9 @@ mod support;
 mod writes;
 
 pub(crate) use files::ATTACH_FILES;
-pub(crate) use writes::{post_revision, CANCEL, CONFIGURE_KEY, CREATE, POST, REVERSE};
+pub(crate) use writes::{
+    post_revision, revision, CANCEL, CONFIGURE_KEY, CREATE, POST, REVERSE, UPDATE,
+};
 
 use crate::Receiving;
 use std::sync::{Arc, OnceLock};

@@ -201,6 +201,15 @@ static OPERATIONS: &[Operation] = &[
         &requests::REQUEST_CREATE
     ),
     op!(
+        requests::UPDATE,
+        "Edit a draft purchase request",
+        "Correct a draft purchase request and its lines.",
+        &["request", "edit", "draft", "correct"],
+        crate::MANAGE_REQUESTS,
+        requests::update_schema,
+        &requests::REQUEST_UPDATE
+    ),
+    op!(
         requests::ATTACH_FILES,
         "Attach files to a purchase request",
         "Attach photos or files to a draft purchase request.",

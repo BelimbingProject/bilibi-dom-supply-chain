@@ -1,0 +1,4 @@
+{%- import "dialog.html" as dialog -%}
+{% call dialog::modal(id="receipt-edit-dialog", title=title, cancel_event="close_receipt", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
+{{ editor }}
+{% endcall %}

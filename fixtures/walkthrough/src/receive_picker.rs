@@ -519,11 +519,45 @@ pub(super) async fn run(
             &[json!({
                 "type": "save_receipt",
                 "receipt[received_on]": today(),
-                format!("receipt[lines][{line}][received_quantity]"): "4",
+                format!("receipt[lines][{line}][received_quantity]"): "3",
             })],
         )
         .await?;
     let receipt_id = saved_id(&first, "first receipt")?;
+    crate::draft_edit::prove(
+        db,
+        services,
+        &kim,
+        &proof.token,
+        crate::draft_edit::Edit {
+            service: "supply_chain/receiving.pages",
+            operation: "receipt",
+            id: receipt_id,
+            original: "value=\"3\"",
+            quantity: format!("receipt[lines][{line}][received_quantity]"),
+            save: json!({
+                "type":"update_receipt","receipt[received_on]":today(),
+                "receipt[supplier_reference]":"Dock note",
+                format!("receipt[lines][{line}][received_quantity]"):"4",
+                format!("receipt[lines][{line}][rejected_quantity]"):"1",
+                format!("receipt[lines][{line}][rejection_reason]"):"Broken seal",
+            }),
+        },
+    )
+    .await?;
+    let edited = r
+        .get_receipt(db, manager, OTHER_COMPANY, receipt_id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    check(
+        edited.status == receiving::ReceiptStatus::Draft
+            && edited.order_id == order.id
+            && edited.supplier_reference.as_deref() == Some("Dock note")
+            && edited.lines.len() == 1
+            && edited.lines[0].received_quantity.normalize().to_string() == "4"
+            && edited.lines[0].rejection_reason.as_deref() == Some("Broken seal"),
+        "correct the draft in place and refuse a stale change",
+    )?;
     post(
         r.post_receipt(db, manager, OTHER_COMPANY, receipt_id)
             .await?,
@@ -534,6 +568,15 @@ pub(super) async fn run(
         after.html.contains(&format!("PO #{}", order.order_number))
             && after.html.contains("Partially received"),
         "after part is received the remainder is still offered",
+    )?;
+    let balance = proof
+        .page(db, &kim, &[("order", order.id.to_string())], &[])
+        .await?;
+    check(
+        balance.html.contains(&format!(
+            "id=\"receipt_lines_{line}_received_quantity\" value=\"6\""
+        )),
+        "a new delivery starts with the outstanding balance",
     )?;
     let rest = proof
         .page(

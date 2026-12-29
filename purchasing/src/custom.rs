@@ -3,7 +3,7 @@
 //! and offers them to Grid, reports and search.
 use crate::FieldError;
 use bilibi_custom_fields::{CustomFields, Definition, Kind};
-use bilibi_database::{Error, MutationTransaction, Result};
+use bilibi_database::{Error, Result};
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, InputKind, MultiSelect};
@@ -96,18 +96,6 @@ pub(crate) async fn check_store(
         }
     };
     Ok(Ok(Value::Object(merge(current, &stored))))
-}
-
-/// Checks `patch` on the write transaction and returns the object to store.
-/// An empty patch keeps `current`.
-pub(crate) async fn store(
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    record_type: &str,
-    patch: &Map<String, Value>,
-    current: &Map<String, Value>,
-) -> Result<std::result::Result<Value, Vec<FieldError>>> {
-    check_store(tx.sql(), Some(tx.sql()), scope, record_type, patch, current).await
 }
 
 pub(crate) async fn labelled(

@@ -93,6 +93,15 @@ static OPERATIONS: &[Operation] = &[
         &files::CREATE_OP
     ),
     op!(
+        writes::UPDATE,
+        "Edit a draft goods receipt",
+        "Correct a draft goods receipt and its lines.",
+        &["receipt", "edit", "draft", "correct"],
+        crate::MANAGE_RECEIPTS,
+        writes::update_schema,
+        &writes::UPDATE_OP
+    ),
+    op!(
         files::ATTACH_FILES,
         "Attach files to a goods receipt",
         "Attach photos or files to a draft goods receipt.",

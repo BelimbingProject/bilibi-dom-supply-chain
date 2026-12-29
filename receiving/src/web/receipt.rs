@@ -1,5 +1,5 @@
-//! One goods receipt with post, cancel and reverse (Bilimbi
-//! `Receiving.Web.ReceiptLive`). Every action waits for confirmation; the
+//! One goods receipt with draft edits, post, cancel and reverse (Bilimbi
+//! `Receiving.Web.ReceiptLive`). For transitions the
 //! page keeps the action and its reason on the server until the dialog
 //! answers, and checks the action's capability again on both events.
 use super::attachments::{self, uploads};
@@ -81,6 +81,8 @@ pub(super) struct ReceiptPage {
     can_post: bool,
     can_receive: bool,
     pending: Option<Pending>,
+    editing: Option<super::receipt_draft::Editing>,
+    can_edit: bool,
     cancel_reason: String,
     reverse_reason: String,
     flash: Flash,
@@ -109,6 +111,8 @@ impl ReceiptPage {
             can_post: false,
             can_receive: false,
             pending: None,
+            editing: None,
+            can_edit: false,
             cancel_reason: String::new(),
             reverse_reason: String::new(),
             flash: Flash::default(),
@@ -180,6 +184,19 @@ impl ReceiptPage {
             Err(Error::NotFound | Error::Forbidden) => None,
             Err(e) => return Err(e),
         };
+        self.can_edit = match &self.receipt {
+            Some(r)
+                if r.status == ReceiptStatus::Draft
+                    && !r.opening
+                    && r.kind == ReceiptKind::Receipt =>
+            {
+                Self::may_edit(db, scope, r.company_id).await?
+            }
+            _ => false,
+        };
+        if !self.can_edit {
+            self.editing = None;
+        }
         self.panels.clear();
         if let Some(r) = &self.receipt {
             if self
@@ -222,6 +239,15 @@ impl ReceiptPage {
         }
         Ok(())
     }
+    async fn may_edit(db: &Db, scope: &Scope, company: i64) -> Result<bool> {
+        let grants =
+            bilibi_authz::effective_grants_in_company(&**db.get().await?, scope, Some(company))
+                .await?
+                .allowed;
+        Ok(grants.contains(MANAGE_RECEIPTS)
+            && (grants.contains(bilibi_supply_chain_purchasing::VIEW)
+                || grants.contains(bilibi_supply_chain_purchasing::RECEIVE_ORDERS)))
+    }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -234,6 +260,76 @@ impl ReceiptPage {
             "history_grid" => self.history.event(payload)?,
             "clear-flash" => self.flash.clear(payload.get("key").and_then(Value::as_str)),
             "dismiss" => self.pending = None,
+            "close_receipt" => self.editing = None,
+            kind @ ("edit_receipt" | "receipt_form" | "update_receipt") => {
+                let Some(receipt) = &self.receipt else {
+                    return Err(Error::NotFound);
+                };
+                if !self.can_edit || !Self::may_edit(db, scope, receipt.company_id).await? {
+                    self.editing = None;
+                    self.flash.forbidden("change goods receipts");
+                    return Ok(true);
+                }
+                if kind == "edit_receipt" {
+                    self.pending = None;
+                    match self
+                        .core
+                        .purchasing
+                        .receipt_source(db, scope, receipt.order_id)
+                        .await
+                    {
+                        Ok(Some(order)) if order.company_id == receipt.company_id => {
+                            if receipt.lines.iter().any(|saved| {
+                                !order.lines.iter().any(|l| l.id == saved.order_line_id)
+                            }) {
+                                self.flash
+                                    .error("Check the amended order lines before saving.");
+                            }
+                            self.editing = Some(super::receipt_draft::Editing::new(receipt, order));
+                        }
+                        Ok(_) | Err(Error::NotFound) => {
+                            self.flash.error(crate::Refusal::OrderNotFound.text())
+                        }
+                        Err(Error::Forbidden) => self.flash.forbidden("change goods receipts"),
+                        Err(error) => return Err(error),
+                    }
+                    return Ok(false);
+                }
+                let Some(edit) = &mut self.editing else {
+                    return Ok(false);
+                };
+                edit.draft.read_form(payload);
+                if kind == "update_receipt" {
+                    let mut input = super::calls::receipt(
+                        receipt.company_id,
+                        &edit.draft.input(receipt.order_id),
+                    );
+                    input
+                        .as_object_mut()
+                        .ok_or(Error::Internal)?
+                        .remove("order_id");
+                    input["receipt_id"] = json!(receipt.id);
+                    input["expected_revision"] = json!(edit.revision);
+                    match super::calls::submit(
+                        db,
+                        &self.core,
+                        scope,
+                        credential,
+                        "update_receipt",
+                        crate::agent::UPDATE,
+                        input,
+                    )
+                    .await?
+                    {
+                        Ok(_) => {
+                            self.editing = None;
+                            self.flash.success("Draft goods receipt saved.");
+                            return Ok(true);
+                        }
+                        Err(message) => self.flash.error(message),
+                    }
+                }
+            }
             "attach_files" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
@@ -558,6 +654,9 @@ impl ReceiptPage {
         )
     }
     fn dialog(&self, r: &Receipt) -> Result<Html> {
+        if let Some(edit) = &self.editing {
+            return edit.render(r, &self.flash);
+        }
         match &self.pending {
             Some(pending) => confirm_dialog(r, pending.action),
             None => Ok(Html::EMPTY),
@@ -565,6 +664,15 @@ impl ReceiptPage {
     }
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
+        if self.can_edit {
+            back.push(&render(&Button {
+                id: "edit-receipt",
+                button_type: "button",
+                event: "edit_receipt",
+                body: Html::text("Edit"),
+                ..Button::default()
+            })?);
+        }
         if let Some(r) = &self.receipt {
             if self.can_allocate
                 && r.status == ReceiptStatus::Posted

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) const CONFIGURE_KEY: &str = "supply_chain.receiving.configure";
+pub(crate) const UPDATE: &str = "supply_chain.receiving.receipt.update";
 pub(crate) const CREATE: &str = "supply_chain.receiving.receipt.create";
 pub(crate) const POST: &str = "supply_chain.receiving.receipt.post";
 pub(crate) const CANCEL: &str = "supply_chain.receiving.receipt.cancel";
@@ -270,6 +271,120 @@ async fn commit_post(
         },
         receipt_record
     )
+}
+
+pub(crate) fn revision(receipt: &Receipt) -> String {
+    json!([receipt.status.as_str(), receipt.updated_at]).to_string()
+}
+
+fn changes(input: &Value) -> crate::ReceiptChanges {
+    crate::ReceiptChanges {
+        received_on: input
+            .get("received_on")
+            .map(|_| bilibi_agent_api::text_field(input, "received_on")),
+        supplier_reference: input
+            .get("supplier_reference")
+            .map(|_| bilibi_agent_api::text_field(input, "supplier_reference")),
+        notes: input
+            .get("notes")
+            .map(|_| bilibi_agent_api::text_field(input, "notes")),
+        lines: input.get("lines").map(|_| lines(input)),
+    }
+}
+
+async fn edited_record(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> Result<Receipt> {
+    let company = id(input, "company_id")?;
+    let record_id = id(input, "receipt_id")?;
+    let current = records::get(sql, scope.tenant(), company, record_id, false)
+        .await
+        .map_err(db)?
+        .ok_or(bilibi_agent_api::Error::NotFound)?;
+    if input["expected_revision"].as_str() != Some(revision(&current).as_str()) {
+        return Err(db(bilibi_database::Error::Conflict));
+    }
+    Ok(current)
+}
+
+async fn review_changes(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let current = edited_record(sql, scope, input).await?;
+    lifecycle::prepare_update(super::service()?, sql, scope, &current, &changes(input))
+        .await
+        .map_err(db)?
+        .map_err(|reason| super::support::refusal(scope, reason))?;
+    Ok(reads::receipt_json(&current))
+}
+
+async fn preview_update(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Value> {
+    let mut reviewed = review_record(
+        client,
+        scope,
+        input,
+        MANAGE_RECEIPTS,
+        "Edit draft goods receipt",
+        "receipt_id",
+    )
+    .await?;
+    reviewed["record"] = if let Some(tx) = client.transaction() {
+        review_changes(tx, scope, input).await?
+    } else {
+        review_changes(client.sql_client().await.map_err(db)?, scope, input).await?
+    };
+    reviewed["changes"] = input.clone();
+    Ok(reviewed)
+}
+
+async fn commit_update(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> Result<Output> {
+    let company = id(input, "company_id")?;
+    let record_id = id(input, "receipt_id")?;
+    let service = super::service()?;
+    if !super::support::open(tx, scope, company, MANAGE_RECEIPTS)
+        .await
+        .map_err(db)?
+    {
+        return Err(super::support::archived());
+    }
+    edited_record(tx.sql(), scope, input).await?;
+    super::support::saved(
+        scope,
+        lifecycle::update(service, tx, scope, company, record_id, &changes(input)).await,
+        receipt_record,
+    )
+}
+
+agent_handler!(ReceiptUpdate, preview_update, commit_update);
+pub(crate) static UPDATE_OP: ReceiptUpdate = ReceiptUpdate;
+
+pub(crate) fn update_schema() -> Value {
+    let mut schema = create_schema();
+    schema["required"] = json!(["company_id", "receipt_id", "expected_revision"]);
+    let properties = schema["properties"]
+        .as_object_mut()
+        .expect("create properties");
+    properties.remove("files");
+    properties.remove("order_id");
+    properties.insert("receipt_id".into(), json!({"type":"integer","minimum":1}));
+    properties.insert(
+        "expected_revision".into(),
+        json!({"type":"string","description":"Copy revision from the goods receipt being edited."}),
+    );
+    schema["properties"]["lines"]["description"] = json!("Include all lines when replacing them.");
+    schema
 }
 
 async fn preview_cancel(
