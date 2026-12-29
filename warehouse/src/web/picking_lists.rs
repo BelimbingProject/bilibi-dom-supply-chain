@@ -218,7 +218,26 @@ impl PickingLists {
             self.shipments
                 .load(&self.core, db, scope, &listed, self.list.search.trim())
                 .await?;
+            let customer_refs: Vec<_> = self
+                .orders
+                .rows
+                .iter()
+                .map(|o| {
+                    (
+                        o.customer_kind.as_deref(),
+                        o.customer_id,
+                        o.customer_code.as_deref(),
+                    )
+                })
+                .collect();
+            self.customers = self
+                .core
+                .resolve_customers(db, scope, &customer_refs)
+                .await?;
+            self.order_columns
+                .load(&self.orders.rows, |o| o.id.to_string());
         } else {
+            self.customers = CustomerNames::default();
             self.locations = self.core.resolve_locations(db, scope, &listed).await;
             let page = super::or_page(
                 self.core
@@ -235,34 +254,6 @@ impl PickingLists {
             )?;
             self.orders.lists_count = usize::try_from(page.total.max(0)).unwrap_or(0);
             self.picking_lists = page.rows;
-        }
-        let customer_refs: Vec<_> = self
-            .picking_lists
-            .iter()
-            .map(|p| {
-                (
-                    p.customer_kind.as_deref(),
-                    p.customer_id,
-                    p.customer_code.as_deref(),
-                )
-            })
-            .chain(self.orders.rows.iter().map(|o| {
-                (
-                    o.customer_kind.as_deref(),
-                    o.customer_id,
-                    o.customer_code.as_deref(),
-                )
-            }))
-            .collect();
-        self.customers = self
-            .core
-            .resolve_customers(db, scope, &customer_refs)
-            .await?;
-
-        if self.tab() == "orders" {
-            self.order_columns
-                .load(&self.orders.rows, |o| o.id.to_string());
-        } else {
             self.list_columns
                 .load(&self.picking_lists, |p| p.id.to_string());
         }

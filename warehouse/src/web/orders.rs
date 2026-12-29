@@ -215,25 +215,29 @@ impl Orders {
             None => allowed,
         };
         let browse = browse(&self.list);
-        let orders = or_page(
-            w.page_transfer_orders(
-                db,
-                scope,
-                &listed,
-                TransferStatus::parse(self.status_filter()),
-                &browse,
-            )
-            .await,
-        )?;
-        self.orders_total = orders.total;
-        self.orders = orders.rows;
-        let transit = or_page(w.page_in_transit(db, scope, &listed, &browse).await)?;
-        self.transit_total = transit.total;
-        self.in_transit = transit.rows;
         if self.view() == "in_transit" {
+            self.orders.clear();
+            self.orders_total = 0;
+            let transit = or_page(w.page_in_transit(db, scope, &listed, &browse).await)?;
+            self.transit_total = transit.total;
+            self.in_transit = transit.rows;
             self.transit_columns
                 .load(&self.in_transit, |row| row.shipment_line_id.to_string());
         } else {
+            self.in_transit.clear();
+            self.transit_total = 0;
+            let orders = or_page(
+                w.page_transfer_orders(
+                    db,
+                    scope,
+                    &listed,
+                    TransferStatus::parse(self.status_filter()),
+                    &browse,
+                )
+                .await,
+            )?;
+            self.orders_total = orders.total;
+            self.orders = orders.rows;
             self.order_columns
                 .load(&self.orders, |row| row.id.to_string());
         }
