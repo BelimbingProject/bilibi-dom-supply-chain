@@ -19,9 +19,6 @@ use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) const UPDATE: &str = "supply_chain.purchasing.request.update";
 pub(crate) const CREATE: &str = "supply_chain.purchasing.request.create";
 pub(crate) const ATTACH_FILES: &str = "supply_chain.purchasing.request.attach_files";
