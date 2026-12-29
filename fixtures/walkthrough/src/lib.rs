@@ -578,10 +578,10 @@ pub async fn run(url: &str) -> Result<()> {
         Outcome::Refused(Refusal::Invalid(errors)) => {
             let code = errors
                 .iter()
-                .any(|error| error.field == "code" && error.message.contains("invalid format"));
+                .any(|error| error.field == "code" && error.message == "is not valid");
             let email = errors
                 .iter()
-                .any(|error| error.field == "email" && error.message.contains("invalid format"));
+                .any(|error| error.field == "email" && error.message == "is not valid");
             println!(
                 "manager adds supplier sup 001! with accounts@maju: code={code} email={email}"
             );

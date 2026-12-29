@@ -328,8 +328,8 @@ fn received_quantities(
             line.received_quantity.checked_sub(receipt.quantity)
         };
         let message = match received {
-            None => Some("is invalid"),
-            Some(value) if value.round_dp(4) != value => Some("has more than 4 decimal places"),
+            None => Some("is not valid"),
+            Some(value) if value.round_dp(4) != value => Some("can have at most 4 decimal places"),
             Some(value) => judge(line, value),
         };
         match (message, received) {
@@ -339,7 +339,7 @@ fn received_quantities(
                     number,
                     Err::<(), _>(FieldError::new(
                         "received_quantity",
-                        message.unwrap_or("is invalid"),
+                        message.unwrap_or("is not valid"),
                     )),
                 );
             }
@@ -353,11 +353,11 @@ fn received_quantities(
 fn tolerance(value: Decimal) -> std::result::Result<Decimal, FieldError> {
     let field = "tolerance_percent";
     if value < Decimal::ZERO {
-        Err(FieldError::new(field, "must be greater than or equal to 0"))
+        Err(FieldError::new(field, "cannot be negative"))
     } else if value > Decimal::ONE_HUNDRED {
-        Err(FieldError::new(field, "must be less than or equal to 100"))
+        Err(FieldError::new(field, "cannot be more than 100"))
     } else if value.round_dp(4) != value {
-        Err(FieldError::new(field, "has more than 4 decimal places"))
+        Err(FieldError::new(field, "can have at most 4 decimal places"))
     } else {
         Ok(value)
     }

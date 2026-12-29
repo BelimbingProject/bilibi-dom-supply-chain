@@ -60,13 +60,13 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The reader-facing sentence, as Bilimbi's `Web.Refusals.text/1` words it.
+    /// The reader-facing sentence for this refusal.
     pub fn text(&self) -> String {
         match self {
             Self::Invalid(errors) if errors.is_empty() => "Check the values entered.".into(),
             Self::Invalid(errors) => errors
                 .iter()
-                .map(validate::format_field_error)
+                .map(|e| validate::field_message(e.field, e.line, &e.message))
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::SupplierNotFound => "That supplier is no longer available.".into(),

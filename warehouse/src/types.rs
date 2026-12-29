@@ -397,21 +397,16 @@ pub enum Refusal {
 impl Refusal {
     pub fn text(&self) -> String {
         match self {
-            Self::Invalid(errors) => {
-                if let Some(first) = errors.first() {
-                    if let Some(line) = first.line {
-                        format!("Line {line} {}: {}.", first.field.replace('_', " "), first.message)
-                    } else {
-                        format!("{} {}.", label_field(first.field), first.message)
-                    }
-                } else {
-                    "Check the values entered.".into()
-                }
-            }
+            Self::Invalid(errors) if errors.is_empty() => "Check the values entered.".into(),
+            Self::Invalid(errors) => errors
+                .iter()
+                .map(|e| crate::validate::field_message(e.field, e.line, &e.message))
+                .collect::<Vec<_>>()
+                .join(" "),
             Self::OrderNotFound => "Transfer order was not found.".into(),
             Self::NoLines => "Add at least one line.".into(),
-            Self::InvalidTransition { status, target } => {
-                format!("Record is {status} and cannot move to {target}.")
+            Self::InvalidTransition { status, .. } => {
+                format!("This action is unavailable while the record is {}.", status.replace('_', " "))
             }
             Self::InTransitLocationRequired => {
                 "Set an in-transit location on the transfer order or in Warehouse settings before shipping.".into()
@@ -461,12 +456,4 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text())
     }
-}
-
-fn label_field(field: &str) -> String {
-    let words = field.replace('_', " ");
-    let mut chars = words.chars();
-    chars.next().map_or(String::new(), |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }

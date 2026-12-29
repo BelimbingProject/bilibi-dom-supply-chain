@@ -172,7 +172,7 @@ pub(crate) async fn prepare_create(
     let tolerance = records::settings(client, scope.tenant(), company)
         .await?
         .over_receipt_tolerance_percent;
-    if let Err(refusal) = validate::lines(&order, &input.lines, tolerance) {
+    if let Err(refusal) = validate::draft_lines(scope, &order, &input.lines, tolerance) {
         return Ok(Err(refusal));
     }
     if let Err(refusal) = Header::checked(
@@ -196,7 +196,12 @@ pub(crate) async fn create(
     let tolerance = records::settings(tx.sql(), scope.tenant(), company)
         .await?
         .over_receipt_tolerance_percent;
-    let lines = refuse!(validate::lines(&order, &input.lines, tolerance));
+    let lines = refuse!(validate::draft_lines(
+        scope,
+        &order,
+        &input.lines,
+        tolerance
+    ));
     let header = refuse!(Header::checked(
         input.received_on.as_deref(),
         &input.supplier_reference,
@@ -342,6 +347,48 @@ pub(crate) fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<
     }
 }
 
+fn check_post_quantities(
+    current: &Receipt,
+    order: &ReceiptSource,
+    tolerance: Decimal,
+) -> std::result::Result<(), Refusal> {
+    let mut errors = Vec::new();
+    for item in current
+        .lines
+        .iter()
+        .filter(|l| l.received_quantity > Decimal::ZERO)
+    {
+        if let Some(line) = order
+            .lines
+            .iter()
+            .find(|line| line.id == item.order_line_id)
+        {
+            let ceiling = line
+                .quantity
+                .saturating_mul(Decimal::ONE_HUNDRED + tolerance)
+                / Decimal::ONE_HUNDRED;
+            let message = match line.received_quantity.checked_add(item.received_quantity) {
+                None => "is too large".into(),
+                Some(value) if value.round_dp(4) != value => {
+                    "can have at most 4 decimal places".into()
+                }
+                Some(value) if value <= ceiling => continue,
+                Some(_) => validate::over_limit(line, item.received_quantity, ceiling, tolerance),
+            };
+            errors.push(PurchaseFieldError {
+                field: "received_quantity",
+                line: usize::try_from(item.line_number).ok(),
+                message,
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::Purchasing(PurchaseRefusal::Invalid(errors)))
+    }
+}
+
 pub(crate) async fn prepare_post(
     service: &Receiving,
     client: &(impl GenericClient + Sync),
@@ -372,41 +419,12 @@ pub(crate) async fn prepare_post(
     if !errors.is_empty() {
         return Ok(Err(Refusal::Invalid(errors)));
     }
-    let accepted: Vec<_> = accepted(&current).collect();
-    if !accepted.is_empty() {
+    if accepted(&current).next().is_some() {
         let tolerance = records::settings(client, scope.tenant(), company)
             .await?
             .over_receipt_tolerance_percent;
-        let mut qty_errors = Vec::new();
-        for (i, item) in accepted.iter().enumerate() {
-            if let Some(line) = order.lines.iter().find(|line| line.id == item.line_id) {
-                let ceiling = line
-                    .quantity
-                    .saturating_mul(Decimal::ONE_HUNDRED + tolerance)
-                    / Decimal::ONE_HUNDRED;
-                let received = line.received_quantity.checked_add(item.quantity);
-                let message = match received {
-                    None => Some("is invalid"),
-                    Some(value) if value.round_dp(4) != value => {
-                        Some("has more than 4 decimal places")
-                    }
-                    Some(value) if value <= ceiling => None,
-                    Some(_) if ceiling == line.quantity => Some("exceeds the ordered quantity"),
-                    Some(_) => Some("exceeds the ordered quantity and the tolerance"),
-                };
-                if let Some(message) = message {
-                    qty_errors.push(PurchaseFieldError {
-                        field: "received_quantity",
-                        line: Some(i + 1),
-                        message: message.into(),
-                    });
-                }
-            }
-        }
-        if !qty_errors.is_empty() {
-            return Ok(Err(Refusal::Purchasing(PurchaseRefusal::Invalid(
-                qty_errors,
-            ))));
+        if let Err(reason) = check_post_quantities(&current, &order, tolerance) {
+            return Ok(Err(reason));
         }
     }
     Ok(Ok(()))
@@ -452,12 +470,19 @@ pub(crate) async fn post(
         let tolerance = records::settings(tx.sql(), scope.tenant(), company)
             .await?
             .over_receipt_tolerance_percent;
-        refuse!(purchasing(
-            service
-                .purchasing
-                .record_receipt_in(tx, scope, company, current.order_id, &accepted, tolerance)
-                .await?
-        ));
+        let result = service
+            .purchasing
+            .record_receipt_in(tx, scope, company, current.order_id, &accepted, tolerance)
+            .await?;
+        // Purchasing sees only accepted rows. On a quantity refusal, use the
+        // same receipt line numbers and limits as the posting preview.
+        if matches!(
+            &result,
+            PurchaseOutcome::Refused(PurchaseRefusal::Invalid(_))
+        ) {
+            refuse!(check_post_quantities(&current, &order, tolerance));
+        }
+        refuse!(purchasing(result));
     }
     let scope_copy = scope.clone();
     let copy = current.clone();

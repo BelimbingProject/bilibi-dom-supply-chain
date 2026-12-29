@@ -440,7 +440,7 @@ pub(crate) async fn cancel(
         Ok(Some(text)) => text,
         Ok(None) => {
             return Ok(Outcome::Refused(Refusal::Invalid(vec![
-                crate::FieldError::new("reason", "can't be blank"),
+                crate::FieldError::new("reason", "is required"),
             ])))
         }
         Err(error) => return Ok(Outcome::Refused(Refusal::Invalid(vec![error]))),

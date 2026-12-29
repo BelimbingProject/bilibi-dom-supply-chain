@@ -186,12 +186,20 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         .await?;
     let unpriced = order_line("Finished steel", "10", "unit", "", None);
     for (input, text, label) in [
-        (order(" ", vec![steel("10")]), "blank", "no reference"),
+        (
+            order(" ", vec![steel("10")]),
+            "Reference is required",
+            "no reference",
+        ),
         (order("OLD-PO-1", vec![]), "line", "no line"),
-        (order("OLD-PO-1", vec![unpriced]), "blank", "no unit price"),
+        (
+            order("OLD-PO-1", vec![unpriced]),
+            "Line 1: Unit price is required",
+            "no unit price",
+        ),
         (
             order("OLD-PO-1", vec![steel("1_0")]),
-            "invalid",
+            "Line 1: Quantity is not valid",
             "underscore quantity",
         ),
     ] {
@@ -404,7 +412,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         )
         .await?;
     check(
-        matches!(&over_twice, receiving::Outcome::Refused(reason) if reason.text().contains("left to receive")),
+        matches!(&over_twice, receiving::Outcome::Refused(reason) if reason.text().contains("Accepted quantity")),
         "an opening receipt over twice the ordered quantity is refused",
     )?;
     for (reference, day, quantity) in [

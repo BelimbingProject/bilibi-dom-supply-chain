@@ -468,22 +468,8 @@ fn preview_errors(response: &Value) -> String {
         &response["results"][0]
     };
     let error = &entry["error"];
-    if let Some(sentence) = error["fields"]["record"][0].as_str() {
-        return sentence.to_owned();
-    }
-    if let Some(fields) = error["fields"].as_object() {
-        return fields
-            .iter()
-            .flat_map(|(field, messages)| {
-                messages
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(move |message| format!("{}: {message}", field.replace('_', " ")))
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+    if let Ok(fields) = serde_json::from_value(error["fields"].clone()) {
+        return super::line_editor::refusal_text(&fields);
     }
     match error["reason"].as_str() {
         Some("record_changed") => {
@@ -503,17 +489,7 @@ fn preview_errors(response: &Value) -> String {
 }
 fn operation_error(error: OperationError) -> String {
     match error {
-        OperationError::InvalidInput(fields) => {
-            if let Some(messages) = fields.get("record") {
-                return messages.join(" ");
-            }
-            fields
-                .values()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
+        OperationError::InvalidInput(fields) => super::line_editor::refusal_text(&fields),
         OperationError::PlanRejected(response) => preview_errors(&response),
         OperationError::Forbidden | OperationError::Backend(Error::Forbidden) => {
             bilibi_ui::forbidden("amend this order")

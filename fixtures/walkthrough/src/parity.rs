@@ -312,8 +312,8 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
                 .find("Email")
                 .ok_or("record sentence missing Email error")?;
             let addr_pos = record_msg
-                .find("Address line1")
-                .ok_or("record sentence missing Address line1 error")?;
+                .find("Address line 1")
+                .ok_or("record sentence missing Address line 1 error")?;
             if email_pos > addr_pos {
                 return Err(format!("browser flash reordered fields: {record_msg}").into());
             }
