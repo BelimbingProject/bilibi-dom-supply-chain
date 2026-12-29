@@ -72,6 +72,7 @@ pub(super) async fn run(
         supplier_id: Some(supplier),
         currency_code: "MYR".into(),
         reference: "S7".into(),
+        expected_on: "2027-01-15".into(),
         lines: vec![
             order_line("Order event item A", "3.2500", "box", "", Some(tax.id)),
             order_line("Order event item B", "7.1250", "unit", "0.0625", None),
@@ -79,6 +80,8 @@ pub(super) async fn run(
         ..NewOrder::default()
     };
     input.lines[0].external_item_ref = "EV-A".into();
+    input.lines[0].requested_on = Some("2027-01-10".into());
+    input.lines[0].confirmed_on = Some("2027-01-12".into());
     input.lines[0].already_billed_quantity = "1.125".into();
     let draft = kept(p.create_order(db, manager, COMPANY, &input).await?)?;
     input.lines[0].already_billed_quantity.clear();
@@ -132,6 +135,16 @@ pub(super) async fn run(
             && approval[1]["lines"][0]["currency_code"] == "MYR",
         "approval emits two asymmetric exact-decimal line facts",
     )?;
+    check(
+        approval
+            .iter()
+            .all(|part| part["expected_on"] == "2027-01-15")
+            && approval[0]["lines"][0]["external_item_ref"] == "EV-A"
+            && approval[0]["lines"][0]["requested_on"] == "2027-01-10"
+            && approval[0]["lines"][0]["confirmed_on"] == "2027-01-12"
+            && approval[1]["lines"][0].get("external_item_ref") == Some(&Value::Null),
+        "approval carries each line's own item reference and delivery dates",
+    )?;
     let html = render_page(
         db,
         services,
@@ -153,7 +166,7 @@ pub(super) async fn run(
     check(
         approval
             .iter()
-            .all(|part| matches_money(part, &approved, &[&approved])),
+            .all(|part| matches_snapshot(part, &approved, &[&approved])),
         "approval parts match the order page for a quantity discount, rounding and tax",
     )?;
 
@@ -212,6 +225,7 @@ pub(super) async fn run(
     let mut changed = amendment;
     changed.reason = "S7 quantity correction".into();
     changed.lines[0].quantity = "4.5001".into();
+    changed.lines[1].external_item_ref = "Ev-B/02".into();
     let amended = kept(
         p.amend_order(db, manager, COMPANY, draft.id, &changed)
             .await?,
@@ -230,10 +244,11 @@ pub(super) async fn run(
     )?;
     check(
         amended.total != approved.total
+            && amended.lines[1].external_item_ref.as_deref() == Some("Ev-B/02")
             && changes[4..]
                 .iter()
-                .all(|part| matches_money(part, &amended, &[&approved, &unchanged, &amended])),
-        "amendment parts keep each generation's line amounts and repeat the current order total",
+                .all(|part| matches_snapshot(part, &amended, &[&approved, &unchanged, &amended])),
+        "amendment parts keep each generation's item reference and amounts",
     )?;
     crate::order_review::vote(
         db,
@@ -257,7 +272,7 @@ pub(super) async fn run(
             && statuses[22..].iter().all(|v| {
                 v["order_status"] == "closed"
                     && v["lines"][0]["order_status"] == "closed"
-                    && matches_money(v, &amended, &[&approved, &unchanged, &amended])
+                    && matches_snapshot(v, &amended, &[&approved, &unchanged, &amended])
             }),
         "reapproval, send and close include superseded lines and final order status",
     )?;
@@ -418,6 +433,7 @@ pub(super) async fn run(
     let partial = facts(db, sent.id, "order_status_changed").await?;
     check(
         partial.len() == count + sent.lines.len()
+            && partial[count]["lines"][0]["external_item_ref"] == "EV-A"
             && partial[count..].iter().all(|v| {
                 v["order_status"] == "partially_received"
                     && v["from_status"] == "partially_received"
@@ -527,7 +543,7 @@ pub(super) async fn run(
     Ok(())
 }
 
-fn matches_money(part: &Value, current: &Order, generations: &[&Order]) -> bool {
+fn matches_snapshot(part: &Value, current: &Order, generations: &[&Order]) -> bool {
     let line = &part["lines"][0];
     part["subtotal"] == current.subtotal.to_string()
         && part["tax_total"] == current.tax_total.to_string()
@@ -537,6 +553,8 @@ fn matches_money(part: &Value, current: &Order, generations: &[&Order]) -> bool 
             .flat_map(|order| &order.lines)
             .any(|saved| {
                 line["id"] == saved.id
+                    && line.get("external_item_ref")
+                        == Some(&serde_json::json!(saved.external_item_ref))
                     && line["line_total"] == saved.line_total.to_string()
                     && line["tax_amount"] == saved.tax_amount.to_string()
             })
