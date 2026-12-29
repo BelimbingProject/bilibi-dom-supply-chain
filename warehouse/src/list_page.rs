@@ -207,7 +207,7 @@ impl Warehouse {
             "SELECT sl.company_id, sl.transfer_order_id, o.transfer_number, o.status AS order_status, \
              sl.shipment_id, s.shipment_number, sl.id AS shipment_line_id, \
              sl.transfer_order_line_id, ol.line_number AS order_line_number, \
-             to_char(s.shipped_on,'YYYY-MM-DD') AS shipped_on, \
+             s.shipped_on::text AS shipped_on, \
              s.source_location_code, s.in_transit_location_code, o.destination_location_code, \
              sl.item_ref, ol.description, sl.unit, sl.lot_code, \
              sl.shipped_quantity, sl.received_quantity, \
