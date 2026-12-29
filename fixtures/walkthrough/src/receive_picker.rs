@@ -173,6 +173,28 @@ impl Proof<'_> {
         }
         Ok(body)
     }
+    async fn order_page(&self, db: &mut Db, scope: &Scope, id: i64) -> Result<String> {
+        let pages = self
+            .services
+            .get::<PageService<Scope, Error>>("supply_chain/purchasing.pages")?;
+        let html = pages
+            .0
+            .render(PageRequest {
+                db,
+                operation: "order",
+                scope: Some(scope),
+                path: &HashMap::from([("id".into(), id.to_string())]),
+                query: &HashMap::new(),
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .html;
+        if let Ok(mut last) = LAST.lock() {
+            last.clone_from(&html);
+        }
+        Ok(html)
+    }
     async fn sent(
         &self,
         db: &mut Db,
@@ -332,7 +354,7 @@ pub(super) async fn run(
         .first()
         .map(|s| s.id)
         .ok_or(Error::Internal)?;
-    kept(
+    let opening = kept(
         p.record_opening_order(
             db,
             manager,
@@ -470,6 +492,79 @@ pub(super) async fn run(
         landed.html.contains("PICKER-SENT"),
         "the link lands on a list the reader may open, showing the order just sent",
     )?;
+    let receive_href = format!("href=\"/supply-chain/receive?order={}\"", order.id);
+    let note = "Receiving records the goods for this order.";
+    let opening_html = proof.order_page(db, &kim, opening.id).await?;
+    check(
+        opening_html.contains("PICKER-OLD-1")
+            && !opening_html.contains("order-receive-goods")
+            && !opening_html.contains("/supply-chain/receive")
+            && !opening_html.contains(note),
+        "an opening order shows neither Receive goods nor the receiving note",
+    )?;
+    let with_both = proof.order_page(db, &kim, order.id).await?;
+    check(
+        with_both.contains("id=\"order-receive-goods\"")
+            && with_both.contains(&receive_href)
+            && with_both.contains("Receive goods")
+            && !with_both.contains(note),
+        "a sent order shows Receive goods when the reader holds receiving view and receipts manage in its company",
+    )?;
+    proof.give(db, dock, OTHER_COMPANY, false).await?;
+    let reader = proof.member(db).await?;
+    let without_receiving = proof.order_page(db, &reader, order.id).await?;
+    check(
+        !without_receiving.contains("order-receive-goods")
+            && !without_receiving.contains("/supply-chain/receive")
+            && without_receiving.contains("id=\"order-receiving-note\"")
+            && without_receiving.contains(note),
+        "a sent order hides Receive goods and shows the receiving note without receiving capabilities",
+    )?;
+    proof.give(db, here, COMPANY, true).await?;
+    let _ = users.set_desk(db, admin, COMPANY, MEMBER, true).await;
+    let reader = proof.member(db).await?;
+    let other_company_only = proof.order_page(db, &reader, order.id).await?;
+    check(
+        !other_company_only.contains("order-receive-goods")
+            && !other_company_only.contains("/supply-chain/receive")
+            && other_company_only.contains(note),
+        "receiving capabilities in another company do not show Receive goods for this order",
+    )?;
+    proof.give(db, here, COMPANY, false).await?;
+    let _ = users.set_desk(db, admin, COMPANY, MEMBER, false).await;
+    let view_only = proof
+        .role(db, OTHER_COMPANY, "dock_view_only", &[receiving::VIEW])
+        .await?;
+    proof.give(db, view_only, OTHER_COMPANY, true).await?;
+    let reader = proof.member(db).await?;
+    let with_view_only = proof.order_page(db, &reader, order.id).await?;
+    check(
+        !with_view_only.contains("order-receive-goods")
+            && !with_view_only.contains("/supply-chain/receive")
+            && with_view_only.contains(note),
+        "receiving view alone hides Receive goods and shows the receiving note",
+    )?;
+    proof.give(db, view_only, OTHER_COMPANY, false).await?;
+    let manage_only = proof
+        .role(
+            db,
+            OTHER_COMPANY,
+            "dock_manage_only",
+            &[receiving::MANAGE_RECEIPTS],
+        )
+        .await?;
+    proof.give(db, manage_only, OTHER_COMPANY, true).await?;
+    let reader = proof.member(db).await?;
+    let with_manage_only = proof.order_page(db, &reader, order.id).await?;
+    check(
+        !with_manage_only.contains("order-receive-goods")
+            && !with_manage_only.contains("/supply-chain/receive")
+            && with_manage_only.contains(note),
+        "receipts manage alone hides Receive goods and shows the receiving note",
+    )?;
+    proof.give(db, manage_only, OTHER_COMPANY, false).await?;
+    proof.give(db, dock, OTHER_COMPANY, true).await?;
+    let kim = proof.member(db).await?;
 
     let miss = proof
         .page(
@@ -569,6 +664,24 @@ pub(super) async fn run(
             && after.html.contains("Partially received"),
         "after part is received the remainder is still offered",
     )?;
+    let partial_with_both = proof.order_page(db, &kim, order.id).await?;
+    check(
+        partial_with_both.contains("id=\"order-receive-goods\"")
+            && partial_with_both.contains(&receive_href)
+            && !partial_with_both.contains(note),
+        "a partially received order shows Receive goods when the reader holds receiving view and receipts manage",
+    )?;
+    proof.give(db, dock, OTHER_COMPANY, false).await?;
+    let reader = proof.member(db).await?;
+    let partial_without = proof.order_page(db, &reader, order.id).await?;
+    check(
+        !partial_without.contains("order-receive-goods")
+            && !partial_without.contains("/supply-chain/receive")
+            && partial_without.contains(note),
+        "a partially received order hides Receive goods and shows the receiving note without receiving capabilities",
+    )?;
+    proof.give(db, dock, OTHER_COMPANY, true).await?;
+    let kim = proof.member(db).await?;
     let balance = proof
         .page(db, &kim, &[("order", order.id.to_string())], &[])
         .await?;
@@ -599,6 +712,14 @@ pub(super) async fn run(
     check(
         empty(&done.html) && !done.html.contains(&format!("PO #{}", order.order_number)),
         "a fully received order leaves the picker and the way out returns",
+    )?;
+    let closed_html = proof.order_page(db, &kim, order.id).await?;
+    check(
+        closed_html.contains("order-final")
+            && !closed_html.contains("order-receive-goods")
+            && !closed_html.contains("/supply-chain/receive")
+            && !closed_html.contains(note),
+        "a closed order shows neither Receive goods nor the receiving note",
     )?;
 
     // More than 50 sent orders: a search still finds the oldest.

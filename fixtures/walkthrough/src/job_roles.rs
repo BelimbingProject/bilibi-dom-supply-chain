@@ -508,6 +508,24 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
     saved(p.submit_order(db, &buyer, COMPANY, next.id).await?);
     order_review::vote(db, services, &reviewer, COMPANY, next.id, true, "").await?;
     let sent = saved(p.send_order(db, &buyer, COMPANY, next.id).await?);
+    let receive_href = format!("href=\"/supply-chain/receive?order={}\"", sent.id);
+    let receiving_note = "Receiving records the goods for this order.";
+    for (label, reader) in [("buyer", &buyer), ("approver", &reviewer)] {
+        let html = order_html(db, &pages, reader, sent.id).await?;
+        assert!(
+            !html.contains("order-receive-goods")
+                && !html.contains("/supply-chain/receive")
+                && html.contains(receiving_note),
+            "{label} must see the receiving note without Receive goods on a sent order"
+        );
+    }
+    let receiver_html = order_html(db, &pages, admin, sent.id).await?;
+    assert!(
+        receiver_html.contains("id=\"order-receive-goods\"")
+            && receiver_html.contains(&receive_href)
+            && !receiver_html.contains(receiving_note),
+        "a holder of receiving view and receipts manage must see Receive goods on a sent order"
+    );
     let delivery = goods::NewReceipt {
         order_id: sent.id,
         lines: vec![goods::NewReceiptLine {
@@ -575,6 +593,20 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         .await?
         .ok_or(Error::NotFound)?;
     assert_eq!(order.lines[0].received_quantity, crate::decimal("1"));
+    let buyer_partial = order_html(db, &pages, &buyer, sent.id).await?;
+    assert!(
+        !buyer_partial.contains("order-receive-goods")
+            && !buyer_partial.contains("/supply-chain/receive")
+            && buyer_partial.contains(receiving_note),
+        "buyer must see the receiving note without Receive goods on a partially received order"
+    );
+    let receiver_partial = order_html(db, &pages, admin, sent.id).await?;
+    assert!(
+        receiver_partial.contains("id=\"order-receive-goods\"")
+            && receiver_partial.contains(&receive_href)
+            && !receiver_partial.contains(receiving_note),
+        "a holder of receiving view and receipts manage must see Receive goods on a partially received order"
+    );
     println!("Warehouse received the goods without general purchasing or configuration access");
     let returned = saved(
         p.create_return(
@@ -689,6 +721,27 @@ async fn request_reads(
         Err(bilibi_agent_api::Error::NotFound)
     ));
     Ok(())
+}
+
+async fn order_html(
+    db: &mut Db,
+    pages: &PageService<Scope, Error>,
+    scope: &Scope,
+    id: i64,
+) -> Result<String> {
+    Ok(pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "order",
+            scope: Some(scope),
+            path: &HashMap::from([("id".into(), id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html)
 }
 
 /// The same buyer refused by the direct facade may ask a confirmer via
