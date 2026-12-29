@@ -94,15 +94,28 @@ impl OrderPage {
                         })),
                     ),
                     (
+                        "Deliver to",
+                        Html::text(o.deliver_to.as_deref().unwrap_or("—")),
+                    ),
+                    (
                         "Next due",
                         super::super::lists::next_due(&self.display, o, self.today)?,
                     ),
                     (
                         "From request",
-                        Html::text(
-                            &o.purchase_request_number
-                                .map_or("—".into(), |v| format!("PR #{v}")),
-                        ),
+                        match (o.purchase_request_id, o.purchase_request_number) {
+                            (Some(id), Some(number)) if self.can_view_requests => {
+                                render(&RecordLink {
+                                    workspace: false,
+                                    kind: crate::MODULE,
+                                    record_id: &id.to_string(),
+                                    href: &super::super::request::address(id),
+                                    class: "text-link hover:underline",
+                                    body: Html::text(&format!("PR #{number}")),
+                                })?
+                            }
+                            _ => Html::text("—"),
+                        },
                     ),
                     ("Subtotal", Html::text(&money(o.subtotal))),
                     ("Tax", Html::text(&money(o.tax_total))),
@@ -123,6 +136,36 @@ impl OrderPage {
         })
     }
 
+    pub(super) fn submit_button(&self, order: &Order) -> Result<Html> {
+        use crate::order_approval::Submission;
+        if !self.can_manage || !Self::submittable(order) {
+            return Ok(Html::EMPTY);
+        }
+        let label = match self.policy {
+            Some(Submission::Direct)
+                if order.status == OrderStatus::Submitted
+                    && order.approval_request_id.is_none() =>
+            {
+                return Ok(Html::EMPTY)
+            }
+            Some(Submission::Direct) => "Confirm order",
+            Some(Submission::Ask) if order.confirmation_requested => {
+                return Ok(Html::text("Waiting for confirmation"))
+            }
+            Some(Submission::Ask | Submission::Workflow(_)) => "Send for approval",
+            None => return Ok(Html::EMPTY),
+        };
+        render(&Button {
+            id: "order-submit",
+            event: "transition",
+            name: "action",
+            value: "submit",
+            variant: ButtonVariant::Primary,
+            body: Html::text(label),
+            ..Button::default()
+        })
+    }
+
     pub(super) fn actions(&self, o: &Order) -> Result<Html> {
         let button = |id: &str, label: &str, action: Action, variant: ButtonVariant| {
             render(&Button {
@@ -138,26 +181,6 @@ impl OrderPage {
         };
         let mut buttons = vec![];
         let mut forms = vec![];
-        if self.can_manage && Self::submittable(o) {
-            if let Some(policy) = self.policy {
-                let requires_approval = policy != 0;
-                let pre_upgrade_without_rule = o.status == OrderStatus::Submitted
-                    && o.approval_request_id.is_none()
-                    && !requires_approval;
-                if !pre_upgrade_without_rule {
-                    buttons.push(button(
-                        "order-submit",
-                        if requires_approval {
-                            "Send for approval"
-                        } else {
-                            "Confirm order"
-                        },
-                        Action::Submit { requires_approval },
-                        ButtonVariant::Primary,
-                    )?);
-                }
-            }
-        }
         if self.can_manage && !o.opening && o.status == OrderStatus::Draft {
             buttons.push(render(&Button {
                 id: "order-edit",

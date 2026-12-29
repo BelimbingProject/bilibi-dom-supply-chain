@@ -11,7 +11,6 @@ use crate::{
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
-use serde_json::Map;
 
 const REASON: &str = "Opening order: approved before the company started here.";
 
@@ -111,7 +110,7 @@ pub(crate) async fn record(
         &order,
         None,
         Some(&reference),
-        &Map::new(),
+        crate::orders::LineSource::Entered,
     )
     .await?
     {

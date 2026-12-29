@@ -10,7 +10,7 @@ use crate::approvals::{self, Document};
 use crate::orders::{
     active_supplier, actor, currency_code, insert_charges, insert_event, insert_header,
     insert_lines, locked, mark_charge_currencies, require_status, saved, transition,
-    validate_charges, validate_lines, Amendable, Stamps, ValidCharge, ValidLine,
+    validate_charges, validate_lines, Amendable, LineSource, Stamps, ValidCharge, ValidLine,
 };
 use crate::validate::{optional_text, reason, Checks, BLANK};
 use crate::{
@@ -77,7 +77,7 @@ pub(crate) async fn prepare_insert(
     scope: &Scope,
     company_id: i64,
     input: &NewOrder,
-    current_fields: &Map<String, Value>,
+    source: LineSource<'_>,
 ) -> Result<std::result::Result<PreparedOrder, Refusal>> {
     let tenant = scope.tenant();
     if let Some(supplier_id) = input.supplier_id {
@@ -98,6 +98,7 @@ pub(crate) async fn prepare_insert(
         Some(&input.reference),
         Some(&input.notes),
         Some(&input.expected_on),
+        Some(&input.deliver_to),
     );
     let ask = (supplier_id > 0 && currency_code.len() == 3).then_some(crate::prices::PriceAsk {
         supplier_id,
@@ -110,7 +111,7 @@ pub(crate) async fn prepare_insert(
         company_id,
         &mut checks,
         &input.lines,
-        None,
+        source,
         ask,
     )
     .await?;
@@ -129,7 +130,7 @@ pub(crate) async fn prepare_insert(
         scope,
         &mut checks,
         &input.custom_fields,
-        current_fields,
+        &Map::new(),
     )
     .await?;
     if let Err(errors) = checks.finish() {
@@ -155,7 +156,7 @@ pub(crate) async fn insert(
     input: &NewOrder,
     request_id: Option<i64>,
     opening_reference: Option<&str>,
-    current_fields: &Map<String, Value>,
+    source: LineSource<'_>,
 ) -> Result<Outcome<Order>> {
     let tenant = scope.tenant();
     let PreparedOrder {
@@ -165,17 +166,7 @@ pub(crate) async fn insert(
         lines: valid_lines,
         charges: valid_charges,
         stored,
-    } = refuse!(
-        prepare_insert(
-            tx.sql(),
-            Some(tx.sql()),
-            scope,
-            company_id,
-            input,
-            current_fields
-        )
-        .await?
-    );
+    } = refuse!(prepare_insert(tx.sql(), Some(tx.sql()), scope, company_id, input, source).await?);
     refuse!(mark_charge_currencies(tx, scope, &valid_charges).await?);
     let actor = actor(scope);
     let opening_reference = opening_reference.map(str::to_owned);
@@ -239,7 +230,16 @@ pub(crate) async fn create(
     company_id: i64,
     input: &NewOrder,
 ) -> Result<Outcome<Order>> {
-    insert(tx, scope, company_id, input, None, None, &Map::new()).await
+    insert(
+        tx,
+        scope,
+        company_id,
+        input,
+        None,
+        None,
+        LineSource::Entered,
+    )
+    .await
 }
 
 fn build_from_request(
@@ -252,6 +252,10 @@ fn build_from_request(
             target: "ordered",
         });
     }
+    let same_currency = request
+        .currency_code
+        .as_deref()
+        .is_none_or(|code| code.eq_ignore_ascii_case(input.currency_code.trim()));
     let lines = match &input.lines {
         Some(lines) => lines.clone(),
         None => request
@@ -264,10 +268,10 @@ fn build_from_request(
                 unit: line.unit.clone(),
                 unit_price: line
                     .estimated_unit_price
+                    .filter(|_| same_currency)
                     .map(|p| p.to_string())
                     .unwrap_or_else(|| "0".into()),
-                unit_weight: String::new(),
-                tax_code_id: None,
+                requested_on: request.needed_on.clone(),
                 ..NewOrderLine::default()
             })
             .collect(),
@@ -275,13 +279,26 @@ fn build_from_request(
     Ok(NewOrder {
         supplier_id: input.supplier_id,
         currency_code: input.currency_code.clone(),
+        deliver_to: input.deliver_to.clone(),
         reference: input.reference.clone(),
         notes: input.notes.clone(),
-        expected_on: input.expected_on.clone(),
+        expected_on: if input.expected_on.trim().is_empty() {
+            request.needed_on.clone().unwrap_or_default()
+        } else {
+            input.expected_on.clone()
+        },
         lines,
         charges: Vec::new(),
         custom_fields: Map::new(),
     })
+}
+
+fn request_prices(input: &crate::OrderFromRequest) -> LineSource<'static> {
+    if input.lines.is_some() {
+        LineSource::Entered
+    } else {
+        LineSource::Estimates
+    }
 }
 
 pub(crate) async fn prepare_from_request(
@@ -298,11 +315,19 @@ pub(crate) async fn prepare_from_request(
         Ok(order) => order,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    prepare_insert(client, None, scope, company_id, &order, &Map::new()).await
+    prepare_insert(
+        client,
+        None,
+        scope,
+        company_id,
+        &order,
+        request_prices(input),
+    )
+    .await
 }
 
 /// An approved request ordered, perhaps more than once (from two suppliers,
-/// say); without `lines` its lines are copied at a unit price of zero.
+/// say); without `lines` its prices come from agreements then estimates.
 pub(crate) async fn create_from_request(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -314,7 +339,16 @@ pub(crate) async fn create_from_request(
     let order = refuse!(build_from_request(&request, input));
     // A request's custom fields belong to that record type. The new order starts empty.
     let request = Some(request.id);
-    insert(tx, scope, company_id, &order, request, None, &Map::new()).await
+    insert(
+        tx,
+        scope,
+        company_id,
+        &order,
+        request,
+        None,
+        request_prices(input),
+    )
+    .await
 }
 
 pub(crate) async fn check_submit(
@@ -357,14 +391,40 @@ pub(crate) async fn submit(
 ) -> Result<Outcome<Order>> {
     let order = refuse!(locked(tx, scope, company_id, order_id).await?);
     refuse!(check_submit(tx.sql(), scope.tenant(), company_id, &order).await?);
-    let policy_id = crate::order_approval::policy_on(tx.sql(), scope, company_id).await?;
-    if expected
-        .is_some_and(|given| given != crate::order_approval::submit_expected(&order, policy_id))
+    use crate::order_approval::Submission;
+    let route = crate::order_approval::submission(tx.sql(), scope, &order).await?;
+    if expected.is_some_and(|given| given != crate::order_approval::submit_expected(&order, route))
     {
         return Ok(Outcome::Refused(Refusal::RuleChanged));
     }
+    if route == Submission::Ask {
+        // Only the reviewed handoff may notify people. A raw attempt to
+        // confirm without the direct grant is still refused.
+        if expected.is_none() {
+            return Err(Error::Forbidden);
+        }
+        if order.confirmation_requested {
+            return Ok(Outcome::Refused(Refusal::SubmitRefused(
+                "This draft is already waiting for confirmation.".into(),
+            )));
+        }
+        if !approvals::ask_for_confirmation(tx, scope, &order).await? {
+            return Ok(Outcome::Refused(Refusal::SubmitRefused(
+                "Ask an administrator to set up a purchase order approval rule.".into(),
+            )));
+        }
+        let tenant = scope.tenant();
+        tx.mutate(move |sql| Box::pin(async move {
+            sql.query_one("UPDATE supply_chain_purchasing_orders SET confirmation_requested=true, updated_at=now() AT TIME ZONE 'UTC'
+                WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND status='draft' AND NOT confirmation_requested RETURNING id",
+                &[&tenant,&company_id,&order_id]).await?;
+            Ok(((), vec![Change { kind: "supply_chain.purchasing.order".into(), id:order_id,
+                old: json!({"confirmation_requested":false}), new: json!({"confirmation_requested":true}) }]))
+        })).await?;
+        return saved(tx, scope, company_id, order_id).await;
+    }
     if order.status == OrderStatus::Submitted && order.approval_request_id.is_none() {
-        if policy_id == 0 {
+        if route == Submission::Direct {
             return Ok(Outcome::Refused(Refusal::ApprovalRuleRequired));
         }
         let request_id =
@@ -372,7 +432,7 @@ pub(crate) async fn submit(
         crate::order_approval::link_workflow(tx, company_id, &order, request_id).await?;
         return saved(tx, scope, company_id, order_id).await;
     }
-    if policy_id == 0 {
+    if route == Submission::Direct {
         return transition(
             tx,
             scope,

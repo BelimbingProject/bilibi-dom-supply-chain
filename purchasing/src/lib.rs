@@ -894,7 +894,7 @@ impl Purchasing {
 
     /// Creates a draft purchase order from an approved request: the header
     /// as for [`Purchasing::create_order`] and `lines`, or `None` to copy the
-    /// request's lines at a unit price of zero, to be priced on the draft.
+    /// request's lines at agreement prices, falling back to estimates.
     /// The order records the request; a request may be ordered more than once
     /// (from two suppliers, say). Capability [`MANAGE_ORDERS`].
     pub async fn create_order_from_request(

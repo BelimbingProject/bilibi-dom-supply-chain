@@ -70,12 +70,14 @@ pub struct Order {
     /// The decimals its money is rounded to and shown with.
     pub minor_units: u32,
     pub reference: Option<String>,
+    pub deliver_to: Option<String>,
     pub notes: Option<String>,
     pub expected_on: Option<String>,
     pub amendment_count: i32,
     pub version: i64,
     pub approval_request_id: Option<i64>,
     pub approval_pending: bool,
+    pub confirmation_requested: bool,
     pub created_by_user_id: i64,
     pub created_by_impersonator_id: Option<i64>,
     pub submitted_by_user_id: Option<i64>,
@@ -277,6 +279,7 @@ pub struct NewOrder {
     pub supplier_id: Option<i64>,
     pub currency_code: String,
     pub reference: String,
+    pub deliver_to: String,
     pub notes: String,
     pub expected_on: String,
     pub lines: Vec<NewOrderLine>,
@@ -328,10 +331,11 @@ pub struct NewOrderLine {
 }
 
 /// A draft order made from an approved request: the header as for
-/// [`NewOrder`], and `lines`, or `None` to copy the request's lines with a
-/// unit price of zero, to be priced on the draft.
+/// [`NewOrder`], and `lines`, or `None` to copy the request's lines at
+/// agreement prices, falling back to estimates.
 #[derive(Clone, Debug, Default)]
 pub struct OrderFromRequest {
+    pub deliver_to: String,
     pub supplier_id: Option<i64>,
     pub currency_code: String,
     pub reference: String,
@@ -347,6 +351,7 @@ pub struct OrderChanges {
     pub supplier_id: Option<i64>,
     pub currency_code: Option<String>,
     pub reference: Option<String>,
+    pub deliver_to: Option<String>,
     pub notes: Option<String>,
     pub expected_on: Option<String>,
     pub lines: Option<Vec<NewOrderLine>>,

@@ -12,7 +12,7 @@ pub(super) fn email(question: &str, detail: &str) -> Result<Html> {
 }
 
 pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
-    let subject = format!("Purchase order #{}", order.order_number);
+    let subject = format!("purchase order #{}", order.order_number);
     let total = format!(
         "{} {}",
         bilibi_locale::money(order.total, order.minor_units),
@@ -51,13 +51,17 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
         ),
         Action::Close => (
             format!("Close {subject}?"),
-            "No further receipts can be recorded against it.".into(),
+            "You can’t receive more goods. Tell the supplier yourself.".into(),
             "Close",
             "Closing…",
         ),
         Action::Cancel => (
             format!("Cancel {subject}?"),
-            "This cannot be undone.".into(),
+            if order.sent_at.is_some() || order.status.is_open_delivery() {
+                "Bilibi won’t notify the supplier. Tell them about the cancellation.".into()
+            } else {
+                "This cannot be undone.".into()
+            },
             "Cancel order",
             "Cancelling…",
         ),

@@ -255,6 +255,7 @@ pub(crate) fn order(company: i64, input: &NewOrder) -> Value {
         "currency_code": input.currency_code,
         "reference": input.reference,
         "notes": input.notes,
+        "deliver_to":input.deliver_to,
         "expected_on": input.expected_on,
         "custom_fields": input.custom_fields,
         "lines": order_lines(&input.lines),
@@ -301,6 +302,9 @@ pub(crate) fn order_update(
     if let Some(notes) = &input.notes {
         value["notes"] = json!(notes);
     }
+    if let Some(address) = &input.deliver_to {
+        value["deliver_to"] = json!(address);
+    }
     if let Some(expected_on) = &input.expected_on {
         value["expected_on"] = json!(expected_on);
     }
@@ -318,6 +322,7 @@ pub(crate) fn from_request(company: i64, request_id: i64, input: &OrderFromReque
         "company_id": company,
         "request_id": request_id,
         "currency_code": input.currency_code,
+        "deliver_to":input.deliver_to,
         "expected_on": input.expected_on,
     });
     if let Some(supplier_id) = input.supplier_id {

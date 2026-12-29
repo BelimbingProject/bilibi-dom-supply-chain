@@ -2,8 +2,7 @@
 //! publish order facts. Lifecycle transitions publish the same facts the
 //! facade publishes, on this plan's transaction.
 use super::support::{
-    archived, check_pricing, check_revision, company_write, db, id, review, review_record, saved,
-    sql_refusal,
+    archived, check_pricing, check_revision, db, id, review, review_record, saved, sql_refusal,
 };
 use crate::agent_handler;
 use crate::money;
@@ -45,6 +44,8 @@ pub(crate) fn revision(order: &Order) -> String {
             order.supplier_id,
             &order.currency_code,
             &order.reference,
+            order.confirmation_requested,
+            &order.deliver_to,
             &order.notes,
             &order.expected_on,
             &order.custom_fields,
@@ -124,6 +125,7 @@ fn new_order(input: &Value) -> NewOrder {
         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
         reference: bilibi_agent_api::text_field(input, "reference"),
         notes: bilibi_agent_api::text_field(input, "notes"),
+        deliver_to: bilibi_agent_api::text_field(input, "deliver_to"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         lines: order_lines(&input["lines"]),
         charges: order_charges(&input["charges"]),
@@ -135,6 +137,7 @@ fn from_request(input: &Value) -> OrderFromRequest {
     OrderFromRequest {
         supplier_id: input["supplier_id"].as_i64(),
         currency_code: bilibi_agent_api::text_field(input, "currency_code"),
+        deliver_to: bilibi_agent_api::text_field(input, "deliver_to"),
         expected_on: bilibi_agent_api::text_field(input, "expected_on"),
         ..OrderFromRequest::default()
     }
@@ -147,6 +150,7 @@ fn order_changes(input: &Value) -> OrderChanges {
         currency_code: text_opt("currency_code"),
         reference: text_opt("reference"),
         notes: text_opt("notes"),
+        deliver_to: text_opt("deliver_to"),
         expected_on: text_opt("expected_on"),
         lines: input.get("lines").map(order_lines),
         charges: input.get("charges").map(order_charges),
@@ -247,10 +251,26 @@ async fn preview_create(
     let company_id = id(input, "company_id")?;
     let order = new_order(input);
     let prepared = if let Some(tx) = client.transaction() {
-        order_lifecycle::prepare_insert(tx, None, scope, company_id, &order, &Map::new()).await
+        order_lifecycle::prepare_insert(
+            tx,
+            None,
+            scope,
+            company_id,
+            &order,
+            orders::LineSource::Entered,
+        )
+        .await
     } else {
         let sql = client.sql_client().await.map_err(db)?;
-        order_lifecycle::prepare_insert(sql, None, scope, company_id, &order, &Map::new()).await
+        order_lifecycle::prepare_insert(
+            sql,
+            None,
+            scope,
+            company_id,
+            &order,
+            orders::LineSource::Entered,
+        )
+        .await
     }
     .map_err(db)?;
     let prepared = sql_refusal(scope, prepared)?;
@@ -264,6 +284,7 @@ async fn preview_create(
         &prepared.currency_code,
     )
     .await?;
+    reviewed["deliver_to"] = json!(prepared.header.deliver_to);
     reviewed["expected_on"] = json!(prepared.header.expected_on);
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
@@ -291,7 +312,7 @@ async fn commit_create(
             scope,
             company_id,
             &order,
-            &Map::new(),
+            orders::LineSource::Entered,
         )
         .await
         .map_err(db)?;
@@ -342,6 +363,7 @@ async fn preview_update(
     reviewed["currency_code"] = json!(prepared.currency_code);
     reviewed["reference"] = json!(prepared.header.reference);
     reviewed["notes"] = json!(prepared.header.notes);
+    reviewed["deliver_to"] = json!(prepared.header.deliver_to);
     reviewed["expected_on"] = json!(prepared.header.expected_on);
     reviewed["record"] = order_record(&current);
     Ok(reviewed)
@@ -422,6 +444,10 @@ async fn preview_from_request(
         &prepared.currency_code,
     )
     .await?;
+    let pricing = orders::pricing_revision(&prepared.lines);
+    check_pricing(input, &pricing)?;
+    reviewed["pricing_revision"] = json!(pricing);
+    reviewed["deliver_to"] = json!(prepared.header.deliver_to);
     reviewed["expected_on"] = json!(prepared.header.expected_on);
     reviewed["supplier_id"] = json!(prepared.supplier_id);
     reviewed["currency_code"] = json!(prepared.currency_code);
@@ -436,13 +462,26 @@ async fn commit_from_request(
     let company_id = id(input, "company_id")?;
     let request_id = id(input, "request_id")?;
     let order = from_request(input);
-    company_write!(
-        tx,
+    if !super::guard::open(tx, scope, company_id, MANAGE_ORDERS)
+        .await
+        .map_err(db)?
+    {
+        return Err(archived());
+    }
+    if input.get("expected_pricing").is_some() {
+        let prepared =
+            order_lifecycle::prepare_from_request(tx.sql(), scope, company_id, request_id, &order)
+                .await
+                .map_err(db)?;
+        check_pricing(
+            input,
+            &orders::pricing_revision(&sql_refusal(scope, prepared)?.lines),
+        )?;
+    }
+    saved(
         scope,
-        company_id,
-        MANAGE_ORDERS,
-        order_lifecycle::create_from_request(tx, scope, company_id, request_id, &order),
-        |order| order_record(&order)
+        order_lifecycle::create_from_request(tx, scope, company_id, request_id, &order).await,
+        |order| order_record(&order),
     )
 }
 
@@ -495,6 +534,7 @@ async fn preview_submit(
     }
     reviewed["expected"] = json!(submit_review.expected);
     reviewed["requires_approval"] = json!(submit_review.requires_approval);
+    reviewed["notify_confirmers"] = json!(submit_review.ask);
     reviewed["total"] = json!(submit_review.total);
     reviewed["currency_code"] = json!(submit_review.currency_code);
     Ok(reviewed)
@@ -727,6 +767,7 @@ pub(crate) fn create_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(), "reference": text_prop(), "notes": text_prop(),
+        "deliver_to":{"type":"string","maxLength":500,"description":"Delivery address shown to the supplier."},
         "expected_on": text_prop(),
         "expected_pricing":{"type":"string","description":"Optional pricing_revision from a prior preview; when supplied, commit refuses if tax rates or agreement prices changed."},
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to store nothing."},
@@ -745,6 +786,7 @@ pub(crate) fn update_schema() -> Value {
         "currency_code": text_prop(),
         "reference":{"type":"string","description":"Omit to keep; blank clears."},
         "notes":{"type":"string","description":"Omit to keep; blank clears."},
+        "deliver_to":{"type":"string","maxLength":500,"description":"Delivery address shown to the supplier. Blank clears it."},
         "expected_on":{"type":"string","description":"YYYY-MM-DD; omit to keep, blank clears."},
         "custom_fields":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Patch of tenant-defined values for record type purchase_order. Omit or send an empty object to keep stored values."},
         "lines":{"type":"array","items": line_schema(),"description":"Complete replacement lines for the draft. Omit to keep current lines."},
@@ -758,7 +800,9 @@ pub(crate) fn from_request_schema() -> Value {
         "request_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "currency_code": text_prop(),
-        "expected_on": text_prop()
+        "deliver_to":{"type":"string","maxLength":500,"description":"Delivery address shown to the supplier."},
+        "expected_on": text_prop(),
+        "expected_pricing":{"type":"string","description":"Copy pricing_revision from preview to require the same prices."}
     }})
 }
 

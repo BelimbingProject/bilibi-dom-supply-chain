@@ -141,14 +141,45 @@ pub(crate) async fn policy_on(
     crate::approvals::submission_policy(sql, scope, company_id, CASE).await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Submission {
+    Direct,
+    Workflow(i64),
+    Ask,
+}
+
+pub(crate) async fn submission(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    order: &Order,
+) -> Result<Submission> {
+    if let Some((id, _)) = crate::request_approval::engine()?
+        .optional_approval_submission_policy_on(sql, scope, CASE, order.company_id)
+        .await?
+    {
+        return Ok(Submission::Workflow(id));
+    }
+    match crate::authorize(sql, scope, order.company_id, crate::CONFIRM_DIRECT).await {
+        Ok(()) => Ok(Submission::Direct),
+        Err(Error::Forbidden) if order.status == OrderStatus::Draft => Ok(Submission::Ask),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) struct SubmitReview {
+    pub(crate) ask: bool,
     pub(crate) expected: String,
     pub(crate) requires_approval: bool,
     pub(crate) total: String,
     pub(crate) currency_code: String,
 }
 
-pub(crate) fn submit_expected(order: &Order, policy_id: i64) -> String {
+pub(crate) fn submit_expected(order: &Order, route: Submission) -> String {
+    let policy_id = match route {
+        Submission::Workflow(id) => Some(id),
+        Submission::Direct => Some(0),
+        Submission::Ask => None,
+    };
     let lines: Vec<_> = order
         .lines
         .iter()
@@ -187,12 +218,14 @@ pub(crate) fn submit_expected(order: &Order, policy_id: i64) -> String {
         json!([
             order.id,
             policy_id,
+            order.confirmation_requested,
             order.version,
             order.status.as_str(),
             order.amendment_count,
             order.supplier_id,
             order.currency_code,
             order.reference,
+            order.deliver_to,
             order.notes,
             order.expected_on,
             order.total.to_string(),
@@ -221,10 +254,12 @@ pub(crate) async fn review_submit(
     company_id: i64,
     order: &Order,
 ) -> Result<SubmitReview> {
-    let policy_id = policy_on(sql, scope, company_id).await?;
+    debug_assert_eq!(order.company_id, company_id);
+    let route = submission(sql, scope, order).await?;
     Ok(SubmitReview {
-        expected: submit_expected(order, policy_id),
-        requires_approval: policy_id != 0,
+        ask: route == Submission::Ask,
+        expected: submit_expected(order, route),
+        requires_approval: route != Submission::Direct,
         total: order.total.to_string(),
         currency_code: order.currency_code.clone(),
     })
@@ -501,6 +536,12 @@ fn build_subject(company_id: i64, order: &Order, preparers: ApprovalIdentities) 
         summary.push(ApprovalSummary {
             label: "Supplier reference".into(),
             value: reference.clone(),
+        });
+    }
+    if let Some(address) = &order.deliver_to {
+        summary.push(ApprovalSummary {
+            label: "Deliver to".into(),
+            value: address.clone(),
         });
     }
     if let Some(expected_on) = &order.expected_on {

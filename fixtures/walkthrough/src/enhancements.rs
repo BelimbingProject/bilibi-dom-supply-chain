@@ -468,12 +468,30 @@ pub async fn run(
                 COMPANY,
                 &NewRequest {
                     title: "Noted stock".into(),
-                    lines: vec![NewRequestLine {
-                        description: "Noted bolt".into(),
-                        quantity: "2".into(),
-                        unit: "pcs".into(),
-                        ..NewRequestLine::default()
-                    }],
+                    currency_code: "MYR".into(),
+                    needed_on: "2026-12-04".into(),
+                    lines: vec![
+                        NewRequestLine {
+                            external_item_ref: "MILL-NORTH".into(),
+                            estimated_unit_price: "20".into(),
+                            description: "Agreed bolt".into(),
+                            quantity: "150".into(),
+                            unit: "pcs".into(),
+                        },
+                        NewRequestLine {
+                            external_item_ref: "MILL-OLD".into(),
+                            estimated_unit_price: "7".into(),
+                            description: "Estimated bolt".into(),
+                            quantity: "2".into(),
+                            unit: "pcs".into(),
+                        },
+                        NewRequestLine {
+                            description: "Noted bolt".into(),
+                            quantity: "2".into(),
+                            unit: "pcs".into(),
+                            ..NewRequestLine::default()
+                        },
+                    ],
                     custom_fields: carried,
                     ..NewRequest::default()
                 },
@@ -506,6 +524,14 @@ pub async fn run(
         "order from request custom fields: {}",
         Value::Object(ordered.custom_fields.clone())
     );
+    assert_eq!(ordered.expected_on, noted.needed_on);
+    assert_eq!(ordered.lines[0].requested_on, noted.needed_on);
+    assert_eq!(ordered.lines[0].confirmed_on, None);
+    assert_eq!(ordered.lines[0].price_agreement_id, Some(bulk.id));
+    assert_eq!(ordered.lines[0].unit_price, Decimal::new(10, 0));
+    assert_eq!(ordered.lines[1].price_agreement_id, None);
+    assert_eq!(ordered.lines[1].unit_price, Decimal::new(7, 0));
+    assert_eq!(ordered.lines[2].unit_price, Decimal::ZERO);
     if !ordered.custom_fields.is_empty() {
         return Err(Error::Internal);
     }

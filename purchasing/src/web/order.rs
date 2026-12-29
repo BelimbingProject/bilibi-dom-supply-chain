@@ -3,6 +3,7 @@
 use super::order_panels::{resolve_panels, Grid, OrderPanel, HEADER_ACTION_SLOT};
 use super::orders::{badge, supplier};
 use super::{capabilities_in, render, text, Core, Flash};
+use crate::order_approval::Submission;
 use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -59,6 +60,15 @@ impl Action {
         }
     }
 }
+#[derive(Template)]
+#[template(path = "order_print.html")]
+struct PrintOrder<'a> {
+    buyer: &'a str,
+    supplier: &'a str,
+    status: String,
+    details: String,
+}
+
 struct Pending {
     action: Action,
     reason: String,
@@ -116,7 +126,10 @@ pub(super) struct OrderPage {
     can_cancel: bool,
     can_manage: bool,
     can_approve: bool,
-    policy: Option<i64>,
+    policy: Option<Submission>,
+    can_view_requests: bool,
+    printing: bool,
+    buyer: String,
     email: crate::order_email::Last,
     can_manage_suppliers: bool,
     pending: Option<Pending>,
@@ -146,6 +159,9 @@ impl OrderPage {
             can_manage: false,
             can_approve: false,
             policy: None,
+            can_view_requests: false,
+            printing: false,
+            buyer: String::new(),
             email: Default::default(),
             can_manage_suppliers: false,
             pending: None,
@@ -215,6 +231,7 @@ impl OrderPage {
             Some(order) => capabilities_in(db, scope, order.company_id).await?,
             None => Default::default(),
         };
+        self.can_view_requests = grants.contains(crate::VIEW_REQUESTS);
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
@@ -262,12 +279,17 @@ impl OrderPage {
         self.today = super::today(db, scope.tenant(), company).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
-        let policy_company = self
+        let policy_order = self
             .order
             .as_ref()
-            .filter(|o| self.can_manage && Self::submittable(o))
-            .map(|o| o.company_id);
+            .filter(|o| self.can_manage && Self::submittable(o));
         if let Some(o) = &self.order {
+            if self.printing {
+                self.buyer = bilibi_company::identity(&**db.get().await?, scope, o.company_id)
+                    .await?
+                    .ok_or(Error::NotFound)?
+                    .display_name;
+            }
             self.email = if o.status == OrderStatus::Approved {
                 crate::order_email::last(&**db.get().await?, scope.tenant(), o).await?
             } else {
@@ -313,10 +335,10 @@ impl OrderPage {
             self.draft_edit = None;
             self.amendment = None;
         }
-        if let Some(company_id) = policy_company {
+        if let Some(order) = policy_order {
             let c = db.get_mut_to_read().await?;
             let tx = c.transaction().await?;
-            match crate::order_approval::policy_on(&tx, scope, company_id).await {
+            match crate::order_approval::submission(&tx, scope, order).await {
                 Ok(id) => self.policy = Some(id),
                 Err(Error::Forbidden) => {}
                 Err(_) => self
@@ -339,6 +361,10 @@ impl OrderPage {
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type") {
+            "print_order" | "close_print" => {
+                self.printing = text(payload, "type") == "print_order";
+                return Ok(true);
+            }
             "lines_grid" => self.lines.event(payload)?,
             "history_grid" => self.history.event(payload)?,
             "amendments_grid" => self.amendments.event(payload)?,
@@ -404,6 +430,30 @@ impl OrderPage {
                         .await;
                         tx.commit().await?;
                         match review {
+                            Ok(quote) if quote.ask => {
+                                let mut input = super::calls::action(
+                                    order.company_id,
+                                    "order_id",
+                                    order.id,
+                                    None,
+                                );
+                                input["expected"] = json!(quote.expected);
+                                match super::calls::submit(
+                                    db,
+                                    &self.core,
+                                    scope,
+                                    credential,
+                                    "transition",
+                                    crate::agent_operations::orders::SUBMIT,
+                                    input,
+                                )
+                                .await?
+                                {
+                                    Ok(_) => self.flash.success("Order sent for approval."),
+                                    Err(message) => self.flash.error(message),
+                                }
+                                return Ok(true);
+                            }
                             Ok(quote) => (
                                 Action::Submit {
                                     requires_approval: quote.requires_approval,
@@ -515,7 +565,30 @@ impl OrderPage {
     }
     pub(super) fn render(&self) -> Result<String> {
         let mut back = Html::EMPTY;
-        back.push(&self.email_button()?);
+        if let Some(order) = &self.order {
+            if self.printing {
+                if let Ok(details) = crate::order_email::details(order) {
+                    return PrintOrder {
+                        buyer: &self.buyer,
+                        supplier: supplier(order),
+                        status: super::orders::label(order.status.as_str()),
+                        details,
+                    }
+                    .render()
+                    .map_err(|_| Error::Internal);
+                }
+            }
+            back.push(&self.submit_button(order)?);
+            back.push(&self.email_button()?);
+            if crate::order_email::figures_valid(order) {
+                back.push(&render(&Button {
+                    id: "order-print",
+                    event: "print_order",
+                    body: Html::text("Print"),
+                    ..Button::default()
+                })?);
+            }
+        }
         if let Some(approval_id) = self.order.as_ref().and_then(|o| o.approval_request_id) {
             back.push(&render(&Button {
                 id: "order-open-approval",

@@ -97,7 +97,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     actions: Html,
     creating: bool,
-    fields: Vec<Field>,
+    fields: Vec<Html>,
     notes: Field,
     custom: Vec<Html>,
     item_ref_suggestions: Vec<String>,
@@ -114,6 +114,7 @@ pub(super) struct Orders {
     rows_changed: bool,
     can_manage: bool,
     can_manage_rules: bool,
+    currency: Combobox,
     creating: bool,
     framed: bool,
     form: HashMap<String, String>,
@@ -165,6 +166,7 @@ impl Orders {
             rows_changed: true,
             can_manage: false,
             can_manage_rules: false,
+            currency: Combobox::default(),
             creating: false,
             framed,
             form: HashMap::new(),
@@ -267,6 +269,17 @@ impl Orders {
             self.taxes.clear();
             self.agreements.clear();
             return Ok(());
+        }
+        if self.currency.options.is_empty() {
+            self.currency = crate::request_approval::currencies()?
+                .combobox(
+                    &**db.get().await?,
+                    scope,
+                    "order-currency",
+                    "order[currency_code]",
+                    "Currency",
+                )
+                .await?;
         }
         let writable: Vec<i64> = self
             .companies
@@ -412,6 +425,7 @@ impl Orders {
                     currency_code: value("order[currency_code]"),
                     reference: value("order[reference]"),
                     notes: value("order[notes]"),
+                    deliver_to: value("order[deliver_to]"),
                     expected_on: value("order[expected_on]"),
                     lines,
                     charges: Vec::new(),
@@ -484,28 +498,27 @@ impl Orders {
             ));
         company_combo.attrs.required = true;
         let company = render(&company_combo)?;
-        let mut supplier_field = field("supplier_id", "Supplier")
-            .required()
-            .kind(InputKind::Select)
-            .prompt("Choose a supplier")
+        let mut supplier = Combobox::new("order-supplier", "order[supplier_id]")
+            .label("Supplier")
+            .value(value("order[supplier_id]"))
             .options(
                 self.suppliers
                     .iter()
-                    .map(|s| Choice::new(&s.name, s.id.to_string()))
+                    .map(|s| Choice::new(&s.name, s.id.to_string()).detail(&s.code))
                     .collect(),
             );
+        supplier.attrs.required = true;
         if self.suppliers.is_empty() {
-            supplier_field =
-                supplier_field.hint("No active supplier yet, so add one in Suppliers.");
+            supplier = supplier.hint("Add an active supplier in Suppliers.");
         }
+        let mut currency = self.currency.clone().value(value("order[currency_code]"));
+        currency.attrs.required = true;
         let fields = vec![
-            supplier_field,
-            field("currency_code", "Currency")
-                .required()
-                .attr("maxlength", "3")
-                .hint("Three letters, fixed once the order leaves draft."),
-            field("reference", "Supplier reference"),
-            field("expected_on", "Expected delivery").kind(InputKind::Date),
+            render(&supplier)?,
+            render(&currency)?,
+            render(&field("reference", "Supplier reference"))?,
+            render(&field("deliver_to", "Deliver to").attr("maxlength", "500"))?,
+            render(&field("expected_on", "Expected delivery").kind(InputKind::Date))?,
         ];
         let today = self.today.to_string();
         let currency = value("order[currency_code]");

@@ -1,0 +1,17 @@
+{% import "components.html" as ui %}
+<div data-shared-ui>
+{% call ui::page(id="order-print-preview",variant=bilibi_ui::PageVariant::Detail) %}
+<div class="mx-auto max-w-3xl space-y-4">
+<div data-print-hide class="flex flex-wrap items-center gap-2">
+<span data-print-button>{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary,button_type="button") %}Print{% endcall %}</span>
+{% call ui::button(event="close_print") %}Close preview{% endcall %}
+</div>
+<article data-print-sheet class="space-y-4 rounded-md border border-line bg-white p-6">
+<h2 class="text-lg font-semibold">{{ buyer }}</h2>
+<p>Supplier: {{ supplier }}</p>
+<p>Status: {{ status }}</p>
+<p class="whitespace-pre-wrap break-words tabular-nums">{{ details }}</p>
+</article>
+</div>
+{% endcall %}
+</div>
