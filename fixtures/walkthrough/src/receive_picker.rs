@@ -494,7 +494,7 @@ pub(super) async fn run(
     )?;
     let receive_href = format!("href=\"/supply-chain/receive?order={}\"", order.id);
     let note = "Receiving records the goods for this order.";
-    let opening_html = proof.order_page(db, &kim, opening.id).await?;
+    let opening_html = proof.order_page(db, &kim, opening.order.id).await?;
     check(
         opening_html.contains("PICKER-OLD-1")
             && !opening_html.contains("order-receive-goods")
