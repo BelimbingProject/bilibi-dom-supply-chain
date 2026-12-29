@@ -1,6 +1,6 @@
 //! Purchase order detail (Bilimbi `Purchasing.Web.OrderLive`). Transitions
 //! retain their action and reason on the server until the dialog answers.
-use super::order_panels::{resolve_panels, Grid, OrderPanel, HEADER_ACTION_SLOT};
+use super::order_panels::{resolve_panels, Grid, HostedPanel, HEADER_ACTION_SLOT};
 use super::orders::{badge, supplier};
 use super::{capabilities_in, render, text, Core, Flash};
 use crate::order_approval::Submission;
@@ -145,7 +145,7 @@ pub(super) struct OrderPage {
     display: DisplayContext,
     today: jiff::civil::Date,
     custom_line: String,
-    panels: Vec<OrderPanel>,
+    panels: Vec<HostedPanel>,
     actors: HashMap<i64, String>,
 }
 impl OrderPage {
@@ -301,7 +301,16 @@ impl OrderPage {
             } else {
                 Default::default()
             };
-            self.panels = resolve_panels(db, scope, &self.core.panels, o).await?;
+            self.panels = resolve_panels(
+                db,
+                scope,
+                &self.core.panels,
+                super::ORDER_PANELS,
+                o.id,
+                o.company_id,
+                o.status.as_str(),
+            )
+            .await?;
             let ids = o
                 .events
                 .iter()
