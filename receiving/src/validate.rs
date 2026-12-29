@@ -325,11 +325,7 @@ pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> 
         "unit_weight" => "Unit weight",
         _ => "Value",
     };
-    let text = if message.ends_with(['.', '!', '?']) {
-        format!("{label}: {message}")
-    } else {
-        format!("{label} {message}.")
-    };
+    let text = bilibi_ui::summary_sentence(label, message);
     match line {
         Some(number) => format!("Line {number}: {text}"),
         None => text,

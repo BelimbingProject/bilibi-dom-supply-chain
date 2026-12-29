@@ -651,8 +651,7 @@ pub async fn run(
             return Err(Error::Internal);
         }
     }
-    let expected_no_match =
-        "No active price agreement matched this supplier, currency, item reference, and quantity; enter a unit price.";
+    let expected_no_match = "is required because no price agreement matches this line";
     match purchasing
         .create_order(
             db,

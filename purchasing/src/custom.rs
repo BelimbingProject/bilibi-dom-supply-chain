@@ -87,12 +87,10 @@ pub(crate) async fn check_store(
                         .iter()
                         .find(|field| field.key == error.field)
                         .map_or("Custom field", |field| field.label.as_str());
-                    let message = if error.message.ends_with(['.', '!', '?']) {
-                        format!("{label}: {}", error.message)
-                    } else {
-                        format!("{label} {}.", error.message)
-                    };
-                    FieldError::new("custom_fields", message)
+                    FieldError::new(
+                        "custom_fields",
+                        bilibi_ui::summary_sentence(label, &error.message),
+                    )
                 })
                 .collect()));
         }
