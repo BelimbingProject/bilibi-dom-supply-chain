@@ -29,6 +29,8 @@ pub(super) struct LineDescription {
 }
 
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
+const RECEIVING_VIEW: &str = "supply-chain.receiving.view";
+const RECEIVING_MANAGE_RECEIPTS: &str = "supply-chain.receiving.receipts.manage";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Submit { requires_approval: bool },
@@ -126,6 +128,7 @@ pub(super) struct OrderPage {
     can_cancel: bool,
     can_manage: bool,
     can_approve: bool,
+    can_receive: bool,
     policy: Option<Submission>,
     can_view_requests: bool,
     printing: bool,
@@ -158,6 +161,7 @@ impl OrderPage {
             can_cancel: false,
             can_manage: false,
             can_approve: false,
+            can_receive: false,
             policy: None,
             can_view_requests: false,
             printing: false,
@@ -235,6 +239,8 @@ impl OrderPage {
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.can_manage = grants.contains(MANAGE_ORDERS);
         self.can_approve = grants.contains(APPROVE_ORDERS);
+        self.can_receive =
+            grants.contains(RECEIVING_VIEW) && grants.contains(RECEIVING_MANAGE_RECEIPTS);
         self.can_cancel = grants.contains(crate::CANCEL_ORDERS)
             && self.order.as_ref().is_some_and(|o| {
                 if crate::order_lifecycle::had_approver_decision(o) {

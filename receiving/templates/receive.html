@@ -18,6 +18,9 @@
 <p class="text-sm text-ink-muted">{{ note }}</p>
 </div>
 {%- endif %}
+{%- if let Some(hidden) = hidden %}
+<p id="order-picker-more" class="mt-2 text-sm text-ink-muted">{{ hidden }}</p>
+{%- endif %}
 </div>
 {% endcall %}
 {%- if let Some(order) = order %}

@@ -33,6 +33,8 @@ struct View<'a> {
     picker: Html,
     /// What the empty picker says, when it has nothing to choose.
     note: Option<&'static str>,
+    /// Shown when the picker stopped at 50 and older orders still match.
+    hidden: Option<&'static str>,
     actions: Html,
     order: Option<&'a ReceiptSource>,
     editor: Html,
@@ -45,6 +47,8 @@ pub(super) struct Receive {
     order: Option<ReceiptSource>,
     orders: Vec<ReceivableOrder>,
     has_matches: bool,
+    /// The blank or searched list stopped before every matching order.
+    more_orders: bool,
     /// No company where the reader may receive against orders.
     no_companies: bool,
     /// The order read was refused or the company was gone.
@@ -69,6 +73,7 @@ impl Receive {
             order: None,
             orders: vec![],
             has_matches: false,
+            more_orders: false,
             no_companies: false,
             read_failed: false,
             listable_company: None,
@@ -141,11 +146,12 @@ impl Receive {
                 .await?
                 .to_string()
         };
-        // At most 50 matches. The order already open stays a choice even
-        // when the search would leave it out.
+        // Ask for one past the 50 shown. The extra row means older orders
+        // are hidden until a search. The order already open stays a choice
+        // even when the search would leave it out.
         self.read_failed = false;
         let mut orders = match p
-            .receivable_orders(db, scope, &order_companies, &self.order_search, 50)
+            .receivable_orders(db, scope, &order_companies, &self.order_search, 51)
             .await
         {
             Ok(list) => list,
@@ -155,6 +161,10 @@ impl Receive {
             }
             Err(e) => return Err(e),
         };
+        self.more_orders = orders.len() > 50;
+        if self.more_orders {
+            orders.truncate(50);
+        }
         self.has_matches = !orders.is_empty();
         if let Some(order) = &self.order {
             if !orders.iter().any(|choice| choice.id == order.id) {
@@ -354,6 +364,9 @@ impl Receive {
             can_manage: self.can_manage,
             picker,
             note,
+            hidden: self.more_orders.then_some(
+                "Older orders are hidden until you search by number, reference or supplier.",
+            ),
             actions,
             order: self.order.as_ref(),
             editor,

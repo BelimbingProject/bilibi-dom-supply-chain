@@ -270,6 +270,24 @@ impl OrderPage {
                 });
                 Ok(())
             };
+        let mut receiving_note = None;
+        if !o.opening && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived) {
+            if self.can_receive {
+                let href = format!("/supply-chain/receive?order={}", o.id);
+                buttons.insert(
+                    0,
+                    render(&Button {
+                        id: "order-receive-goods",
+                        href: &href,
+                        variant: ButtonVariant::Primary,
+                        body: Html::text("Receive goods"),
+                        ..Button::default()
+                    })?,
+                );
+            } else {
+                receiving_note = Some("Receiving records the goods for this order.");
+            }
+        }
         if self.can_manage && matches!(o.status, OrderStatus::Sent | OrderStatus::PartiallyReceived)
         {
             add("order-close", "Close", Action::Close, "Closing reason")?;
@@ -293,15 +311,18 @@ impl OrderPage {
             )?;
         }
         let forbidden = !self.can_manage && !self.can_approve && !final_status;
-        if buttons.is_empty() && forms.is_empty() && !final_status && !forbidden {
+        let show_row = !buttons.is_empty() || !forms.is_empty() || final_status || forbidden;
+        if !show_row && receiving_note.is_none() {
             return Ok(Html::EMPTY);
         }
         render(&Actions {
             contact,
+            receiving_note,
             buttons,
             forms,
             final_status: final_status.then(|| label(o.status.as_str()).to_lowercase()),
             forbidden,
+            show_row,
         })
     }
 

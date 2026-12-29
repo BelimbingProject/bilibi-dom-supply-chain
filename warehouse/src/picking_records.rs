@@ -233,7 +233,7 @@ pub(crate) async fn locked(
     Ok(Some(list))
 }
 
-async fn load_lines<C: GenericClient + Sync>(
+pub(crate) async fn load_lines<C: GenericClient + Sync>(
     client: &C,
     tenant: i64,
     ids: &[i64],

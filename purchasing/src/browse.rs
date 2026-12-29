@@ -359,9 +359,10 @@ impl Purchasing {
     }
 
     /// Non-opening sent and partially received orders for the receive form. A
-    /// blank search returns the newest `limit` (1 to 50). A search matches
+    /// blank search returns the newest `limit` (1 to 51). A search matches
     /// order number, reference, supplier name or supplier code across every
-    /// such order, still at most `limit` rows. Requires purchasing view or receipt authority.
+    /// such order, still at most `limit` rows. The receive page asks for 51
+    /// and shows 50 when the extra row is present. Requires purchasing view or receipt authority.
     pub async fn receivable_orders(
         &self,
         db: &Db,
@@ -370,7 +371,7 @@ impl Purchasing {
         search: &str,
         limit: i64,
     ) -> Result<Vec<ReceivableOrder>> {
-        if !(1..=50).contains(&limit) {
+        if !(1..=51).contains(&limit) {
             return Err(Error::Invalid);
         }
         if companies.is_empty() {

@@ -1,6 +1,6 @@
 //! Transfer orders list, In-transit view, New transfer order modal and Default
 //! in-transit location modal.
-use super::lists::columns;
+use super::lists::{browse, columns};
 use super::order_form::{
     build_header_fields, build_line_rows, build_new_order, company_select, read_draft_form,
     DraftLine, DraftLineRow,
@@ -9,14 +9,11 @@ use super::orders_view::{
     parse, render_in_transit_table, render_orders_table, status_choices, ListViewContext,
 };
 use super::{
-    address, allowed_companies, capabilities, company_choices, or_empty, pick_company, render,
-    text, CompanyName, Core, Flash,
+    address, allowed_companies, capabilities, company_choices, or_page, pick_company, render, text,
+    CompanyName, Core, Flash,
 };
 use crate::contributions::ORDERS_PATH;
-use crate::{
-    InTransitLot, InTransitQuery, TransferOrder, TransferOrderQuery, TransferStatus, CONFIGURE,
-    MANAGE, VIEW,
-};
+use crate::{InTransitLot, TransferOrder, TransferStatus, CONFIGURE, MANAGE, VIEW};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -62,7 +59,9 @@ pub(super) struct Orders {
     company_query: Option<String>,
     company_search: String,
     orders: Vec<TransferOrder>,
+    orders_total: i64,
     in_transit: Vec<InTransitLot>,
+    transit_total: i64,
     creating: bool,
     create_form: HashMap<String, String>,
     create_company: Option<i64>,
@@ -127,7 +126,9 @@ impl Orders {
             company_query: query.get("company").cloned(),
             company_search: String::new(),
             orders: Vec::new(),
+            orders_total: 0,
             in_transit: Vec::new(),
+            transit_total: 0,
             creating: false,
             create_form: HashMap::new(),
             create_company: None,
@@ -213,34 +214,30 @@ impl Orders {
             Some(id) => vec![id],
             None => allowed,
         };
-        self.orders = or_empty(
-            w.list_transfer_orders_in(
-                db,
-                scope,
-                &listed,
-                TransferOrderQuery {
-                    status: TransferStatus::parse(self.status_filter()),
-                    limit: crate::MAX_LIMIT,
-                },
-            )
-            .await,
-        )?;
-        self.in_transit = or_empty(
-            w.list_in_transit_in(
-                db,
-                scope,
-                &listed,
-                InTransitQuery {
-                    limit: crate::MAX_LIMIT,
-                    ..InTransitQuery::default()
-                },
-            )
-            .await,
-        )?;
+        let browse = browse(&self.list);
         if self.view() == "in_transit" {
+            self.orders.clear();
+            self.orders_total = 0;
+            let transit = or_page(w.page_in_transit(db, scope, &listed, &browse).await)?;
+            self.transit_total = transit.total;
+            self.in_transit = transit.rows;
             self.transit_columns
                 .load(&self.in_transit, |row| row.shipment_line_id.to_string());
         } else {
+            self.in_transit.clear();
+            self.transit_total = 0;
+            let orders = or_page(
+                w.page_transfer_orders(
+                    db,
+                    scope,
+                    &listed,
+                    TransferStatus::parse(self.status_filter()),
+                    &browse,
+                )
+                .await,
+            )?;
+            self.orders_total = orders.total;
+            self.orders = orders.rows;
             self.order_columns
                 .load(&self.orders, |row| row.id.to_string());
         }
@@ -287,16 +284,15 @@ impl Orders {
                         .map_err(Error::refused)?,
                 ) {
                     self.list.next_sort(&column);
+                    self.rows_changed = true;
                 }
             }
             "sort" => {
-                self.rows_changed = false;
                 if !self.list.next_sort(text(payload, "sort")) {
                     return Err(Error::Invalid);
                 }
             }
             "page" => {
-                self.rows_changed = false;
                 self.list
                     .put_page(payload.get("page").and_then(Value::as_str));
             }
@@ -633,9 +629,19 @@ impl Orders {
                 company_name: &company_lookup,
             };
             if view == "in_transit" {
-                render_in_transit_table(&mut ctx, &self.transit_columns, &self.in_transit)?
+                render_in_transit_table(
+                    &mut ctx,
+                    &self.transit_columns,
+                    &self.in_transit,
+                    u64::try_from(self.transit_total.max(0)).unwrap_or(0),
+                )?
             } else {
-                render_orders_table(&mut ctx, &self.order_columns, &self.orders)?
+                render_orders_table(
+                    &mut ctx,
+                    &self.order_columns,
+                    &self.orders,
+                    u64::try_from(self.orders_total.max(0)).unwrap_or(0),
+                )?
             }
         };
 

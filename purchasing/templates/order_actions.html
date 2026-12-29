@@ -1,9 +1,10 @@
 {# Bilimbi Purchasing.Web.OrderLive actions; separate decision forms carry their verb. #}
 {% import "components.html" as ui %}{% import "forms.html" as forms %}
 {% if let Some((field,save)) = contact %}<form id="order-supplier-email" data-event="supplier_email" class="flex flex-wrap items-center gap-2">{% call forms::input(field=field) %}{% endcall %}{{ save }}</form>{% endif %}
-<div class="mt-3 flex flex-wrap items-center gap-2">
+{% if let Some(note) = receiving_note %}<p id="order-receiving-note" class="text-sm text-ink-muted">{{ note }}</p>{% endif %}
+{% if show_row %}<div class="mt-3 flex flex-wrap items-center gap-2">
 {% for button in buttons %}{{ button }}{% endfor %}
 {% for item in forms %}<form id="{{ item.id }}" data-event="transition" class="flex flex-wrap items-center gap-1">{% call forms::input(field=item.action) %}{% endcall %}{% call forms::input(field=item.reason) %}{% endcall %}{{ item.button }}</form>{% endfor %}
 {% if let Some(status) = final_status %}<p id="order-final" class="text-sm text-ink-muted">This order is {{ status }}.</p>{% endif %}
 {% if forbidden %}<p id="order-actions-forbidden" class="text-sm text-ink-muted">{{ bilibi_ui::forbidden("change purchase orders") }}</p>{% endif %}
-</div>
+</div>{% endif %}

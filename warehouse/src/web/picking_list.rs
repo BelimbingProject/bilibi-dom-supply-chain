@@ -16,7 +16,7 @@ use super::record_actions::{
 use super::{capabilities, or_none, packing_address, picking_badge, render, text, Core, Flash};
 use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::PICKING_LISTS_PATH;
-use crate::{PackingList, PackingListQuery, PickingList, PickingStatus, PICK, PICKING_MANAGE};
+use crate::{PackingList, PickingList, PickingStatus, PICK, PICKING_MANAGE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -214,16 +214,7 @@ impl PickingListPage {
             self.packings = self
                 .core
                 .warehouse
-                .list_packing_lists(
-                    db,
-                    scope,
-                    cid,
-                    PackingListQuery {
-                        status: None,
-                        picking_list_id: Some(list.id),
-                        limit: crate::MAX_LIMIT,
-                    },
-                )
+                .packing_lists_for_picking(db, scope, cid, list.id)
                 .await?;
             self.lines_grid
                 .columns

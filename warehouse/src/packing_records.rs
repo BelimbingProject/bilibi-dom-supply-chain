@@ -150,6 +150,37 @@ pub(crate) async fn list_in<C: GenericClient + Sync>(
             ],
         )
         .await?;
+    attach_packages(client, tenant, rows).await
+}
+
+/// Every packing list on one picking list. The detail grid shows them all,
+/// so this read is not cut at the agent list cap.
+pub(crate) async fn list_for_picking<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    company: i64,
+    picking_list_id: i64,
+) -> Result<Vec<PackingList>> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {HEADER} FROM supply_chain_warehouse_packing_lists pk \
+                 JOIN supply_chain_warehouse_picking_lists p \
+                   ON p.id=pk.picking_list_id AND p.company_id=pk.company_id \
+                 WHERE pk.tenant_id=$1 AND pk.company_id=$2 AND pk.picking_list_id=$3 \
+                 ORDER BY pk.id DESC"
+            ),
+            &[&tenant, &company, &picking_list_id],
+        )
+        .await?;
+    attach_packages(client, tenant, rows).await
+}
+
+async fn attach_packages<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    rows: Vec<Row>,
+) -> Result<Vec<PackingList>> {
     let mut lists = Vec::with_capacity(rows.len());
     for row in rows {
         lists.push(header(&row)?);
@@ -231,7 +262,7 @@ pub(crate) async fn locked(
     Ok(Some(list))
 }
 
-async fn load_packages<C: GenericClient + Sync>(
+pub(crate) async fn load_packages<C: GenericClient + Sync>(
     client: &C,
     tenant: i64,
     ids: &[i64],

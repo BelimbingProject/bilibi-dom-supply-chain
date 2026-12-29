@@ -294,6 +294,22 @@ impl Warehouse {
         packing_records::list_in(&**c, scope.tenant(), companies, query).await
     }
 
+    /// Every packing list on one picking list, for the detail grid.
+    pub(crate) async fn packing_lists_for_picking(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        picking_list_id: i64,
+    ) -> Result<Vec<PackingList>> {
+        if picking_list_id < 1 {
+            return Ok(Vec::new());
+        }
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        packing_records::list_for_picking(&**c, scope.tenant(), company_id, picking_list_id).await
+    }
+
     pub async fn get_packing_list(
         &self,
         db: &Db,

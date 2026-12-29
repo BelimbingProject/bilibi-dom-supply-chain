@@ -1,5 +1,5 @@
 //! Table rendering for Transfer orders and In-transit views.
-use super::lists::{sort, TwoLineCell};
+use super::lists::TwoLineCell;
 use super::{address, badge, format_date, render};
 use crate::contributions::TRANSFER_ORDER_RECORD_KIND;
 use crate::{InTransitLot, TransferOrder};
@@ -7,7 +7,8 @@ use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
     list_state::ParamNames, Button, ButtonVariant, Choice, EmptyState, Filter, FlexRow, FlexTable,
-    Html, ListColumns, ListSpec, ListState, Pagination, RecordLink, RowMode, SortDir, TableEmpty,
+    Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink, RowMode, SortDir,
+    TableEmpty,
 };
 use rust_decimal::Decimal;
 use std::{
@@ -106,48 +107,14 @@ pub(super) fn render_orders_table(
     ctx: &mut ListViewContext<'_>,
     columns: &ListColumns,
     orders: &[TransferOrder],
+    total: u64,
 ) -> Result<Html> {
     let compact = columns.mode() == RowMode::Compact;
     let needle = ctx.needle;
-    let mut filtered: Vec<&TransferOrder> = orders
-        .iter()
-        .filter(|o| {
-            needle.is_empty()
-                || format!("to-{}", o.transfer_number).contains(needle)
-                || o.transfer_number.to_string().contains(needle)
-                || o.source_location_code.to_lowercase().contains(needle)
-                || o.destination_location_code.to_lowercase().contains(needle)
-                || o.in_transit_location_code
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-                || o.reference
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-        })
-        .collect();
-    sort(&mut filtered, ctx.list, |a, b, col| match col {
-        "company" => (ctx.company_name)(a.company_id).cmp((ctx.company_name)(b.company_id)),
-        "route" => a.source_location_code.cmp(&b.source_location_code).then(
-            a.destination_location_code
-                .cmp(&b.destination_location_code),
-        ),
-        "expected" => a.expected_ship_on.cmp(&b.expected_ship_on),
-        "lines" => a.lines.len().cmp(&b.lines.len()),
-        "in_transit" => {
-            let ta: Decimal = a.lines.iter().map(|l| l.in_transit_quantity()).sum();
-            let tb: Decimal = b.lines.iter().map(|l| l.in_transit_quantity()).sum();
-            ta.cmp(&tb)
-        }
-        "status" => a.status.as_str().cmp(b.status.as_str()),
-        _ => a.transfer_number.cmp(&b.transfer_number),
-    });
-    let page = ctx.list.paginate(&filtered);
-    let rows = page
-        .entries
+    ctx.list
+        .clamp_to_last_page(total.div_ceil(ctx.list.page_size.max(1)), true);
+    let counts = PageCounts::new(ctx.list.page, ctx.list.page_size, total);
+    let rows = orders
         .iter()
         .map(|o| {
             let in_transit: Decimal = o.lines.iter().map(|l| l.in_transit_quantity()).sum();
@@ -191,7 +158,7 @@ pub(super) fn render_orders_table(
 
     let mut table = FlexTable::new("warehouse-orders-table", columns.flex_columns(), rows)
         .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir)
-        .pagination(Pagination::new("warehouse-pager", page.counts, &PAGE_SIZES));
+        .pagination(Pagination::new("warehouse-pager", counts, &PAGE_SIZES));
     table.event = "orders_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -199,7 +166,7 @@ pub(super) fn render_orders_table(
     table.caption = "Transfer orders";
     table.framed = false;
     table.actions = false;
-    if page.entries.is_empty() {
+    if orders.is_empty() {
         let empty_action = if !needle.is_empty() || ctx.status_filter != "all" {
             Some(render(&Button {
                 id: "warehouse-clear-filters",
@@ -240,38 +207,12 @@ pub(super) fn render_in_transit_table(
     ctx: &mut ListViewContext<'_>,
     columns: &ListColumns,
     in_transit: &[InTransitLot],
+    total: u64,
 ) -> Result<Html> {
-    let needle = ctx.needle;
-    let mut filtered: Vec<&InTransitLot> = in_transit
-        .iter()
-        .filter(|r| {
-            needle.is_empty()
-                || format!("to-{}", r.transfer_number).contains(needle)
-                || r.item_ref.to_lowercase().contains(needle)
-                || r.lot_code
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(needle)
-                || r.source_location_code.to_lowercase().contains(needle)
-                || r.in_transit_location_code.to_lowercase().contains(needle)
-                || r.destination_location_code.to_lowercase().contains(needle)
-        })
-        .collect();
-    sort(&mut filtered, ctx.list, |a, b, col| match col {
-        "company" => (ctx.company_name)(a.company_id).cmp((ctx.company_name)(b.company_id)),
-        "shipment" => a.shipment_number.cmp(&b.shipment_number),
-        "item" => a.item_ref.cmp(&b.item_ref),
-        "lot" => a.lot_code.cmp(&b.lot_code),
-        "route" => a.in_transit_location_code.cmp(&b.in_transit_location_code),
-        "shipped" => a.shipped_quantity.cmp(&b.shipped_quantity),
-        "received" => a.received_quantity.cmp(&b.received_quantity),
-        "in_transit" => a.in_transit_quantity.cmp(&b.in_transit_quantity),
-        _ => a.transfer_number.cmp(&b.transfer_number),
-    });
-    let page = ctx.list.paginate(&filtered);
-    let rows = page
-        .entries
+    ctx.list
+        .clamp_to_last_page(total.div_ceil(ctx.list.page_size.max(1)), true);
+    let counts = PageCounts::new(ctx.list.page, ctx.list.page_size, total);
+    let rows = in_transit
         .iter()
         .map(|r| {
             Ok(FlexRow::new(r.shipment_line_id.to_string())
@@ -323,7 +264,7 @@ pub(super) fn render_in_transit_table(
 
     let mut table = FlexTable::new("warehouse-in-transit-table", columns.flex_columns(), rows)
         .sorted(ctx.list.sort_by.as_deref(), ctx.list.sort_dir)
-        .pagination(Pagination::new("warehouse-pager", page.counts, &PAGE_SIZES));
+        .pagination(Pagination::new("warehouse-pager", counts, &PAGE_SIZES));
     table.event = "orders_grid";
     table.sort_event = "sort";
     table.zoom = columns.zoom;
@@ -331,7 +272,7 @@ pub(super) fn render_in_transit_table(
     table.caption = "In transit";
     table.framed = false;
     table.actions = false;
-    if page.entries.is_empty() {
+    if in_transit.is_empty() {
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "Nothing in transit",
             "Shipped transfer quantities waiting for receipt appear here.",
