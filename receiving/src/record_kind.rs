@@ -90,10 +90,10 @@ static GRID: GridContribution = GridContribution {
         TABLE,
         "Goods receipts",
         VIEW,
-        Source::tenant(
-            "SELECT id, receipt_number::text AS number
+        Source::company(
+            "SELECT id, company_id, receipt_number::text AS number
              FROM supply_chain_receiving_receipts
-             WHERE tenant_id=$1 AND ($2::bigint=0 OR company_id IN (
+             WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (
                  SELECT d.company_id FROM user_desks d
                  JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id
                  WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL
@@ -101,8 +101,9 @@ static GRID: GridContribution = GridContribution {
         ),
         "id",
         &[
-            Field::new("id", "ID", FieldType::Integer),
-            Field::new("number", "Receipt number", FieldType::String),
+            Field::new("id", "ID", FieldType::Integer).protected(),
+            Field::new("company_id", "Company ID", FieldType::Integer).protected(),
+            Field::new("number", "Receipt number", FieldType::String).protected(),
         ],
     )
     .label_field("number")
