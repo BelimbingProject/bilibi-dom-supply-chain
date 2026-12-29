@@ -93,20 +93,9 @@ jobs:
       # Discovery, committed CSS, Cargo.lock pinning, fmt, clippy -D warnings,
       # the locked release build, migrate, seed-production, and GET /.
       - name: Run the mounted gates
-        env:
-          DOMAIN_CI_BUILD: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fm/receipts-draft-editable' && 'check' || 'release' }}
         run: ./scripts/domain-ci.sh
 
       # The gates change only the composition files and Cargo.lock; the
       # container repository itself must stay untouched.
       - name: Verify the gates left the container clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code
-
-      - name: Package the mounted app for the draft editor browser review
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fm/receipts-draft-editable'
-        uses: actions/upload-artifact@v4
-        with:
-          name: draft-editor-app
-          path: bilibi/target/debug/bilibi-web
-          retention-days: 1
-          if-no-files-found: error
