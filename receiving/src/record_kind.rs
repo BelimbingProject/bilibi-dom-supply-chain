@@ -91,7 +91,7 @@ static GRID: GridContribution = GridContribution {
         "Goods receipts",
         VIEW,
         Source::company(
-            "SELECT id, company_id, receipt_number::text AS number
+            "SELECT id, company_id, ('Goods receipt #' || receipt_number::text) AS label
              FROM supply_chain_receiving_receipts
              WHERE tenant_id=$1 AND company_id=$3 AND ($2::bigint=0 OR company_id IN (
                  SELECT d.company_id FROM user_desks d
@@ -103,10 +103,10 @@ static GRID: GridContribution = GridContribution {
         &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::new("company_id", "Company ID", FieldType::Integer).protected(),
-            Field::new("number", "Receipt number", FieldType::String).protected(),
+            Field::new("label", "Goods receipt", FieldType::String).protected(),
         ],
     )
-    .label_field("number")
+    .label_field("label")
     .record_types(&[RECEIPT_KIND])],
     record_fields: &[],
     links: &[],
