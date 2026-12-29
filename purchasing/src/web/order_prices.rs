@@ -90,27 +90,29 @@ pub(super) fn unit_price_guidance(
     currency: &str,
     item_ref: &str,
     quantity: &str,
+    entered: &str,
     today: &str,
 ) -> (Option<String>, String) {
     if let Some(matched) = match_agreement(agreements, currency, item_ref, quantity, today) {
         let price = super::format_price(matched.unit_price);
         return (
             Some(format!("Agreed: {price} {}", matched.currency_code)),
-            format!(
-                "Agreed price: {price} {} (leave blank to use it).",
-                matched.currency_code
-            ),
+            if entered.trim().is_empty() {
+                "Leave blank to use the agreed price.".into()
+            } else {
+                format!("Agreed price: {price} {}", matched.currency_code)
+            },
         );
+    }
+    if !entered.trim().is_empty() {
+        return (None, String::new());
     }
     let has_qty = Decimal::from_str_exact(quantity.trim())
         .ok()
         .is_some_and(|value| value > Decimal::ZERO);
     if has_supplier && !item_ref.trim().is_empty() && valid_currency(currency).is_some() && has_qty
     {
-        return (
-            None,
-            "No active price agreement matches, so enter a unit price.".into(),
-        );
+        return (None, "Enter a price for this item.".into());
     }
     (
         None,

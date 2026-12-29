@@ -139,7 +139,9 @@ pub(crate) async fn validate_lines(
         let quantity_ok = parsed_quantity.is_ok();
         let line_quantity = checks.take_line(number, parsed_quantity);
         let (price, agreement) = if line.unit_price.trim().is_empty()
-            || (matches!(source, LineSource::Estimates) && external_item_ref.is_some())
+            || (matches!(source, LineSource::Estimates)
+                && ask.is_some()
+                && external_item_ref.is_some())
         {
             match (ask, external_item_ref.as_deref()) {
                 (Some(ask), Some(item)) if quantity_ok => {

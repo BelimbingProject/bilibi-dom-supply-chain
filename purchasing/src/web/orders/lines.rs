@@ -121,6 +121,7 @@ pub(in super::super) fn draft_order_lines(
                 currency,
                 &lines.value(form, row, "external_item_ref"),
                 &lines.value(form, row, "quantity"),
+                &lines.value(form, row, "unit_price"),
                 today,
             );
             let control = control.attr("inputmode", "decimal").hint(hint);

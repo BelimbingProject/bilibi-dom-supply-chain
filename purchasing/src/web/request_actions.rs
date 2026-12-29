@@ -374,7 +374,7 @@ impl RequestActions {
                 .id(format!("order-from-{id}-currency"))
                 .aria_label("Currency")
                 .placeholder("Currency")
-                .wrapper_class("w-32")
+                .wrapper_class("w-72 max-w-full")
                 .value(request.currency_code.clone().unwrap_or_default());
             currency.attrs.required = true;
             vec![

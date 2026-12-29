@@ -262,6 +262,9 @@ impl Checks {
 
 /// Formats one field error into reader-facing copy without doubling terminal punctuation.
 pub(crate) fn format_field_error(error: &FieldError) -> String {
+    if error.field == "supplier_id" && error.message == BLANK {
+        return "Choose a supplier.".into();
+    }
     let field = error.field.replace('_', " ");
     let label = match error.line {
         Some(_) => format!("Lines {field}"),
