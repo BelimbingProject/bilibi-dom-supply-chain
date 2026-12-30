@@ -17,10 +17,12 @@ use bilibi_ports::{PortError, Ports};
 use bilibi_session::Sessions;
 use bilibi_supply_chain_warehouse::{
     ConfirmPickInput, NewPackingList, NewPackingPackage, NewPackingPackageLine, NewPickAllocation,
-    NewPickingList, NewPickingListLine, Outcome, PickingListChanges, Warehouse, SERVICE,
+    NewPickingList, NewPickingListLine, Outcome, PickingListChanges, PickingStatus, Refusal,
+    Warehouse, SERVICE,
 };
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{collections::HashMap, time::Duration};
 
@@ -161,6 +163,58 @@ async fn queue(ctx: &WalkthroughContext, db: &mut Db, worker: &Scope) -> Result<
             query: &HashMap::from([("tab".to_string(), "orders".to_string())]),
             body: &[],
             framed: false,
+        })
+        .await?
+        .html)
+}
+
+async fn open_picking_page(
+    ctx: &WalkthroughContext,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    id: i64,
+) -> Result<(Box<dyn LiveState<Scope, Error>>, String)> {
+    let mut page = ctx
+        .services
+        .get::<PageService<Scope, Error>>("supply_chain/warehouse.pages")?
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "picking_list",
+            scope: Some(scope),
+            path: &HashMap::from([("id".to_string(), id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    Ok((page, html))
+}
+
+async fn live_event(
+    page: &mut Box<dyn LiveState<Scope, Error>>,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    event: Value,
+) -> Result<String> {
+    Ok(page
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(&event),
         })
         .await?
         .html)
@@ -471,6 +525,194 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
     ));
     println!(
         "Only the partial balance was offered. No new, edited or confirmed pick after shipping."
+    );
+
+    let stuck_order = sales.order(db, &wh, &worker).await?;
+    let stuck = saved(
+        wh.create_picking_list(
+            db,
+            &worker,
+            COMPANY,
+            &draft(stuck_order, vec![line(1, "10")]),
+        )
+        .await?,
+    );
+    let stuck_line = stuck.lines[0].id;
+    let stuck_picked = saved(
+        wh.confirm_pick(db, &worker, COMPANY, stuck.id, &pick(stuck_line, "3"))
+            .await?,
+    );
+    let stuck_pack = saved(
+        wh.create_packing_list(
+            db,
+            &worker,
+            COMPANY,
+            &NewPackingList {
+                picking_list_id: stuck.id,
+                packages: vec![NewPackingPackage {
+                    package_type: "Carton".into(),
+                    lines: vec![NewPackingPackageLine {
+                        picking_allocation_id: stuck_picked.allocations[0].id,
+                        quantity: "3".into(),
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await?,
+    );
+    saved(
+        wh.complete_packing_list(db, &worker, COMPANY, stuck_pack.id)
+            .await?,
+    );
+    assert!(matches!(
+        wh.cancel_picking_list(db, &worker, COMPANY, stuck.id, "Already shipped")
+            .await?,
+        Outcome::Refused(Refusal::ActivePackingListExists)
+    ));
+    let manual_rest = sales
+        .write(
+            db,
+            "delivery.create",
+            json!({"order_id":stuck_order,"lines":[{"order_line_number":1,"quantity":"7"}]}),
+        )
+        .await?;
+    sales.ship(db, manual_rest).await?;
+    let (mut page, detail) =
+        open_picking_page(&ctx, db, &ctx.manager, &login.token, stuck.id).await?;
+    assert!(detail.contains("confirm-pick-btn"));
+    let opened = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"open_pick"}),
+    )
+    .await?;
+    assert!(
+        opened.contains("picking-confirm-dialog")
+            && opened.contains("0 pcs to pick · 7 already shipped · 7 left")
+            && opened.contains("Already shipped")
+            && !opened.contains(&format!("add-pick-row-{stuck_line}"))
+    );
+    let filled = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({
+            "type":"pick_form",
+            format!("pick[short_{stuck_line}]"):"7",
+            format!("pick[reason_{stuck_line}]"):"Already shipped"
+        }),
+    )
+    .await?;
+    assert!(filled.contains("7 short · 0 left") && !filled.contains("Reduce "));
+    let saved_page = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"save_pick"}),
+    )
+    .await?;
+    assert!(!saved_page.contains("picking-confirm-dialog"));
+    let closed = wh
+        .get_picking_list(db, &worker, COMPANY, stuck.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    assert_eq!(closed.status, PickingStatus::Packed);
+    assert_eq!(closed.lines[0].short_quantity, Decimal::from(7));
+    assert_eq!(
+        closed.lines[0].short_reason.as_deref(),
+        Some("Already shipped")
+    );
+
+    let partial = saved(
+        wh.create_picking_list(
+            db,
+            &worker,
+            COMPANY,
+            &draft(stuck_order, vec![line(2, "5")]),
+        )
+        .await?,
+    );
+    let partial_line = partial.lines[0].id;
+    let manual_part = sales
+        .write(
+            db,
+            "delivery.create",
+            json!({"order_id":stuck_order,"lines":[{"order_line_number":2,"quantity":"2"}]}),
+        )
+        .await?;
+    sales.ship(db, manual_part).await?;
+    let (mut page, detail) =
+        open_picking_page(&ctx, db, &ctx.manager, &login.token, partial.id).await?;
+    assert!(detail.contains("confirm-pick-btn"));
+    let opened = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"open_pick"}),
+    )
+    .await?;
+    assert!(
+        opened.contains("3 box to pick · 2 already shipped · 0 assigned · 5 left")
+            && opened.contains(&format!("add-pick-row-{partial_line}"))
+    );
+    let over = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"pick_form","pick[qty_0]":"4"}),
+    )
+    .await?;
+    assert!(over.contains("Only 3 box unshipped to pick"));
+    let refused = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"save_pick"}),
+    )
+    .await?;
+    assert!(refused.contains("picking-confirm-dialog"));
+    let balanced = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({
+            "type":"pick_form",
+            "pick[qty_0]":"3",
+            format!("pick[short_{partial_line}]"):"2",
+            format!("pick[reason_{partial_line}]"):"Already shipped"
+        }),
+    )
+    .await?;
+    assert!(balanced.contains("3 assigned · 2 short · 0 left") && !balanced.contains("Reduce "));
+    let saved_partial = live_event(
+        &mut page,
+        db,
+        &ctx.manager,
+        &login.token,
+        json!({"type":"save_pick"}),
+    )
+    .await?;
+    assert!(!saved_partial.contains("picking-confirm-dialog"));
+    let finished = wh
+        .get_picking_list(db, &worker, COMPANY, partial.id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    assert_eq!(finished.status, PickingStatus::Picked);
+    assert_eq!(finished.lines[0].picked_quantity, Decimal::from(3));
+    assert_eq!(finished.lines[0].short_quantity, Decimal::from(2));
+    assert_eq!(
+        finished.lines[0].short_reason.as_deref(),
+        Some("Already shipped")
     );
 
     // Leave a mixed-unit order and a partly picked sheet for browser checks.

@@ -37,6 +37,7 @@ struct Dialog<'a> {
 
 struct GroupView<'a> {
     line: &'a PickingListLine,
+    can_pick: bool,
     lots: Vec<LotView>,
     balance: String,
     shortage: Field,
@@ -66,26 +67,62 @@ pub(super) fn quantity_error(raw: &str) -> Option<String> {
 
 impl PickDraft {
     pub fn new(list: &PickingList) -> Self {
+        let mut next_key = 0;
         let groups: Vec<_> = list
             .lines
             .iter()
-            .filter(|l| l.remaining_quantity() > Decimal::ZERO)
-            .enumerate()
-            .map(|(key, line)| Group {
-                line: line.clone(),
-                lots: vec![Lot {
-                    key,
-                    ..Lot::default()
-                }],
-                shortage: String::new(),
-                reason: String::new(),
+            .filter(|l| l.outstanding() > Decimal::ZERO)
+            .map(|line| {
+                let lots = if line.remaining_quantity() > Decimal::ZERO {
+                    let key = next_key;
+                    next_key += 1;
+                    vec![Lot {
+                        key,
+                        ..Lot::default()
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Group {
+                    line: line.clone(),
+                    lots,
+                    shortage: String::new(),
+                    reason: String::new(),
+                }
             })
             .collect();
         Self {
             revision: list.revision,
-            next_key: groups.len(),
+            next_key,
             groups,
             focus: String::new(),
+        }
+    }
+
+    pub fn refresh(&mut self, list: &PickingList) {
+        if list.revision != self.revision {
+            return;
+        }
+        for group in &mut self.groups {
+            let Some(line) = list.lines.iter().find(|l| l.id == group.line.id) else {
+                continue;
+            };
+            group.line.pickable = line.pickable;
+            if group.line.remaining_quantity() > Decimal::ZERO {
+                if group.lots.is_empty() {
+                    group.lots.push(Lot {
+                        key: self.next_key,
+                        ..Lot::default()
+                    });
+                    self.next_key += 1;
+                }
+            } else if group
+                .lots
+                .iter()
+                .all(|l| l.code.trim().is_empty() && l.quantity.trim().is_empty())
+            {
+                group.lots.clear();
+            }
         }
     }
 
@@ -101,6 +138,7 @@ impl PickDraft {
             .map_err(Error::refused)?;
         for group in &mut self.groups {
             let id = group.line.id;
+            let can_pick = group.line.remaining_quantity() > Decimal::ZERO;
             if let Some(v) = fields.get(&format!("short_{id}")) {
                 group.shortage.clone_from(v);
             }
@@ -110,7 +148,7 @@ impl PickDraft {
             if event == "remove_pick_row" && group.lots.len() > 1 {
                 group.lots.retain(|lot| target != lot.key.to_string());
             }
-            let mut add = event == "add_pick_row" && target == id.to_string();
+            let mut add = can_pick && event == "add_pick_row" && target == id.to_string();
             for lot in &mut group.lots {
                 let code = format!("lot_{}", lot.key);
                 let qty = format!("qty_{}", lot.key);
@@ -122,7 +160,7 @@ impl PickDraft {
                 }
                 if let Some(v) = fields.get(&qty) {
                     lot.quantity.clone_from(v);
-                    if event == "next_pick_field" && quantity_error(v).is_none() {
+                    if can_pick && event == "next_pick_field" && quantity_error(v).is_none() {
                         add = true;
                     }
                 }
@@ -178,7 +216,7 @@ impl PickDraft {
         })
     }
 
-    pub fn dialog(&self, flash: FlashMap<'_>) -> Result<Html> {
+    fn view<'a>(&'a self, flash: FlashMap<'a>) -> Result<Dialog<'a>> {
         let mut groups = Vec::new();
         for group in &self.groups {
             let line = &group.line;
@@ -218,9 +256,12 @@ impl PickDraft {
                 });
             }
             let short = positive_quantity("quantity", &group.shortage).unwrap_or_default();
-            let remaining = line.remaining_quantity();
-            let left = remaining - assigned - short;
-            let shortage = qty(
+            let pickable = line.remaining_quantity();
+            let outstanding = line.outstanding();
+            let shipped = (outstanding - pickable).max(Decimal::ZERO);
+            let left = outstanding - assigned - short;
+            let over_pick = assigned - pickable;
+            let mut shortage = qty(
                 format!("short_{}", line.id),
                 &format!("Short quantity ({})", line.unit),
                 &group.shortage,
@@ -228,35 +269,305 @@ impl PickDraft {
             );
             let mut reason = field(format!("reason_{}", line.id), "Short reason", &group.reason)
                 .attr("maxlength", "500");
+            if shipped > Decimal::ZERO {
+                shortage = shortage.placeholder(shipped.normalize().to_string());
+                reason = reason.placeholder("Already shipped");
+            }
             if short > Decimal::ZERO && group.reason.trim().is_empty() {
                 reason.errors.push("Give a reason for the shortage.".into());
             }
+            let shipped_text = if shipped.is_zero() {
+                String::new()
+            } else {
+                format!(" · {} already shipped", format_qty(shipped))
+            };
+            let assigned_text = if pickable > Decimal::ZERO || !lots.is_empty() {
+                format!(" · {} assigned", format_qty(assigned))
+            } else {
+                String::new()
+            };
             let short_text = if short.is_zero() {
                 String::new()
             } else {
                 format!(" · {} short", format_qty(short))
             };
+            let problem = if over_pick > Decimal::ZERO && shipped > Decimal::ZERO {
+                if left < Decimal::ZERO && -left > over_pick {
+                    Some(format!(
+                        "Only {} {} unshipped to pick. Reduce picked quantities by {} {} and total quantities by {} {}.",
+                        format_qty(pickable),
+                        line.unit,
+                        format_qty(over_pick),
+                        line.unit,
+                        format_qty(-left),
+                        line.unit,
+                    ))
+                } else {
+                    Some(format!(
+                        "Only {} {} unshipped to pick. Reduce picked quantities by {} {}.",
+                        format_qty(pickable),
+                        line.unit,
+                        format_qty(over_pick),
+                        line.unit,
+                    ))
+                }
+            } else if left < Decimal::ZERO {
+                Some(format!(
+                    "Reduce the quantities by {} {}.",
+                    format_qty(-left),
+                    line.unit
+                ))
+            } else {
+                None
+            };
             groups.push(GroupView {
                 line,
+                can_pick: pickable > Decimal::ZERO,
                 lots,
                 shortage,
                 reason,
                 balance: format!(
-                    "{} {} to pick · {} assigned{short_text} · {}",
-                    format_qty(remaining),
+                    "{} {} to pick{shipped_text}{assigned_text}{short_text} · {}",
+                    format_qty(pickable),
                     line.unit,
-                    format_qty(assigned),
                     balance(left)
                 ),
-                problem: (left < Decimal::ZERO).then(|| {
-                    format!(
-                        "Reduce the quantities by {} {}.",
-                        format_qty(-left),
-                        line.unit
-                    )
-                }),
+                problem,
             });
         }
-        render(&Dialog { flash, groups })
+        Ok(Dialog { flash, groups })
+    }
+
+    pub fn dialog(&self, flash: FlashMap<'_>) -> Result<Html> {
+        render(&self.view(flash)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConfirmPickInput, NewPickAllocation, PickingStatus, Refusal, ShortPickInput};
+    use bilibi_ui::NO_FLASH;
+    use std::time::SystemTime;
+
+    fn sample_list(requested: i64, picked: i64, pickable: Option<i64>) -> PickingList {
+        PickingList {
+            id: 10,
+            company_id: 1,
+            picking_number: 1,
+            status: PickingStatus::InProgress,
+            warehouse_location_code: "EAST".into(),
+            sales_order_id: Some(20),
+            sales_order_number: Some("SO-20".into()),
+            customer_kind: None,
+            customer_id: None,
+            customer_code: None,
+            reference: None,
+            notes: None,
+            cancel_reason: None,
+            created_by_user_id: 1,
+            created_by_impersonator_id: None,
+            picked_at: None,
+            packed_at: None,
+            cancelled_by_user_id: None,
+            cancelled_by_impersonator_id: None,
+            cancelled_at: None,
+            revision: 2,
+            created_at: SystemTime::UNIX_EPOCH,
+            updated_at: SystemTime::UNIX_EPOCH,
+            lines: vec![PickingListLine {
+                id: 101,
+                line_number: 1,
+                source_order_line_number: Some(1),
+                product_id: None,
+                item_ref: "BRACKET".into(),
+                description: Some("Brackets".into()),
+                unit: "pcs".into(),
+                bin_code: Some("A-12".into()),
+                pick_sequence: 1,
+                requested_quantity: Decimal::from(requested),
+                picked_quantity: Decimal::from(picked),
+                short_quantity: Decimal::ZERO,
+                short_reason: None,
+                pickable: pickable.map(Decimal::from),
+            }],
+            allocations: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fully_shipped_line_stays_open_for_short_close() {
+        let list = sample_list(10, 3, Some(0));
+        let mut draft = PickDraft::new(&list);
+        let initial = draft.view(NO_FLASH).unwrap();
+        assert_eq!(initial.groups.len(), 1);
+        assert!(!initial.groups[0].can_pick);
+        assert!(initial.groups[0].lots.is_empty());
+        assert_eq!(
+            initial.groups[0].balance,
+            "0 pcs to pick · 7 already shipped · 7 left"
+        );
+        assert!(initial.groups[0].problem.is_none());
+        let html = initial.render().unwrap();
+        assert!(html.contains("Already shipped"));
+        assert!(!html.contains("add-pick-row-101"));
+
+        draft
+            .event(&json!({"type": "add_pick_row", "key": "101"}))
+            .unwrap();
+        assert!(draft.view(NO_FLASH).unwrap().groups[0].lots.is_empty());
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[short_101]": "7",
+                "pick[reason_101]": "Already shipped"
+            }))
+            .unwrap();
+        let closed = draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            closed.groups[0].balance,
+            "0 pcs to pick · 7 already shipped · 7 short · 0 left"
+        );
+        assert!(closed.groups[0].problem.is_none());
+        let payload = draft.payload(&list);
+        assert_eq!(payload["allocations"], json!([]));
+        assert_eq!(
+            payload["short_picks"],
+            json!([{"picking_list_line_id": 101, "short_quantity": "7", "reason": "Already shipped"}])
+        );
+        assert!(crate::picking_validate::confirm_pick(
+            &list,
+            &ConfirmPickInput {
+                allocations: Vec::new(),
+                short_picks: vec![ShortPickInput {
+                    picking_list_line_id: 101,
+                    short_quantity: "7".into(),
+                    reason: "Already shipped".into(),
+                }],
+            },
+        )
+        .is_ok());
+
+        draft
+            .event(&json!({"type": "pick_form", "pick[short_101]": "8"}))
+            .unwrap();
+        assert_eq!(
+            draft.view(NO_FLASH).unwrap().groups[0].problem.as_deref(),
+            Some("Reduce the quantities by 1 pcs.")
+        );
+    }
+
+    #[test]
+    fn partly_shipped_line_separates_pickable_limit_from_outstanding_total() {
+        let list = sample_list(10, 2, Some(3));
+        let mut draft = PickDraft::new(&list);
+        let initial = draft.view(NO_FLASH).unwrap();
+        assert!(initial.groups[0].can_pick);
+        assert_eq!(initial.groups[0].lots.len(), 1);
+        assert_eq!(
+            initial.groups[0].balance,
+            "3 pcs to pick · 5 already shipped · 0 assigned · 8 left"
+        );
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[qty_0]": "3",
+                "pick[short_101]": "5",
+                "pick[reason_101]": "Already shipped"
+            }))
+            .unwrap();
+        let balanced = draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            balanced.groups[0].balance,
+            "3 pcs to pick · 5 already shipped · 3 assigned · 5 short · 0 left"
+        );
+        assert!(balanced.groups[0].problem.is_none());
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[qty_0]": "4",
+                "pick[short_101]": ""
+            }))
+            .unwrap();
+        assert_eq!(
+            draft.view(NO_FLASH).unwrap().groups[0].problem.as_deref(),
+            Some("Only 3 pcs unshipped to pick. Reduce picked quantities by 1 pcs.")
+        );
+        assert!(matches!(
+            crate::picking_validate::confirm_pick(
+                &list,
+                &ConfirmPickInput {
+                    allocations: vec![NewPickAllocation {
+                        picking_list_line_id: 101,
+                        lot_code: String::new(),
+                        quantity: "4".into(),
+                    }],
+                    short_picks: Vec::new(),
+                },
+            ),
+            Err(Refusal::OverPicked {
+                line_number: 1,
+                remaining
+            }) if remaining == Decimal::from(3)
+        ));
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[qty_0]": "4",
+                "pick[short_101]": "6"
+            }))
+            .unwrap();
+        assert_eq!(
+            draft.view(NO_FLASH).unwrap().groups[0].problem.as_deref(),
+            Some("Only 3 pcs unshipped to pick. Reduce picked quantities by 1 pcs and total quantities by 2 pcs.")
+        );
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[qty_0]": "3",
+                "pick[short_101]": "6"
+            }))
+            .unwrap();
+        assert_eq!(
+            draft.view(NO_FLASH).unwrap().groups[0].problem.as_deref(),
+            Some("Reduce the quantities by 1 pcs.")
+        );
+    }
+
+    #[test]
+    fn refresh_updates_pickable_without_hiding_typed_lots_or_updating_stale_revision() {
+        let mut list = sample_list(10, 2, Some(5));
+        let mut draft = PickDraft::new(&list);
+        draft
+            .event(&json!({"type": "pick_form", "pick[qty_0]": "4"}))
+            .unwrap();
+
+        list.lines[0].pickable = Some(Decimal::ZERO);
+        draft.refresh(&list);
+        let view = draft.view(NO_FLASH).unwrap();
+        assert!(!view.groups[0].can_pick);
+        assert_eq!(view.groups[0].lots.len(), 1);
+        assert_eq!(
+            view.groups[0].problem.as_deref(),
+            Some("Only 0 pcs unshipped to pick. Reduce picked quantities by 4 pcs.")
+        );
+
+        draft
+            .event(&json!({"type": "pick_form", "pick[qty_0]": ""}))
+            .unwrap();
+        draft.refresh(&list);
+        assert!(draft.view(NO_FLASH).unwrap().groups[0].lots.is_empty());
+
+        list.revision = 3;
+        list.lines[0].pickable = Some(Decimal::from(5));
+        draft.refresh(&list);
+        assert!(draft.view(NO_FLASH).unwrap().groups[0].lots.is_empty());
+        assert_eq!(draft.payload(&list)["expected_revision"], json!(2));
     }
 }
