@@ -114,6 +114,9 @@ impl RequestPage {
                 .resolve_users(db, scope, people.into_iter().flatten())
                 .await?;
         }
+        self.actions
+            .fill_currencies(db, scope, self.request.as_slice(), &self.suppliers)
+            .await?;
         if !self.can_manage {
             self.editing = None;
         }
@@ -537,6 +540,10 @@ impl RequestPage {
                     }
                     Err(message) => self.flash.error(message),
                 }
+            }
+            "order_from_form" => {
+                self.actions
+                    .capture_order_form(payload, self.request.as_slice());
             }
             "submit" | "cancel" | "create_order" | "confirm" => {
                 let Some(request) = &self.request else {

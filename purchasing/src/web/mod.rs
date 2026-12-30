@@ -18,6 +18,7 @@ mod lists;
 mod order;
 mod order_amend;
 mod order_confirm;
+mod order_currency;
 mod order_panels;
 mod order_prices;
 mod orders;
