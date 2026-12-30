@@ -166,11 +166,12 @@ impl RequestActions {
                     && self.holds(r.company_id, MANAGE_ORDERS)
             })
         });
+        let mut suggested = HashMap::new();
         for request in requests {
             if request.status == RequestStatus::Approved
                 && self.holds(request.company_id, MANAGE_ORDERS)
             {
-                self.fill_currency_for(db, scope, request, suppliers)
+                self.fill_currency_for(db, scope, request, suppliers, Some(&mut suggested))
                     .await?;
             }
         }
@@ -204,7 +205,7 @@ impl RequestActions {
             return Ok(());
         };
         if let Some(request) = find(requests, Some(request_id)) {
-            self.fill_currency_for(db, scope, request, suppliers)
+            self.fill_currency_for(db, scope, request, suppliers, None)
                 .await?;
         }
         Ok(())
@@ -222,6 +223,7 @@ impl RequestActions {
         scope: &Scope,
         request: &Request,
         suppliers: &[Supplier],
+        suggested: Option<&mut HashMap<(i64, Option<i64>), CurrencyFill>>,
     ) -> Result<()> {
         if request
             .currency_code
@@ -240,8 +242,23 @@ impl RequestActions {
                         .iter()
                         .any(|s| s.id == *id && s.company_id == request.company_id)
             });
-        let next =
-            order_currency::suggest(db, scope, suppliers, request.company_id, supplier_id).await?;
+        let key = (request.company_id, supplier_id);
+        let cached = suggested
+            .as_deref()
+            .and_then(|cache| cache.get(&key))
+            .cloned();
+        let next = match cached {
+            Some(fill) => fill,
+            None => {
+                let fill =
+                    order_currency::suggest(db, scope, suppliers, request.company_id, supplier_id)
+                        .await?;
+                if let Some(cache) = suggested {
+                    cache.insert(key, fill.clone());
+                }
+                fill
+            }
+        };
         let draft = self.order_drafts.entry(request.id).or_default();
         if let Some(code) =
             order_currency::fill_order_currency(&draft.currency_code, &draft.currency_fill, &next)
