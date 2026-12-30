@@ -5,6 +5,8 @@
 //! When a rule is published on `/workflow/approval-rules`, submission opens a
 //! Workflow round and final approval, rejection or recall commits inside
 //! Workflow's own mutation transaction.
+mod preparers;
+
 use crate::{
     money, order_events, order_lifecycle, orders, Order, OrderStatus, APPROVE_ORDERS, CONFIGURE,
     MANAGE_ORDERS, MODULE, VIEW,
@@ -14,6 +16,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::Events;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::TodoAmount;
+use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
@@ -440,6 +443,7 @@ pub(crate) fn bind(
     engine: Arc<Engine>,
     events: Arc<Events>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 ) -> bilibi_module_registry::Result<()> {
     engine.bind_approval_case(
         MODULE,
@@ -447,6 +451,7 @@ pub(crate) fn bind(
         Arc::new(OrderReviews {
             events,
             authentication,
+            directory,
         }),
     )?;
     contracts::bind(engine)
@@ -455,6 +460,7 @@ pub(crate) fn bind(
 struct OrderReviews {
     events: Arc<Events>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 }
 
 fn capability(access: ApprovalAccess) -> &'static str {
@@ -465,40 +471,6 @@ fn capability(access: ApprovalAccess) -> &'static str {
         ApprovalAccess::Policy => PURCHASE_ORDER_CASE.policy_capability,
         ApprovalAccess::Review => CONFIGURE,
     }
-}
-
-async fn preparer_accounts(sql: &Transaction<'_>, order: &Order) -> Result<ApprovalIdentities> {
-    let mut preparers = ApprovalIdentities::default();
-    if order.amendment_count == 0 {
-        preparers.accounts.extend(
-            [
-                Some(order.created_by_user_id),
-                order.created_by_impersonator_id,
-                order.submitted_by_user_id,
-            ]
-            .into_iter()
-            .flatten(),
-        );
-    } else {
-        if let Some(submitted) = order.submitted_by_user_id {
-            preparers.accounts.insert(submitted);
-        }
-        if let Some(row) = sql
-            .query_opt(
-                "SELECT amended_by_user_id,amended_by_impersonator_id \
-                 FROM supply_chain_purchasing_order_amendments \
-                 WHERE order_id=$1 AND amendment_number=$2",
-                &[&order.id, &order.amendment_count],
-            )
-            .await?
-        {
-            preparers.accounts.insert(row.try_get(0)?);
-            if let Some(impersonator) = row.try_get::<_, Option<i64>>(1)? {
-                preparers.accounts.insert(impersonator);
-            }
-        }
-    }
-    Ok(preparers)
 }
 
 fn build_subject(company_id: i64, order: &Order, preparers: ApprovalIdentities) -> ApprovalSubject {
@@ -512,6 +484,10 @@ fn build_subject(company_id: i64, order: &Order, preparers: ApprovalIdentities) 
         order.currency_code,
     );
     let mut summary = vec![
+        ApprovalSummary {
+            label: "Purchase order number".into(),
+            value: format!("#{}", order.order_number),
+        },
         ApprovalSummary {
             label: "Supplier".into(),
             value: supplier_name.to_owned(),
@@ -646,8 +622,22 @@ impl ApprovalAdapter for OrderReviews {
                 }
                 _ => {}
             }
-            let preparers = preparer_accounts(sql, &order).await?;
-            Ok(build_subject(company_id, &order, preparers))
+            let preparers = preparers::round_preparers(sql, &order).await?;
+            let mut subject = build_subject(company_id, &order, preparers.accounts);
+            if matches!(access, ApprovalAccess::Read) {
+                let prepared_by =
+                    preparers::resolve_actor(&self.directory, sql, scope, preparers.shown).await;
+                if let Some(prepared_by) = prepared_by {
+                    subject.summary.insert(
+                        1,
+                        ApprovalSummary {
+                            label: "Prepared by".into(),
+                            value: prepared_by,
+                        },
+                    );
+                }
+            }
+            Ok(subject)
         })
     }
 
@@ -692,7 +682,7 @@ impl ApprovalAdapter for OrderReviews {
                 .ok_or(Error::NotFound)?;
             let scope = self.authentication.for_system(sql, scope).await?;
             money::price_orders(sql, &scope, std::slice::from_mut(&mut order)).await?;
-            let preparers = preparer_accounts(sql, &order).await?;
+            let preparers = preparers::round_preparers(sql, &order).await?.accounts;
             Ok(build_subject(company_id, &order, preparers))
         })
     }
@@ -734,7 +724,11 @@ impl ApprovalAdapter for OrderReviews {
             if order.status != OrderStatus::Submitted || !order.approval_pending {
                 return Err(Error::Conflict);
             }
-            if preparer_accounts(sql, &order).await?.overlaps(identities) {
+            if preparers::round_preparers(sql, &order)
+                .await?
+                .accounts
+                .overlaps(identities)
+            {
                 return Err(Error::Forbidden);
             }
             Ok(())
