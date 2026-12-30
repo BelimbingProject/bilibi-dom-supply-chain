@@ -308,37 +308,32 @@ impl Orders {
             .get("order[company_id]")
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|id| writable.contains(id));
-        let Some(company) = company else {
+        let next = if let Some(company) = company {
+            let p = &self.core.purchasing;
+            self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
+            self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
+            let supplier_id = self
+                .form
+                .get("order[supplier_id]")
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|id| *id > 0 && self.suppliers.iter().any(|s| s.id == *id));
+            self.agreements = match supplier_id {
+                Some(supplier) => or_empty(
+                    p.list_price_agreements(db, scope, company, Some(supplier), crate::MAX_LIMIT)
+                        .await,
+                )?
+                .into_iter()
+                .filter(|agreement| agreement.active)
+                .collect(),
+                None => Vec::new(),
+            };
+            suggest(db, scope, &self.suppliers, company, supplier_id).await?
+        } else {
             self.suppliers.clear();
             self.taxes.clear();
             self.agreements.clear();
-            apply_form(
-                &mut self.form,
-                "order[currency_code]",
-                &mut self.currency_fill,
-                CurrencyFill::default(),
-            );
-            return Ok(());
+            CurrencyFill::default()
         };
-        let p = &self.core.purchasing;
-        self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
-        self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
-        let supplier_id = self
-            .form
-            .get("order[supplier_id]")
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|id| *id > 0 && self.suppliers.iter().any(|s| s.id == *id));
-        self.agreements = match supplier_id {
-            Some(supplier) => or_empty(
-                p.list_price_agreements(db, scope, company, Some(supplier), crate::MAX_LIMIT)
-                    .await,
-            )?
-            .into_iter()
-            .filter(|agreement| agreement.active)
-            .collect(),
-            None => Vec::new(),
-        };
-        let next = suggest(db, scope, &self.suppliers, company, supplier_id).await?;
         apply_form(
             &mut self.form,
             "order[currency_code]",
