@@ -537,9 +537,9 @@ pub(super) fn render_detail_tables(
         })
         .collect::<Result<Vec<_>>>()?;
     let history_table = history_grid.table(
-        "History",
+        "Status history",
         hist_rows,
-        EmptyState::missing("No history", "Status changes appear here."),
+        EmptyState::missing("No status changes", "Status changes appear here."),
     )?;
 
     Ok((
@@ -682,9 +682,9 @@ pub(super) fn render_packing_tables(
         })
         .collect::<Result<Vec<_>>>()?;
     let history_table = history_grid.table(
-        "History",
+        "Status history",
         hist_rows,
-        EmptyState::missing("No history", "Status changes appear here."),
+        EmptyState::missing("No status changes", "Status changes appear here."),
     )?;
 
     Ok((packages_table, items_table, history_table))

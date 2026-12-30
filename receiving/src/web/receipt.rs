@@ -841,9 +841,9 @@ impl ReceiptPage {
             })
             .collect::<Result<Vec<_>>>()?;
         view.history = self.history.table(
-            "History",
+            "Status history",
             rows,
-            EmptyState::missing("No history", "Status changes appear here."),
+            EmptyState::missing("No status changes", "Status changes appear here."),
         )?;
         view.dialog = self.dialog(r)?;
         view.render().map_err(|_| Error::Internal)

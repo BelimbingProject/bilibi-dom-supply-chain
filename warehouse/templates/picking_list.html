@@ -11,7 +11,7 @@
 {% call ui::card(id="picking-list-lines", title="Pick lines", inner_class="p-0") %}{{ lines_table|safe }}{% endcall %}
 {% call ui::card(id="picking-list-allocations", title="Confirmed lot picks", inner_class="p-0") %}{{ allocations_table|safe }}{% endcall %}
 {% call ui::card(id="picking-list-packings", title="Packing lists", inner_class="p-0") %}{{ packings_table|safe }}{% endcall %}
-{% call ui::card(id="picking-list-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="picking-list-history-heading", title="History", count=Some(list.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
+{% call ui::card(id="picking-list-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="picking-list-history-heading", title="Status history", count=Some(list.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
 </div>
 {%- if editing %}
 {% call dialog::modal(id="picking-list-edit-dialog", title="Edit draft picking list", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}

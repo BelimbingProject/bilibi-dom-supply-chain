@@ -59,16 +59,22 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase requests | `/supply-chain/purchase-requests` | status tabs, the draft form (up to 200 lines), confirm or send for approval, cancel (each confirmed) and Create order |
 | Purchase request | `/supply-chain/purchase-requests/{id}` | one request, its lines and its custom field values; confirm or send for approval, cancel and Create order; search, the request number and a notification open this page |
 | Purchase orders | `/supply-chain/purchase-orders` | status tabs, the draft form (up to 200 lines) and the orders FlexTable |
-| Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, email supplier, mark sent, receive goods when the order is sent or partially received, close and cancel, and Return goods when the order is partially received or closed |
+| Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, status history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, email supplier, mark sent, receive goods when the order is sent or partially received, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
 | Purchase returns | `/supply-chain/purchase-returns` | [return received goods](purchasing/README.md#pages-and-menu) |
 | Delivery notices | `/supply-chain/delivery-notices` | forwarders, suppliers' advance shipping notices and freight bills; assign a forwarder, accept or reject |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
 | Picking lists | `/supply-chain/picking-lists` | Picking lists and Confirmed sales orders tabs, create draft modal and default picking location modal |
-| Picking list | `/supply-chain/picking-lists/{id}` | order facts, bin-sequenced pick lines, lot-allocated partial/short picks, create packing list modal, edit draft, cancel and history |
+| Picking list | `/supply-chain/picking-lists/{id}` | order facts, bin-sequenced pick lines, lot-allocated partial/short picks, create packing list modal, edit draft, cancel and status history |
 | Packing lists | `/supply-chain/packing-lists` | status tabs, search, company filter and packing lists FlexTable |
-| Packing list | `/supply-chain/packing-lists/{id}` | packages with weights and dimensions, packed lot items, edit shipping details, edit packages, complete packing, cancel, history and PDF print (`/supply-chain/packing-lists/{id}/pdf`) |
+| Packing list | `/supply-chain/packing-lists/{id}` | packages with weights and dimensions, packed lot items, edit shipping details, edit packages, complete packing, cancel, status history and PDF print (`/supply-chain/packing-lists/{id}/pdf`) |
+
+A page that edits saved records has **History** in the title row, once there
+is a change to show, for whoever may edit there; audit permission opens it too.
+The list pages show the changes to the records updated most recently.
+Suppliers and forwarders do not get History on the supplier and forwarder
+pages, because the Platform shows History to staff only.
 
 Details are in
 [`purchasing/README.md`](purchasing/README.md#pages-and-menu) and
@@ -169,6 +175,12 @@ order with an active supplier and a currency. Cancel a draft order, switch the
 status tabs, sort a column and try the compact rows. On Purchase orders, save a draft with an active supplier, currency and line, open its detail and confirm it. With no purchase-order approval rule published, that confirms the order. Then email it to the supplier, mark it sent if sent outside Bilibi, close it with a reason, or cancel an order without receipts. Every transition waits for confirmation. Open the amended fixture order to inspect the replacement lines and amendment history. On Transfer orders, open the `In transit` tab to inspect open shipments by lot, open `ROAD-402` to ship or receive against it or close it with a reason, and open `RETURN-DRAFT` to edit or cancel a draft. On Picking lists and Packing lists, open `OUTBOUND-WAVE-2` to confirm the remaining pick or pack it, and open `OUTBOUND-WAVE-1` or its packing list to inspect the packed packages and download the PDF.
 `viewer@example.test` holds no Supply Chain capability: no Supply chain menu,
 and every Purchasing and Warehouse page answers 403.
+
+The History proof (`fixtures/walkthrough/src/history.rs`) changes a record on
+each editable page and reads History as an editor without audit permission, a
+view-only person, an auditor, an editor in another company and one in another
+tenant. Run `BILIBI_ENV=development cargo run -p
+bilibi-supply-chain-walkthrough --bin history` on a fresh disposable database.
 
 ## Checks
 

@@ -397,7 +397,7 @@ pub(crate) async fn update(
                     changes.push(change(
                         "picking_list_line",
                         old.id,
-                        line_json(old),
+                        line_json(id, old),
                         json!({}),
                     ));
                 }
@@ -594,8 +594,8 @@ pub(crate) async fn confirm_pick(
                 changes.push(change(
                     "picking_list_line",
                     old_line.id,
-                    line_json(old_line),
-                    line_json(&new_line),
+                    line_json(id, old_line),
+                    line_json(id, &new_line),
                 ));
             }
 

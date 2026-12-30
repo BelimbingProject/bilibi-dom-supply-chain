@@ -56,9 +56,10 @@ pub(crate) fn header_json(o: &TransferOrder) -> Value {
     })
 }
 
-pub(crate) fn order_line_json(l: &TransferOrderLine) -> Value {
+pub(crate) fn order_line_json(order_id: i64, l: &TransferOrderLine) -> Value {
     json!({
         "id": l.id,
+        "transfer_order_id": order_id,
         "line_number": l.line_number,
         "item_ref": l.item_ref,
         "description": l.description,
@@ -602,7 +603,7 @@ pub(crate) async fn insert_lines(
             "transfer_order_line",
             saved.id,
             json!({}),
-            order_line_json(&saved),
+            order_line_json(order_id, &saved),
         ));
     }
     Ok(())
@@ -626,7 +627,7 @@ pub(crate) async fn replace_lines(
         changes.push(change(
             "transfer_order_line",
             old_line.id,
-            order_line_json(old_line),
+            order_line_json(order.id, old_line),
             json!({}),
         ));
     }

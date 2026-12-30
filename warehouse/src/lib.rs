@@ -9,6 +9,7 @@ mod display_names;
 mod events;
 mod external_shipments;
 mod fulfill;
+mod history;
 mod lifecycle;
 mod list_page;
 mod order_lookup;

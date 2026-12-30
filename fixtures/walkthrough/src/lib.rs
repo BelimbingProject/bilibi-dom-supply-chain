@@ -26,6 +26,7 @@ mod approval_grants;
 mod companies;
 mod enhancements;
 mod fine_prices;
+mod history;
 mod opening_orders;
 mod opening_receipts;
 pub mod order_email;
@@ -493,6 +494,13 @@ async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
         admin,
         viewer,
     })
+}
+
+/// Only who sees each page's History, on a fresh database.
+pub async fn run_history(url: &str) -> Result<()> {
+    let ctx = bootstrap(url).await?;
+    let mut unit = ctx.pool.open();
+    history::run(&mut unit, &ctx).await
 }
 
 /// Only the Receive goods picker proof, on a fresh database.

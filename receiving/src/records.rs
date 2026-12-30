@@ -422,6 +422,13 @@ pub(crate) fn line_json(l: &ReceiptLine) -> Value {
     line["unit_price"] = json!(l.unit_price.to_string());
     line
 }
+/// A line's audit values, which name the receipt so that History finds a
+/// removed line.
+fn audit_line_json(receipt: i64, l: &ReceiptLine) -> Value {
+    let mut line = line_json(l);
+    line["receipt_id"] = json!(receipt);
+    line
+}
 pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     Change {
         kind: format!("supply_chain.receiving.{kind}"),
@@ -460,9 +467,12 @@ pub(crate) async fn insert_lines(
     for l in lines {
         let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipt_lines AS l(tenant_id,company_id,receipt_id,line_number,order_line_id,order_line_number,description,unit,ordered_quantity,received_quantity,rejected_quantity,rejection_reason,unit_price,unit_weight) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING {LINE}"), &[&scope.tenant(), &company, &receipt, &l.line_number, &l.order_line_id, &l.order_line_number, &l.description, &l.unit, &l.ordered_quantity, &l.received_quantity, &l.rejected_quantity, &l.rejection_reason, &l.unit_price, &l.unit_weight]).await?;
         let saved = line(&row)?;
-        let mut value = line_json(&saved);
-        value["receipt_id"] = json!(receipt);
-        changes.push(change("receipt_line", saved.id, json!({}), value));
+        changes.push(change(
+            "receipt_line",
+            saved.id,
+            json!({}),
+            audit_line_json(receipt, &saved),
+        ));
     }
     Ok(())
 }
@@ -477,7 +487,12 @@ pub(crate) async fn replace_lines(
 ) -> Result<()> {
     sql.execute("DELETE FROM supply_chain_receiving_receipt_lines WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3", &[&scope.tenant(), &company, &receipt.id]).await?;
     for l in &receipt.lines {
-        changes.push(change("receipt_line", l.id, line_json(l), json!({})));
+        changes.push(change(
+            "receipt_line",
+            l.id,
+            audit_line_json(receipt.id, l),
+            json!({}),
+        ));
     }
     insert_lines(sql, scope, company, receipt.id, lines, changes).await
 }
@@ -496,8 +511,8 @@ pub(crate) async fn refresh_lines(
         changes.push(change(
             "receipt_line",
             old.id,
-            line_json(old),
-            line_json(new),
+            audit_line_json(receipt.id, old),
+            audit_line_json(receipt.id, new),
         ));
     }
     Ok(())

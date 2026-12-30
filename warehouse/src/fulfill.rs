@@ -194,8 +194,8 @@ pub(crate) async fn ship(
                     changes.push(change(
                         "transfer_order_line",
                         *tol_id,
-                        records::order_line_json(old_line),
-                        records::order_line_json(&new_line),
+                        records::order_line_json(id, old_line),
+                        records::order_line_json(id, &new_line),
                     ));
                 }
                 let next_str = next_status.as_str();
@@ -408,8 +408,8 @@ pub(crate) async fn receive(
                     changes.push(change(
                         "transfer_order_line",
                         *tol_id,
-                        records::order_line_json(old_line),
-                        records::order_line_json(&new_line),
+                        records::order_line_json(id, old_line),
+                        records::order_line_json(id, &new_line),
                     ));
                 }
                 let next_str = next_status.as_str();
