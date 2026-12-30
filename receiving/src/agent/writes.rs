@@ -156,10 +156,14 @@ pub(crate) async fn post_revision(
         quantities,
         settings_version,
     ]);
-    Ok(Sha256::digest(facts.to_string())
+    Ok(digest(&facts))
+}
+
+fn digest(facts: &Value) -> String {
+    Sha256::digest(facts.to_string())
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect())
+        .collect()
 }
 
 async fn receipt_for_order_change(
@@ -274,7 +278,18 @@ async fn commit_post(
 }
 
 pub(crate) fn revision(receipt: &Receipt) -> String {
-    json!([receipt.status.as_str(), receipt.updated_at]).to_string()
+    // Two edits can share the same updated_at second, so cover what they
+    // change. Files are left out: adding one must not refuse an open edit.
+    let lines = receipt
+        .lines
+        .iter()
+        .map(records::physical_line_json)
+        .collect::<Vec<_>>();
+    digest(&json!([
+        records::header_json(receipt),
+        receipt.updated_at,
+        lines
+    ]))
 }
 
 fn changes(input: &Value) -> crate::ReceiptChanges {

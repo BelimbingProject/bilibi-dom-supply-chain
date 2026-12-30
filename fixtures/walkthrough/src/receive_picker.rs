@@ -8,6 +8,7 @@ use bilibi_authz::{
 };
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
+use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{
     self as buying, NewOpeningOrder, NewOrder, Order, Outcome, Purchasing,
 };
@@ -236,6 +237,19 @@ impl Proof<'_> {
     }
 }
 
+async fn sign_in(db: &mut Db, services: &Services) -> Result<String> {
+    Ok(services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .login(
+            db,
+            "contractor@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Internal)?
+        .token)
+}
+
 /// The id a save redirected to (`/supply-chain/receipts/<id>`).
 fn saved_id(body: &LiveBody, what: &str) -> Result<i64> {
     body.redirect
@@ -278,20 +292,11 @@ pub(super) async fn run(
 ) -> Result<()> {
     let p = services.get::<Purchasing>(buying::SERVICE)?;
     let r = services.get::<Receiving>(receiving::SERVICE)?;
-    let login = services
-        .get::<bilibi_user::UserService>("core/user.accounts")?
-        .login(
-            db,
-            "contractor@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
-    let proof = Proof {
+    let mut proof = Proof {
         services,
         manager,
         admin,
-        token: login.token,
+        token: sign_in(db, services).await?,
     };
     // A second company with a vendor of its own and nothing sent yet.
     if p.list_suppliers(db, manager, OTHER_COMPANY, true)
@@ -564,6 +569,17 @@ pub(super) async fn run(
     )?;
     proof.give(db, manage_only, OTHER_COMPANY, false).await?;
     proof.give(db, dock, OTHER_COMPANY, true).await?;
+    // Losing a desk ends the member's sign-ins, so Kim signs in again before
+    // saving a receipt.
+    let sessions = services.get::<Sessions>("base/session.sessions")?;
+    check(
+        matches!(
+            sessions.check(&**db.get().await?, &proof.token).await,
+            Err(Error::Unauthorized)
+        ),
+        "removing the member's desk ended the sign-in they had",
+    )?;
+    proof.token = sign_in(db, services).await?;
     let kim = proof.member(db).await?;
 
     let miss = proof
