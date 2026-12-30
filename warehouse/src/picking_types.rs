@@ -195,6 +195,8 @@ pub struct PickingListLine {
 }
 
 impl PickingListLine {
+    /// Quantity still pickable on this line (capped by unshipped sales order
+    /// balance when linked).
     pub fn remaining_quantity(&self) -> Decimal {
         self.pick_limit
             .map_or_else(|| self.outstanding(), |limit| limit.pickable)

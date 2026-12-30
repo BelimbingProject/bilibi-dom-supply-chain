@@ -81,7 +81,7 @@ When Commerce is mounted, install the version that provides `commerce/sales.ship
 
 The queue counts open lines and shows quantities by unit. A delivery draft does not reduce the pick balance. Once shipped or delivered, its quantity reduces that order line. Only the portion already reserved by the same completed packing list counts against both records once. A cancelled shipment releases its share. The agent read reports active reservations in `allocated_quantity` and additional dispatches in `shipped_elsewhere`.
 
-Saving and confirming check these quantities again under the company lock. The pick sheet keeps the original request and shows how much can still be picked. On a phone the unit appears beside each quantity and the bin appears below the item when set.
+Saving and confirming check these quantities again under the company lock. The pick sheet keeps the original request and shows how much can still be picked. When shipments or a cancelled or unconfirmed sales order reduce what can be picked, **Confirm pick** stays available for any remaining requested quantity so staff can close the unpickable part as short while picking more than the pickable balance stays refused; the dialog states the reason it cannot be picked. On a phone the unit appears beside each quantity and the bin appears below the item when set.
 
 With both domains mounted, run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin shipped-lines` against a fresh disposable `DATABASE_URL` to check the dispatch, packing and access rules.
 
