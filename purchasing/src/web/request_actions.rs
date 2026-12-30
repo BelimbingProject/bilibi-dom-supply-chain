@@ -159,11 +159,14 @@ impl RequestActions {
         requests: &[Request],
         suppliers: &[Supplier],
     ) -> Result<()> {
+        let grants = &self.grants;
         self.order_drafts.retain(|id, _| {
             requests.iter().any(|r| {
                 r.id == *id
                     && r.status == RequestStatus::Approved
-                    && self.holds(r.company_id, MANAGE_ORDERS)
+                    && grants
+                        .get(&r.company_id)
+                        .is_some_and(|granted| granted.contains(MANAGE_ORDERS))
             })
         });
         let mut suggested = HashMap::new();
