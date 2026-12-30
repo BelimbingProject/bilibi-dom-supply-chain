@@ -150,7 +150,7 @@ impl Core {
     }
 }
 
-pub(super) fn actor_label(
+pub(crate) fn actor_label(
     names: &HashMap<i64, String>,
     user_id: i64,
     impersonator_id: Option<i64>,
