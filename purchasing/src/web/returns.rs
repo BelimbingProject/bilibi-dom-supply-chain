@@ -414,7 +414,7 @@ impl Returns {
                     .label(format!("{}. {}", line.line_number, line.description))
                     .hint(format!(
                         "Received {} {}",
-                        super::format_qty(line.received_quantity),
+                        bilibi_locale::quantity(line.received_quantity),
                         line.unit
                     ))
                     .attr("inputmode", "decimal")

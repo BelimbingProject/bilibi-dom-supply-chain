@@ -130,7 +130,8 @@ struct Figures {
 fn figures(o: &Order) -> Option<Figures> {
     let (mut subtotal, mut tax) = (Decimal::ZERO, Decimal::ZERO);
     for line in &o.lines {
-        // `money.rs` saturates; an amount that did must never leave Bilibi.
+        // `money.rs` answers the largest number for one too large to hold;
+        // such an amount must never leave Bilibi.
         line.quantity.checked_mul(line.unit_price)?;
         line.line_total
             .checked_mul(line.tax_rate.unwrap_or_default())?;

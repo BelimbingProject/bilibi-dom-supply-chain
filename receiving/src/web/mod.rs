@@ -353,28 +353,7 @@ fn render(fragment: &impl askama::Template) -> Result<Html> {
 
 /// A cost per unit: every decimal it holds, and at least the currency's.
 pub(super) fn format_unit_cost(value: rust_decimal::Decimal, minor_units: u32) -> String {
-    bilibi_locale::money(value, value.normalize().scale().max(minor_units))
-}
-
-pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
-    let normalized = value.normalize();
-    let digits = normalized.abs().to_string();
-    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
-    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
-    if normalized.is_sign_negative() && !normalized.is_zero() {
-        out.push('-');
-    }
-    for (i, digit) in whole.char_indices() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if !fraction.is_empty() {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
+    bilibi_locale::money_in_full(value, minor_units)
 }
 
 pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {

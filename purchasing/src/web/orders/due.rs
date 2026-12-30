@@ -1,5 +1,5 @@
 //! Delivery breakdown in the existing purchase order list.
-use crate::web::{format_date, format_qty, render};
+use crate::web::{format_date, render};
 use crate::OrderDelivery;
 use bilibi_database::Result;
 use bilibi_ui::{status_badge, BadgeKind, Html};
@@ -36,7 +36,7 @@ pub(super) fn cell(display: &bilibi_datetime::DisplayContext, row: &OrderDeliver
     };
     let mut body = Vec::with_capacity(lines.len());
     for (line, due) in &lines {
-        let remaining = format_qty(line.quantity - line.received_quantity);
+        let remaining = bilibi_locale::quantity(line.quantity - line.received_quantity);
         body.push(render(&super::super::lists::TwoLineCell {
             first: &format!(
                 "{} · Line {} · {}",
@@ -56,7 +56,7 @@ pub(super) fn cell(display: &bilibi_datetime::DisplayContext, row: &OrderDeliver
             "Line {} · {} · {} {}",
             first.line_number,
             first.description,
-            format_qty(first.quantity - first.received_quantity),
+            bilibi_locale::quantity(first.quantity - first.received_quantity),
             first.unit
         ),
         lines: body,

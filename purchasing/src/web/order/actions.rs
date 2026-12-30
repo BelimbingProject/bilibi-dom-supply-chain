@@ -426,11 +426,11 @@ impl OrderPage {
                         let billed = (!l.already_billed_quantity.is_zero()).then(|| {
                             format!(
                                 "{} already billed",
-                                super::super::format_qty(l.already_billed_quantity)
+                                bilibi_locale::quantity(l.already_billed_quantity)
                             )
                         });
                         render(&TwoLineCell {
-                            first: &format!("{} {}", super::super::format_qty(l.quantity), l.unit),
+                            first: &format!("{} {}", bilibi_locale::quantity(l.quantity), l.unit),
                             second: billed.as_deref().filter(|_| !compact),
                         })?
                     })
@@ -448,7 +448,7 @@ impl OrderPage {
                     )
                     .slot(
                         "tax",
-                        Html::text(&l.tax_rate.map_or("—".into(), super::super::format_qty)),
+                        Html::text(&l.tax_rate.map_or("—".into(), bilibi_locale::quantity)),
                     )
                     .slot(
                         "total",
@@ -456,7 +456,7 @@ impl OrderPage {
                     )
                     .slot(
                         "received",
-                        Html::text(&super::super::format_qty(l.received_quantity)),
+                        Html::text(&bilibi_locale::quantity(l.received_quantity)),
                     ))
             })
             .collect::<Result<Vec<_>>>()?;

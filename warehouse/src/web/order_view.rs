@@ -175,7 +175,7 @@ pub(super) fn render_dialog(o: &TransferOrder, pending: Option<&PendingConfirm>)
             if in_transit > Decimal::ZERO {
                 format!(
                     "Remaining in-transit quantity ({}) will be posted as transit variance so nothing remains in transit. This cannot be undone.",
-                    super::format_qty(in_transit)
+                    bilibi_locale::quantity(in_transit)
                 )
             } else {
                 "Any unshipped quantity will stop here. This cannot be undone.".to_owned()
@@ -305,23 +305,23 @@ pub(super) fn render_lines_table(grid: &Grid, o: &TransferOrder) -> Result<Html>
                 .slot("unit", Html::text(&l.unit))
                 .slot(
                     "ordered",
-                    Html::text(&super::format_qty(l.ordered_quantity)),
+                    Html::text(&bilibi_locale::quantity(l.ordered_quantity)),
                 )
                 .slot(
                     "shipped",
-                    Html::text(&super::format_qty(l.shipped_quantity)),
+                    Html::text(&bilibi_locale::quantity(l.shipped_quantity)),
                 )
                 .slot(
                     "received",
-                    Html::text(&super::format_qty(l.received_quantity)),
+                    Html::text(&bilibi_locale::quantity(l.received_quantity)),
                 )
                 .slot(
                     "in_transit",
-                    Html::text(&super::format_qty(l.in_transit_quantity())),
+                    Html::text(&bilibi_locale::quantity(l.in_transit_quantity())),
                 )
                 .slot(
                     "variance",
-                    Html::text(&super::format_qty(l.transit_variance_quantity)),
+                    Html::text(&bilibi_locale::quantity(l.transit_variance_quantity)),
                 ))
         })
         .collect::<Result<Vec<_>>>()?;

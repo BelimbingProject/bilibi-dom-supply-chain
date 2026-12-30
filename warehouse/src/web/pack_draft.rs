@@ -2,7 +2,7 @@
 //! Package numbers are their displayed order, just as in packing_packages.
 use super::pick_draft::{balance, quantity_error};
 use super::picking_forms::build_packing_header_fields;
-use super::{format_qty, render, text};
+use super::{render, text};
 use crate::{validate::positive_quantity, PackingList, PickingAllocation, PickingList};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -362,7 +362,7 @@ impl PackDraft {
                 } else if remaining < Decimal::ZERO {
                     quantity.errors.push(format!(
                         "Reduce the total by {} {}.",
-                        format_qty(-remaining),
+                        bilibi_locale::quantity(-remaining),
                         a.unit
                     ));
                 }
@@ -392,16 +392,16 @@ impl PackDraft {
                     destination,
                     balance: format!(
                         "{} {} picked · {} assigned · {}",
-                        format_qty(a.picked_quantity),
+                        bilibi_locale::quantity(a.picked_quantity),
                         a.unit,
-                        format_qty(a.picked_quantity - remaining),
+                        bilibi_locale::quantity(a.picked_quantity - remaining),
                         balance(remaining)
                     ),
                 });
             }
             let subtotal = totals
                 .iter()
-                .map(|(unit, n)| format!("{} {unit}", format_qty(*n)))
+                .map(|(unit, n)| format!("{} {unit}", bilibi_locale::quantity(*n)))
                 .collect::<Vec<_>>()
                 .join(" · ");
             let field = |(name, title): (&str, &str)| {
@@ -422,7 +422,7 @@ impl PackDraft {
                                     format!(
                                         "{} · {} {} left",
                                         label(a),
-                                        format_qty(left[&a.id]),
+                                        bilibi_locale::quantity(left[&a.id]),
                                         a.unit
                                     ),
                                     a.id.to_string(),

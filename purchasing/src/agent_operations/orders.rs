@@ -217,7 +217,7 @@ pub(super) fn preview_lines(review: &mut Value, lines: &[orders::ValidLine], min
         ("tax_total", totals.tax_total),
         ("total", totals.total),
     ] {
-        review[key] = json!(money::round(amount, minor_units).to_string());
+        review[key] = json!(bilibi_locale::round_money(amount, minor_units).to_string());
     }
 }
 

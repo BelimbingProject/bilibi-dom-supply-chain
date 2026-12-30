@@ -413,49 +413,12 @@ fn render(fragment: &impl askama::Template) -> Result<Html> {
     Html::render(fragment).map_err(|_| Error::Internal)
 }
 
-pub(super) fn format_qty(value: rust_decimal::Decimal) -> String {
-    let normalized = value.normalize();
-    let digits = normalized.abs().to_string();
-    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
-    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
-    if normalized.is_sign_negative() && !normalized.is_zero() {
-        out.push('-');
-    }
-    for (i, digit) in whole.char_indices() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if !fraction.is_empty() {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
-}
-
 /// A unit price with every decimal it holds and at least two: `4.50`,
 /// `0.0125`. An amount of money uses `bilibi_locale::money` instead, which
 /// rounds.
 pub(super) fn format_price(value: rust_decimal::Decimal) -> String {
-    bilibi_locale::money(value, value.normalize().scale().max(2))
-}
-
-/// Today where the company is, the day a delivery is overdue on.
-pub(super) async fn today(
-    db: &bilibi_database::Db,
-    tenant: i64,
-    company: Option<i64>,
-) -> Result<jiff::civil::Date> {
-    let client = db.get().await?;
-    let day: String = client
-        .query_one(
-            "SELECT base_company_today($1,$2)::text",
-            &[&tenant, &company],
-        )
-        .await?
-        .get(0);
-    day.parse().map_err(|_| Error::Internal)
+    // money-rounding: nothing is rounded, every decimal shows; two is the floor.
+    bilibi_locale::money_in_full(value, 2)
 }
 
 pub(super) fn format_date(display: &bilibi_datetime::DisplayContext, raw: &str) -> String {

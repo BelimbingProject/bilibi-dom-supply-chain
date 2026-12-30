@@ -1,5 +1,5 @@
 //! The line is fixed when the dialog opens. Only its lot rows can multiply.
-use super::{format_qty, render, text};
+use super::{render, text};
 use crate::picking_types::PickCap;
 use crate::{validate::positive_quantity, PickingList, PickingListLine};
 use askama::Template;
@@ -54,9 +54,9 @@ struct LotView {
 
 pub(super) fn balance(left: Decimal) -> String {
     if left < Decimal::ZERO {
-        format!("{} over", format_qty(-left))
+        format!("{} over", bilibi_locale::quantity(-left))
     } else {
-        format!("{} left", format_qty(left))
+        format!("{} left", bilibi_locale::quantity(left))
     }
 }
 
@@ -298,38 +298,38 @@ impl PickDraft {
             } else {
                 match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
-                        format!(" · {} already shipped", format_qty(unpickable))
+                        format!(" · {} already shipped", bilibi_locale::quantity(unpickable))
                     }
                     Some(PickCap::AlreadyShipped(shipped)) => {
                         format!(
                             " · {} already shipped · {} unavailable",
-                            format_qty(shipped),
-                            format_qty(unpickable - shipped)
+                            bilibi_locale::quantity(shipped),
+                            bilibi_locale::quantity(unpickable - shipped)
                         )
                     }
                     Some(PickCap::SalesOrderCancelled) => " · sales order cancelled".into(),
                     Some(PickCap::SalesOrderNotConfirmed) => {
                         " · sales order no longer confirmed".into()
                     }
-                    _ => format!(" · {} unavailable", format_qty(unpickable)),
+                    _ => format!(" · {} unavailable", bilibi_locale::quantity(unpickable)),
                 }
             };
             let assigned_text = if pickable > Decimal::ZERO || !lots.is_empty() {
-                format!(" · {} assigned", format_qty(assigned))
+                format!(" · {} assigned", bilibi_locale::quantity(assigned))
             } else {
                 String::new()
             };
             let short_text = if short.is_zero() {
                 String::new()
             } else {
-                format!(" · {} short", format_qty(short))
+                format!(" · {} short", bilibi_locale::quantity(short))
             };
             let problem = if over_pick > Decimal::ZERO && unpickable > Decimal::ZERO {
                 let lead = match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
                         format!(
                             "Only {} {} unshipped to pick.",
-                            format_qty(pickable),
+                            bilibi_locale::quantity(pickable),
                             line.unit
                         )
                     }
@@ -339,29 +339,29 @@ impl PickDraft {
                     }
                     _ => format!(
                         "Only {} {} available to pick.",
-                        format_qty(pickable),
+                        bilibi_locale::quantity(pickable),
                         line.unit
                     ),
                 };
                 if left < Decimal::ZERO && -left > over_pick {
                     Some(format!(
                         "{lead} Reduce picked quantities by {} {} and total quantities by {} {}.",
-                        format_qty(over_pick),
+                        bilibi_locale::quantity(over_pick),
                         line.unit,
-                        format_qty(-left),
+                        bilibi_locale::quantity(-left),
                         line.unit,
                     ))
                 } else {
                     Some(format!(
                         "{lead} Reduce picked quantities by {} {}.",
-                        format_qty(over_pick),
+                        bilibi_locale::quantity(over_pick),
                         line.unit,
                     ))
                 }
             } else if left < Decimal::ZERO {
                 Some(format!(
                     "Reduce the quantities by {} {}.",
-                    format_qty(-left),
+                    bilibi_locale::quantity(-left),
                     line.unit
                 ))
             } else {
@@ -375,7 +375,7 @@ impl PickDraft {
                 reason,
                 balance: format!(
                     "{} {} to pick{cap_text}{assigned_text}{short_text} · {}",
-                    format_qty(pickable),
+                    bilibi_locale::quantity(pickable),
                     line.unit,
                     balance(left)
                 ),

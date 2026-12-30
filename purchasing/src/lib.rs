@@ -351,7 +351,7 @@ impl Request {
             let price = line.estimated_unit_price.unwrap_or_default();
             totals.add(line.quantity, price, None, self.minor_units);
         }
-        money::round(totals.total, self.minor_units)
+        bilibi_locale::round_money(totals.total, self.minor_units)
     }
 }
 

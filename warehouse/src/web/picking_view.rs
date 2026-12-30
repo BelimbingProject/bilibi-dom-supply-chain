@@ -215,7 +215,7 @@ pub(super) fn render_sales_orders_table(
                         &o.open_qty
                             .iter()
                             .zip(&o.units)
-                            .map(|(&qty, unit)| format!("{} {unit}", super::format_qty(qty)))
+                            .map(|(&qty, unit)| format!("{} {unit}", bilibi_locale::quantity(qty)))
                             .collect::<Vec<_>>()
                             .join(" · "),
                     ),
@@ -298,8 +298,8 @@ pub(super) fn render_picking_lists_table(
                 .map(|(unit, (picked, requested))| {
                     format!(
                         "{} / {} {unit}",
-                        super::format_qty(picked),
-                        super::format_qty(requested)
+                        bilibi_locale::quantity(picked),
+                        bilibi_locale::quantity(requested)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -413,7 +413,7 @@ pub(super) fn render_detail_tables(
             })?;
             let amount = |qty| {
                 render(&PickQuantity {
-                    qty: super::format_qty(qty),
+                    qty: bilibi_locale::quantity(qty),
                     unit: &l.unit,
                 })
             };
@@ -454,7 +454,7 @@ pub(super) fn render_detail_tables(
     let alloc_rows: Vec<FlexRow> = allocs
         .into_iter()
         .map(|a| {
-            let amount = |qty| Html::text(&format!("{} {}", super::format_qty(qty), a.unit));
+            let amount = |qty| Html::text(&format!("{} {}", bilibi_locale::quantity(qty), a.unit));
             FlexRow::new(a.id.to_string())
                 .slot("pick", Html::text(&format!("#{}", a.pick_number)))
                 .slot("item", Html::text(&a.item_ref))
@@ -646,7 +646,7 @@ pub(super) fn render_packing_tables(
                 .slot("pkg", Html::text(&pkg.package_number.to_string()))
                 .slot("item", Html::text(&item))
                 .slot("lot", Html::text(line.lot_code.as_deref().unwrap_or("—")))
-                .slot("qty", Html::text(&super::format_qty(line.quantity)))
+                .slot("qty", Html::text(&bilibi_locale::quantity(line.quantity)))
                 .slot("unit", Html::text(&line.unit))
         })
         .collect();

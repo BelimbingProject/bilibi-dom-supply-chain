@@ -396,7 +396,7 @@ impl LandedCostPage {
                         "rate",
                         Html::text(
                             &c.exchange_rate
-                                .map(super::format_qty)
+                                .map(bilibi_locale::quantity)
                                 .unwrap_or_else(|| "—".into()),
                         ),
                     )
@@ -453,7 +453,7 @@ impl LandedCostPage {
                     Ok(FlexRow::new(a.id.to_string())
                         .slot("receipt", link)
                         .slot("order_line", Html::text(&format!("#{}", a.order_line_id)))
-                        .slot("basis", Html::text(&super::format_qty(a.basis_value)))
+                        .slot("basis", Html::text(&bilibi_locale::quantity(a.basis_value)))
                         .slot(
                             "allocated",
                             Html::text(&format!(

@@ -275,7 +275,10 @@ impl RequestPage {
                 Ok(FlexRow::new(line.id.to_string())
                     .slot("number", Html::text(&line.line_number.to_string()))
                     .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(&super::format_qty(line.quantity)))
+                    .slot(
+                        "quantity",
+                        Html::text(&bilibi_locale::quantity(line.quantity)),
+                    )
                     .slot("unit", Html::text(&line.unit))
                     .slot(
                         "estimated_unit_price",
