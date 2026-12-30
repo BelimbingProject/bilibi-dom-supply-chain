@@ -1,5 +1,5 @@
 //! Independent paging for read-only shipments, in company then provider order.
-use super::{format_qty, picking_view::instant, render, CompanyName, Core};
+use super::{picking_view::instant, render, CompanyName, Core};
 use crate::{ExternalShipment, ExternalShipmentQuery, ShipmentWarning};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -268,7 +268,8 @@ impl Shipments {
                     .lines
                     .iter()
                     .map(|line| {
-                        let qty = |value| format!("{} {}", format_qty(value), line.unit);
+                        let qty =
+                            |value| format!("{} {}", bilibi_locale::quantity(value), line.unit);
                         let posted = line
                             .posted_slips
                             .iter()

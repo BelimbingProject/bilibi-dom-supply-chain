@@ -14,6 +14,7 @@ use crate::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_party_ids::OrganisationId;
 use bilibi_ui::{
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -241,7 +242,10 @@ impl PortalPage {
             .map(|o| o.company_id)
         {
             if let Entry::Vacant(entry) = self.today.entry(company) {
-                entry.insert(super::today(db, portal.scope().tenant(), Some(company)).await?);
+                let id = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+                let day =
+                    bilibi_datetime::company_today(&**db.get().await?, portal.scope(), Some(id));
+                entry.insert(day.await?);
             }
         }
         Ok(())
@@ -595,10 +599,13 @@ impl PortalPage {
                         "description",
                         t(format!("{} ({})", line.description, line.unit)),
                     )
-                    .slot("quantity", t(super::format_qty(line.quantity)))
-                    .slot("received", t(super::format_qty(line.received_quantity)))
-                    .slot("announced", t(super::format_qty(balance.announced)))
-                    .slot("open", t(super::format_qty(balance.available))))
+                    .slot("quantity", t(bilibi_locale::quantity(line.quantity)))
+                    .slot(
+                        "received",
+                        t(bilibi_locale::quantity(line.received_quantity)),
+                    )
+                    .slot("announced", t(bilibi_locale::quantity(balance.announced)))
+                    .slot("open", t(bilibi_locale::quantity(balance.available))))
             })
             .collect::<Result<Vec<_>>>()?;
         body.push(&self.table_or_empty(
@@ -733,8 +740,8 @@ impl PortalPage {
                 FlexRow::new(line.id.to_string())
                     .slot("number", t(line.line_number.to_string()))
                     .slot("description", t(&line.description))
-                    .slot("quantity", t(super::format_qty(line.quantity)))
-                    .slot("open", t(super::format_qty(line.open)))
+                    .slot("quantity", t(bilibi_locale::quantity(line.quantity)))
+                    .slot("open", t(bilibi_locale::quantity(line.open)))
                     .slot("unit", t(&line.unit))
             })
             .collect::<Vec<_>>();

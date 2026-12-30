@@ -102,10 +102,10 @@ pub(super) fn selected_card(
             format!(
                 "{} {} of {} {} (open {})",
                 line.line_number,
-                super::format_qty(line.quantity),
-                super::format_qty(line.ordered),
+                bilibi_locale::quantity(line.quantity),
+                bilibi_locale::quantity(line.ordered),
                 line.unit,
-                super::format_qty(line.open)
+                bilibi_locale::quantity(line.open)
             )
         })
         .collect::<Vec<_>>()

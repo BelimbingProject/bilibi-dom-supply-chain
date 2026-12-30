@@ -320,7 +320,10 @@ impl ReturnPage {
             .map(|line| {
                 Ok(FlexRow::new(line.id.to_string())
                     .slot("description", Html::text(&line.description))
-                    .slot("quantity", Html::text(&super::format_qty(line.quantity)))
+                    .slot(
+                        "quantity",
+                        Html::text(&bilibi_locale::quantity(line.quantity)),
+                    )
                     .slot("price", Html::text(&super::format_price(line.unit_price)))
                     .slot(
                         "amount",

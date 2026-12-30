@@ -529,8 +529,9 @@ pub(crate) async fn prepare_create(
         return Ok(Err(Refusal::Invalid(errors)));
     }
     if let Some(code) = &currency_code {
-        if let Err(refusal) =
-            crate::request_approval::check_currency_read(client, scope, code).await?
+        if let Err(refusal) = crate::request_approval::currencies()?
+            .preview_check(client, scope, code)
+            .await?
         {
             return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
@@ -676,8 +677,9 @@ pub(crate) async fn prepare_update(
     }
     if next.currency_code != current.currency_code {
         if let Some(code) = &next.currency_code {
-            if let Err(reason) =
-                crate::request_approval::check_currency_read(client, scope, code).await?
+            if let Err(reason) = crate::request_approval::currencies()?
+                .preview_check(client, scope, code)
+                .await?
             {
                 return Ok(Err(Refusal::Invalid(vec![FieldError::new(
                     "currency_code",

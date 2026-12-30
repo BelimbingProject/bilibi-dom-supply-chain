@@ -353,7 +353,10 @@ pub(crate) async fn validate_charges(
         let curr = checks.take_line(number, currency_code(raw_curr));
         let mut amount = quantity("amount", &charge.amount);
         if curr.len() == 3 {
-            match crate::request_approval::check_currency_read(client, scope, &curr).await? {
+            match crate::request_approval::currencies()?
+                .preview_check(client, scope, &curr)
+                .await?
+            {
                 Ok(currency) => {
                     amount = amount.and_then(|amount| {
                         crate::validate::in_currency(

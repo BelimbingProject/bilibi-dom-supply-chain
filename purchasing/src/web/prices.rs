@@ -487,13 +487,13 @@ impl Prices {
                     .slot("currency", Html::text(&agreement.currency_code))
                     .slot(
                         "minimum",
-                        Html::text(&super::format_qty(agreement.min_quantity)),
+                        Html::text(&bilibi_locale::quantity(agreement.min_quantity)),
                     )
                     .slot(
                         "maximum",
                         agreement
                             .max_quantity
-                            .map(|quantity| Html::text(&super::format_qty(quantity)))
+                            .map(|quantity| Html::text(&bilibi_locale::quantity(quantity)))
                             .unwrap_or(Html::EMPTY),
                     )
                     .slot(

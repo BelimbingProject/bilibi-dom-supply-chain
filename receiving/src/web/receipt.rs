@@ -769,17 +769,17 @@ impl ReceiptPage {
                         "ordered",
                         Html::text(&format!(
                             "{} {}",
-                            super::format_qty(l.ordered_quantity),
+                            bilibi_locale::quantity(l.ordered_quantity),
                             l.unit
                         )),
                     )
                     .slot(
                         "accepted",
-                        Html::text(&super::format_qty(l.received_quantity)),
+                        Html::text(&bilibi_locale::quantity(l.received_quantity)),
                     )
                     .slot(
                         "rejected",
-                        Html::text(&super::format_qty(l.rejected_quantity)),
+                        Html::text(&bilibi_locale::quantity(l.rejected_quantity)),
                     )
                     .slot(
                         "reason",

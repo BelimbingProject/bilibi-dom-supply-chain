@@ -205,7 +205,9 @@ impl Orders {
         self.can_manage_rules = can_open_approval_rules(&granted);
         self.display = self.core.display_context(db, scope).await?;
         let current = scope.current_company().map(|id| id.get());
-        self.today = super::today(db, scope.tenant(), current).await?;
+        self.today =
+            bilibi_datetime::company_today(&**db.get().await?, scope, scope.current_company())
+                .await?;
         self.definitions = if self.can_manage {
             crate::custom::definitions(db, scope, crate::custom::ORDER).await?
         } else {

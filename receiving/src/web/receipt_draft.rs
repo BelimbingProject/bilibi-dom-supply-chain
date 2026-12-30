@@ -207,9 +207,9 @@ impl ReceiptDraft {
                             .map(|reference| format!(" · {reference}"))
                             .unwrap_or_default()
                     ),
-                    ordered: format!("{} {}", super::format_qty(line.quantity), line.unit),
-                    received: super::format_qty(line.received_quantity),
-                    outstanding: super::format_qty(
+                    ordered: format!("{} {}", bilibi_locale::quantity(line.quantity), line.unit),
+                    received: bilibi_locale::quantity(line.received_quantity),
+                    outstanding: bilibi_locale::quantity(
                         (line.quantity - line.received_quantity).max(rust_decimal::Decimal::ZERO),
                     ),
                     inputs: LINE_FIELDS.map(|name| {

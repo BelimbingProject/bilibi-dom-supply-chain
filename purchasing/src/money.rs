@@ -1,13 +1,14 @@
 //! The one place Purchasing works out money. A line is quantity times unit
-//! price, rounded half away from zero to the currency's decimals; its tax is
-//! worked out from that rounded line and rounded the same way; totals add the
-//! rounded figures. Pages, previews, the port, order events and the portal
-//! all read what this module sets, so they cannot disagree. Private to the
-//! facade.
+//! price and its tax is worked out from that rounded line, both through
+//! `bilibi_currency::Places` (ADR 48); totals add the rounded figures. Pages,
+//! previews, the port, order events and the portal all read what this module
+//! sets, so they cannot disagree. Private to the facade.
 use crate::{Order, OrderLine, Request};
+use bilibi_currency::Places;
 use bilibi_database::Result;
+use bilibi_locale::round_money;
 use bilibi_tenancy::Scope;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use std::collections::HashMap;
 use tokio_postgres::GenericClient;
 
@@ -15,26 +16,12 @@ use tokio_postgres::GenericClient;
 /// before amounts followed their currency.
 pub(crate) const DEFAULT_MINOR_UNITS: u32 = 2;
 
-pub(crate) fn round(amount: Decimal, minor_units: u32) -> Decimal {
-    let mut rounded =
-        amount.round_dp_with_strategy(minor_units, RoundingStrategy::MidpointAwayFromZero);
-    rounded.rescale(minor_units);
-    rounded
-}
-
+/// A line's amount, or the largest number when it is too large to hold:
+/// saving refuses such a line and `order_email` never sends one.
 pub(crate) fn line_total(quantity: Decimal, unit_price: Decimal, minor_units: u32) -> Decimal {
-    round(quantity.saturating_mul(unit_price), minor_units)
-}
-
-/// The tax on an already rounded line.
-fn tax_amount(line_total: Decimal, tax_rate: Option<Decimal>, minor_units: u32) -> Decimal {
-    let tax = tax_rate.map_or(Decimal::ZERO, |rate| {
-        line_total
-            .saturating_mul(rate)
-            .checked_div(Decimal::ONE_HUNDRED)
-            .unwrap_or(Decimal::MAX)
-    });
-    round(tax, minor_units)
+    Places::new(minor_units)
+        .line(quantity, unit_price)
+        .unwrap_or(Decimal::MAX)
 }
 
 /// The sums of rounded lines and of their rounded tax.
@@ -54,7 +41,9 @@ impl Totals {
         minor_units: u32,
     ) -> (Decimal, Decimal) {
         let line = line_total(quantity, unit_price, minor_units);
-        let tax = tax_amount(line, tax_rate, minor_units);
+        let tax = Places::new(minor_units)
+            .tax(line, tax_rate.unwrap_or_default())
+            .unwrap_or(Decimal::MAX);
         self.subtotal = self.subtotal.saturating_add(line);
         self.tax_total = self.tax_total.saturating_add(tax);
         self.total = self.subtotal.saturating_add(self.tax_total);
@@ -65,9 +54,9 @@ impl Totals {
 /// Sets the lines' money and answers their totals.
 pub(crate) fn price_lines(lines: &mut [OrderLine], minor_units: u32) -> Totals {
     let mut totals = Totals {
-        subtotal: round(Decimal::ZERO, minor_units),
-        tax_total: round(Decimal::ZERO, minor_units),
-        total: round(Decimal::ZERO, minor_units),
+        subtotal: round_money(Decimal::ZERO, minor_units),
+        tax_total: round_money(Decimal::ZERO, minor_units),
+        total: round_money(Decimal::ZERO, minor_units),
     };
     for line in lines {
         (line.line_total, line.tax_amount) =
@@ -99,7 +88,7 @@ impl MinorUnits {
 }
 
 /// The sort key for order alias `o`, before paging. PostgreSQL numeric
-/// round uses the same tie rule as `round`. Tax starts from the rounded line.
+/// round uses the same tie rule as `round_money`. Tax starts from the rounded line.
 pub(crate) fn order_total_sql() -> String {
     format!(
         "COALESCE(

@@ -8,6 +8,7 @@ use crate::{Order, OrderStatus, APPROVE_ORDERS, MANAGE_ORDERS};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision, Rendered};
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
@@ -281,8 +282,11 @@ impl OrderPage {
             Err(e) => return Err(e),
         };
         self.grant(db, scope).await?;
-        let company = self.order.as_ref().map(|order| order.company_id);
-        self.today = super::today(db, scope.tenant(), company).await?;
+        let company = self
+            .order
+            .as_ref()
+            .and_then(|order| OrganisationId::new(order.company_id).ok());
+        self.today = bilibi_datetime::company_today(&**db.get().await?, scope, company).await?;
         self.panels.clear();
         let fields = self.order.as_ref().map(|order| order.custom_fields.clone());
         let policy_order = self

@@ -151,7 +151,10 @@ pub(super) fn render_orders_table(
                 .slot("route", route)
                 .slot("expected", Html::text(&expected))
                 .slot("lines", Html::text(&o.lines.len().to_string()))
-                .slot("in_transit", Html::text(&super::format_qty(in_transit)))
+                .slot(
+                    "in_transit",
+                    Html::text(&bilibi_locale::quantity(in_transit)),
+                )
                 .slot("status", badge(o.status)?))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -249,15 +252,15 @@ pub(super) fn render_in_transit_table(
                 )
                 .slot(
                     "shipped",
-                    Html::text(&super::format_qty(r.shipped_quantity)),
+                    Html::text(&bilibi_locale::quantity(r.shipped_quantity)),
                 )
                 .slot(
                     "received",
-                    Html::text(&super::format_qty(r.received_quantity)),
+                    Html::text(&bilibi_locale::quantity(r.received_quantity)),
                 )
                 .slot(
                     "in_transit",
-                    Html::text(&super::format_qty(r.in_transit_quantity)),
+                    Html::text(&bilibi_locale::quantity(r.in_transit_quantity)),
                 ))
         })
         .collect::<Result<Vec<_>>>()?;

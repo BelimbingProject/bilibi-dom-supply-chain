@@ -101,7 +101,7 @@ impl Draft {
             &Field::named(&key)
                 .id(format!("notice-line-{id}"))
                 .label(format!("Line {number} · {description}"))
-                .hint(format!("Open quantity {}", super::super::format_qty(open)))
+                .hint(format!("Open quantity {}", bilibi_locale::quantity(open)))
                 .value(self.value(&key, value))
                 .errors(self.errors(&key)),
         )
