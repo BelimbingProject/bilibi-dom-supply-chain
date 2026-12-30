@@ -1786,3 +1786,6 @@ pub async fn run_job_roles(url: &str) -> Result<()> {
 mod draft_edit;
 mod shipment_lookup;
 pub use shipment_lookup::run_shipment_lookup;
+
+mod shipped_lines;
+pub use shipped_lines::run_shipped_lines;

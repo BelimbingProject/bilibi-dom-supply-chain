@@ -24,7 +24,8 @@ pub(crate) struct OpenOrder {
     pub customer_id: Option<i64>,
     pub customer_code: Option<String>,
     pub lines: i64,
-    pub open_qty: Decimal,
+    pub open_qty: Vec<Decimal>,
+    pub units: Vec<String>,
 }
 
 impl Warehouse {
@@ -51,7 +52,7 @@ impl Warehouse {
             Some("company") => "array_position($2, company_id)",
             Some("customer") => "customer",
             Some("lines") => "line_count",
-            Some("open_qty") => "open_qty",
+            Some("open_qty") => "units, open_qty",
             _ => "id",
         };
         let direction = if list.and_then(|l| l.sort_dir) == Some(SortDir::Asc) {
@@ -66,51 +67,45 @@ impl Warehouse {
         };
         let limit = list.map_or(0, |l| i64::try_from(l.page_size).unwrap_or(i64::MAX));
         let offset = list.map_or(0, |l| i64::try_from(l.offset()).unwrap_or(i64::MAX));
-        // Mirror open_quantity: each line can contribute at most its own
-        // unallocated quantity. A short pick releases that quantity.
+        let shipments = self
+            .shipments_for((&**client).into(), scope, companies, None)
+            .await?;
+        let target: Option<&[i64]> = None;
         let sql = format!(
-            "WITH allocated AS (
-                SELECT p.company_id, p.sales_order_id, pl.source_order_line_number,
-                       sum(pl.requested_quantity - pl.short_quantity) AS qty
-                FROM supply_chain_warehouse_picking_lists p
-                JOIN supply_chain_warehouse_picking_list_lines pl
-                  ON pl.picking_list_id=p.id AND pl.company_id=p.company_id
-                WHERE p.tenant_id=$1 AND p.company_id=ANY($2) AND p.status <> 'cancelled'
-                  AND p.sales_order_id IS NOT NULL
-                GROUP BY 1,2,3
-             ), balances AS (
-                SELECT l.warehouse_sales_order_id, count(*) AS line_count,
-                       sum(greatest(l.ordered_quantity - coalesce(a.qty,0),0)) AS open_qty
-                FROM supply_chain_warehouse_sales_order_lines l
-                LEFT JOIN allocated a ON a.company_id=l.company_id AND a.sales_order_id=l.sales_order_id
-                  AND a.source_order_line_number=l.line_number
-                WHERE l.tenant_id=$1 AND l.company_id=ANY($2)
-                GROUP BY 1
+            "{}, by_unit AS (
+                SELECT warehouse_sales_order_id,unit,count(*) AS lines,sum(balance) AS qty
+                FROM balances WHERE balance>0 GROUP BY 1,2
+             ), open_orders AS (
+                SELECT warehouse_sales_order_id, sum(lines)::bigint AS line_count,
+                       array_agg(qty ORDER BY unit) AS open_qty, array_agg(unit ORDER BY unit) AS units
+                FROM by_unit GROUP BY 1
              ), matches AS (
                 SELECT o.id, o.company_id, o.sales_order_id, o.sales_order_number,
-                       o.customer_kind, o.customer_id, o.customer_code, b.line_count, b.open_qty,
+                       o.customer_kind, o.customer_id, o.customer_code, b.line_count, b.open_qty, b.units,
                        coalesce(c.label,o.customer_code,'—') AS customer
                 FROM supply_chain_warehouse_sales_orders o
-                JOIN balances b ON b.warehouse_sales_order_id=o.id
-                LEFT JOIN jsonb_to_recordset($3) AS c(kind text, party bigint, code text, label text)
+                JOIN open_orders b ON b.warehouse_sales_order_id=o.id
+                LEFT JOIN jsonb_to_recordset($5) AS c(kind text, party bigint, code text, label text)
                   ON c.kind=coalesce(o.customer_kind,'') AND c.party=coalesce(o.customer_id,0)
                   AND c.code=coalesce(o.customer_code,'')
                 WHERE o.tenant_id=$1 AND o.company_id=ANY($2) AND o.status='confirmed'
-                  AND b.open_qty > 0 AND ($4='' OR strpos(lower(o.sales_order_number),lower($4))>0
-                    OR strpos(lower(o.customer_code),lower($4))>0 OR strpos(lower(c.label),lower($4))>0)
+                  AND ($6='' OR strpos(lower(o.sales_order_number),lower($6))>0
+                    OR strpos(lower(o.customer_code),lower($6))>0 OR strpos(lower(c.label),lower($6))>0)
              ), totals AS (SELECT count(*) AS total FROM matches)
              SELECT totals.total, page.*,
-                    CASE WHEN $5::bigint>0 THEN (SELECT count(*) FROM supply_chain_warehouse_picking_lists
+                    CASE WHEN $7::bigint>0 THEN (SELECT count(*) FROM supply_chain_warehouse_picking_lists
                       WHERE tenant_id=$1 AND company_id=ANY($2)) ELSE 0 END AS lists_count
              FROM totals LEFT JOIN LATERAL (
                 SELECT * FROM matches ORDER BY {sort} {direction}, id DESC
-                LIMIT $5::bigint OFFSET least($6::bigint, (greatest(totals.total-1,0)/greatest($5::bigint,1))*$5)
-             ) page ON true"
+                LIMIT $7::bigint OFFSET least($8::bigint, (greatest(totals.total-1,0)/greatest($7::bigint,1))*$7)
+             ) page ON true", crate::sales_balance::BALANCES
         );
         let rows = client
             .query(
                 &sql,
-                &[&tenant, &companies, &labels, &search, &limit, &offset],
+                &[
+                    &tenant, &companies, &shipments, &target, &labels, &search, &limit, &offset,
+                ],
             )
             .await?;
         let mut result = OrderPage::default();
@@ -129,6 +124,7 @@ impl Warehouse {
                     customer_code: row.try_get("customer_code")?,
                     lines: row.try_get("line_count")?,
                     open_qty: row.try_get("open_qty")?,
+                    units: row.try_get("units")?,
                 });
             }
         }

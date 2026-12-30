@@ -79,8 +79,8 @@ pub(super) fn parse_picking_lists_state(query: &HashMap<String, String>) -> Resu
                 ("company".into(), SortDir::Asc),
                 ("order".into(), SortDir::Desc),
                 ("customer".into(), SortDir::Asc),
-                ("lines".into(), SortDir::Desc),
                 ("open_qty".into(), SortDir::Desc),
+                ("lines".into(), SortDir::Desc),
             ]),
             default_sort: Some("order".into()),
             filters: BTreeMap::from([("tab".into(), Filter::one_of(&["orders"], "orders"))]),
@@ -209,7 +209,17 @@ pub(super) fn render_sales_orders_table(
                 .slot("order", Html::text(&o.sales_order_number))
                 .slot("customer", Html::text(order_customer_label(customers, o)))
                 .slot("lines", Html::text(&o.lines.to_string()))
-                .slot("open_qty", Html::text(&super::format_qty(o.open_qty)));
+                .slot(
+                    "open_qty",
+                    Html::text(
+                        &o.open_qty
+                            .iter()
+                            .zip(&o.units)
+                            .map(|(&qty, unit)| format!("{} {unit}", super::format_qty(qty)))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    ),
+                );
             if can_manage {
                 row.actions = render(&Button {
                     id: &format!("pick-so-{}", o.sales_order_id),
@@ -229,7 +239,7 @@ pub(super) fn render_sales_orders_table(
         columns.flex_columns(),
         rows,
     )
-    .phone_columns(&["order", "customer", "open_qty", "company"])
+    .phone_columns(&["order", "customer", "open_qty", "lines", "company"])
     .sorted(list.sort_by.as_deref(), list.sort_dir)
     .pagination(Pagination::new("picking-pager", counts, &PAGE_SIZES));
     table.event = "picking_grid";
@@ -277,8 +287,23 @@ pub(super) fn render_picking_lists_table(
     let rows = lists
         .iter()
         .map(|p| {
-            let req: Decimal = p.lines.iter().map(|l| l.requested_quantity).sum();
-            let picked: Decimal = p.lines.iter().map(|l| l.picked_quantity).sum();
+            let mut totals = BTreeMap::<&str, (Decimal, Decimal)>::new();
+            for line in &p.lines {
+                let (picked, requested) = totals.entry(&line.unit).or_default();
+                *picked += line.picked_quantity;
+                *requested += line.requested_quantity;
+            }
+            let progress = totals
+                .into_iter()
+                .map(|(unit, (picked, requested))| {
+                    format!(
+                        "{} / {} {unit}",
+                        super::format_qty(picked),
+                        super::format_qty(requested)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
             Ok(FlexRow::new(p.id.to_string())
                 .slot("company", Html::text(&company_name(p.company_id)))
                 .slot(
@@ -298,14 +323,7 @@ pub(super) fn render_picking_lists_table(
                     Html::text(p.sales_order_number.as_deref().unwrap_or("—")),
                 )
                 .slot("lines", Html::text(&p.lines.len().to_string()))
-                .slot(
-                    "progress",
-                    Html::text(&format!(
-                        "{} / {}",
-                        super::format_qty(picked),
-                        super::format_qty(req)
-                    )),
-                )
+                .slot("progress", Html::text(&progress))
                 .slot("status", picking_badge(p.status)?))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -314,6 +332,14 @@ pub(super) fn render_picking_lists_table(
         columns.flex_columns(),
         rows,
     )
+    .phone_columns(&[
+        "number",
+        "status",
+        "progress",
+        "warehouse",
+        "sales_order",
+        "company",
+    ])
     .sorted(list.sort_by.as_deref(), list.sort_dir)
     .pagination(Pagination::new("picking-pager", counts, &PAGE_SIZES));
     table.event = "picking_grid";
@@ -381,21 +407,25 @@ pub(super) fn render_detail_tables(
                 })?,
                 None => Html::text(&l.item_ref),
             };
+            let item = render(&PickItem {
+                item,
+                bin: l.bin_code.as_deref(),
+            })?;
+            let amount = |qty| {
+                render(&PickQuantity {
+                    qty: super::format_qty(qty),
+                    unit: &l.unit,
+                })
+            };
             Ok(FlexRow::new(l.id.to_string())
                 .slot("seq", Html::text(&l.pick_sequence.to_string()))
                 .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
                 .slot("item", item)
                 .slot("unit", Html::text(&l.unit))
-                .slot(
-                    "requested",
-                    Html::text(&super::format_qty(l.requested_quantity)),
-                )
-                .slot("picked", Html::text(&super::format_qty(l.picked_quantity)))
-                .slot("short", Html::text(&super::format_qty(l.short_quantity)))
-                .slot(
-                    "remaining",
-                    Html::text(&super::format_qty(l.remaining_quantity())),
-                )
+                .slot("requested", amount(l.requested_quantity)?)
+                .slot("picked", amount(l.picked_quantity)?)
+                .slot("short", amount(l.short_quantity)?)
+                .slot("remaining", amount(l.remaining_quantity())?)
                 .slot(
                     "short_reason",
                     Html::text(l.short_reason.as_deref().unwrap_or("—")),
@@ -424,16 +454,14 @@ pub(super) fn render_detail_tables(
     let alloc_rows: Vec<FlexRow> = allocs
         .into_iter()
         .map(|a| {
+            let amount = |qty| Html::text(&format!("{} {}", super::format_qty(qty), a.unit));
             FlexRow::new(a.id.to_string())
                 .slot("pick", Html::text(&format!("#{}", a.pick_number)))
-                .slot("item", Html::text(&format!("{} ({})", a.item_ref, a.unit)))
+                .slot("item", Html::text(&a.item_ref))
                 .slot("lot", Html::text(a.lot_code.as_deref().unwrap_or("—")))
-                .slot("picked", Html::text(&super::format_qty(a.picked_quantity)))
-                .slot("packed", Html::text(&super::format_qty(a.packed_quantity)))
-                .slot(
-                    "unpacked",
-                    Html::text(&super::format_qty(a.unpacked_quantity())),
-                )
+                .slot("picked", amount(a.picked_quantity))
+                .slot("packed", amount(a.packed_quantity))
+                .slot("unpacked", amount(a.unpacked_quantity()))
         })
         .collect();
     let allocations_table = allocs_grid.table_phone(
@@ -713,4 +741,18 @@ pub(super) fn render_picking_facts(
         id: "picking-list-facts",
         items: fact_items,
     })
+}
+
+#[derive(Template)]
+#[template(path = "pick_item.html")]
+struct PickItem<'a> {
+    item: Html,
+    bin: Option<&'a str>,
+}
+
+#[derive(Template)]
+#[template(path = "pick_quantity.html")]
+struct PickQuantity<'a> {
+    qty: String,
+    unit: &'a str,
 }

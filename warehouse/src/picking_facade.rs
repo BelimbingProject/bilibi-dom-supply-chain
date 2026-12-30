@@ -87,7 +87,8 @@ impl Warehouse {
         let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         limit(query.limit)?;
-        picking_records::list_sales_orders_in(&**c, scope.tenant(), &[company_id], query).await
+        self.sales_orders((&**c).into(), scope, &[company_id], None, query)
+            .await
     }
 
     pub async fn list_confirmed_sales_orders_in(
@@ -105,7 +106,8 @@ impl Warehouse {
         for &company in companies {
             authorize(&**c, scope, company, VIEW).await?;
         }
-        picking_records::list_sales_orders_in(&**c, scope.tenant(), companies, query).await
+        self.sales_orders((&**c).into(), scope, companies, None, query)
+            .await
     }
 
     pub async fn list_picking_lists(
@@ -118,7 +120,8 @@ impl Warehouse {
         let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
         limit(query.limit)?;
-        picking_records::list_in(&**c, scope.tenant(), &[company_id], query).await
+        self.pick_lists((&**c).into(), scope, &[company_id], query)
+            .await
     }
 
     pub async fn list_picking_lists_in(
@@ -136,7 +139,8 @@ impl Warehouse {
         for &company in companies {
             authorize(&**c, scope, company, VIEW).await?;
         }
-        picking_records::list_in(&**c, scope.tenant(), companies, query).await
+        self.pick_lists((&**c).into(), scope, companies, query)
+            .await
     }
 
     pub async fn get_picking_list(
@@ -151,7 +155,7 @@ impl Warehouse {
         if id < 1 {
             return Ok(None);
         }
-        picking_records::get(&**c, scope.tenant(), company_id, id, true).await
+        self.pick_sheet((&**c).into(), scope, company_id, id).await
     }
 
     pub async fn get_picking_list_in_tenant(
@@ -176,7 +180,7 @@ impl Warehouse {
         };
         let company: i64 = row.try_get(0)?;
         authorize(&**c, scope, company, VIEW).await?;
-        picking_records::get(&**c, scope.tenant(), company, id, true).await
+        self.pick_sheet((&**c).into(), scope, company, id).await
     }
 
     pub async fn create_picking_list(
@@ -193,7 +197,7 @@ impl Warehouse {
             company_id,
             PICKING_MANAGE,
             "supply_chain.warehouse.create_picking_list",
-            |tx| picking_ops::create(&mut tx, scope, company_id, input)
+            |tx| picking_ops::create(self, &mut tx, scope, company_id, input)
         )
     }
 
@@ -215,7 +219,7 @@ impl Warehouse {
             company_id,
             PICKING_MANAGE,
             "supply_chain.warehouse.update_picking_list",
-            |tx| picking_ops::update(&mut tx, scope, company_id, id, input)
+            |tx| picking_ops::update(self, &mut tx, scope, company_id, id, input)
         )
     }
 
@@ -237,7 +241,7 @@ impl Warehouse {
             company_id,
             PICK,
             "supply_chain.warehouse.confirm_pick",
-            |tx| picking_ops::confirm_pick(&mut tx, scope, company_id, id, input)
+            |tx| picking_ops::confirm_pick(self, &mut tx, scope, company_id, id, input)
         )
     }
 

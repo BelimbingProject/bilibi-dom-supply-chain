@@ -40,12 +40,11 @@ pub(crate) async fn create(
             target: "packed",
         }));
     }
-    let unpacked_total: Decimal = picking
+    if !picking
         .allocations
         .iter()
-        .map(|a| a.unpacked_quantity())
-        .sum();
-    if unpacked_total <= Decimal::ZERO {
+        .any(|a| a.unpacked_quantity() > Decimal::ZERO)
+    {
         return Ok(Outcome::Refused(Refusal::NothingToPack));
     }
 

@@ -118,11 +118,17 @@ pub struct ConfirmedSalesOrderLine {
     pub unit: String,
     pub ordered_quantity: Decimal,
     pub allocated_quantity: Decimal,
+    /// Dispatched outside this line’s active picking allocations.
+    pub shipped_elsewhere: Decimal,
 }
 
 impl ConfirmedSalesOrderLine {
+    pub(crate) fn balance(&self) -> Decimal {
+        self.ordered_quantity - self.allocated_quantity - self.shipped_elsewhere
+    }
+
     pub fn open_quantity(&self) -> Decimal {
-        (self.ordered_quantity - self.allocated_quantity).max(Decimal::ZERO)
+        self.balance().max(Decimal::ZERO)
     }
 }
 
@@ -171,10 +177,15 @@ pub struct PickingListLine {
     pub picked_quantity: Decimal,
     pub short_quantity: Decimal,
     pub short_reason: Option<String>,
+    pub(crate) pickable: Option<Decimal>,
 }
 
 impl PickingListLine {
     pub fn remaining_quantity(&self) -> Decimal {
+        self.pickable.unwrap_or_else(|| self.outstanding())
+    }
+
+    pub(crate) fn outstanding(&self) -> Decimal {
         self.requested_quantity - self.picked_quantity - self.short_quantity
     }
 }

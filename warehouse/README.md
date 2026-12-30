@@ -77,6 +77,14 @@ Outbound picking lists (`PKL-<n>`) and packing lists (`PKG-<n>`) fulfill confirm
 
 Warehouse subscribes to `commerce/sales.order_confirmed` (v1 and v2) and `commerce/sales.order_status_changed` (v1 and v2) without naming Commerce crates or reading Commerce tables. Incoming confirmed sales orders and their lines are staged idempotently by `event_id` and `event_key` in `supply_chain_warehouse_sales_orders` and `supply_chain_warehouse_sales_order_lines`. Staff and agents can create picking lists directly from open order lines (either on the `Confirmed sales orders` tab of `/supply-chain/picking-lists` or by passing `sales_order_id` with empty `lines` to `supply_chain.warehouse.picking_list.create`), or enter manual picking lists when Commerce is unmounted.
 
+When Commerce is mounted, install the version that provides `commerce/sales.shipped_lines` before upgrading Warehouse. The read uses existing deliveries, including those shipped before the upgrade. No data import or new grants are needed. A failed shipment check stops the operation.
+
+The queue counts open lines and shows quantities by unit. A delivery draft does not reduce the pick balance. Once shipped or delivered, its quantity reduces that order line. Only the portion already reserved by the same completed packing list counts against both records once. A cancelled shipment releases its share. The agent read reports active reservations in `allocated_quantity` and additional dispatches in `shipped_elsewhere`.
+
+Saving and confirming check these quantities again under the company lock. The pick sheet keeps the original request and shows how much can still be picked. On a phone the unit appears beside each quantity and the bin appears below the item when set.
+
+With both domains mounted, run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin shipped-lines` against a fresh disposable `DATABASE_URL` to check the dispatch, packing and access rules.
+
 ### Picking, shared lot allocation & short picks
 
 - **Sales order quantities:** Every line on a linked pick reserves the matching order line. An added row can split a quantity across bins. If the item and unit match more than one order line, use the original row or supply `source_order_line_number`. All splits together must fit the open quantity. A short pick releases its share.

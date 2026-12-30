@@ -142,10 +142,7 @@ pub(crate) fn allocate_sales_order(
     }
     let mut available = BTreeMap::new();
     for source in &so.lines {
-        available.insert(
-            source.line_number,
-            (source, source.ordered_quantity - source.allocated_quantity),
-        );
+        available.insert(source.line_number, (source, source.balance()));
     }
     // The stored draft is already included in allocated_quantity.
     for old in prior_lines {
@@ -309,7 +306,7 @@ pub(crate) fn confirm_pick(
 
     for (line_id, delta) in totals_by_line {
         let line = by_id[&line_id];
-        let remaining = line.remaining_quantity();
+        let remaining = line.outstanding();
         if delta > remaining {
             return Err(Refusal::OverPicked {
                 line_number: line.line_number,

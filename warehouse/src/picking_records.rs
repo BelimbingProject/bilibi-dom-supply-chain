@@ -266,6 +266,7 @@ pub(crate) async fn load_lines<C: GenericClient + Sync>(
             picked_quantity: row.try_get("picked_quantity")?,
             short_quantity: row.try_get("short_quantity")?,
             short_reason: row.try_get("short_reason")?,
+            pickable: None,
         });
     }
     Ok(map)
@@ -368,126 +369,89 @@ fn sales_order_row(row: &Row) -> Result<ConfirmedSalesOrder> {
     })
 }
 
-async fn load_sales_order_lines<C: GenericClient + Sync>(
-    client: &C,
-    tenant: i64,
-    orders: &mut [ConfirmedSalesOrder],
-) -> Result<()> {
-    if orders.is_empty() {
-        return Ok(());
-    }
-    let wso_ids: Vec<i64> = orders.iter().map(|o| o.id).collect();
-    let lrows = client
-        .query(
-            "SELECT l.id,l.warehouse_sales_order_id,l.line_number,l.product_id,\
-             l.item_ref,l.description,l.unit,l.ordered_quantity,\
-             COALESCE((\
-               SELECT sum(pl.requested_quantity - pl.short_quantity) \
-               FROM supply_chain_warehouse_picking_list_lines pl \
-               JOIN supply_chain_warehouse_picking_lists p \
-                 ON p.id=pl.picking_list_id AND p.company_id=pl.company_id \
-               WHERE p.tenant_id=l.tenant_id AND p.company_id=l.company_id \
-                 AND p.sales_order_id=l.sales_order_id \
-                 AND p.status <> 'cancelled' \
-                 AND pl.source_order_line_number=l.line_number\
-             ), 0) AS allocated_quantity \
-             FROM supply_chain_warehouse_sales_order_lines l \
-             WHERE l.tenant_id=$1 AND l.warehouse_sales_order_id = ANY($2) \
-             ORDER BY l.warehouse_sales_order_id, l.line_number",
-            &[&tenant, &wso_ids],
-        )
-        .await?;
-    let mut lines_map: HashMap<i64, Vec<ConfirmedSalesOrderLine>> = HashMap::new();
-    for row in lrows {
-        let wso_id: i64 = row.try_get("warehouse_sales_order_id")?;
-        lines_map
-            .entry(wso_id)
-            .or_default()
-            .push(ConfirmedSalesOrderLine {
-                id: row.try_get("id")?,
-                line_number: row.try_get("line_number")?,
-                product_id: row.try_get("product_id")?,
-                item_ref: row.try_get("item_ref")?,
-                description: row.try_get("description")?,
-                unit: row.try_get("unit")?,
-                ordered_quantity: row.try_get("ordered_quantity")?,
-                allocated_quantity: row.try_get("allocated_quantity")?,
-            });
-    }
-    for order in orders {
-        if let Some(lines) = lines_map.remove(&order.id) {
-            order.lines = lines;
+impl crate::Warehouse {
+    pub(crate) async fn sales_orders(
+        &self,
+        client: bilibi_ports::PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        target: Option<&[i64]>,
+        query: SalesOrderQuery,
+    ) -> Result<Vec<ConfirmedSalesOrder>> {
+        let shipments = self.shipments_for(client, scope, companies, target).await?;
+        let sql = format!(
+            "{}, selected AS (
+                SELECT o.* FROM supply_chain_warehouse_sales_orders o
+                WHERE o.tenant_id=$1 AND o.company_id=ANY($2)
+                  AND ($4 IS NULL OR o.sales_order_id=ANY($4))
+                  AND (NOT $5 OR (o.status='confirmed' AND EXISTS (
+                      SELECT 1 FROM balances b WHERE b.warehouse_sales_order_id=o.id AND b.balance>0
+                  )))
+                ORDER BY o.id DESC LIMIT $6
+             )
+             SELECT o.*, b.id AS source_id, b.line_number,b.product_id,b.item_ref,
+                    b.description,b.unit,b.ordered_quantity,b.allocated_quantity,b.shipped_elsewhere
+             FROM selected o LEFT JOIN balances b ON b.warehouse_sales_order_id=o.id
+             ORDER BY o.id DESC,b.line_number",
+            crate::sales_balance::BALANCES
+        );
+        let rows = bilibi_ports::on_client!(client, |c| c
+            .query(
+                &sql,
+                &[
+                    &scope.tenant(),
+                    &companies,
+                    &shipments,
+                    &target,
+                    &query.open_only,
+                    &query.limit
+                ]
+            )
+            .await)?;
+        let mut orders = Vec::new();
+        for group in rows.chunk_by(|a, b| a.get::<_, i64>("id") == b.get::<_, i64>("id")) {
+            let mut order = sales_order_row(&group[0])?;
+            for row in group {
+                if let Some(id) = row.try_get("source_id")? {
+                    order.lines.push(ConfirmedSalesOrderLine {
+                        id,
+                        line_number: row.try_get("line_number")?,
+                        product_id: row.try_get("product_id")?,
+                        item_ref: row.try_get("item_ref")?,
+                        description: row.try_get("description")?,
+                        unit: row.try_get("unit")?,
+                        ordered_quantity: row.try_get("ordered_quantity")?,
+                        allocated_quantity: row.try_get("allocated_quantity")?,
+                        shipped_elsewhere: row.try_get("shipped_elsewhere")?,
+                    });
+                }
+            }
+            orders.push(order);
         }
+        Ok(orders)
     }
-    Ok(())
-}
 
-/// Lists confirmed sales orders received via Commerce `order_confirmed` events
-/// together with their open (unallocated) quantities across active picking lists.
-pub(crate) async fn list_sales_orders_in<C: GenericClient + Sync>(
-    client: &C,
-    tenant: i64,
-    companies: &[i64],
-    query: SalesOrderQuery,
-) -> Result<Vec<ConfirmedSalesOrder>> {
-    let rows = client
-        .query(
-            "SELECT o.id,o.company_id,o.sales_order_id,o.sales_order_number,o.sales_order_revision,\
-             o.status,o.customer_kind,o.customer_id,o.customer_code,o.part_count,o.parts_received,\
-             o.confirmed_at,o.cancelled_at \
-             FROM supply_chain_warehouse_sales_orders o \
-             WHERE o.tenant_id=$1 AND o.company_id = ANY($2) \
-               AND ($3::boolean = false OR (\
-                 o.status='confirmed' \
-                 AND EXISTS (\
-                   SELECT 1 FROM supply_chain_warehouse_sales_order_lines l \
-                   WHERE l.tenant_id=o.tenant_id AND l.warehouse_sales_order_id=o.id \
-                     AND l.ordered_quantity > COALESCE((\
-                       SELECT sum(pl.requested_quantity - pl.short_quantity) \
-                       FROM supply_chain_warehouse_picking_list_lines pl \
-                       JOIN supply_chain_warehouse_picking_lists p \
-                         ON p.id=pl.picking_list_id AND p.company_id=pl.company_id \
-                       WHERE p.tenant_id=l.tenant_id AND p.company_id=l.company_id \
-                         AND p.sales_order_id=l.sales_order_id \
-                         AND p.status <> 'cancelled' \
-                         AND pl.source_order_line_number=l.line_number\
-                     ), 0)\
-                 )\
-               )) \
-             ORDER BY o.id DESC LIMIT $4",
-            &[&tenant, &companies, &query.open_only, &query.limit],
-        )
-        .await?;
-    let mut orders = Vec::with_capacity(rows.len());
-    for row in rows {
-        orders.push(sales_order_row(&row)?);
+    pub(crate) async fn sales_order(
+        &self,
+        client: bilibi_ports::PortClient<'_>,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<Option<ConfirmedSalesOrder>> {
+        Ok(self
+            .sales_orders(
+                client,
+                scope,
+                &[company],
+                Some(&[order_id]),
+                SalesOrderQuery {
+                    open_only: false,
+                    limit: 1,
+                },
+            )
+            .await?
+            .pop())
     }
-    load_sales_order_lines(client, tenant, &mut orders).await?;
-    Ok(orders)
-}
-
-pub(crate) async fn get_sales_order<C: GenericClient + Sync>(
-    client: &C,
-    tenant: i64,
-    company: i64,
-    sales_order_id: i64,
-) -> Result<Option<ConfirmedSalesOrder>> {
-    let Some(row) = client
-        .query_opt(
-            "SELECT id,company_id,sales_order_id,sales_order_number,sales_order_revision,\
-             status,customer_kind,customer_id,customer_code,part_count,parts_received,\
-             confirmed_at,cancelled_at \
-             FROM supply_chain_warehouse_sales_orders \
-             WHERE tenant_id=$1 AND company_id=$2 AND sales_order_id=$3",
-            &[&tenant, &company, &sales_order_id],
-        )
-        .await?
-    else {
-        return Ok(None);
-    };
-    let mut orders = vec![sales_order_row(&row)?];
-    load_sales_order_lines(client, tenant, &mut orders).await?;
-    Ok(orders.pop())
 }
 
 pub(crate) async fn list_location_codes<C: GenericClient + Sync>(

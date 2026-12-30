@@ -278,7 +278,7 @@ impl Warehouse {
             "warehouse" => format!("warehouse_label {dir}, id DESC"),
             "sales_order" => format!("sales_order_number {dir} NULLS LAST, id DESC"),
             "lines" => format!("line_count {dir}, id DESC"),
-            "progress" => format!("picked_qty {dir}, id DESC"),
+            "progress" => format!("picked_lines {dir}, id DESC"),
             "status" => format!("status {dir}, id DESC"),
             _ => format!("picking_number {dir}, id DESC"),
         };
@@ -290,8 +290,8 @@ impl Warehouse {
                  coalesce(loc.label, p.warehouse_location_code) AS warehouse_label, \
                  (SELECT count(*) FROM supply_chain_warehouse_picking_list_lines l \
                     WHERE l.tenant_id=p.tenant_id AND l.picking_list_id=p.id) AS line_count, \
-                 (SELECT coalesce(sum(l.picked_quantity), 0) FROM supply_chain_warehouse_picking_list_lines l \
-                    WHERE l.tenant_id=p.tenant_id AND l.picking_list_id=p.id) AS picked_qty \
+                 (SELECT count(*) FROM supply_chain_warehouse_picking_list_lines l \
+                    WHERE l.tenant_id=p.tenant_id AND l.picking_list_id=p.id AND l.picked_quantity=l.requested_quantity) AS picked_lines \
                  FROM supply_chain_warehouse_picking_lists p \
                  LEFT JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id \
                  LEFT JOIN jsonb_to_recordset($5) AS loc(company bigint, code text, label text) \

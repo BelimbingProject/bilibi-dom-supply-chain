@@ -145,6 +145,7 @@ pub(crate) async fn configure_default_picking_location(
 }
 
 pub(crate) async fn create(
+    warehouse: &Warehouse,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -186,8 +187,9 @@ pub(crate) async fn create(
     let mut staged_so: Option<ConfirmedSalesOrder> = None;
 
     if let Some(so_id) = sales_order_id {
-        if let Some(so) =
-            picking_records::get_sales_order(tx.sql(), scope.tenant(), company, so_id).await?
+        if let Some(so) = warehouse
+            .sales_order(tx.sql().into(), scope, company, so_id)
+            .await?
         {
             if so.status != "confirmed" {
                 return Ok(Outcome::Refused(Refusal::SalesOrderNotOpen));
@@ -304,6 +306,7 @@ pub(crate) async fn create(
 }
 
 pub(crate) async fn update(
+    warehouse: &Warehouse,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -344,18 +347,20 @@ pub(crate) async fn update(
         Some(lines) => Some(refuse!(picking_validate::picking_lines(lines))),
         None => None,
     };
-    if let (Some(so_id), Some(lines)) = (current.sales_order_id, &mut new_lines) {
-        let so =
-            refuse!(
-                picking_records::get_sales_order(tx.sql(), scope.tenant(), company, so_id)
-                    .await?
-                    .ok_or(Refusal::SalesOrderNotFound)
-            );
-        refuse!(picking_validate::allocate_sales_order(
-            &so,
-            &current.lines,
-            lines
-        ));
+    if let Some(so_id) = current.sales_order_id {
+        let so = refuse!(warehouse
+            .sales_order(tx.sql().into(), scope, company, so_id)
+            .await?
+            .ok_or(Refusal::SalesOrderNotFound));
+        if let Some(lines) = &mut new_lines {
+            refuse!(picking_validate::allocate_sales_order(
+                &so,
+                &current.lines,
+                lines
+            ));
+        } else {
+            refuse!(crate::sales_balance::check_draft(&current, &so));
+        }
     }
 
     let tenant = scope.tenant();
@@ -416,13 +421,14 @@ pub(crate) async fn update(
 }
 
 pub(crate) async fn confirm_pick(
+    warehouse: &Warehouse,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
     id: i64,
     input: &ConfirmPickInput,
 ) -> Result<Outcome<PickingList>> {
-    let current = refuse!(picking_records::locked(tx, scope, company, id)
+    let mut current = refuse!(picking_records::locked(tx, scope, company, id)
         .await?
         .ok_or(Refusal::PickingListNotFound));
     if !current.status.can_pick() {
@@ -431,8 +437,14 @@ pub(crate) async fn confirm_pick(
             target: "picked",
         }));
     }
-    let total_remaining: Decimal = current.lines.iter().map(|l| l.remaining_quantity()).sum();
-    if total_remaining <= Decimal::ZERO {
+    warehouse
+        .limit_picks(tx.sql().into(), scope, std::slice::from_mut(&mut current))
+        .await?;
+    if !current
+        .lines
+        .iter()
+        .any(|l| l.outstanding() > Decimal::ZERO)
+    {
         return Ok(Outcome::Refused(Refusal::NothingToPick));
     }
 
@@ -662,7 +674,8 @@ pub(crate) async fn confirm_pick(
     })
     .await?;
 
-    let saved = picking_records::get(tx.sql(), tx.context().tenant, company, id, true)
+    let saved = warehouse
+        .pick_sheet(tx.sql().into(), scope, company, id)
         .await?
         .ok_or(Error::Internal)?;
     Ok(Outcome::Saved(saved))
