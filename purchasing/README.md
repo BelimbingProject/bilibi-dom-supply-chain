@@ -877,7 +877,10 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/price-agreements`), Purchase returns
 (`/supply-chain/purchase-returns`), Suppliers (`/supply-chain/suppliers`)
 and Delivery notices (`/supply-chain/delivery-notices`) to accounts holding
-the corresponding read grant. Purchase requests uses `supply-chain.purchasing.requests.view`.
+the corresponding read grant. Purchasing also contributes the `Warehouse`
+(`supply_chain.warehouse`) group under `Supply chain` for
+[Receiving](../receiving/README.md#pages-and-menu) and
+[Warehouse](../warehouse/README.md#pages-menu-and-ai-connect) daily pages. Purchase requests uses `supply-chain.purchasing.requests.view`.
 The other Purchasing pages use `supply-chain.purchasing.view`. Approved and sent orders offer **Amend** on the order
 detail. A partially received or closed order offers **Return goods**, which
 opens the purchase-return form for that order. The module contributes these

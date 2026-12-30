@@ -158,7 +158,8 @@ inventory::submit! {
     })
 }
 
-// The "supply_chain" root is Purchasing's, a declared dependency.
+// The "supply_chain" root and "supply_chain.warehouse" group are Purchasing's,
+// a declared dependency.
 bilibi_menu::contribute!(
     "supply_chain/receiving",
     MenuItem::page("supply_chain.receipts", "Goods receipts", RECEIPTS_PATH)

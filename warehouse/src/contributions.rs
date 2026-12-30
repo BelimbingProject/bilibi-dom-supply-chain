@@ -1,6 +1,6 @@
 //! Contributions for SupplyChain.Warehouse: module descriptor, capabilities,
 //! settings, versioned domain events, Grid/Records/Search, routes, page writes
-//! and menu entry under Supply chain.
+//! and menu entry under Supply chain → Warehouse.
 use crate::events::{ORDER_CLOSED, PACKING_COMPLETED, RECEIPT_RECEIVED, SHIPMENT_SHIPPED};
 use crate::{Warehouse, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
