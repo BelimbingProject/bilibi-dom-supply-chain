@@ -1,7 +1,6 @@
 //! Bilimbi Receiving `Contributions`: the descriptor with its facade and
 //! pages services, the capability vocabulary, the five page routes and the
-//! Goods receipts and Landed costs menu items under Purchasing's Supply chain
-//! root.
+//! Goods receipts and Landed costs menu items.
 use crate::{Receiving, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
@@ -163,7 +162,7 @@ inventory::submit! {
 bilibi_menu::contribute!(
     "supply_chain/receiving",
     MenuItem::page("supply_chain.receipts", "Goods receipts", RECEIPTS_PATH)
-        .under("supply_chain")
+        .under("supply_chain.warehouse")
         .requires(Requirement::Capability(VIEW))
         .order(25)
 );

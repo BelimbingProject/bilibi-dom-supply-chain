@@ -137,7 +137,7 @@ bilibi_menu::contribute!(
         "Picking lists",
         PICKING_LISTS_PATH
     )
-    .under("supply_chain")
+    .under("supply_chain.warehouse")
     .requires(Requirement::Capability(VIEW))
     .order(29)
 );
@@ -149,7 +149,7 @@ bilibi_menu::contribute!(
         "Packing lists",
         PACKING_LISTS_PATH
     )
-    .under("supply_chain")
+    .under("supply_chain.warehouse")
     .requires(Requirement::Capability(VIEW))
     .order(30)
 );

@@ -424,6 +424,10 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "supply_chain/purchasing",
+    MenuItem::container("supply_chain.warehouse", "Warehouse").under("supply_chain")
+);
+bilibi_menu::contribute!(
+    "supply_chain/purchasing",
     MenuItem::page(
         "supply_chain.purchase_requests",
         "Purchase requests",

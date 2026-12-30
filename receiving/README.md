@@ -79,9 +79,9 @@ Each posting, except an [opening receipt](#opening-receipts) or its reversal, re
 
 ## Pages and menu
 
-The Goods receipts (`supply_chain.receipts`, order 25) and Landed costs
-(`supply_chain.landed_costs`, order 27, company-scoped) menu items sit under
-Purchasing's Supply chain root. Service `supply_chain/receiving.pages` serves
+Goods receipts (`supply_chain.receipts`, order 25) sits under Supply chain →
+Warehouse. Landed costs (`supply_chain.landed_costs`, order 27, company-scoped)
+sits directly under Supply chain. Service `supply_chain/receiving.pages` serves
 receipt pages with `supply-chain.receiving.view` and cost pages with `supply-chain.receiving.landed-costs.view`. The pages use
 the selected workplace and show a refusal or lost grant as a flash with
 Bilimbi's wording.

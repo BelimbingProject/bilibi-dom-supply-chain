@@ -374,7 +374,7 @@ bilibi_menu::contribute!(
         "Transfer orders",
         ORDERS_PATH
     )
-    .under("supply_chain")
+    .under("supply_chain.warehouse")
     .requires(Requirement::Capability(VIEW))
     .order(28)
 );
