@@ -501,8 +501,8 @@ pub(crate) async fn close(
                     changes.push(change(
                         "transfer_order_line",
                         oline.id,
-                        records::order_line_json(oline),
-                        records::order_line_json(&new_line),
+                        records::order_line_json(old_snapshot.id, oline),
+                        records::order_line_json(old_snapshot.id, &new_line),
                     ));
                 }
             }

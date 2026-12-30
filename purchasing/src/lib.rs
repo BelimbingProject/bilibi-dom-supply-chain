@@ -27,6 +27,7 @@ mod delivery_writes;
 mod follow_up;
 mod forwarders;
 mod freight;
+mod history;
 mod money;
 mod opening_orders;
 mod order_approval;

@@ -11,7 +11,7 @@
 {% call ui::card(id="transfer-order-lines", title="Order lines", inner_class="p-0") %}{{ lines_table|safe }}{% endcall %}
 {% call ui::card(id="transfer-order-shipments", title="Shipments", inner_class="p-0") %}{{ shipments_table|safe }}{% endcall %}
 {% call ui::card(id="transfer-order-receipts", title="Receipts", inner_class="p-0") %}{{ receipts_table|safe }}{% endcall %}
-{% call ui::card(id="transfer-order-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="transfer-order-history-heading", title="History", count=Some(order.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
+{% call ui::card(id="transfer-order-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="transfer-order-history-heading", title="Status history", count=Some(order.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
 </div>
 {%- if editing %}
 {% call dialog::modal(id="transfer-order-edit-dialog", title="Edit draft transfer order", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}

@@ -5,6 +5,7 @@
 mod agent;
 mod contributions;
 mod files;
+mod history;
 mod landed_cost;
 mod lifecycle;
 mod opening;

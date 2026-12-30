@@ -66,8 +66,9 @@ pub(crate) fn header_json(list: &PickingList) -> Value {
     })
 }
 
-pub(crate) fn line_json(line: &PickingListLine) -> Value {
+pub(crate) fn line_json(picking_list_id: i64, line: &PickingListLine) -> Value {
     json!({
+        "picking_list_id": picking_list_id,
         "line_number": line.line_number,
         "source_order_line_number": line.source_order_line_number,
         "product_id": line.product_id,

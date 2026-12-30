@@ -516,9 +516,9 @@ impl OrderPage {
             })
             .collect::<Result<Vec<_>>>()?;
         self.history.table(
-            "History",
+            "Status history",
             rows,
-            EmptyState::missing("No history", "Status changes appear here."),
+            EmptyState::missing("No status changes", "Status changes appear here."),
         )
     }
 

@@ -258,7 +258,7 @@ pub(crate) async fn update(
                     changes.push(change(
                         "packing_package",
                         old_pkg.id,
-                        json!({"package_number": old_pkg.package_number, "package_type": old_pkg.package_type}),
+                        json!({"packing_list_id": id, "package_number": old_pkg.package_number, "package_type": old_pkg.package_type}),
                         json!({}),
                     ));
                 }
@@ -585,6 +585,7 @@ async fn insert_packages(
                 lid,
                 json!({}),
                 json!({
+                    "packing_list_id": packing_list_id,
                     "package_id": pkg_id,
                     "picking_allocation_id": line.picking_allocation_id,
                     "item_ref": line.item_ref,

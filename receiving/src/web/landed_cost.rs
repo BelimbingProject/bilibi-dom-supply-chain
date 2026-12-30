@@ -509,9 +509,12 @@ impl LandedCostPage {
             })
             .collect();
         let history = self.history.table(
-            "History",
+            "Status history",
             hist_rows,
-            EmptyState::missing("No history", "Events appear as the landed cost changes."),
+            EmptyState::missing(
+                "No status changes",
+                "Events appear as the landed cost changes.",
+            ),
         )?;
 
         let mut post_btn = Html::EMPTY;

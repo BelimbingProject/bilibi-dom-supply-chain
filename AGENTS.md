@@ -33,6 +33,8 @@ are not copied here. Entries below are this repository's own rules: short
 - Keep `fixtures/walkthrough` the only fixture: an example-only crate that migrates a disposable database and creates records through the facades, never seed data, demo users or demo pages. It stays a workspace member through `purchasing`'s `[dev-dependencies]` edge (Cargo adds path dependencies of members, and ignores one without a lib target, which is why it has `lib.rs` and a thin `main.rs`); never move it to `[dependencies]`.
 - Never commit a lock file, a root `Cargo.toml` or a `[workspace]` here, and never commit the Platform's composition files or `Cargo.lock` from the mounted checkout: discovery refuses the first, and `discover-modules.py --check` the second.
 
+- Declare History for a page that edits saved records with `bilibi_authz::page_history!` in the module's `history.rs`, never an `audit.record-history` panel; state why with `Shows::None` when a page has none. Supply Chain permissions are held in a company, so use `Shows::Owner`, not `Editors::AnyOf`. Put the parent's id in a child row's audit values, or History cannot find an edited or removed line.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.

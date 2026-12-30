@@ -375,8 +375,8 @@ pub(super) fn render_history_table(
         })
         .collect::<Result<Vec<_>>>()?;
     grid.table(
-        "History",
+        "Status history",
         history_rows,
-        EmptyState::missing("No history", "Status transitions appear here."),
+        EmptyState::missing("No status changes", "Status transitions appear here."),
     )
 }

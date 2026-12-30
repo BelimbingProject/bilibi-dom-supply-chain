@@ -10,7 +10,7 @@
 {% call ui::card(id="packing-list-actions", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-actions-heading", title="Actions") %}{% endcall %}{{ actions|safe }}{% endcall %}
 {% call ui::card(id="packing-list-packages", title="Packages", inner_class="p-0") %}{{ packages_table|safe }}{% endcall %}
 {% call ui::card(id="packing-list-items", title="Packed items", inner_class="p-0") %}{{ items_table|safe }}{% endcall %}
-{% call ui::card(id="packing-list-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-history-heading", title="History", count=Some(packing.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
+{% call ui::card(id="packing-list-history", inner_class="p-5 sm:p-6") %}{% call ui::section_heading(id="packing-list-history-heading", title="Status history", count=Some(packing.events.len())) %}{% endcall %}{{ history_table|safe }}{% endcall %}
 </div>
 {% if !review.is_empty() %}
 {% call dialog::confirm_dialog(id="complete-packing-dialog", consequence="Complete packing for PKG-{}?"|format(packing.packing_number), detail="Packages to lock for dispatch · {}"|format(packing.packages.len()), body=review, confirm="Complete packing", working="Completing…", confirm_event="confirm_complete_packing", cancel_event="dismiss", destructive=false) %}{% endcall %}
