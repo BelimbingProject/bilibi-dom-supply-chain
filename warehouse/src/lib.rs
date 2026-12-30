@@ -25,6 +25,7 @@ mod picking_records;
 mod picking_types;
 mod picking_validate;
 mod records;
+mod sales_balance;
 mod sales_subscriber;
 mod types;
 mod validate;
@@ -81,6 +82,8 @@ macro_rules! write {
 }
 
 pub struct Warehouse {
+    ports: Arc<bilibi_ports::Ports>,
+    commerce_mounted: bool,
     shipments: Option<&'static ExternalShipments>,
     mutations: Arc<MutationBoundary>,
     events: Arc<Events>,

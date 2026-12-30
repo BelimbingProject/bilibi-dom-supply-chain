@@ -2,9 +2,9 @@
 use super::service;
 use super::support::{db, id};
 use crate::{
-    packing_records, picking_ops, picking_records, ConfirmedSalesOrder, PackingList,
-    PackingListQuery, PackingPackage, PackingStatus, PickingAllocation, PickingList,
-    PickingListLine, PickingListQuery, PickingStatus, SalesOrderQuery, DEFAULT_LIMIT, VIEW,
+    packing_records, picking_ops, ConfirmedSalesOrder, PackingList, PackingListQuery,
+    PackingPackage, PackingStatus, PickingAllocation, PickingList, PickingListLine,
+    PickingListQuery, PickingStatus, SalesOrderQuery, DEFAULT_LIMIT, VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler};
 use bilibi_tenancy::Scope;
@@ -221,6 +221,7 @@ fn sales_order_json(order: &ConfirmedSalesOrder) -> Value {
             "unit": l.unit,
             "ordered_quantity": l.ordered_quantity.to_string(),
             "allocated_quantity": l.allocated_quantity.to_string(),
+            "shipped_elsewhere": l.shipped_elsewhere.to_string(),
             "open_quantity": l.open_quantity().to_string(),
         })).collect::<Vec<_>>(),
     })
@@ -267,16 +268,10 @@ impl ReadHandler for PickingListList {
                 .await
                 .map_err(db)?;
             let query = PickingListQuery { status, limit };
-            let rows = if let Some(tx) = client.transaction() {
-                picking_records::list_in(tx, scope.tenant(), &[company], query)
-                    .await
-                    .map_err(db)?
-            } else {
-                let conn = client.sql_client().await.map_err(db)?;
-                picking_records::list_in(conn, scope.tenant(), &[company], query)
-                    .await
-                    .map_err(db)?
-            };
+            let rows = service()?
+                .pick_lists(port_client(client).await?, scope, &[company], query)
+                .await
+                .map_err(db)?;
             Ok(json!({
                 "picking_lists": rows.iter().map(picking_summary_json).collect::<Vec<_>>()
             })
@@ -301,17 +296,11 @@ impl ReadHandler for PickingListRead {
             crate::authorize(client, scope, company, VIEW)
                 .await
                 .map_err(db)?;
-            let list = if let Some(tx) = client.transaction() {
-                picking_records::get(tx, scope.tenant(), company, picking_id, true)
-                    .await
-                    .map_err(db)?
-            } else {
-                let conn = client.sql_client().await.map_err(db)?;
-                picking_records::get(conn, scope.tenant(), company, picking_id, true)
-                    .await
-                    .map_err(db)?
-            }
-            .ok_or(bilibi_agent_api::Error::NotFound)?;
+            let list = service()?
+                .pick_sheet(port_client(client).await?, scope, company, picking_id)
+                .await
+                .map_err(db)?
+                .ok_or(bilibi_agent_api::Error::NotFound)?;
             Ok(picking_detail_json(&list).into())
         })
     }
@@ -423,16 +412,10 @@ impl ReadHandler for SalesOrderList {
                 .await
                 .map_err(db)?;
             let query = SalesOrderQuery { open_only, limit };
-            let rows = if let Some(tx) = client.transaction() {
-                picking_records::list_sales_orders_in(tx, scope.tenant(), &[company], query)
-                    .await
-                    .map_err(db)?
-            } else {
-                let conn = client.sql_client().await.map_err(db)?;
-                picking_records::list_sales_orders_in(conn, scope.tenant(), &[company], query)
-                    .await
-                    .map_err(db)?
-            };
+            let rows = service()?
+                .sales_orders(port_client(client).await?, scope, &[company], None, query)
+                .await
+                .map_err(db)?;
             Ok(json!({
                 "sales_orders": rows.iter().map(sales_order_json).collect::<Vec<_>>()
             })
@@ -531,5 +514,14 @@ pub(super) fn company_only_schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1}
         }
+    })
+}
+
+pub(super) async fn port_client(
+    client: &dyn OperationClient,
+) -> bilibi_agent_api::Result<bilibi_ports::PortClient<'_>> {
+    Ok(match client.transaction() {
+        Some(tx) => tx.into(),
+        None => client.sql_client().await.map_err(db)?.into(),
     })
 }

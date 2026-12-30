@@ -1,5 +1,5 @@
 //! Write operations (preview + commit) for picking lists and default picking location.
-use super::picking_reads::{picking_detail_json, picking_summary_json};
+use super::picking_reads::{picking_detail_json, picking_summary_json, port_client};
 use super::service;
 use super::support::{agent_handler, company_write, db, expected_revision, id, review};
 use crate::{
@@ -214,21 +214,40 @@ async fn preview_allocation(
     scope: &Scope,
     company: i64,
     order_id: i64,
-    prior: &[crate::PickingListLine],
-    lines: &[NewPickingListLine],
-) -> Result<()> {
-    let order = if let Some(tx) = client.transaction() {
-        picking_records::get_sales_order(tx, scope.tenant(), company, order_id).await
-    } else {
-        let conn = client.sql_client().await.map_err(db)?;
-        picking_records::get_sales_order(conn, scope.tenant(), company, order_id).await
+    prior: Option<&PickingList>,
+    lines: Option<&[NewPickingListLine]>,
+) -> Result<usize> {
+    let order = service()?
+        .sales_order(port_client(client).await?, scope, company, order_id)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| super::support::refusal(scope, crate::Refusal::SalesOrderNotFound))?;
+    if let (Some(list), None) = (prior, lines) {
+        crate::sales_balance::check_draft(list, &order)
+            .map_err(|r| super::support::refusal(scope, r))?;
+        return Ok(list.lines.len());
     }
-    .map_err(db)?
-    .ok_or_else(|| super::support::refusal(scope, crate::Refusal::SalesOrderNotFound))?;
+    let lines = lines.unwrap_or_default();
+    if lines.is_empty() && prior.is_none() {
+        let open = order
+            .lines
+            .iter()
+            .filter(|l| l.open_quantity() > rust_decimal::Decimal::ZERO)
+            .count();
+        if order.status != "confirmed" || open == 0 {
+            return Err(super::support::refusal(
+                scope,
+                crate::Refusal::SalesOrderNotOpen,
+            ));
+        }
+        return Ok(open);
+    }
+    let prior = prior.map(|list| list.lines.as_slice()).unwrap_or_default();
     let mut valid = crate::picking_validate::picking_lines(lines)
         .map_err(|r| super::support::refusal(scope, r))?;
     crate::picking_validate::allocate_sales_order(&order, prior, &mut valid)
-        .map_err(|r| super::support::refusal(scope, r))
+        .map_err(|r| super::support::refusal(scope, r))?;
+    Ok(valid.len())
 }
 
 async fn preview_create(
@@ -245,20 +264,22 @@ async fn preview_create(
     )
     .await?;
     let data = new_picking_list(input)?;
-    if let Some(order_id) = data.sales_order_id.filter(|_| !data.lines.is_empty()) {
+    let line_count = if let Some(order_id) = data.sales_order_id {
         preview_allocation(
             client,
             scope,
             id(input, "company_id")?,
             order_id,
-            &[],
-            &data.lines,
+            None,
+            Some(&data.lines),
         )
-        .await?;
-    }
+        .await?
+    } else {
+        data.lines.len()
+    };
     reviewed["warehouse_location_code"] = json!(data.warehouse_location_code.trim().to_uppercase());
     reviewed["sales_order_id"] = json!(data.sales_order_id);
-    reviewed["line_count"] = json!(data.lines.len());
+    reviewed["line_count"] = json!(line_count);
     Ok(reviewed)
 }
 
@@ -288,7 +309,7 @@ async fn commit_create(
                     data.warehouse_location_code = def;
                 }
             }
-            picking_ops::create(tx, scope, company_id, &data).await
+            picking_ops::create(warehouse, tx, scope, company_id, &data).await
         },
         |saved| picking_detail_json(&saved)
     )
@@ -315,8 +336,16 @@ async fn preview_update(
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
     }
-    if let (Some(order_id), Some(lines)) = (current.sales_order_id, &changes.lines) {
-        preview_allocation(client, scope, company_id, order_id, &current.lines, lines).await?;
+    if let Some(order_id) = current.sales_order_id {
+        preview_allocation(
+            client,
+            scope,
+            company_id,
+            order_id,
+            Some(&current),
+            changes.lines.as_deref(),
+        )
+        .await?;
     }
     reviewed["record"] = picking_summary_json(&current);
     Ok(reviewed)
@@ -331,6 +360,7 @@ async fn commit_update(
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
     let changes = picking_changes(input)?;
+    let warehouse = service()?;
     company_write!(
         tx,
         scope,
@@ -338,7 +368,7 @@ async fn commit_update(
         PICKING_MANAGE,
         async {
             commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
-            picking_ops::update(tx, scope, company_id, picking_id, &changes).await
+            picking_ops::update(warehouse, tx, scope, company_id, picking_id, &changes).await
         },
         |saved| picking_detail_json(&saved)
     )
@@ -349,11 +379,19 @@ async fn preview_pick(client: &dyn OperationClient, scope: &Scope, input: &Value
     let company_id = id(input, "company_id")?;
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    let current = load_picking(client, scope, company_id, picking_id).await?;
+    let mut current = load_picking(client, scope, company_id, picking_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
     }
     let pick = confirm_pick_input(input);
+    service()?
+        .limit_picks(
+            port_client(client).await?,
+            scope,
+            std::slice::from_mut(&mut current),
+        )
+        .await
+        .map_err(db)?;
     crate::picking_validate::confirm_pick(&current, &pick)
         .map_err(|r| super::support::refusal(scope, r))?;
     reviewed["record"] = picking_summary_json(&current);
@@ -371,6 +409,7 @@ async fn commit_pick(
     let picking_id = id(input, "id")?;
     let expected = expected_revision(input)?;
     let pick = confirm_pick_input(input);
+    let warehouse = service()?;
     company_write!(
         tx,
         scope,
@@ -378,7 +417,7 @@ async fn commit_pick(
         PICK,
         async {
             commit_check_revision(tx, scope, company_id, picking_id, expected).await?;
-            picking_ops::confirm_pick(tx, scope, company_id, picking_id, &pick).await
+            picking_ops::confirm_pick(warehouse, tx, scope, company_id, picking_id, &pick).await
         },
         |saved| picking_detail_json(&saved)
     )

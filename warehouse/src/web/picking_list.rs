@@ -200,6 +200,9 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
+            if let Some(draft) = &mut self.picking {
+                draft.refresh(list);
+            }
             if let Some(draft) = &mut self.packing {
                 draft.refresh(list, None);
             }
@@ -300,11 +303,8 @@ impl PickingListPage {
                 ..Button::default()
             })?);
         }
-        let has_remaining = list
-            .lines
-            .iter()
-            .any(|l| l.remaining_quantity() > Decimal::ZERO);
-        if self.can_pick && list.status.can_pick() && has_remaining {
+        let has_outstanding = list.lines.iter().any(|l| l.outstanding() > Decimal::ZERO);
+        if self.can_pick && list.status.can_pick() && has_outstanding {
             buttons.push(render(&Button {
                 id: "confirm-pick-btn",
                 button_type: "button",
@@ -322,7 +322,7 @@ impl PickingListPage {
             buttons.push(render(&Button {
                 id: "create-packing-btn",
                 button_type: "button",
-                variant: if has_remaining {
+                variant: if has_outstanding {
                     ButtonVariant::default()
                 } else {
                     ButtonVariant::Primary
@@ -522,7 +522,9 @@ impl PickingListPage {
                 if !self.can_pick {
                     self.flash.forbidden("confirm picks");
                 } else if let Some(list) = &self.list {
-                    if list.status.can_pick() {
+                    if list.status.can_pick()
+                        && list.lines.iter().any(|l| l.outstanding() > Decimal::ZERO)
+                    {
                         self.flash = Flash::default();
                         self.picking = Some(PickDraft::new(list));
                     }

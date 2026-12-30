@@ -118,11 +118,17 @@ pub struct ConfirmedSalesOrderLine {
     pub unit: String,
     pub ordered_quantity: Decimal,
     pub allocated_quantity: Decimal,
+    /// Dispatched outside this line’s active picking allocations.
+    pub shipped_elsewhere: Decimal,
 }
 
 impl ConfirmedSalesOrderLine {
+    pub(crate) fn balance(&self) -> Decimal {
+        self.ordered_quantity - self.allocated_quantity - self.shipped_elsewhere
+    }
+
     pub fn open_quantity(&self) -> Decimal {
-        (self.ordered_quantity - self.allocated_quantity).max(Decimal::ZERO)
+        self.balance().max(Decimal::ZERO)
     }
 }
 
@@ -156,6 +162,20 @@ pub struct PickingList {
     pub events: Vec<PickingEvent>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickCap {
+    AlreadyShipped(Decimal),
+    SalesOrderCancelled,
+    SalesOrderNotConfirmed,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PickLimit {
+    pub(crate) pickable: Decimal,
+    pub(crate) cap: Option<PickCap>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PickingListLine {
     pub id: i64,
@@ -171,10 +191,22 @@ pub struct PickingListLine {
     pub picked_quantity: Decimal,
     pub short_quantity: Decimal,
     pub short_reason: Option<String>,
+    pub(crate) pick_limit: Option<PickLimit>,
 }
 
 impl PickingListLine {
+    /// Quantity still pickable on this line (capped by unshipped sales order
+    /// balance when linked).
     pub fn remaining_quantity(&self) -> Decimal {
+        self.pick_limit
+            .map_or_else(|| self.outstanding(), |limit| limit.pickable)
+    }
+
+    pub(crate) fn pick_cap(&self) -> Option<PickCap> {
+        self.pick_limit.and_then(|limit| limit.cap)
+    }
+
+    pub(crate) fn outstanding(&self) -> Decimal {
         self.requested_quantity - self.picked_quantity - self.short_quantity
     }
 }

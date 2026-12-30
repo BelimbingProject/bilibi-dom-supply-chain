@@ -14,7 +14,9 @@
 {% if group.lots.len() > 1 %}<div>{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}</div>{% endif %}
 </div>
 {% endfor %}
+{% if group.can_pick %}
 {% call ui::button(id="add-pick-row-{}"|format(line.id), button_type="button", event="add_pick_row", data_key=line.id.to_string()) %}Add lot split{% endcall %}
+{% endif %}
 {% call forms::form(id="short-{}"|format(line.id), event="pick_form", change=true) %}
 <div class="grid gap-3 sm:grid-cols-2">
 {% call forms::input(field=group.shortage) %}{% endcall %}

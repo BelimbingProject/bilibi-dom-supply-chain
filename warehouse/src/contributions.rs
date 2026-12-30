@@ -89,6 +89,7 @@ inventory::submit! {
             "base/locale",
             "base/menu",
             "base/party_ids",
+            "base/ports",
             "base/principal_directory",
             "base/records",
             "base/search",
@@ -119,6 +120,8 @@ inventory::submit! {
                     let modules = bilibi_module_registry::discover()?;
                     let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
                     let warehouse = Arc::new(Warehouse {
+                        ports: s.get(bilibi_ports::SERVICE)?,
+                        commerce_mounted: modules.iter().any(|module| module.id == "commerce/sales"),
                         shipments: catalog.entries::<crate::ExternalShipments>(crate::EXTERNAL_SHIPMENTS)?
                             .first().map(|entry| entry.get()).transpose()?,
                         mutations: s.get::<MutationBoundary>("base/database.mutations")?,

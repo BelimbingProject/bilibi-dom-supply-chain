@@ -181,7 +181,8 @@ release build, `migrate`, `seed-production`, and a boot that answers `/`.
 ## CI
 
 `.github/workflows/ci.yml` is Bilibi's reference Domain workflow
-(`docs/domain-ci/ci.yml`) with the container ID set. It checks out Bilibi at
+(`docs/domain-ci/ci.yml`) with the container ID and `beside: domains/commerce`
+set so mounted CI builds alongside Commerce. It checks out Bilibi at
 the revision in [`.github/bilibi-revision`](.github/bilibi-revision), moves
 this repository to `apps/domains/supply_chain`, runs `scripts/domain-ci.sh`
 and verifies the gates left this repository unchanged. Bump that revision to

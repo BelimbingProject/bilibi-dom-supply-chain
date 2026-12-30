@@ -33,3 +33,4 @@ jobs:
     uses: BelimbingProject/bilibi/.github/workflows/domain.yml@main
     with:
       container_id: supply_chain
+      beside: domains/commerce
