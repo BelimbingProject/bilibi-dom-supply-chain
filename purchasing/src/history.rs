@@ -3,9 +3,8 @@
 //! that owns the record. `base/audit_views` asks again on every read, so the
 //! address is checked as request input and picks no kind or permission.
 use crate::{
-    contributions::{PAGES, PORTAL_PAGES},
-    APPROVE_ORDERS, CANCEL_ORDERS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS, MANAGE_SUPPLIERS,
-    VIEW, VIEW_REQUESTS,
+    contributions::PAGES, APPROVE_ORDERS, CANCEL_ORDERS, CONFIGURE, MANAGE_ORDERS, MANAGE_REQUESTS,
+    MANAGE_SUPPLIERS, VIEW, VIEW_REQUESTS,
 };
 use bilibi_authz::history::{HistoryOwner, Reader, Shows, Trail, TrailSet};
 use bilibi_database::{Db, Error, Result};
@@ -416,9 +415,6 @@ bilibi_authz::page_history!(
     Shows::None("Creates records here; each row opens a page with the History of that record.")
 );
 
-bilibi_authz::page_history!(
-    "supply_chain/purchasing",
-    PORTAL_PAGES,
-    ["order", "notice", "bills"],
-    Shows::None("A supplier or forwarder edits here; the Platform shows History to staff only.")
-);
+// The supplier order, delivery notice and freight bill pages have no History.
+// A supplier or forwarder edits there, the Platform shows History to staff
+// only, and it refuses a declaration for a portal page.
