@@ -1,6 +1,7 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
 use super::line_editor::{refusal_text, LineEditor};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
+use super::order_currency::{apply_form, suggest, CurrencyFill};
 use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
@@ -311,6 +312,12 @@ impl Orders {
             self.suppliers.clear();
             self.taxes.clear();
             self.agreements.clear();
+            apply_form(
+                &mut self.form,
+                "order[currency_code]",
+                &mut self.currency_fill,
+                CurrencyFill::default(),
+            );
             return Ok(());
         };
         let p = &self.core.purchasing;
@@ -331,72 +338,14 @@ impl Orders {
             .collect(),
             None => Vec::new(),
         };
-        self.fill_currency(db, scope, company, supplier_id).await?;
+        let next = suggest(db, scope, &self.suppliers, company, supplier_id).await?;
+        apply_form(
+            &mut self.form,
+            "order[currency_code]",
+            &mut self.currency_fill,
+            next,
+        );
         Ok(())
-    }
-    /// The supplier's own currency when that company recorded one, otherwise
-    /// the buying company's. A currency the buyer already changed stays until
-    /// the company or supplier changes.
-    async fn fill_currency(
-        &mut self,
-        db: &bilibi_database::Db,
-        scope: &Scope,
-        company: i64,
-        supplier_id: Option<i64>,
-    ) -> Result<()> {
-        let supplier_code = match supplier_id {
-            Some(id) => self.supplier_currency(db, scope, id).await?,
-            None => None,
-        };
-        let company_code = crate::request_approval::base_currency(
-            &**db.get().await?,
-            scope,
-            company,
-        )
-        .await?
-        .map(|currency| currency.code)
-        .unwrap_or_default();
-        let next = CurrencyFill {
-            company_id: company,
-            supplier_id: supplier_id.unwrap_or(0),
-            suggested: supplier_code.unwrap_or(company_code),
-        };
-        let current = self
-            .form
-            .get("order[currency_code]")
-            .map(String::as_str)
-            .unwrap_or("");
-        if let Some(code) = fill_order_currency(current, &self.currency_fill, &next) {
-            self.form.insert("order[currency_code]".into(), code);
-        }
-        self.currency_fill = next;
-        Ok(())
-    }
-    /// The currency recorded on the supplier's company. A supplier with no
-    /// linked company, or none of its own, has none.
-    async fn supplier_currency(
-        &self,
-        db: &bilibi_database::Db,
-        scope: &Scope,
-        supplier_id: i64,
-    ) -> Result<Option<String>> {
-        let Some(party_id) = self.suppliers.iter().find_map(|supplier| {
-            (supplier.id == supplier_id && supplier.party_kind.as_deref() == Some("company"))
-                .then_some(supplier.party_id)
-                .flatten()
-                .filter(|id| *id > 0)
-        }) else {
-            return Ok(None);
-        };
-        let org = bilibi_party_ids::OrganisationId::new(party_id).map_err(|_| Error::Invalid)?;
-        match crate::request_approval::currencies()?
-            .own_base(&**db.get().await?, scope, org)
-            .await
-        {
-            Ok(currency) => Ok(currency.map(|currency| currency.code)),
-            Err(Error::NotFound) => Ok(None),
-            Err(error) => Err(error),
-        }
     }
     async fn event(
         &mut self,
@@ -847,86 +796,5 @@ impl Orders {
     fn capture_order(&mut self, payload: &Value) {
         self.form = crate::custom::capture_form(payload, "order[");
         self.lines.keep_known(&mut self.form);
-    }
-}
-
-/// The company and supplier a filled currency belongs to, and that currency.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct CurrencyFill {
-    company_id: i64,
-    supplier_id: i64,
-    suggested: String,
-}
-
-/// `Some` when the form should take `next`. A currency the buyer changed stays
-/// put until the company or supplier changes. An empty suggestion changes nothing.
-fn fill_order_currency(
-    current: &str,
-    previous: &CurrencyFill,
-    next: &CurrencyFill,
-) -> Option<String> {
-    let same = previous.company_id == next.company_id && previous.supplier_id == next.supplier_id;
-    let still_default =
-        current.trim().is_empty() || current.eq_ignore_ascii_case(&previous.suggested);
-    if same && !still_default {
-        return None;
-    }
-    let suggested = next.suggested.trim();
-    if suggested.is_empty() || current.eq_ignore_ascii_case(suggested) {
-        return None;
-    }
-    Some(suggested.to_owned())
-}
-
-#[cfg(test)]
-mod currency_fill {
-    use super::{fill_order_currency, CurrencyFill};
-
-    fn fill(company: i64, supplier: i64, suggested: &str) -> CurrencyFill {
-        CurrencyFill {
-            company_id: company,
-            supplier_id: supplier,
-            suggested: suggested.to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_new_order_takes_the_company_currency() {
-        let next = fill(4, 0, "MYR");
-        assert_eq!(
-            fill_order_currency("", &CurrencyFill::default(), &next).as_deref(),
-            Some("MYR")
-        );
-    }
-
-    #[test]
-    fn a_supplier_currency_replaces_the_company_currency() {
-        let previous = fill(4, 0, "MYR");
-        let next = fill(4, 9, "EUR");
-        assert_eq!(
-            fill_order_currency("MYR", &previous, &next).as_deref(),
-            Some("EUR")
-        );
-    }
-
-    #[test]
-    fn a_supplier_without_one_keeps_the_company_currency() {
-        let previous = fill(4, 8, "EUR");
-        let next = fill(4, 9, "MYR");
-        assert_eq!(
-            fill_order_currency("EUR", &previous, &next).as_deref(),
-            Some("MYR")
-        );
-    }
-
-    #[test]
-    fn a_changed_currency_stays_until_the_supplier_changes() {
-        let previous = fill(4, 9, "EUR");
-        assert_eq!(fill_order_currency("USD", &previous, &previous), None);
-        let next = fill(4, 10, "JPY");
-        assert_eq!(
-            fill_order_currency("USD", &previous, &next).as_deref(),
-            Some("JPY")
-        );
     }
 }

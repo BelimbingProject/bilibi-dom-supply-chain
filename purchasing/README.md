@@ -945,7 +945,7 @@ record before trying again. See the [shared write requirements](../README.md#mou
   is refused under that line), status tabs (`?status=`, `all` by default),
   the requests FlexTable, searched and paged in SQL (25, 50 or 100 rows; search matches number, title, category or a line description; newest number first), and per row **Confirm** or **Send for approval** (draft, depending on whether the company has a published request-approval rule),
   **Open approval** linking to `/workflow/approvals/{id}` (submitted in Workflow), **Create order** with a
-  supplier and prefilled currency (approved) and **Cancel** with a reason (draft,
+  supplier and prefilled currency (the request's currency when it has one, otherwise the supplier's own currency or the buying company's, and still changeable) (approved) and **Cancel** with a reason (draft,
   submitted outside Workflow approval, approved). Confirm/Send and Cancel wait for the
   shared confirmation dialog, which acts on the action it holds.
   Create order navigates to `/supply-chain/purchase-orders/{id}` and carries Bilimbi's success flash to the destination.

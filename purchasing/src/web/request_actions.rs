@@ -3,6 +3,7 @@
 //! is not yet in Workflow, cancel an open request, and draft an order from an
 //! approved one. Every transition other than order creation waits for the
 //! shared confirmation dialog.
+use super::order_currency::{self, CurrencyFill};
 use super::{capabilities_in, id, render, text, Core, Flash};
 use crate::agent_operations::requests::{CANCEL, SUBMIT};
 use crate::{OrderFromRequest, Request, RequestStatus, Supplier, MANAGE_ORDERS, MANAGE_REQUESTS};
@@ -43,6 +44,13 @@ struct Controls {
 }
 
 #[derive(Default)]
+struct OrderDraft {
+    supplier_id: String,
+    currency_code: String,
+    currency_fill: CurrencyFill,
+}
+
+#[derive(Default)]
 pub(super) struct RequestActions {
     /// What the reader holds in each company that owns a shown request.
     grants: HashMap<i64, BTreeSet<&'static str>>,
@@ -50,6 +58,7 @@ pub(super) struct RequestActions {
     /// Absent when a broken policy pointer failed closed.
     policies: HashMap<i64, i64>,
     orders: HashMap<i64, Vec<crate::orders::LinkedOrder>>,
+    order_drafts: HashMap<i64, OrderDraft>,
     currency: Combobox,
     pending: Option<Pending>,
 }
@@ -139,6 +148,108 @@ impl RequestActions {
 
     pub(super) fn dismiss(&mut self) {
         self.pending = None;
+    }
+
+    /// Fills the order currency for approved requests that have no currency of
+    /// their own: supplier currency first, otherwise the buying company's.
+    pub(super) async fn fill_currencies(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        requests: &[Request],
+        suppliers: &[Supplier],
+    ) -> Result<()> {
+        self.order_drafts.retain(|id, _| {
+            requests.iter().any(|r| {
+                r.id == *id
+                    && r.status == RequestStatus::Approved
+                    && self.holds(r.company_id, MANAGE_ORDERS)
+            })
+        });
+        for request in requests {
+            if request.status == RequestStatus::Approved
+                && self.holds(request.company_id, MANAGE_ORDERS)
+            {
+                self.fill_currency_for(db, scope, request, suppliers)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn capture_order_form(
+        &mut self,
+        payload: &Value,
+        requests: &[Request],
+    ) -> Option<i64> {
+        let request = find(requests, id(payload, "request_id"))?;
+        if request.status != RequestStatus::Approved
+            || !self.holds(request.company_id, MANAGE_ORDERS)
+        {
+            return None;
+        }
+        self.capture_order_draft(request.id, payload);
+        Some(request.id)
+    }
+
+    pub(super) async fn order_form(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        payload: &Value,
+        requests: &[Request],
+        suppliers: &[Supplier],
+    ) -> Result<()> {
+        let Some(request_id) = self.capture_order_form(payload, requests) else {
+            return Ok(());
+        };
+        if let Some(request) = find(requests, Some(request_id)) {
+            self.fill_currency_for(db, scope, request, suppliers)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn capture_order_draft(&mut self, request_id: i64, payload: &Value) {
+        let draft = self.order_drafts.entry(request_id).or_default();
+        draft.supplier_id = text(payload, "supplier_id").to_owned();
+        draft.currency_code = text(payload, "currency_code").to_owned();
+    }
+
+    async fn fill_currency_for(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        request: &Request,
+        suppliers: &[Supplier],
+    ) -> Result<()> {
+        if request
+            .currency_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty())
+        {
+            return Ok(());
+        }
+        let supplier_id = self
+            .order_drafts
+            .get(&request.id)
+            .and_then(|draft| draft.supplier_id.parse::<i64>().ok())
+            .filter(|id| {
+                *id > 0
+                    && suppliers
+                        .iter()
+                        .any(|s| s.id == *id && s.company_id == request.company_id)
+            });
+        let next =
+            order_currency::suggest(db, scope, suppliers, request.company_id, supplier_id).await?;
+        let draft = self.order_drafts.entry(request.id).or_default();
+        if let Some(code) =
+            order_currency::fill_order_currency(&draft.currency_code, &draft.currency_fill, &next)
+        {
+            draft.currency_code = code;
+        }
+        draft.currency_fill = next;
+        Ok(())
     }
 
     fn permitted(&self, kind: &str, company: i64) -> bool {
@@ -255,7 +366,13 @@ impl RequestActions {
                 Ok(None)
             }
             "create_order" => {
-                create_order(db, core, scope, credential, payload, request, flash).await
+                self.capture_order_draft(request.id, payload);
+                let redirect =
+                    create_order(db, core, scope, credential, payload, request, flash).await?;
+                if redirect.is_some() {
+                    self.order_drafts.remove(&request.id);
+                }
+                Ok(redirect)
             }
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
@@ -357,6 +474,7 @@ impl RequestActions {
             })?);
         }
         let order = if can_order && status == Approved {
+            let draft = self.order_drafts.get(&id);
             let choices: Vec<_> = suppliers
                 .iter()
                 .filter(|s| s.company_id == request.company_id)
@@ -366,8 +484,12 @@ impl RequestActions {
                 .aria_label("Supplier")
                 .placeholder("Supplier")
                 .wrapper_class("w-40")
+                .value(draft.map_or("", |d| d.supplier_id.as_str()))
                 .options(choices);
             supplier.attrs.required = true;
+            let currency_value = draft
+                .map(|d| d.currency_code.clone())
+                .unwrap_or_else(|| request.currency_code.clone().unwrap_or_default());
             let mut currency = self
                 .currency
                 .clone()
@@ -375,7 +497,7 @@ impl RequestActions {
                 .aria_label("Currency")
                 .placeholder("Currency")
                 .wrapper_class("w-72 max-w-full")
-                .value(request.currency_code.clone().unwrap_or_default());
+                .value(currency_value);
             currency.attrs.required = true;
             vec![
                 render(&hidden("order-from", "request_id", id.to_string()))?,

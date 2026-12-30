@@ -213,6 +213,9 @@ impl Requests {
             .filter(|&company| self.actions.holds(company, MANAGE_ORDERS))
             .collect();
         self.suppliers = or_empty(purchasing.list_suppliers_in(db, scope, &buyers, true).await)?;
+        self.actions
+            .fill_currencies(db, scope, &self.requests, &self.suppliers)
+            .await?;
         self.columns
             .load(&self.requests, |request| request.id.to_string());
         Ok(())
@@ -317,6 +320,12 @@ impl Requests {
                 } else {
                     self.flash.forbidden("work on purchase requests");
                 }
+            }
+            "order_from_form" => {
+                self.rows_changed = false;
+                self.actions
+                    .order_form(db, scope, payload, &self.requests, &self.suppliers)
+                    .await?;
             }
             "submit" | "cancel" | "create_order" | "confirm" => {
                 self.redirect = self
