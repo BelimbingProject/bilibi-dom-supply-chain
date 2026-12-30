@@ -162,6 +162,20 @@ pub struct PickingList {
     pub events: Vec<PickingEvent>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickCap {
+    AlreadyShipped(Decimal),
+    SalesOrderCancelled,
+    SalesOrderNotConfirmed,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PickLimit {
+    pub(crate) pickable: Decimal,
+    pub(crate) cap: Option<PickCap>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PickingListLine {
     pub id: i64,
@@ -177,12 +191,17 @@ pub struct PickingListLine {
     pub picked_quantity: Decimal,
     pub short_quantity: Decimal,
     pub short_reason: Option<String>,
-    pub(crate) pickable: Option<Decimal>,
+    pub(crate) pick_limit: Option<PickLimit>,
 }
 
 impl PickingListLine {
     pub fn remaining_quantity(&self) -> Decimal {
-        self.pickable.unwrap_or_else(|| self.outstanding())
+        self.pick_limit
+            .map_or_else(|| self.outstanding(), |limit| limit.pickable)
+    }
+
+    pub(crate) fn pick_cap(&self) -> Option<PickCap> {
+        self.pick_limit.and_then(|limit| limit.cap)
     }
 
     pub(crate) fn outstanding(&self) -> Decimal {

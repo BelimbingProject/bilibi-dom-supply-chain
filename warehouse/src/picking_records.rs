@@ -266,7 +266,7 @@ pub(crate) async fn load_lines<C: GenericClient + Sync>(
             picked_quantity: row.try_get("picked_quantity")?,
             short_quantity: row.try_get("short_quantity")?,
             short_reason: row.try_get("short_reason")?,
-            pickable: None,
+            pick_limit: None,
         });
     }
     Ok(map)

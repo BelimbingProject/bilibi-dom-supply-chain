@@ -1,5 +1,6 @@
 //! The line is fixed when the dialog opens. Only its lot rows can multiply.
 use super::{format_qty, render, text};
+use crate::picking_types::PickCap;
 use crate::{validate::positive_quantity, PickingList, PickingListLine};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -107,7 +108,7 @@ impl PickDraft {
             let Some(line) = list.lines.iter().find(|l| l.id == group.line.id) else {
                 continue;
             };
-            group.line.pickable = line.pickable;
+            group.line.pick_limit = line.pick_limit;
             if group.line.remaining_quantity() > Decimal::ZERO {
                 if group.lots.is_empty() {
                     group.lots.push(Lot {
@@ -258,7 +259,12 @@ impl PickDraft {
             let short = positive_quantity("quantity", &group.shortage).unwrap_or_default();
             let pickable = line.remaining_quantity();
             let outstanding = line.outstanding();
-            let shipped = (outstanding - pickable).max(Decimal::ZERO);
+            let unpickable = (outstanding - pickable).max(Decimal::ZERO);
+            let cap = if unpickable > Decimal::ZERO {
+                line.pick_cap()
+            } else {
+                None
+            };
             let left = outstanding - assigned - short;
             let over_pick = assigned - pickable;
             let mut shortage = qty(
@@ -269,17 +275,44 @@ impl PickDraft {
             );
             let mut reason = field(format!("reason_{}", line.id), "Short reason", &group.reason)
                 .attr("maxlength", "500");
-            if shipped > Decimal::ZERO {
-                shortage = shortage.placeholder(shipped.normalize().to_string());
-                reason = reason.placeholder("Already shipped");
+            if unpickable > Decimal::ZERO {
+                shortage = shortage.placeholder(unpickable.normalize().to_string());
+                match cap {
+                    Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
+                        reason = reason.placeholder("Already shipped");
+                    }
+                    Some(PickCap::SalesOrderCancelled) => {
+                        reason = reason.placeholder("Sales order cancelled");
+                    }
+                    Some(PickCap::SalesOrderNotConfirmed) => {
+                        reason = reason.placeholder("Sales order no longer confirmed");
+                    }
+                    _ => {}
+                }
             }
             if short > Decimal::ZERO && group.reason.trim().is_empty() {
                 reason.errors.push("Give a reason for the shortage.".into());
             }
-            let shipped_text = if shipped.is_zero() {
+            let cap_text = if unpickable.is_zero() {
                 String::new()
             } else {
-                format!(" · {} already shipped", format_qty(shipped))
+                match cap {
+                    Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
+                        format!(" · {} already shipped", format_qty(unpickable))
+                    }
+                    Some(PickCap::AlreadyShipped(shipped)) => {
+                        format!(
+                            " · {} already shipped · {} unavailable",
+                            format_qty(shipped),
+                            format_qty(unpickable - shipped)
+                        )
+                    }
+                    Some(PickCap::SalesOrderCancelled) => " · sales order cancelled".into(),
+                    Some(PickCap::SalesOrderNotConfirmed) => {
+                        " · sales order no longer confirmed".into()
+                    }
+                    _ => format!(" · {} unavailable", format_qty(unpickable)),
+                }
             };
             let assigned_text = if pickable > Decimal::ZERO || !lots.is_empty() {
                 format!(" · {} assigned", format_qty(assigned))
@@ -291,12 +324,28 @@ impl PickDraft {
             } else {
                 format!(" · {} short", format_qty(short))
             };
-            let problem = if over_pick > Decimal::ZERO && shipped > Decimal::ZERO {
+            let problem = if over_pick > Decimal::ZERO && unpickable > Decimal::ZERO {
+                let lead = match cap {
+                    Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
+                        format!(
+                            "Only {} {} unshipped to pick.",
+                            format_qty(pickable),
+                            line.unit
+                        )
+                    }
+                    Some(PickCap::SalesOrderCancelled) => "Sales order is cancelled.".into(),
+                    Some(PickCap::SalesOrderNotConfirmed) => {
+                        "Sales order is no longer confirmed.".into()
+                    }
+                    _ => format!(
+                        "Only {} {} available to pick.",
+                        format_qty(pickable),
+                        line.unit
+                    ),
+                };
                 if left < Decimal::ZERO && -left > over_pick {
                     Some(format!(
-                        "Only {} {} unshipped to pick. Reduce picked quantities by {} {} and total quantities by {} {}.",
-                        format_qty(pickable),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {} {} and total quantities by {} {}.",
                         format_qty(over_pick),
                         line.unit,
                         format_qty(-left),
@@ -304,9 +353,7 @@ impl PickDraft {
                     ))
                 } else {
                     Some(format!(
-                        "Only {} {} unshipped to pick. Reduce picked quantities by {} {}.",
-                        format_qty(pickable),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {} {}.",
                         format_qty(over_pick),
                         line.unit,
                     ))
@@ -327,7 +374,7 @@ impl PickDraft {
                 shortage,
                 reason,
                 balance: format!(
-                    "{} {} to pick{shipped_text}{assigned_text}{short_text} · {}",
+                    "{} {} to pick{cap_text}{assigned_text}{short_text} · {}",
                     format_qty(pickable),
                     line.unit,
                     balance(left)
@@ -346,12 +393,54 @@ impl PickDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConfirmPickInput, NewPickAllocation, PickingStatus, Refusal, ShortPickInput};
+    use crate::sales_balance::limit_pick;
+    use crate::{
+        ConfirmPickInput, ConfirmedSalesOrder, ConfirmedSalesOrderLine, NewPickAllocation,
+        PickingStatus, Refusal, ShortPickInput,
+    };
     use bilibi_ui::NO_FLASH;
     use std::time::SystemTime;
 
-    fn sample_list(requested: i64, picked: i64, pickable: Option<i64>) -> PickingList {
-        PickingList {
+    fn sample_order(
+        status: &str,
+        ordered: i64,
+        allocated: i64,
+        shipped: i64,
+    ) -> ConfirmedSalesOrder {
+        ConfirmedSalesOrder {
+            id: 1,
+            company_id: 1,
+            sales_order_id: 20,
+            sales_order_number: "SO-20".into(),
+            sales_order_revision: 1,
+            status: status.into(),
+            customer_kind: None,
+            customer_id: None,
+            customer_code: None,
+            part_count: 1,
+            parts_received: 1,
+            confirmed_at: SystemTime::UNIX_EPOCH,
+            cancelled_at: None,
+            lines: vec![ConfirmedSalesOrderLine {
+                id: 1,
+                line_number: 1,
+                product_id: None,
+                item_ref: "BRACKET".into(),
+                description: Some("Brackets".into()),
+                unit: "pcs".into(),
+                ordered_quantity: Decimal::from(ordered),
+                allocated_quantity: Decimal::from(allocated),
+                shipped_elsewhere: Decimal::from(shipped),
+            }],
+        }
+    }
+
+    fn sample_list(
+        requested: i64,
+        picked: i64,
+        order: Option<&ConfirmedSalesOrder>,
+    ) -> PickingList {
+        let mut list = PickingList {
             id: 10,
             company_id: 1,
             picking_number: 1,
@@ -389,16 +478,21 @@ mod tests {
                 picked_quantity: Decimal::from(picked),
                 short_quantity: Decimal::ZERO,
                 short_reason: None,
-                pickable: pickable.map(Decimal::from),
+                pick_limit: None,
             }],
             allocations: Vec::new(),
             events: Vec::new(),
+        };
+        if let Some(order) = order {
+            limit_pick(&mut list, order);
         }
+        list
     }
 
     #[test]
     fn fully_shipped_line_stays_open_for_short_close() {
-        let list = sample_list(10, 3, Some(0));
+        let order = sample_order("confirmed", 10, 10, 7);
+        let list = sample_list(10, 3, Some(&order));
         let mut draft = PickDraft::new(&list);
         let initial = draft.view(NO_FLASH).unwrap();
         assert_eq!(initial.groups.len(), 1);
@@ -461,7 +555,8 @@ mod tests {
 
     #[test]
     fn partly_shipped_line_separates_pickable_limit_from_outstanding_total() {
-        let list = sample_list(10, 2, Some(3));
+        let order = sample_order("confirmed", 10, 10, 5);
+        let list = sample_list(10, 2, Some(&order));
         let mut draft = PickDraft::new(&list);
         let initial = draft.view(NO_FLASH).unwrap();
         assert!(initial.groups[0].can_pick);
@@ -542,13 +637,15 @@ mod tests {
 
     #[test]
     fn refresh_updates_pickable_without_hiding_typed_lots_or_updating_stale_revision() {
-        let mut list = sample_list(10, 2, Some(5));
+        let initial_order = sample_order("confirmed", 10, 10, 3);
+        let mut list = sample_list(10, 2, Some(&initial_order));
         let mut draft = PickDraft::new(&list);
         draft
             .event(&json!({"type": "pick_form", "pick[qty_0]": "4"}))
             .unwrap();
 
-        list.lines[0].pickable = Some(Decimal::ZERO);
+        let shipped_order = sample_order("confirmed", 10, 10, 8);
+        limit_pick(&mut list, &shipped_order);
         draft.refresh(&list);
         let view = draft.view(NO_FLASH).unwrap();
         assert!(!view.groups[0].can_pick);
@@ -565,9 +662,128 @@ mod tests {
         assert!(draft.view(NO_FLASH).unwrap().groups[0].lots.is_empty());
 
         list.revision = 3;
-        list.lines[0].pickable = Some(Decimal::from(5));
+        limit_pick(&mut list, &initial_order);
         draft.refresh(&list);
         assert!(draft.view(NO_FLASH).unwrap().groups[0].lots.is_empty());
         assert_eq!(draft.payload(&list)["expected_revision"], json!(2));
+    }
+
+    #[test]
+    fn cancelled_order_states_cancellation_instead_of_shipped() {
+        let cancelled = sample_order("cancelled", 10, 10, 0);
+        let list = sample_list(10, 0, Some(&cancelled));
+        let mut draft = PickDraft::new(&list);
+        let initial = draft.view(NO_FLASH).unwrap();
+        assert!(!initial.groups[0].can_pick);
+        assert!(initial.groups[0].lots.is_empty());
+        assert_eq!(
+            initial.groups[0].balance,
+            "0 pcs to pick · sales order cancelled · 10 left"
+        );
+        assert!(initial.groups[0].problem.is_none());
+        let html = initial.render().unwrap();
+        assert!(html.contains("Sales order cancelled"));
+        assert!(!html.contains("Already shipped"));
+        assert!(!html.contains("already shipped"));
+
+        draft
+            .event(&json!({
+                "type": "pick_form",
+                "pick[short_101]": "10",
+                "pick[reason_101]": "Sales order cancelled"
+            }))
+            .unwrap();
+        let closed = draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            closed.groups[0].balance,
+            "0 pcs to pick · sales order cancelled · 10 short · 0 left"
+        );
+        assert!(closed.groups[0].problem.is_none());
+        assert!(crate::picking_validate::confirm_pick(
+            &list,
+            &ConfirmPickInput {
+                allocations: Vec::new(),
+                short_picks: vec![ShortPickInput {
+                    picking_list_line_id: 101,
+                    short_quantity: "10".into(),
+                    reason: "Sales order cancelled".into(),
+                }],
+            },
+        )
+        .is_ok());
+
+        let confirmed = sample_order("confirmed", 10, 10, 0);
+        let mut live_list = sample_list(10, 0, Some(&confirmed));
+        let mut live_draft = PickDraft::new(&live_list);
+        live_draft
+            .event(&json!({"type": "pick_form", "pick[qty_0]": "4"}))
+            .unwrap();
+        limit_pick(&mut live_list, &cancelled);
+        live_draft.refresh(&live_list);
+        let refreshed = live_draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            refreshed.groups[0].balance,
+            "0 pcs to pick · sales order cancelled · 4 assigned · 6 left"
+        );
+        assert_eq!(
+            refreshed.groups[0].problem.as_deref(),
+            Some("Sales order is cancelled. Reduce picked quantities by 4 pcs.")
+        );
+
+        live_draft
+            .event(&json!({"type": "pick_form", "pick[short_101]": "12"}))
+            .unwrap();
+        assert_eq!(
+            live_draft.view(NO_FLASH).unwrap().groups[0]
+                .problem
+                .as_deref(),
+            Some("Sales order is cancelled. Reduce picked quantities by 4 pcs and total quantities by 6 pcs.")
+        );
+    }
+
+    #[test]
+    fn unconfirmed_and_unshipped_caps_never_claim_already_shipped() {
+        let closed_order = sample_order("closed", 10, 10, 0);
+        let mut list = sample_list(10, 0, Some(&sample_order("confirmed", 10, 10, 0)));
+        let mut draft = PickDraft::new(&list);
+        draft
+            .event(&json!({"type": "pick_form", "pick[qty_0]": "4"}))
+            .unwrap();
+        limit_pick(&mut list, &closed_order);
+        draft.refresh(&list);
+        let view = draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            view.groups[0].balance,
+            "0 pcs to pick · sales order no longer confirmed · 4 assigned · 6 left"
+        );
+        assert_eq!(
+            view.groups[0].problem.as_deref(),
+            Some("Sales order is no longer confirmed. Reduce picked quantities by 4 pcs.")
+        );
+        let html = view.render().unwrap();
+        assert!(html.contains("Sales order no longer confirmed"));
+        assert!(!html.contains("Already shipped"));
+        assert!(!html.contains("already shipped"));
+
+        let over_allocated = sample_order("confirmed", 10, 12, 0);
+        let over_list = sample_list(10, 0, Some(&over_allocated));
+        let mut over_draft = PickDraft::new(&over_list);
+        let over_view = over_draft.view(NO_FLASH).unwrap();
+        assert_eq!(
+            over_view.groups[0].balance,
+            "8 pcs to pick · 2 unavailable · 0 assigned · 10 left"
+        );
+        let over_html = over_view.render().unwrap();
+        assert!(!over_html.contains("Already shipped"));
+        assert!(!over_html.contains("already shipped"));
+        over_draft
+            .event(&json!({"type": "pick_form", "pick[qty_0]": "9"}))
+            .unwrap();
+        assert_eq!(
+            over_draft.view(NO_FLASH).unwrap().groups[0]
+                .problem
+                .as_deref(),
+            Some("Only 8 pcs available to pick. Reduce picked quantities by 1 pcs.")
+        );
     }
 }

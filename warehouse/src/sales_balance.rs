@@ -1,5 +1,6 @@
 //! Current dispatches and active picks share one balance, before pagination.
 //! The caller has proved company access and, on writes, locked that company.
+use crate::picking_types::{PickCap, PickLimit};
 use crate::{ConfirmedSalesOrder, PickingList, Warehouse};
 use bilibi_database::{Error, Result};
 use bilibi_ports::{on_client, PortClient, PortError};
@@ -123,26 +124,65 @@ WITH picks AS (
 /// stays allocated, even if a packing list has since shipped. Split rows
 /// consume their common source balance in pick sequence.
 pub(crate) fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
-    let mut available = BTreeMap::new();
-    if order.status == "confirmed" {
-        for source in &order.lines {
-            available.insert(source.line_number, source.balance());
+    if order.status != "confirmed" {
+        let cap = if order.status == "cancelled" {
+            PickCap::SalesOrderCancelled
+        } else {
+            PickCap::SalesOrderNotConfirmed
+        };
+        for line in &mut list.lines {
+            if line.source_order_line_number.is_some() {
+                line.pick_limit = Some(PickLimit {
+                    pickable: Decimal::ZERO,
+                    cap: (line.outstanding() > Decimal::ZERO).then_some(cap),
+                });
+            }
         }
-        for line in &list.lines {
-            if let Some(left) = line
-                .source_order_line_number
-                .and_then(|n| available.get_mut(&n))
-            {
-                *left += line.outstanding();
+        return;
+    }
+    let mut available = BTreeMap::new();
+    let mut without_shipped = BTreeMap::new();
+    for source in &order.lines {
+        let bal = source.balance();
+        available.insert(source.line_number, bal);
+        without_shipped.insert(
+            source.line_number,
+            bal + source.shipped_elsewhere.max(Decimal::ZERO),
+        );
+    }
+    for line in &list.lines {
+        if let Some(number) = line.source_order_line_number {
+            let out = line.outstanding();
+            if let Some(left) = available.get_mut(&number) {
+                *left += out;
+            }
+            if let Some(left) = without_shipped.get_mut(&number) {
+                *left += out;
             }
         }
     }
     for line in &mut list.lines {
         if let Some(number) = line.source_order_line_number {
+            let out = line.outstanding();
             let left = available.entry(number).or_default();
-            let qty = line.outstanding().min((*left).max(Decimal::ZERO));
-            line.pickable = Some(qty);
+            let qty = out.min((*left).max(Decimal::ZERO));
             *left -= qty;
+
+            let unshipped_left = without_shipped.entry(number).or_default();
+            let qty_without_shipped = out.min((*unshipped_left).max(Decimal::ZERO));
+            *unshipped_left -= qty_without_shipped;
+
+            let cap = if qty < out {
+                let shipped = (qty_without_shipped - qty).max(Decimal::ZERO);
+                if shipped > Decimal::ZERO {
+                    Some(PickCap::AlreadyShipped(shipped))
+                } else {
+                    Some(PickCap::Unavailable)
+                }
+            } else {
+                None
+            };
+            line.pick_limit = Some(PickLimit { pickable: qty, cap });
         }
     }
 }
@@ -246,4 +286,133 @@ pub(crate) fn check_draft(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConfirmedSalesOrderLine, PickingListLine, PickingStatus};
+    use std::time::SystemTime;
+
+    fn order(status: &str, ordered: i64, allocated: i64, shipped: i64) -> ConfirmedSalesOrder {
+        ConfirmedSalesOrder {
+            id: 1,
+            company_id: 1,
+            sales_order_id: 20,
+            sales_order_number: "SO-20".into(),
+            sales_order_revision: 1,
+            status: status.into(),
+            customer_kind: None,
+            customer_id: None,
+            customer_code: None,
+            part_count: 1,
+            parts_received: 1,
+            confirmed_at: SystemTime::UNIX_EPOCH,
+            cancelled_at: None,
+            lines: vec![ConfirmedSalesOrderLine {
+                id: 1,
+                line_number: 1,
+                product_id: None,
+                item_ref: "BRACKET".into(),
+                description: Some("Brackets".into()),
+                unit: "pcs".into(),
+                ordered_quantity: Decimal::from(ordered),
+                allocated_quantity: Decimal::from(allocated),
+                shipped_elsewhere: Decimal::from(shipped),
+            }],
+        }
+    }
+
+    fn line(id: i64, line_number: i32, requested: i64, picked: i64) -> PickingListLine {
+        PickingListLine {
+            id,
+            line_number,
+            source_order_line_number: Some(1),
+            product_id: None,
+            item_ref: "BRACKET".into(),
+            description: Some("Brackets".into()),
+            unit: "pcs".into(),
+            bin_code: None,
+            pick_sequence: line_number,
+            requested_quantity: Decimal::from(requested),
+            picked_quantity: Decimal::from(picked),
+            short_quantity: Decimal::ZERO,
+            short_reason: None,
+            pick_limit: None,
+        }
+    }
+
+    fn list(lines: Vec<PickingListLine>) -> PickingList {
+        PickingList {
+            id: 10,
+            company_id: 1,
+            picking_number: 1,
+            status: PickingStatus::InProgress,
+            warehouse_location_code: "EAST".into(),
+            sales_order_id: Some(20),
+            sales_order_number: Some("SO-20".into()),
+            customer_kind: None,
+            customer_id: None,
+            customer_code: None,
+            reference: None,
+            notes: None,
+            cancel_reason: None,
+            created_by_user_id: 1,
+            created_by_impersonator_id: None,
+            picked_at: None,
+            packed_at: None,
+            cancelled_by_user_id: None,
+            cancelled_by_impersonator_id: None,
+            cancelled_at: None,
+            revision: 1,
+            created_at: SystemTime::UNIX_EPOCH,
+            updated_at: SystemTime::UNIX_EPOCH,
+            lines,
+            allocations: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn limit_pick_records_true_cap_reason() {
+        let mut cancelled = list(vec![line(1, 1, 10, 0)]);
+        limit_pick(&mut cancelled, &order("cancelled", 10, 10, 0));
+        assert_eq!(cancelled.lines[0].remaining_quantity(), Decimal::ZERO);
+        assert_eq!(
+            cancelled.lines[0].pick_cap(),
+            Some(PickCap::SalesOrderCancelled)
+        );
+
+        let mut unconfirmed = list(vec![line(1, 1, 10, 0)]);
+        limit_pick(&mut unconfirmed, &order("closed", 10, 10, 0));
+        assert_eq!(unconfirmed.lines[0].remaining_quantity(), Decimal::ZERO);
+        assert_eq!(
+            unconfirmed.lines[0].pick_cap(),
+            Some(PickCap::SalesOrderNotConfirmed)
+        );
+
+        let mut split = list(vec![line(1, 1, 6, 0), line(2, 2, 4, 0)]);
+        limit_pick(&mut split, &order("confirmed", 10, 10, 5));
+        assert_eq!(split.lines[0].remaining_quantity(), Decimal::from(5));
+        assert_eq!(
+            split.lines[0].pick_cap(),
+            Some(PickCap::AlreadyShipped(Decimal::from(1)))
+        );
+        assert_eq!(split.lines[1].remaining_quantity(), Decimal::ZERO);
+        assert_eq!(
+            split.lines[1].pick_cap(),
+            Some(PickCap::AlreadyShipped(Decimal::from(4)))
+        );
+
+        let mut unshipped_over = list(vec![line(1, 1, 10, 0)]);
+        limit_pick(&mut unshipped_over, &order("confirmed", 10, 12, 0));
+        assert_eq!(
+            unshipped_over.lines[0].remaining_quantity(),
+            Decimal::from(8)
+        );
+        assert_eq!(
+            unshipped_over.lines[0].pick_cap(),
+            Some(PickCap::Unavailable)
+        );
+    }
 }
