@@ -14,6 +14,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_events::Events;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::TodoAmount;
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
@@ -440,6 +441,7 @@ pub(crate) fn bind(
     engine: Arc<Engine>,
     events: Arc<Events>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 ) -> bilibi_module_registry::Result<()> {
     engine.bind_approval_case(
         MODULE,
@@ -447,6 +449,7 @@ pub(crate) fn bind(
         Arc::new(OrderReviews {
             events,
             authentication,
+            directory,
         }),
     )?;
     contracts::bind(engine)
@@ -455,6 +458,7 @@ pub(crate) fn bind(
 struct OrderReviews {
     events: Arc<Events>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 }
 
 fn capability(access: ApprovalAccess) -> &'static str {
@@ -512,6 +516,10 @@ fn build_subject(company_id: i64, order: &Order, preparers: ApprovalIdentities) 
         order.currency_code,
     );
     let mut summary = vec![
+        ApprovalSummary {
+            label: "Purchase order number".into(),
+            value: order.order_number.to_string(),
+        },
         ApprovalSummary {
             label: "Supplier".into(),
             value: supplier_name.to_owned(),
@@ -647,7 +655,26 @@ impl ApprovalAdapter for OrderReviews {
                 _ => {}
             }
             let preparers = preparer_accounts(sql, &order).await?;
-            Ok(build_subject(company_id, &order, preparers))
+            let mut subject = build_subject(company_id, &order, preparers);
+            if matches!(access, ApprovalAccess::Read) {
+                if let Ok(creator) =
+                    PrincipalRef::new(PrincipalKind::User, order.created_by_user_id)
+                {
+                    let prepared_by = self
+                        .directory
+                        .rank(sql, scope, &[creator], &Query::default())
+                        .await
+                        .map_or_else(|_| creator.durable_label(), |names| names.label(creator));
+                    subject.summary.insert(
+                        1,
+                        ApprovalSummary {
+                            label: "Prepared by".into(),
+                            value: prepared_by,
+                        },
+                    );
+                }
+            }
+            Ok(subject)
         })
     }
 

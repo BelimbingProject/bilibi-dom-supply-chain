@@ -165,6 +165,7 @@ inventory::submit! {
                         workflow.clone(),
                         events.clone(),
                         authentication.clone(),
+                        services.get("base/principal_directory.directory")?,
                     )?;
                     crate::return_approval::bind(
                         workflow,
