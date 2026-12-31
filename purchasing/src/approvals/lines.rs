@@ -1,6 +1,6 @@
 //! The lines an approver reads above the amount: what is bought, how much,
 //! the unit price, and how that price compares with last time.
-use crate::usual::{self, EarlierPrice};
+use crate::prices::usual::{self, EarlierPrice};
 use crate::{Order, Request};
 use bilibi_database::Result;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};

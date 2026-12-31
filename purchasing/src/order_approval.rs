@@ -623,10 +623,10 @@ impl ApprovalAdapter for OrderReviews {
                 _ => {}
             }
             let preparers = preparers::round_preparers(sql, &order).await?;
-            let lines = crate::approval_lines::order_lines(sql, scope, &order).await?;
+            let lines = crate::approvals::lines::order_lines(sql, scope, &order).await?;
             let mut subject = build_subject(company_id, &order, preparers.accounts, lines);
             if matches!(access, ApprovalAccess::Read) {
-                let prepared_by = crate::approval_lines::account_label(
+                let prepared_by = crate::approvals::lines::account_label(
                     &self.directory,
                     sql,
                     scope,
@@ -697,7 +697,7 @@ impl ApprovalAdapter for OrderReviews {
             let scope = self.authentication.for_system(sql, scope).await?;
             money::price_orders(sql, &scope, std::slice::from_mut(&mut order)).await?;
             let preparers = preparers::round_preparers(sql, &order).await?.accounts;
-            let lines = crate::approval_lines::order_lines(sql, &scope, &order).await?;
+            let lines = crate::approvals::lines::order_lines(sql, &scope, &order).await?;
             Ok(build_subject(company_id, &order, preparers, lines))
         })
     }

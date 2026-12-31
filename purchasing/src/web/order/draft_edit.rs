@@ -1,5 +1,6 @@
 //! Edit a draft purchase order on its record page using the shared line editor
 //! and the `supply_chain.purchasing.order.update` contract.
+use super::super::item_fill::{FillTarget, ItemFills};
 use super::super::line_editor::{refusal_text, LineEditor, LineKind};
 use super::super::orders::{
     draft_order_lines, paste_order_lines, take_order_lines, LineGuide, ORDER_LINE_FIELDS,
@@ -49,7 +50,7 @@ pub(super) struct DraftEditor {
     currency_combo: Combobox,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
-    item_fills: super::super::item_fill::ItemFills,
+    item_fills: ItemFills,
     flash: Flash,
 }
 
@@ -128,7 +129,7 @@ impl DraftEditor {
             currency_combo,
             definitions,
             custom_controls: Vec::new(),
-            item_fills: super::super::item_fill::ItemFills::default(),
+            item_fills: ItemFills::default(),
             flash: Flash::default(),
         };
         editor.item_fills.keep_saved(
@@ -181,8 +182,10 @@ impl DraftEditor {
             .prepare(
                 db,
                 scope,
-                self.company_id,
-                supplier_id,
+                FillTarget {
+                    company_id: self.company_id,
+                    supplier_id,
+                },
                 &self.lines,
                 &self.form,
                 "order[currency_code]",

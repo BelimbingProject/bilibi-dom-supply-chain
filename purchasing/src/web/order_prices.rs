@@ -1,5 +1,5 @@
 //! Live price-agreement hints for the draft purchase order form. The tier
-//! match is `usual::matching_agreement`, the same rule a saved blank price uses.
+//! match is `prices::usual::matching_agreement`, the same rule a saved blank price uses.
 use crate::PriceAgreement;
 use rust_decimal::Decimal;
 
@@ -23,7 +23,7 @@ fn match_agreement<'a>(
     let quantity = Decimal::from_str_exact(quantity.trim())
         .ok()
         .filter(|value| *value > Decimal::ZERO)?;
-    crate::usual::matching_agreement(agreements, &currency, item_ref, quantity, today)
+    crate::prices::usual::matching_agreement(agreements, &currency, item_ref, quantity, today)
 }
 
 /// Returns `(placeholder, hint)` for a draft order line's `Unit price` box.

@@ -14,6 +14,8 @@ use bilibi_notifications::{Notice, NotificationBoundary, MAX_RECIPIENTS};
 use bilibi_tenancy::{Authentication, Scope};
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod lines;
+
 /// Capability holders read at a time.
 const PAGE: i64 = 100;
 

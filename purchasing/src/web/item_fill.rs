@@ -6,11 +6,14 @@
 //! typed stays until that change. The order currency changes only while it is
 //! empty, still the unedited supplier or company suggestion, or a currency this
 //! fill wrote, and only while no kept line already has a unit price.
+mod currency;
+
 use super::line_editor::LineEditor;
-use crate::usual::{self, RecentItem, UsualItem};
+use crate::prices::usual::{self, RecentItem, UsualItem};
 use crate::PriceAgreement;
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
+use currency::CurrencyGate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,6 +27,12 @@ struct Owned {
     unit_price: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FillTarget {
+    pub(super) company_id: i64,
+    pub(super) supplier_id: i64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct ItemFills {
     rows: HashMap<u32, Owned>,
@@ -31,8 +40,7 @@ pub(super) struct ItemFills {
     matched: Vec<RecentItem>,
     loaded_supplier: i64,
     loaded_company: i64,
-    currency_owned: Option<String>,
-    currency_locked: bool,
+    currency: CurrencyGate,
 }
 
 impl ItemFills {
@@ -74,16 +82,8 @@ impl ItemFills {
     }
 
     fn reset_currency_for_change(&mut self, form: &HashMap<String, String>, currency_key: &str) {
-        let current = form.get(currency_key).map_or("", |value| value.trim());
-        let still_ours = !current.is_empty()
-            && self
-                .currency_owned
-                .as_ref()
-                .is_some_and(|owned| owned.eq_ignore_ascii_case(current));
-        if !still_ours {
-            self.currency_owned = None;
-        }
-        self.currency_locked = false;
+        let current = form.get(currency_key).map_or("", String::as_str);
+        self.currency.reset_for_change(current);
     }
 
     fn clear_target(&mut self, form: &HashMap<String, String>, currency_key: &str) {
@@ -111,27 +111,35 @@ impl ItemFills {
     /// Reloads the suggestion list when the company or supplier changes, and
     /// always loads the items currently typed so a fill works past the fifty
     /// most recent.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare(
         &mut self,
         db: &Db,
         scope: &Scope,
-        company_id: i64,
-        supplier_id: i64,
+        target: FillTarget,
         editor: &LineEditor,
         form: &HashMap<String, String>,
         currency_key: &str,
     ) -> Result<()> {
-        if supplier_id <= 0 || company_id <= 0 {
+        if target.supplier_id <= 0 || target.company_id <= 0 {
             self.clear_target(form, currency_key);
             return Ok(());
         }
         let client = db.get().await?;
-        if self.loaded_company != company_id || self.loaded_supplier != supplier_id {
-            let suggestions =
-                usual::recent_suggestions(&**client, scope.tenant(), company_id, supplier_id)
-                    .await?;
-            self.finish_target(company_id, supplier_id, suggestions, form, currency_key);
+        if self.loaded_company != target.company_id || self.loaded_supplier != target.supplier_id {
+            let suggestions = usual::recent_suggestions(
+                &**client,
+                scope.tenant(),
+                target.company_id,
+                target.supplier_id,
+            )
+            .await?;
+            self.finish_target(
+                target.company_id,
+                target.supplier_id,
+                suggestions,
+                form,
+                currency_key,
+            );
         }
         let refs: Vec<String> = editor
             .rows()
@@ -142,7 +150,14 @@ impl ItemFills {
         self.matched = if refs.is_empty() {
             Vec::new()
         } else {
-            usual::items_named(&**client, scope.tenant(), company_id, supplier_id, &refs).await?
+            usual::items_named(
+                &**client,
+                scope.tenant(),
+                target.company_id,
+                target.supplier_id,
+                &refs,
+            )
+            .await?
         };
         Ok(())
     }
@@ -187,23 +202,9 @@ impl ItemFills {
             .get(currency_key)
             .map(|value| value.trim().to_owned())
             .unwrap_or_default();
-        let suggestion = supplier_currency.trim();
-        let currency_still_ours = self
-            .currency_owned
-            .as_ref()
-            .is_some_and(|owned| owned.eq_ignore_ascii_case(&current_currency));
-        if current_currency.is_empty() {
-            self.currency_owned = None;
-            self.currency_locked = false;
-        } else if self.currency_owned.is_some() && !currency_still_ours {
-            self.currency_owned = None;
-            self.currency_locked = true;
-        } else if !currency_still_ours
-            && (suggestion.is_empty() || !current_currency.eq_ignore_ascii_case(suggestion))
-        {
-            self.currency_locked = true;
-        }
-        let may_replace_currency = !self.currency_locked;
+        let may_replace_currency = self
+            .currency
+            .may_replace(&current_currency, supplier_currency);
 
         struct Plan {
             row: u32,
@@ -287,7 +288,7 @@ impl ItemFills {
         }
         if currency_from_item {
             form.insert(currency_key.to_owned(), pricing_currency.clone());
-            self.currency_owned = Some(pricing_currency.clone());
+            self.currency.take(&pricing_currency);
         }
 
         let preferred = if pricing_currency.is_empty() {
@@ -383,4 +384,292 @@ fn take_field(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::super::line_editor::{LineField, LineKind};
+    use super::*;
+    use std::time::SystemTime;
+
+    const CUR: &str = "order[currency_code]";
+    static NO_FIELDS: &[LineField] = &[];
+    static KIND: LineKind = LineKind {
+        form: "order",
+        noun: "purchase order",
+        fields: NO_FIELDS,
+        add_event: "add",
+        remove_event: "remove",
+        paste_event: "paste",
+    };
+
+    fn recent(item: &str, desc: &str, unit: &str, price: &str, currency: &str) -> RecentItem {
+        RecentItem {
+            item_ref: item.into(),
+            description: desc.into(),
+            unit: unit.into(),
+            unit_price: Decimal::from_str_exact(price).unwrap(),
+            currency_code: currency.into(),
+        }
+    }
+
+    fn editor(item: &str) -> (LineEditor, HashMap<String, String>) {
+        let mut ed = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        ed.load(&mut form, 1, |_, put| put("external_item_ref", item.into()));
+        (ed, form)
+    }
+
+    fn fills(matched: Vec<RecentItem>) -> ItemFills {
+        ItemFills {
+            loaded_supplier: 7,
+            loaded_company: 3,
+            matched,
+            ..ItemFills::default()
+        }
+    }
+
+    fn run(
+        fills: &mut ItemFills,
+        form: &mut HashMap<String, String>,
+        ed: &LineEditor,
+        suggestion: &str,
+        agreements: &[PriceAgreement],
+    ) {
+        fills.apply(form, ed, CUR, suggestion, "2026-06-01", agreements);
+    }
+
+    fn cur(form: &HashMap<String, String>) -> Option<&str> {
+        form.get(CUR).map(String::as_str)
+    }
+
+    fn cell<'a>(
+        form: &'a HashMap<String, String>,
+        ed: &LineEditor,
+        row: u32,
+        name: &str,
+    ) -> Option<&'a str> {
+        form.get(&ed.name(row, name)).map(String::as_str)
+    }
+
+    fn set(form: &mut HashMap<String, String>, ed: &LineEditor, row: u32, name: &str, val: &str) {
+        form.insert(ed.name(row, name), val.into());
+    }
+
+    fn tier(id: i64, min: i64, price: i64) -> PriceAgreement {
+        PriceAgreement {
+            id,
+            supplier_id: 7,
+            external_item_ref: "BOLT".into(),
+            currency_code: "USD".into(),
+            min_quantity: Decimal::from(min),
+            max_quantity: None,
+            unit_price: Decimal::from(price),
+            effective_on: "2026-01-01".into(),
+            effective_until: None,
+            active: true,
+            inserted_at: SystemTime::UNIX_EPOCH,
+            updated_at: SystemTime::UNIX_EPOCH,
+            company_id: 3,
+        }
+    }
+
+    #[test]
+    fn choosing_an_item_fills_the_empty_line_and_currency() {
+        let (ed, mut form) = editor("BOLT");
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "6.50", "USD")]);
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        let row = ed.rows()[0];
+        assert_eq!(cell(&form, &ed, row, "description"), Some("Hex bolt"));
+        assert_eq!(cell(&form, &ed, row, "unit"), Some("kg"));
+        assert_eq!(cell(&form, &ed, row, "unit_price"), Some("6.5"));
+        assert_eq!(cur(&form), Some("USD"));
+    }
+
+    #[test]
+    fn a_typed_description_stays_until_the_item_changes() {
+        let (ed, mut form) = editor("BOLT");
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "6.50", "USD")]);
+        form.insert(CUR.into(), "USD".into());
+        run(&mut f, &mut form, &ed, "USD", &[]);
+        let row = ed.rows()[0];
+        set(&mut form, &ed, row, "description", "Custom bolt");
+        run(&mut f, &mut form, &ed, "USD", &[]);
+        assert_eq!(cell(&form, &ed, row, "description"), Some("Custom bolt"));
+        set(&mut form, &ed, row, "external_item_ref", "NUT");
+        f.matched = vec![recent("NUT", "Hex nut", "each", "1", "USD")];
+        run(&mut f, &mut form, &ed, "USD", &[]);
+        assert_eq!(cell(&form, &ed, row, "description"), Some("Hex nut"));
+    }
+
+    #[test]
+    fn a_saved_line_keeps_its_text_and_currency() {
+        let (ed, mut form) = editor("BOLT");
+        let row = ed.rows()[0];
+        set(&mut form, &ed, row, "description", "Special bolt");
+        set(&mut form, &ed, row, "unit", "box");
+        set(&mut form, &ed, row, "unit_price", "8");
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "6.50", "USD")]);
+        f.keep_saved(&ed, &form, 3, 7);
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cell(&form, &ed, row, "description"), Some("Special bolt"));
+        assert_eq!(cell(&form, &ed, row, "unit"), Some("box"));
+        assert_eq!(cell(&form, &ed, row, "unit_price"), Some("8"));
+        assert_eq!(cur(&form), Some("EUR"));
+    }
+
+    #[test]
+    fn a_locked_currency_does_not_take_another_currency_price() {
+        let (ed, mut form) = editor("BOLT");
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "6.50", "USD")]);
+        run(&mut f, &mut form, &ed, "USD", &[]);
+        let row = ed.rows()[0];
+        assert_eq!(cell(&form, &ed, row, "description"), Some("Hex bolt"));
+        assert_eq!(cell(&form, &ed, row, "unit_price"), None);
+        assert_eq!(cur(&form), Some("EUR"));
+    }
+
+    #[test]
+    fn an_owned_price_follows_the_quantity_tier() {
+        let (ed, mut form) = editor("BOLT");
+        form.insert(CUR.into(), "USD".into());
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "9", "USD")]);
+        let tiers = [tier(1, 0, 5), tier(2, 10, 4)];
+        run(&mut f, &mut form, &ed, "USD", &tiers);
+        let row = ed.rows()[0];
+        assert_eq!(cell(&form, &ed, row, "unit_price"), Some("5"));
+        set(&mut form, &ed, row, "quantity", "10");
+        run(&mut f, &mut form, &ed, "USD", &tiers);
+        assert_eq!(cell(&form, &ed, row, "unit_price"), Some("4"));
+    }
+
+    #[test]
+    fn a_custom_line_price_locks_the_order_currency() {
+        let mut ed = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        ed.load(&mut form, 2, |index, put| {
+            if index == 0 {
+                put("description", "Custom fabrication".into());
+                put("unit_price", "500".into());
+            } else {
+                put("external_item_ref", "BOLT".into());
+            }
+        });
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(vec![recent("BOLT", "Hex bolt", "kg", "6.50", "USD")]);
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        let second = ed.rows()[1];
+        assert_eq!(cur(&form), Some("EUR"));
+        assert_eq!(cell(&form, &ed, second, "description"), Some("Hex bolt"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), None);
+    }
+
+    #[test]
+    fn entering_a_qualifying_quantity_after_the_item_fills_tier_currency_and_price() {
+        let (ed, mut form) = editor("BOLT");
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(Vec::new());
+        let tiers = [tier(2, 10, 4)];
+        run(&mut f, &mut form, &ed, "EUR", &tiers);
+        let row = ed.rows()[0];
+        assert_eq!(cur(&form), Some("EUR"));
+        assert_eq!(cell(&form, &ed, row, "unit_price"), None);
+        set(&mut form, &ed, row, "quantity", "10");
+        run(&mut f, &mut form, &ed, "EUR", &tiers);
+        assert_eq!(cur(&form), Some("USD"));
+        assert_eq!(cell(&form, &ed, row, "unit_price"), Some("4"));
+    }
+
+    #[test]
+    fn a_second_item_in_another_currency_keeps_the_order_currency_and_first_price() {
+        let (mut ed, mut form) = editor("BOLT");
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(vec![
+            recent("BOLT", "Hex bolt", "kg", "5", "USD"),
+            recent("NUT", "Hex nut", "kg", "10", "GBP"),
+        ]);
+        let first = ed.rows()[0];
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("USD"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("5"));
+
+        ed.add().unwrap();
+        let second = ed.rows()[1];
+        set(&mut form, &ed, second, "external_item_ref", "NUT");
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("USD"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("5"));
+        assert_eq!(cell(&form, &ed, second, "description"), Some("Hex nut"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), None);
+
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("USD"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("5"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), None);
+    }
+
+    #[test]
+    fn switching_the_only_auto_filled_line_updates_currency_until_another_is_priced() {
+        let (mut ed, mut form) = editor("BOLT");
+        form.insert(CUR.into(), "EUR".into());
+        let mut f = fills(vec![
+            recent("BOLT", "Hex bolt", "kg", "5", "USD"),
+            recent("NUT", "Hex nut", "kg", "10", "GBP"),
+            recent("WASHER", "Flat washer", "kg", "2", "GBP"),
+        ]);
+        let first = ed.rows()[0];
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("USD"));
+
+        set(&mut form, &ed, first, "external_item_ref", "NUT");
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("GBP"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("10"));
+
+        ed.add().unwrap();
+        let second = ed.rows()[1];
+        set(&mut form, &ed, second, "external_item_ref", "WASHER");
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cell(&form, &ed, second, "unit_price"), Some("2"));
+
+        set(&mut form, &ed, first, "external_item_ref", "BOLT");
+        run(&mut f, &mut form, &ed, "EUR", &[]);
+        assert_eq!(cur(&form), Some("GBP"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), Some("2"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some(""));
+    }
+
+    #[test]
+    fn a_blank_currency_with_a_priced_line_does_not_fill_foreign_prices() {
+        let mut ed = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        ed.load(&mut form, 3, |index, put| match index {
+            0 => {
+                put("description", "Custom fabrication".into());
+                put("unit_price", "500".into());
+            }
+            1 => put("external_item_ref", "BOLT".into()),
+            _ => put("external_item_ref", "NUT".into()),
+        });
+        let mut f = fills(vec![
+            recent("BOLT", "Hex bolt", "kg", "5", "USD"),
+            recent("NUT", "Hex nut", "each", "10", "GBP"),
+        ]);
+        run(&mut f, &mut form, &ed, "", &[]);
+        let [first, second, third] = [ed.rows()[0], ed.rows()[1], ed.rows()[2]];
+        assert_eq!(cur(&form), None);
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("500"));
+        assert_eq!(cell(&form, &ed, second, "description"), Some("Hex bolt"));
+        assert_eq!(cell(&form, &ed, second, "unit"), Some("kg"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), None);
+        assert_eq!(cell(&form, &ed, third, "description"), Some("Hex nut"));
+        assert_eq!(cell(&form, &ed, third, "unit"), Some("each"));
+        assert_eq!(cell(&form, &ed, third, "unit_price"), None);
+
+        form.insert(CUR.into(), "USD".into());
+        run(&mut f, &mut form, &ed, "", &[]);
+        assert_eq!(cur(&form), Some("USD"));
+        assert_eq!(cell(&form, &ed, first, "unit_price"), Some("500"));
+        assert_eq!(cell(&form, &ed, second, "unit_price"), Some("5"));
+        assert_eq!(cell(&form, &ed, third, "unit_price"), None);
+    }
+}

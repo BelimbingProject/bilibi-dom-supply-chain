@@ -590,7 +590,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
             .ok_or(Error::Invalid)?;
             crate::money::price_requests(sql, scope, std::slice::from_mut(&mut request)).await?;
             let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
-            let requested_by = crate::approval_lines::account_label(
+            let requested_by = crate::approvals::lines::account_label(
                 &self.directory,
                 sql,
                 scope,
@@ -601,7 +601,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
             let compare = matches!(access, ApprovalAccess::Read)
                 && holds_view(sql, scope, company_id).await?;
             let lines =
-                crate::approval_lines::request_lines(sql, scope, &request, &currency, compare)
+                crate::approvals::lines::request_lines(sql, scope, &request, &currency, compare)
                     .await?;
             Ok(build_subject(
                 company_id,
@@ -660,7 +660,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
             .ok_or(Error::Invalid)?;
             crate::money::price_requests(sql, &scope, std::slice::from_mut(&mut request)).await?;
             let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
-            let requested_by = crate::approval_lines::account_label(
+            let requested_by = crate::approvals::lines::account_label(
                 &self.directory,
                 sql,
                 &scope,
@@ -669,7 +669,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
             )
             .await;
             let lines =
-                crate::approval_lines::request_lines(sql, &scope, &request, &currency, false)
+                crate::approvals::lines::request_lines(sql, &scope, &request, &currency, false)
                     .await?;
             Ok(build_subject(
                 company_id,

@@ -1,5 +1,6 @@
 //! The new purchase order form's company: its suppliers, tax codes, currency
 //! and the item fill that follows them.
+use super::super::item_fill::FillTarget;
 use super::super::order_currency::{apply_form, suggest, CurrencyFill};
 use super::super::{or_empty, pick_company};
 use super::Orders;
@@ -103,8 +104,10 @@ impl Orders {
             .prepare(
                 db,
                 scope,
-                company_id,
-                supplier_id,
+                FillTarget {
+                    company_id,
+                    supplier_id,
+                },
                 &self.lines,
                 &self.form,
                 "order[currency_code]",

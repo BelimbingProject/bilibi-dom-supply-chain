@@ -18,6 +18,8 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
+pub(crate) mod usual;
+
 const COLUMNS: &str = "id,supplier_id,external_item_ref,currency_code,min_quantity,unit_price,effective_on::text AS effective_on_text,effective_until::text AS effective_until_text,active,inserted_at,updated_at,company_id,max_quantity";
 
 /// One supplier price agreement.
