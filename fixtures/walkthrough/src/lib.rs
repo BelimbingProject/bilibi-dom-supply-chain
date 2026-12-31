@@ -19,6 +19,9 @@
 //! through the page contract and the same operation through the plan
 //! service, and a caller without the capability changes nothing.
 //!
+//! The picking and packing list print steps need a Chromium executable: a
+//! `chromium` on `PATH`, or `WALKTHROUGH_CHROMIUM` set to its absolute path.
+//!
 //! Never a product dependency, and never run against a real install: the
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
@@ -51,6 +54,8 @@ mod receive_picker;
 mod receiving_pages;
 mod warehouse;
 mod warehouse_picking;
+
+mod pdf_engine;
 
 use bilibi_authz::{
     grants::Grants,

@@ -514,16 +514,18 @@ pub(super) async fn exercise(
     let pdf = services.get::<bilibi_ui::download::DownloadService<Scope, Error>>(
         "supply_chain/warehouse.packing-print",
     )?;
-    let document = pdf
-        .0
-        .serve(bilibi_ui::download::DownloadRequest {
-            db: forms.db,
-            operation: "packing_list_pdf",
-            scope: manager,
-            path: &HashMap::from([("id".into(), id.to_string())]),
-            query: &HashMap::new(),
-        })
-        .await?;
+    let document = crate::pdf_engine::printed(
+        "packing list PDF",
+        pdf.0
+            .serve(bilibi_ui::download::DownloadRequest {
+                db: forms.db,
+                operation: "packing_list_pdf",
+                scope: manager,
+                path: &HashMap::from([("id".into(), id.to_string())]),
+                query: &HashMap::new(),
+            })
+            .await,
+    )?;
     assert!(document.bytes.starts_with(b"%PDF-"));
     let (packer, token) = packing_role(services, forms.db, admin).await?;
     Forms {

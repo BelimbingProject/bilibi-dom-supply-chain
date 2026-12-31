@@ -86,6 +86,7 @@ pub(crate) async fn run(
     viewer: &Scope,
 ) -> Result<()> {
     let warehouse: Arc<Warehouse> = services.get::<Warehouse>(SERVICE)?;
+    crate::pdf_engine::configure(db).await?;
 
     // 1. Viewer cannot read or write.
     check(
