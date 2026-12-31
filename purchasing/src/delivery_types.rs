@@ -75,8 +75,8 @@ pub struct ForwarderChanges {
 }
 
 /// The statuses a delivery notice moves through. The supplier owns it until
-/// it submits; staff then accept or reject it, and it becomes received once
-/// every line has arrived on receipts that name it.
+/// it submits; staff then accept or reject it, and it becomes received when
+/// a receipt that names it leaves nothing still to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryStatus {
     Draft,
@@ -164,11 +164,14 @@ pub struct DeliveryLine {
     pub quantity: Decimal,
     /// Received on receipts that name this notice.
     pub arrived: Decimal,
+    pub(crate) room: Decimal,
 }
 impl DeliveryLine {
-    /// What the notice announced and has not arrived yet, never below zero.
+    /// What the notice announced and has not arrived yet, never below zero
+    /// nor above what the order line can still take. Zero on a received
+    /// notice.
     pub fn to_come(&self) -> Decimal {
-        (self.quantity - self.arrived).max(Decimal::ZERO)
+        to_come(self.quantity, self.arrived, self.room)
     }
 }
 
@@ -393,9 +396,14 @@ pub struct NoticeLineForReceipt {
     pub order_line_id: i64,
     pub quantity: Decimal,
     pub arrived: Decimal,
+    pub(crate) room: Decimal,
 }
 impl NoticeLineForReceipt {
     pub fn to_come(&self) -> Decimal {
-        (self.quantity - self.arrived).max(Decimal::ZERO)
+        to_come(self.quantity, self.arrived, self.room)
     }
+}
+
+pub(crate) fn to_come(quantity: Decimal, arrived: Decimal, room: Decimal) -> Decimal {
+    (quantity - arrived).max(Decimal::ZERO).min(room)
 }

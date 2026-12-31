@@ -809,7 +809,7 @@ Deduplicate deliveries by tenant, publisher and key. The payload is:
   at 120 characters.
 - The event states what was announced. What then arrives is on Receiving's
   [`goods_received` and `receipt_reversed`](../receiving/README.md#durable-event-contract-version-1)
-  events, which carry `delivery_notice_id` for a receipt that names a notice.
+  events.
 - Delivery is at least once and ordered per subscriber, tenant, publisher and
   subject. Consumers own their serde types; the JSON contract is the only
   dependency. Base Events refuses a subscriber inside this Domain, so
@@ -829,8 +829,8 @@ A goods receipt may name one delivery notice of its order
 (`NewReceipt::delivery_notice_id` in Receiving). When that receipt is posted,
 Receiving calls `record_notice_receipt_in` on its own mutation transaction,
 after `record_receipt_in`: each notice line gains the accepted quantity of the
-order line it follows (`DeliveryLine::arrived`), and once every line has
-arrived in full the notice becomes `received`, with a history row. Reversing
+order line it follows (`DeliveryLine::arrived`), and once nothing is still to
+come on any line the notice becomes `received`, with a history row. Reversing
 the receipt calls `reverse_notice_receipt_in`, which takes the quantity back
 and reopens a received notice to `accepted` (when staff had accepted it) or
 `submitted`. Receipt, order, notice, audit and outbox commit together.
@@ -839,11 +839,17 @@ and reopens a received notice to `accepted` (when staff had accepted it) or
   not accept it first. Naming a draft, rejected, cancelled or already received
   notice, or one of another order, is refused. More than was announced may
   arrive on the last receipt; the order's own tolerance still applies.
-- A notice's claim on its order line is what it has still to deliver
-  (announced minus arrived), so goods received against a notice are not
+- What is still to come on a line (`to_come()`) is announced minus arrived,
+  never more than the order line can still take. A line that the order has
+  removed, received in full or closed has nothing to come, and neither has a
+  received notice.
+- A notice's claim on its order line is what it has still to come, so goods received against a notice are not
   counted twice in **Open**. A received notice claims nothing.
-- Receipts that name no notice leave every notice as it was. Close such a
-  notice by receiving against it.
+- Only posting or reversing a receipt that names a notice changes its status.
+  Receipts that name no notice, and closing the order, only lower what is still
+  to come. While the order still takes a receipt, receiving against the notice
+  closes it; after the order closes, a notice no receipt closed stays
+  `submitted` or `accepted` with nothing to come.
 - The statuses are `draft`, `submitted`, `accepted`, `rejected`, `cancelled`
   and `received`. They stay the notice's own status column with its history
   table, as on orders, requests and returns; Base Workflow is used in this

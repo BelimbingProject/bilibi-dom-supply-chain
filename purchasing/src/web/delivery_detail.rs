@@ -54,8 +54,10 @@ pub(super) fn progress(line: &DeliveryLine, id: &str) -> Result<Html> {
             .unwrap_or(i64::MAX)
     };
     let to_come = line.to_come();
-    let caption = if to_come.is_zero() {
+    let caption = if line.arrived >= line.quantity {
         "All arrived".to_owned()
+    } else if to_come.is_zero() {
+        "Nothing more to come".to_owned()
     } else {
         format!(
             "{} {} to come",

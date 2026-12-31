@@ -5,8 +5,8 @@ use crate::validate::{self, Checks};
 use crate::*;
 use bilibi_events::NewEvent;
 use bilibi_supply_chain_purchasing::{
-    FieldError as PurchaseFieldError, Order, OrderStatus, Outcome as PurchaseOutcome,
-    ReceiptSource, Refusal as PurchaseRefusal,
+    DeliveryStatus, FieldError as PurchaseFieldError, Order, OrderStatus,
+    Outcome as PurchaseOutcome, ReceiptSource, Refusal as PurchaseRefusal,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -496,6 +496,23 @@ pub(crate) async fn prepare_post(
         if let Err(reason) = check_post_quantities(&current, &order, tolerance) {
             return Ok(Err(reason));
         }
+        if let Some(id) = current.delivery_notice_id {
+            let Some(notice) = service
+                .purchasing
+                .notice_for_receipt_on(client, scope, company, id)
+                .await?
+            else {
+                return Ok(Err(Refusal::Purchasing(PurchaseRefusal::DeliveryNotFound)));
+            };
+            if !notice.status.awaits_goods() && notice.status != DeliveryStatus::Received {
+                return Ok(Err(Refusal::Purchasing(
+                    PurchaseRefusal::InvalidTransition {
+                        status: notice.status.as_str(),
+                        target: "received",
+                    },
+                )));
+            }
+        }
     }
     Ok(Ok(()))
 }
@@ -785,7 +802,6 @@ async fn publish(
                 "company_id":company,"posting_id":posting.id,"posted_at":posted_at,
                 "receipt_id":receipt.id,"receipt_number":receipt.receipt_number,"kind":receipt.kind.as_str(),
                 "order_id":receipt.order_id,"order_number":receipt.order_number,"supplier_id":receipt.supplier_id,
-                "delivery_notice_id":receipt.delivery_notice_id,
                 "reverses_receipt_id":receipt.reverses_receipt_id,"reason":receipt.reason,
                 "received_on":receipt.received_on,"supplier_reference":receipt.supplier_reference,"notes":receipt.notes,
                 "part_index":line.line_number,"part_count":receipt.lines.len(),"line":records::line_json(line),

@@ -7,7 +7,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryStatus, NewDeliveryLine, NewDeliveryNotice,
-    Outcome, Purchasing, Refusal,
+    NewOrder, NewOrderLine, OrderAmendment, Outcome, Purchasing, Refusal, RECEIVE_ORDERS,
 };
 use bilibi_supply_chain_receiving::{
     self as receiving, NewReceipt, NewReceiptLine, Outcome as ReceiptOutcome, Receiving, Reversal,
@@ -41,6 +41,25 @@ pub(super) async fn run(
     line_id: i64,
 ) -> Result<()> {
     println!("portal proof: a delivery notice from submission to receipt");
+    let receiver: i64 = client
+        .query_one(
+            "WITH identity AS (
+               INSERT INTO user_identities(kind,email,password_hash,last_tenant_id)
+               VALUES('staff','receiver-only@example.test','not-a-sign-in',$1) RETURNING id
+             )
+             INSERT INTO users(tenant_id,identity_id,kind,name)
+             SELECT $1,id,'staff','Receiver only' FROM identity RETURNING id",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES($1,$2,$3,true)",
+            &[&TENANT, &receiver, &RECEIVE_ORDERS],
+        )
+        .await?;
     let goods = services.get::<Receiving>(receiving::SERVICE)?;
     let Outcome::Saved(draft) = purchasing
         .portal_create_notice(
@@ -107,17 +126,15 @@ pub(super) async fn run(
             && published[0]["lines"][0]["quantity"] == "10",
         "one submission publishes exactly one delivery_notice_submitted event",
     )?;
-    let receivers: i64 = client
+    let told: i64 = client
         .query_one(
-            "SELECT count(*) FROM notifications n WHERE n.tenant_id=$1 AND n.url=$2 \
-               AND EXISTS (SELECT 1 FROM users u WHERE u.tenant_id=n.tenant_id \
-                             AND u.id=n.user_id AND u.kind='staff')",
-            &[&TENANT, &path],
+            "SELECT count(*) FROM notifications WHERE tenant_id=$1 AND url=$2 AND user_id=$3",
+            &[&TENANT, &path, &receiver],
         )
         .await?
         .get(0);
     check(
-        receivers > 0,
+        told == 1,
         "staff who receive goods are told, with a link to the notice's own address",
     )?;
 
@@ -245,5 +262,178 @@ pub(super) async fn run(
             && events(client, notice.id).await?.len() == 1,
         "reversing that receipt reopens the notice at 4 of 10, and publishes no second submission",
     )?;
+    let supplier_id = purchasing
+        .get_order(db, staff, COMPANY, order_id)
+        .await?
+        .ok_or(Error::Internal)?
+        .supplier_id;
+    short_orders(purchasing, &goods, db, supplier, staff, supplier_id).await
+}
+
+/// A notice whose order can take less than it announced: rejected before an
+/// announced item arrives, amended, received without the notice, or closed.
+async fn short_orders(
+    purchasing: &Purchasing,
+    goods: &Receiving,
+    db: &mut Db,
+    supplier: &PortalScope,
+    staff: &Scope,
+    supplier_id: i64,
+) -> Result<()> {
+    let line = |description: &str, quantity: &str| NewOrderLine {
+        description: description.into(),
+        quantity: quantity.into(),
+        unit: "piece".into(),
+        unit_price: "1".into(),
+        ..NewOrderLine::default()
+    };
+    let new = NewOrder {
+        supplier_id: Some(supplier_id),
+        currency_code: "MYR".into(),
+        lines: vec![
+            line("Announced goods", "10"),
+            line("Unannounced goods", "5"),
+        ],
+        ..NewOrder::default()
+    };
+    let Outcome::Saved(order) = purchasing.create_order(db, staff, COMPANY, &new).await? else {
+        return Err(Error::Internal);
+    };
+    let _ = purchasing
+        .submit_order(db, staff, COMPANY, order.id)
+        .await?;
+    let Outcome::Saved(order) = purchasing.send_order(db, staff, COMPANY, order.id).await? else {
+        return Err(Error::Internal);
+    };
+    let notice = |order_line_id: i64, quantity: &str| NewDeliveryNotice {
+        order_id: order.id,
+        reference: "DO-SHORT".into(),
+        lines: vec![NewDeliveryLine {
+            order_line_id,
+            quantity: quantity.into(),
+        }],
+        ..NewDeliveryNotice::default()
+    };
+    let receipt =
+        |order_line_id: i64, quantity: &str, delivery_notice_id: Option<i64>| NewReceipt {
+            order_id: order.id,
+            delivery_notice_id,
+            lines: vec![NewReceiptLine {
+                order_line_id,
+                received_quantity: quantity.into(),
+                ..NewReceiptLine::default()
+            }],
+            ..NewReceipt::default()
+        };
+
+    let rejected = submitted(purchasing, db, supplier, &notice(order.lines[0].id, "10")).await?;
+    let amendment = OrderAmendment {
+        reason: "Confirm delivery date".into(),
+        expected_on: Some("2027-01-15".into()),
+        lines: new.lines.clone(),
+        ..OrderAmendment::default()
+    };
+    let Outcome::Saved(order_lines) = purchasing
+        .amend_order(db, staff, COMPANY, order.id, &amendment)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let (first, second) = (order_lines.lines[0].id, order_lines.lines[1].id);
+    let other = posted(goods, db, staff, &receipt(second, "1", Some(rejected))).await?;
+    let decided = purchasing
+        .decide_delivery_notice(db, staff, COMPANY, rejected, false, Some("Wrong goods"))
+        .await?;
+    let reversed = goods
+        .reverse_receipt(
+            db,
+            staff,
+            COMPANY,
+            other,
+            &Reversal {
+                reason: "Wrong goods".into(),
+                ..Reversal::default()
+            },
+        )
+        .await?;
+    check(
+        matches!(decided, Outcome::Saved(_)) && matches!(reversed, ReceiptOutcome::Saved(_)),
+        "a receipt that moved nothing on a since rejected notice is still reversed",
+    )?;
+
+    let amended = submitted(purchasing, db, supplier, &notice(first, "10")).await?;
+    posted(goods, db, staff, &receipt(first, "8", None)).await?;
+    let capped = purchasing
+        .delivery_notice_in_tenant(db, staff, amended)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        capped.status == DeliveryStatus::Submitted && capped.lines[0].to_come() == Decimal::from(2),
+        "on an amended order, what is still to come is no more than the order line can take",
+    )?;
+    posted(goods, db, staff, &receipt(first, "2", Some(amended))).await?;
+    let filled = purchasing
+        .delivery_notice_in_tenant(db, staff, amended)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        filled.status == DeliveryStatus::Received
+            && filled.lines[0].arrived == Decimal::from(2)
+            && filled.lines[0].to_come().is_zero(),
+        "the receipt that fills the order line closes the notice at 2 of 10",
+    )?;
+
+    let open = submitted(purchasing, db, supplier, &notice(second, "5")).await?;
+    let Outcome::Saved(_) = purchasing
+        .close_order(db, staff, COMPANY, order.id, "Close remaining balance")
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let closed = purchasing
+        .delivery_notice_in_tenant(db, staff, open)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        closed.status == DeliveryStatus::Submitted && closed.lines[0].to_come().is_zero(),
+        "a notice on a closed order shows nothing more to come",
+    )?;
     Ok(())
+}
+
+async fn submitted(
+    purchasing: &Purchasing,
+    db: &mut Db,
+    supplier: &PortalScope,
+    new: &NewDeliveryNotice,
+) -> Result<i64> {
+    let Outcome::Saved(draft) = purchasing.portal_create_notice(db, supplier, new).await? else {
+        return Err(Error::Internal);
+    };
+    let Outcome::Saved(notice) = purchasing
+        .portal_submit_notice(
+            db,
+            supplier,
+            draft.id,
+            &DeliveryChanges {
+                expected_version: Some(draft.version),
+                ..DeliveryChanges::default()
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    Ok(notice.id)
+}
+
+async fn posted(goods: &Receiving, db: &mut Db, staff: &Scope, new: &NewReceipt) -> Result<i64> {
+    let ReceiptOutcome::Saved(draft) = goods.create_receipt(db, staff, COMPANY, new).await? else {
+        return Err(Error::Internal);
+    };
+    let ReceiptOutcome::Saved(receipt) = goods.post_receipt(db, staff, COMPANY, draft.id).await?
+    else {
+        return Err(Error::Internal);
+    };
+    Ok(receipt.id)
 }

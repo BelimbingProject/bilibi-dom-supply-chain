@@ -1,11 +1,11 @@
 //! Goods received against a delivery notice. Receiving names the notice a
 //! receipt answers and calls these on its own mutation transaction when it
 //! posts or reverses, so the receipt, the order and the notice commit
-//! together. A notice whose lines have all arrived becomes `received`; a
+//! together. A notice with nothing still to come becomes `received`; a
 //! reversal that leaves a line short reopens it.
 use crate::delivery::{get_notice, lock_notice, transition_refusal};
 use crate::delivery_types::{
-    DeliveryNotice, DeliveryStatus, NoticeForReceipt, NoticeLineForReceipt,
+    to_come, DeliveryNotice, DeliveryStatus, NoticeForReceipt, NoticeLineForReceipt,
 };
 use crate::{authorize, order_changes, orders, Outcome, Purchasing, ReceiptLine, Refusal};
 use crate::{RECEIVE_ORDERS, VIEW};
@@ -108,6 +108,7 @@ impl Purchasing {
                         order_line_id: line.current_line_id?,
                         quantity: line.quantity,
                         arrived: line.arrived,
+                        room: line.room,
                     })
                 })
                 .collect(),
@@ -131,7 +132,7 @@ impl Purchasing {
     }
 
     /// Adds a posted receipt's accepted quantities to the notice it names and
-    /// closes the notice once every line has arrived. Participates in the
+    /// closes the notice once nothing is still to come. Participates in the
     /// caller's mutation transaction with the contract of
     /// [`Purchasing::record_receipt_in`]; lines of the order the notice does
     /// not announce are passed over. Capability [`RECEIVE_ORDERS`].
@@ -164,7 +165,6 @@ impl Purchasing {
 struct Arrived {
     line_id: i64,
     order_line_id: i64,
-    quantity: Decimal,
     before: Decimal,
     after: Decimal,
 }
@@ -186,25 +186,38 @@ async fn apply(
         return Ok(Outcome::Refused(Refusal::DeliveryNotFound));
     };
     if !locked.status.awaits_goods() && locked.status != DeliveryStatus::Received {
-        return Ok(Outcome::Refused(transition_refusal(
-            locked.status,
-            "received",
-        )));
+        // A rejected or cancelled notice has nothing received against it, so
+        // a reversal has nothing to take back.
+        if !reverse {
+            return Ok(Outcome::Refused(transition_refusal(
+                locked.status,
+                "received",
+            )));
+        }
+        return Ok(Outcome::Saved(
+            get_notice(tx.sql(), scope, company_id, notice_id)
+                .await?
+                .ok_or(Error::Internal)?,
+        ));
     }
     // A receipt line and a notice line meet on the order's current line, so
     // an amendment between the notice and the receipt, or between a receipt
     // and its reversal, does not lose the quantity.
-    let current: HashMap<i64, i64> = tx
+    let current: HashMap<i64, (i64, Decimal)> = tx
         .sql()
         .query(
-            "SELECT line_id,current_line_id \
-             FROM supply_chain_purchasing_notice_line_versions($1,$2,$3)",
+            "SELECT v.line_id,v.current_line_id, \
+                    CASE WHEN o.status IN ('closed','cancelled') THEN 0 \
+                         ELSE GREATEST(ol.quantity-ol.received_quantity,0) END \
+             FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) v \
+             JOIN supply_chain_purchasing_order_lines ol ON ol.id=v.current_line_id \
+             JOIN supply_chain_purchasing_orders o ON o.id=ol.order_id",
             &[&tenant, &company_id, &locked.order_id],
         )
         .await?
         .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
+        .map(|row| Ok((row.try_get(0)?, (row.try_get(1)?, row.try_get(2)?))))
+        .collect::<Result<_>>()?;
     let rows = tx
         .sql()
         .query(
@@ -215,28 +228,34 @@ async fn apply(
         )
         .await?;
     let mut arrived = Vec::with_capacity(rows.len());
+    let mut complete = !rows.is_empty();
     for row in &rows {
         let order_line_id: i64 = row.try_get(1)?;
-        let followed = current.get(&order_line_id);
+        let (followed, room) = match current.get(&order_line_id) {
+            Some(&(id, room)) => (Some(id), room),
+            None => (None, Decimal::ZERO),
+        };
         let before: Decimal = row.try_get(3)?;
         let moved: Decimal = lines
             .iter()
-            .filter(|line| followed.is_some() && current.get(&line.line_id) == followed)
+            .filter(|line| {
+                followed.is_some() && current.get(&line.line_id).map(|c| c.0) == followed
+            })
             .map(|line| line.quantity)
             .sum();
+        let after = if reverse {
+            (before - moved).max(Decimal::ZERO)
+        } else {
+            before + moved
+        };
+        complete &= to_come(row.try_get(2)?, after, room).is_zero();
         arrived.push(Arrived {
             line_id: row.try_get(0)?,
             order_line_id,
-            quantity: row.try_get(2)?,
             before,
-            after: if reverse {
-                (before - moved).max(Decimal::ZERO)
-            } else {
-                before + moved
-            },
+            after,
         });
     }
-    let complete = !arrived.is_empty() && arrived.iter().all(|line| line.after >= line.quantity);
     let decided: bool = tx
         .sql()
         .query_one(

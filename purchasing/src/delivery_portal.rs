@@ -749,7 +749,7 @@ pub(crate) async fn forwarder_bill_write(
                         "Freight bill {} was submitted.",
                         bill.bill_number
                     ))
-                    .url(crate::contributions::DELIVERIES_PATH),
+                    .url(crate::delivery_events::notice_path(bill.notice_id)),
                 )
                 .await?;
             }

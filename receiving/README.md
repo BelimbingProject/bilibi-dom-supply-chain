@@ -45,14 +45,16 @@ receipt it reverses. An opening receipt names no notice.
 Posting a receipt with accepted quantity calls Purchasing's
 `record_notice_receipt_in` after `record_receipt_in`, and reversing calls
 `reverse_notice_receipt_in`, both on Receiving's own mutation transaction: the
-notice shows what has arrived, becomes `received` when everything has, and
-reopens when a reversal leaves it short. A refusal from either rolls the whole
-posting back. If the notice was rejected after the draft was saved, posting is
+notice shows what has arrived, becomes `received` when nothing is still to
+come, and reopens when a reversal leaves it short. A refusal from either rolls
+the whole posting back. Reversing is never refused because the notice was
+rejected. If the notice was rejected after the draft was saved, posting is
 refused: cancel the draft and receive against the order without the notice.
 
 **Receive** on a notice's page opens `/supply-chain/receive?order=<id>&notice=<id>`.
 The form then names the notice, starts **Accepted** with what the notice still
-has to come on each line (not the order's whole outstanding quantity) and
+has to come on each line (not the order's whole outstanding quantity, and never
+more than the order line can still take) and
 **Delivery note** with the supplier's delivery order number. A notice in the
 address that is not this order's, or no longer awaits goods, is left out and
 the form says so. The receipt page links back to the notice.
@@ -102,7 +104,7 @@ Each posting, except an [opening receipt](#opening-receipts) or its reversal, re
 
 - Subject: `order:<order_id>`. Both event types order together per tenant/publisher/order, across receipts and reversals. Ordering does not extend to another publisher.
 - Key: `posting:<posting_id>:line:<line_number>`, unique per tenant/publisher, not the company-local receipt number. Use Base's event key for subscriber idempotency.
-- Root payload: `company_id`, `posting_id`, `posted_at` (UTC ISO instant from history), `receipt_id`, `receipt_number`, `kind`, `order_id`, `order_number`, `supplier_id`, `delivery_notice_id` (the [delivery notice](#receiving-against-a-delivery-notice) the receipt names, or null; absent on events recorded before it existed), `reverses_receipt_id`, `reason`, `received_on` (ISO date), `supplier_reference`, `notes`, `part_index` (1-based line number), `part_count`, `line`.
+- Root payload: `company_id`, `posting_id`, `posted_at` (UTC ISO instant from history), `receipt_id`, `receipt_number`, `kind`, `order_id`, `order_number`, `supplier_id`, `reverses_receipt_id`, `reason`, `received_on` (ISO date), `supplier_reference`, `notes`, `part_index` (1-based line number), `part_count`, `line`.
 - `line`: `id` (receipt-line ID), `line_number`, `order_line_id`, `order_line_number`, `description`, `unit`, `ordered_quantity`, `received_quantity`, `rejected_quantity`, `rejection_reason`. Decimals are strings; absent values are JSON null.
 - Facts are immutable posting snapshots. They exclude actors and subsequently derived reversal links. A reversal carries its own line IDs and points to the original receipt; it does not retract the original outbox row.
 

@@ -464,11 +464,12 @@ impl NoticePage {
             decide.push(&accept);
             decide.push(&reject);
         }
-        let assign = if self.can_manage
-            && !matches!(
-                notice.status,
-                DeliveryStatus::Cancelled | DeliveryStatus::Rejected | DeliveryStatus::Received
-            ) {
+        let assignable = match notice.status {
+            DeliveryStatus::Cancelled | DeliveryStatus::Rejected => false,
+            DeliveryStatus::Received => notice.forwarder_id.is_none(),
+            _ => true,
+        };
+        let assign = if self.can_manage && assignable {
             assign_form(notice, &self.forwarders, self.assign_error.as_deref())?
         } else {
             Html::EMPTY

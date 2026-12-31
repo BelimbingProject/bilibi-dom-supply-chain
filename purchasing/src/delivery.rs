@@ -84,8 +84,10 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
 
 pub(crate) const NOTICE_CLAIMS: &str =
     "SELECT versions.current_line_id, n.id AS notice_id,
-            sum(GREATEST(l.quantity-l.received_quantity,0)) AS quantity
+            sum(LEAST(GREATEST(l.quantity-l.received_quantity,0),
+                      GREATEST(followed.quantity-followed.received_quantity,0))) AS quantity
      FROM versions
+     JOIN supply_chain_purchasing_order_lines followed ON followed.id=versions.current_line_id
      JOIN supply_chain_purchasing_delivery_notices n ON n.tenant_id=$1 AND n.order_id=versions.order_id
      JOIN supply_chain_purchasing_delivery_notice_lines l
        ON (l.tenant_id,l.company_id,l.notice_id)=(n.tenant_id,n.company_id,n.id)
@@ -168,7 +170,7 @@ pub(crate) async fn load_notice_details(
             &format!("WITH orders AS (
                SELECT DISTINCT n.tenant_id,n.company_id,n.order_id
                FROM supply_chain_purchasing_delivery_notices n
-               WHERE n.tenant_id=$1 AND n.id=ANY($2) AND $4::bigint[] IS NULL
+               WHERE n.tenant_id=$1 AND n.id=ANY($2)
              ), versions AS MATERIALIZED (
                SELECT o.order_id,v.* FROM orders o CROSS JOIN LATERAL
                  supply_chain_purchasing_notice_line_versions(o.tenant_id,o.company_id,o.order_id) v
@@ -177,15 +179,18 @@ pub(crate) async fn load_notice_details(
              SELECT l.notice_id,l.id, \
              CASE WHEN n.status='draft' THEN COALESCE(ol.id,saved.id) ELSE saved.id END, \
              saved.line_number,saved.description,saved.unit, \
-             CASE WHEN $4 IS NULL THEN COALESCE(ol.quantity,saved.quantity) ELSE 0 END,
-             CASE WHEN $4 IS NULL THEN COALESCE(ol.received_quantity,saved.received_quantity) ELSE 0 END,
-             COALESCE(totals.quantity,0)-COALESCE(claims.quantity,0), \
-             l.quantity,ol.id IS NOT NULL,l.order_line_id,l.received_quantity,saved.external_item_ref,ol.id \
+             CASE WHEN $4::bigint[] IS NULL THEN COALESCE(ol.quantity,saved.quantity) ELSE 0 END,
+             CASE WHEN $4::bigint[] IS NULL THEN COALESCE(ol.received_quantity,saved.received_quantity) ELSE 0 END,
+             CASE WHEN $4::bigint[] IS NULL THEN COALESCE(totals.quantity,0)-COALESCE(claims.quantity,0) ELSE 0 END, \
+             l.quantity,ol.id IS NOT NULL,l.order_line_id,l.received_quantity,saved.external_item_ref,ol.id, \
+             CASE WHEN n.status='received' OR o.status IN ('closed','cancelled') OR latest.id IS NULL THEN 0 \
+                  ELSE GREATEST(latest.quantity-latest.received_quantity,0) END \
              FROM supply_chain_purchasing_delivery_notice_lines l \
              JOIN supply_chain_purchasing_delivery_notices n ON (n.tenant_id,n.company_id,n.id)=(l.tenant_id,l.company_id,l.notice_id) \
              JOIN supply_chain_purchasing_orders o ON (o.tenant_id,o.company_id,o.id)=(n.tenant_id,n.company_id,n.order_id) \
              JOIN supply_chain_purchasing_order_lines saved ON (saved.tenant_id,saved.company_id,saved.id)=(l.tenant_id,l.company_id,l.order_line_id) \
              LEFT JOIN versions ON versions.line_id=saved.id \
+             LEFT JOIN supply_chain_purchasing_order_lines latest ON latest.id=versions.current_line_id \
              LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=versions.current_line_id AND (NOT $3::boolean OR o.sent_at IS NOT NULL) \
              LEFT JOIN totals ON totals.current_line_id=ol.id
              LEFT JOIN claims ON claims.current_line_id=ol.id AND claims.notice_id=n.id
@@ -242,6 +247,7 @@ pub(crate) async fn load_notice_details(
                     arrived: row.try_get(12)?,
                     item_ref: row.try_get(13)?,
                     current_line_id: row.try_get(14)?,
+                    room: row.try_get(15)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
