@@ -31,9 +31,9 @@ const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
 const TABLE: &str = "receivable-orders";
 const FIELDS: &[(&str, &str)] = &[
     ("number", "Order"),
-    ("supplier", "Supplier"),
     ("reference", "Reference"),
-    ("company", "Company"),
+    ("supplier", "Supplier"),
+    ("company", "Buying company"),
     ("status", "Status"),
 ];
 
@@ -65,7 +65,8 @@ struct View<'a> {
     can_manage: bool,
     search: Html,
     orders: Html,
-    title: String,
+    order: Option<&'a ReceiptSource>,
+    company: &'a str,
     editor: Html,
     unavailable: Html,
     forbidden: Html,
@@ -354,7 +355,7 @@ impl Receive {
                     kind: crate::MODULE,
                     record_id: &order.id.to_string(),
                     href: &params::address(RECEIVE_PATH, &self.query(Some(order.id))),
-                    class: "text-link hover:underline",
+                    class: "text-link underline underline-offset-2",
                     body: Html::text(&format!("Receive PO #{}", order.order_number)),
                 })?;
                 let kind = if order.status == OrderStatus::Sent {
@@ -390,7 +391,7 @@ impl Receive {
             &self.columns,
             &self.list,
             rows,
-            &["number", "status", "supplier", "reference", "company"],
+            &["number", "status", "reference", "supplier", "company"],
             self.total,
             self.empty()?,
         )
@@ -426,7 +427,8 @@ impl Receive {
                 )]))?
             } else { Html::EMPTY },
             orders: if choosing { self.table()? } else { Html::EMPTY },
-            title: self.order.as_ref().map(|order| format!("PO #{} · {} · {}", order.order_number, order.supplier_name, self.company(order.company_id))).unwrap_or_default(),
+            order: self.order.as_ref(),
+            company: self.order.as_ref().map_or("", |order| self.company(order.company_id)),
             editor,
             unavailable: if self.order_id.is_some() && self.order.is_none() {
                 render(

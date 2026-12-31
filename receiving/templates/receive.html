@@ -6,8 +6,14 @@
 {% call ui::header(actions=back) %}Receive goods{% endcall %}
 {%- if !can_manage %}
 {{ forbidden }}
-{%- else if !editor.is_empty() %}
-{% call ui::card(id="receipt-editor", title=title) %}
+{%- else if let Some(order) = order %}
+{% call ui::card(id="receipt-editor", title=format!("PO #{} · {}", order.order_number, order.supplier_name)) %}
+{% call ui::facts(id="receipt-order") %}
+{% if let Some(reference) = order.reference.as_deref() %}
+{% call ui::fact(title="Reference") %}{{ reference }}{% endcall %}
+{% endif %}
+{% call ui::fact(title="Buying company") %}{{ company }}{% endcall %}
+{% endcall %}
 {{ editor }}
 {% endcall %}
 {%- else %}

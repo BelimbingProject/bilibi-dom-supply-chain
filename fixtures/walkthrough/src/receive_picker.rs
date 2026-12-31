@@ -710,10 +710,12 @@ pub(super) async fn run(
         .page(db, &kim, &[("order", order.id.to_string())], &[])
         .await?;
     check(
-        balance.html.contains(&format!(
-            "id=\"receipt_lines_{line}_received_quantity\" value=\"6\""
-        )),
-        "a new delivery starts with the outstanding balance",
+        balance.html.contains("PICKER-SENT")
+            && balance.html.contains("Company 002")
+            && balance.html.contains(&format!(
+                "id=\"receipt_lines_{line}_received_quantity\" value=\"6\""
+            )),
+        "a new delivery identifies the reference and buying company and starts with the outstanding balance",
     )?;
     let rest = proof
         .page(
