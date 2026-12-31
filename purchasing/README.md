@@ -274,6 +274,19 @@ company's data. `update_supplier` and `update_tax_code` change only the
 fields given, by the same rules; a blank optional text clears it. An
 inactive supplier or tax code takes no new orders, and its history stays.
 
+A page's Activate or Deactivate button, or on/off switch, sends the state it
+names and, as `expected_active`, the state it showed. This covers suppliers
+and tax codes on Suppliers, forwarders on Delivery notices and price
+agreements. When the record has already left that state, the write is refused
+and nothing changes: "Supplier ACME is already inactive.", "Tax code SST is
+already active.", "Forwarder FAST is already inactive." or "This price
+agreement is already off." A page opened before someone else deactivated a
+supplier therefore cannot reactivate it. `expected_active` is optional on
+`supply_chain.purchasing.supplier.update`, `tax_code.update` and
+`price_agreement.save`, and in `SupplierChanges`, `TaxCodeChanges`,
+`ForwarderChanges` and `PriceAgreementChanges`; a caller that omits it may
+still ask for the state a record already has.
+
 ### Supplier status events v1
 
 Each time a supplier's `active` flag changes, the same mutation records
@@ -984,8 +997,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   forms, Deactivate/Activate per row, and Link vendor on a supplier with no
   Core party. Supplier changes require `suppliers.manage` (adding a supplier
   also needs [Core's vendor rights](#suppliers-and-tax-codes)). Tax changes require
-  `configuration.manage`. A toggle names its row and sets the opposite of
-  what that row showed.
+  `configuration.manage`. A toggle pressed on an
+  [out-of-date page is refused](#suppliers-and-tax-codes).
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
   form (title, needed-by date, currency, category, justification and the shared
   line editor described under Purchase orders, with description, quantity, unit,

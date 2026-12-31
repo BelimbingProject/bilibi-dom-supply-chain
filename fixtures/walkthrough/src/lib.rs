@@ -42,6 +42,7 @@ mod return_review;
 mod rounding;
 mod rules_source;
 mod scm_pr2;
+mod stale_pages;
 mod supplier_links;
 mod supplier_status;
 pub use rules_source::prepare_rules;

@@ -694,6 +694,14 @@ pub(crate) async fn prepare_update(
     let Some(current) = get(client, scope.tenant(), company_id, supplier_id).await? else {
         return Ok(Err(Refusal::SupplierNotFound));
     };
+    // A page drawn before someone else's change: write nothing and say so.
+    if changes
+        .expected_active
+        .is_some_and(|shown| shown != current.active)
+    {
+        let already = Refusal::already("Supplier", &current.code, current.active);
+        return Ok(Err(already));
+    }
     let mut next = match apply(&current, changes) {
         Ok(next) => next,
         Err(errors) => return Ok(Err(Refusal::Invalid(errors))),

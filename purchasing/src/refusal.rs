@@ -9,6 +9,9 @@ pub enum Refusal {
     /// The input broke a rule; one message per field (an invalid changeset).
     Invalid(Vec<FieldError>),
     SupplierNotFound,
+    /// The record already left the `active` state the caller last saw; the
+    /// sentence names the state it has now.
+    AlreadySet(String),
     /// The order names a supplier that has been deactivated.
     SupplierInactive,
     SupplierEmail,
@@ -60,6 +63,13 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// A page drawn before someone else's change asked for the state the
+    /// record (`"Supplier"`, with its code) already has.
+    pub(crate) fn already(record: &str, code: &str, active: bool) -> Self {
+        let state = if active { "active" } else { "inactive" };
+        Self::AlreadySet(format!("{record} {code} is already {state}."))
+    }
+
     /// The reader-facing sentence for this refusal.
     pub fn text(&self) -> String {
         match self {
@@ -70,6 +80,7 @@ impl Refusal {
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::SupplierNotFound => "That supplier is no longer available.".into(),
+            Self::AlreadySet(sentence) => sentence.clone(),
             Self::MailUnavailable => "Ask your administrator to set up outgoing email.".into(),
             Self::SupplierEmail => "Add a valid supplier email on the purchase order.".into(),
             Self::EmailPending => {

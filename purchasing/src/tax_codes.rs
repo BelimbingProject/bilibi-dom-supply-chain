@@ -204,6 +204,14 @@ pub(crate) async fn prepare_update(
     let Some(current) = get(client, tenant, company_id, tax_code_id).await? else {
         return Ok(Err(Refusal::TaxCodeNotFound));
     };
+    // A page drawn before someone else's change: write nothing and say so.
+    if changes
+        .expected_active
+        .is_some_and(|shown| shown != current.active)
+    {
+        let already = Refusal::already("Tax code", &current.code, current.active);
+        return Ok(Err(already));
+    }
     let mut checks = Checks::default();
     let mut next = current.clone();
     if let Some(name) = &changes.name {

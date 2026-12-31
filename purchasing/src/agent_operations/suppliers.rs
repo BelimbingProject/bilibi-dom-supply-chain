@@ -223,7 +223,7 @@ fn check_email(input: &Value, previous: Option<&str>) -> Result<()> {
 
 fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
     if let Some(email) = input.get("email") {
-        if let Some(other) = ["active", "party_kind", "party_id"]
+        if let Some(other) = ["active", "expected_active", "party_kind", "party_id"]
             .into_iter()
             .find(|field| input.get(*field).is_some())
         {
@@ -259,6 +259,7 @@ fn supplier_changes(input: &Value) -> Result<SupplierChanges> {
     };
     Ok(SupplierChanges {
         active,
+        expected_active: expected_active(input)?,
         party,
         ..SupplierChanges::default()
     })
@@ -314,6 +315,7 @@ async fn preview_tax_update(
     let active = active(input)?;
     let changes = TaxCodeChanges {
         active: Some(active),
+        expected_active: expected_active(input)?,
         ..TaxCodeChanges::default()
     };
     let prepared = if let Some(tx) = client.transaction() {
@@ -338,6 +340,7 @@ async fn commit_tax_update(
     let tax_code_id = id(input, "tax_code_id")?;
     let changes = TaxCodeChanges {
         active: Some(active(input)?),
+        expected_active: expected_active(input)?,
         ..TaxCodeChanges::default()
     };
     company_write!(
@@ -387,6 +390,7 @@ pub(crate) fn supplier_update_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "supplier_id":{"type":"integer","minimum":1},
         "active":{"type":"boolean","description":"Required unless linking or changing email."},
+        "expected_active":{"type":"boolean","description":"Optional. The active value last seen; the change is refused if the supplier no longer has it."},
         "email":{"type":"string","maxLength":255,"description":"New supplier email. Send it with expected_email and no other change."},
         "expected_email":{"type":"string","description":"Current supplier email or an empty string if missing."},
         "party_kind":{"type":"string","enum":["company","person"],"description":"Link an unlinked supplier; send with party_id."},
@@ -409,8 +413,21 @@ fn toggle_schema(field: &str) -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id",field,"active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         (field):{"type":"integer","minimum":1},
-        "active":{"type":"boolean"}
+        "active":{"type":"boolean"},
+        "expected_active":{"type":"boolean","description":"Optional. The active value last seen; the change is refused if the tax code no longer has it."}
     }})
+}
+
+/// The optional `active` the caller last saw.
+fn expected_active(input: &Value) -> Result<Option<bool>> {
+    input
+        .get("expected_active")
+        .map(|shown| {
+            shown
+                .as_bool()
+                .ok_or_else(|| bilibi_agent_api::invalid("expected_active", "is invalid"))
+        })
+        .transpose()
 }
 
 fn active(input: &Value) -> Result<bool> {

@@ -92,6 +92,7 @@ impl WriteHandler for PriceSave {
                         effective_on: text_opt(input, "effective_on"),
                         effective_until: text_opt(input, "effective_until"),
                         active: input.get("active").and_then(Value::as_bool),
+                        expected_active: input.get("expected_active").and_then(Value::as_bool),
                     },
                 )
                 .await?
@@ -117,6 +118,10 @@ impl WriteHandler for PriceSave {
             Ok(match outcome {
                 Outcome::Saved(agreement) => {
                     json!({ "record": prices::to_json(&agreement) }).into()
+                }
+                // About the agreement as a whole, so it names no field.
+                Outcome::Refused(Refusal::AlreadySet(sentence)) => {
+                    return Err(bilibi_agent_api::invalid("record", sentence))
                 }
                 Outcome::Refused(reason) => return Err(refusal(reason)),
                 Outcome::CompanyArchived => return Err(archived()),
@@ -408,7 +413,8 @@ fn price_input() -> Value {
         "unit_price":{"type":"string"},
         "effective_on":{"type":"string","description":"YYYY-MM-DD"},
         "effective_until":{"type":"string","description":"YYYY-MM-DD. On update, omit to keep the stored date; a blank value clears it. On create, blank or omitted is open-ended."},
-        "active":{"type":"boolean"}
+        "active":{"type":"boolean"},
+        "expected_active":{"type":"boolean","description":"Optional, on update. The active value last seen; the change is refused if the agreement no longer has it."}
     }})
 }
 

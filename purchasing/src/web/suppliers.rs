@@ -5,8 +5,10 @@
 //! `supply-chain.purchasing.view`. Each event and its shared operation
 //! recheck suppliers.manage for suppliers or configuration.manage for tax.
 //!
-//! A toggle names its row only; the state it sets is the opposite of what
-//! that row showed, as Bilimbi's button carries `active={not active}`.
+//! A toggle names its row and the state its label promises, as Bilimbi's
+//! button carries `active={not active}`, and the page sends the opposite as
+//! `expected_active`, so a page drawn before someone else's change cannot
+//! undo it: the write is refused as already done.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::{can, capabilities, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
@@ -462,13 +464,11 @@ impl Suppliers {
                     self.flash.error("That supplier is no longer available.");
                     return Ok(());
                 };
-                let company = shown.company_id;
-                match run!(
-                    crate::agent_operations::suppliers::UPDATE,
-                    super::calls::flagged(company, "supplier_id", shown.id, !shown.active),
-                )
-                .await?
-                {
+                let active = wanted(payload)?;
+                let mut input =
+                    super::calls::flagged(shown.company_id, "supplier_id", shown.id, active);
+                input["expected_active"] = Value::Bool(!active);
+                match run!(crate::agent_operations::suppliers::UPDATE, input).await? {
                     Ok(saved) => self.flash.success(format!(
                         "Supplier {} is now {}.",
                         saved.text("code")?,
@@ -518,13 +518,11 @@ impl Suppliers {
                     self.flash.error("That tax code is no longer available.");
                     return Ok(());
                 };
-                let company = shown.company_id;
-                match run!(
-                    crate::agent_operations::suppliers::TAX_UPDATE,
-                    super::calls::flagged(company, "tax_code_id", shown.id, !shown.active),
-                )
-                .await?
-                {
+                let active = wanted(payload)?;
+                let mut input =
+                    super::calls::flagged(shown.company_id, "tax_code_id", shown.id, active);
+                input["expected_active"] = Value::Bool(!active);
+                match run!(crate::agent_operations::suppliers::TAX_UPDATE, input).await? {
                     Ok(saved) => self.flash.success(format!(
                         "Tax code {} is now {}.",
                         saved.text("code")?,
@@ -824,6 +822,15 @@ fn state(active: bool) -> &'static str {
     }
 }
 
+/// The state the pressed toggle's label promised.
+fn wanted(payload: &Value) -> Result<bool> {
+    match payload.get("key").and_then(Value::as_str) {
+        Some("activate") => Ok(true),
+        Some("deactivate") => Ok(false),
+        _ => Err(Error::Invalid),
+    }
+}
+
 fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {
     let value = id.to_string();
     render(&Button {
@@ -832,6 +839,8 @@ fn toggle(dom_id: &str, event: &str, id: i64, active: bool) -> Result<Html> {
         event,
         name: "id",
         value: &value,
+        // Sent as `key`: the state this label promises, whatever the row is now.
+        data_key: if active { "deactivate" } else { "activate" },
         body: Html::text(if active { "Deactivate" } else { "Activate" }),
         ..Button::default()
     })

@@ -370,16 +370,16 @@ impl Deliveries {
                 }
             }
             "toggle_forwarder" => {
-                let Some(shown) = text(payload, "id")
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| self.forwarders.iter().find(|row| row.id == id))
-                else {
+                let Some((shown, active)) = super::switch_press(payload, "id").and_then(|press| {
+                    let shown = self.forwarders.iter().find(|row| row.id == press.0)?;
+                    Some((shown, press.1))
+                }) else {
                     self.flash.error("That forwarder is no longer available.");
                     return Ok(());
                 };
                 let changes = crate::ForwarderChanges {
-                    active: Some(!shown.active),
+                    active: Some(active),
+                    expected_active: Some(!active),
                     ..crate::ForwarderChanges::default()
                 };
                 match self
@@ -563,7 +563,7 @@ impl Deliveries {
                         id: &format!("forwarder-toggle-{}", forwarder.id),
                         event: "toggle_forwarder",
                         name: "id",
-                        value: &forwarder.id.to_string(),
+                        value: &super::switch_value(forwarder.id, forwarder.active),
                         disabled: false,
                     })?;
                 }

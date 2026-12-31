@@ -331,17 +331,7 @@ impl Prices {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        let Some(agreement_id) = id(payload, "id") else {
-            self.flash
-                .error("That price agreement is no longer available.");
-            return Ok(());
-        };
-        let active = self
-            .agreements
-            .iter()
-            .find(|agreement| agreement.id == agreement_id)
-            .map(|agreement| agreement.active);
-        let Some(active) = active else {
+        let Some((agreement_id, active)) = super::switch_press(payload, "id") else {
             self.flash
                 .error("That price agreement is no longer available.");
             return Ok(());
@@ -367,15 +357,16 @@ impl Prices {
             json!({
                 "company_id": company,
                 "price_agreement_id": agreement_id,
-                "active": !active,
+                "active": active,
+                "expected_active": !active,
             }),
         )
         .await?
         {
             Ok(_) => self.flash.success(if active {
-                String::from("Price agreement turned off.")
-            } else {
                 String::from("Price agreement turned on.")
+            } else {
+                String::from("Price agreement turned off.")
             }),
             Err(message) => self.flash.error(message),
         }
@@ -468,7 +459,7 @@ impl Prices {
                         id: &format!("price-active-{}", agreement.id),
                         event: "toggle_agreement",
                         name: "id",
-                        value: &id_text,
+                        value: &super::switch_value(agreement.id, agreement.active),
                         disabled: false,
                     })?
                 } else {

@@ -2,7 +2,8 @@
 //! `supplier_deactivated` or `supplier_reactivated` event with a key of its
 //! own, from the Suppliers page and from a reviewed plan alike; a preview and a
 //! save that leaves `active` alone record none; and a supplier created
-//! inactive records its registration and then one deactivation.
+//! inactive records its registration and then one deactivation. The
+//! stale page proof (`stale_pages.rs`) then runs on that supplier.
 use crate::parity::Agent;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -173,6 +174,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, doors: &Doors<'_>) -> 
         &[REGISTERED, DEACTIVATED],
         "supplier created inactive",
     )?;
+    crate::stale_pages::run(db, services, doors, inactive.id).await?;
     println!(
         "supplier status proof: page and plan flips record one event each with its own key; \
          preview and unchanged saves record none; created inactive records a deactivation"
