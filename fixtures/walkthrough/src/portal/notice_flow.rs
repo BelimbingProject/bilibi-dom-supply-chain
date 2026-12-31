@@ -13,7 +13,7 @@ use bilibi_supply_chain_purchasing::{
 use bilibi_supply_chain_receiving::{
     self as receiving, NewReceipt, NewReceiptLine, Outcome as ReceiptOutcome, Receiving, Reversal,
 };
-use bilibi_tenancy::{PortalScope, Scope};
+use bilibi_tenancy::{Authentication, PortalScope, Scope};
 use rust_decimal::Decimal;
 
 const SUBMITTED: &str = "supply_chain/purchasing.delivery_notice_submitted";
@@ -62,6 +62,12 @@ pub(super) async fn run(
         )
         .await?;
     let goods = services.get::<Receiving>(receiving::SERVICE)?;
+    let papers = Papers::new(
+        purchasing, services, client, supplier, receiver, order_id, line_id,
+    );
+    let clerk = papers.clerk().await?;
+    let elsewhere = papers.clerk_elsewhere().await?;
+    let (rejected, cancelled, on_draft) = papers.closed_notices(db, staff, &clerk).await?;
     let Outcome::Saved(draft) = purchasing
         .portal_create_notice(
             db,
@@ -111,6 +117,8 @@ pub(super) async fn run(
             && !notice.has_document(DeliveryDocumentKind::DeliveryNote),
         "a numbered notice is submitted while its delivery note is still missing",
     )?;
+    papers.attach(db, notice.id).await?;
+    let awaited = papers.opens(db, &clerk, notice.id).await;
     let again = purchasing
         .portal_submit_notice(db, supplier, notice.id, &DeliveryChanges::default())
         .await?;
@@ -226,6 +234,17 @@ pub(super) async fn run(
             super::documents::pdf("packing-list-after-receipt"),
         )
         .await?;
+    check(
+        !on_draft
+            && papers.opens(db, &clerk, notice.id).await
+            && awaited
+            && papers.opens(db, staff, rejected).await
+            && !papers.opens(db, &clerk, rejected).await
+            && papers.opens(db, staff, cancelled).await
+            && !papers.opens(db, &clerk, cancelled).await
+            && !papers.opens(db, &elsewhere, notice.id).await,
+        "the receiving team opens a paper only while its notice awaits goods or is received, and only in its own company",
+    )?;
     check(
         closed.status == DeliveryStatus::Received
             && closed.lines[0].to_come().is_zero()
@@ -533,4 +552,178 @@ async fn posted(goods: &Receiving, db: &mut Db, staff: &Scope, new: &NewReceipt)
         return Err(Error::Internal);
     };
     Ok(receipt.id)
+}
+
+/// Who may open a notice's papers. The receive capability alone opens them
+/// only while the notice awaits goods or is received, in its own company.
+struct Papers<'a> {
+    purchasing: &'a Purchasing,
+    services: &'a Services,
+    client: &'a tokio_postgres::Client,
+    supplier: &'a PortalScope,
+    receiver: i64,
+    order_id: i64,
+    line_id: i64,
+}
+
+impl<'a> Papers<'a> {
+    fn new(
+        purchasing: &'a Purchasing,
+        services: &'a Services,
+        client: &'a tokio_postgres::Client,
+        supplier: &'a PortalScope,
+        receiver: i64,
+        order_id: i64,
+        line_id: i64,
+    ) -> Self {
+        Self {
+            purchasing,
+            services,
+            client,
+            supplier,
+            receiver,
+            order_id,
+            line_id,
+        }
+    }
+
+    async fn seal(&self, user: i64, company: i64) -> Result<Scope> {
+        self.client
+            .execute(
+                "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES($1,$2,$3)",
+                &[&TENANT, &user, &company],
+            )
+            .await?;
+        self.services
+            .get::<Authentication>("base/tenancy.authentication")?
+            .authenticate(self.client, TENANT, user, "walkthrough".into())
+            .await
+    }
+
+    /// The receive-only account, working in the buying company.
+    async fn clerk(&self) -> Result<Scope> {
+        self.seal(self.receiver, COMPANY).await
+    }
+
+    /// A second receive-only account whose only desk is another company.
+    async fn clerk_elsewhere(&self) -> Result<Scope> {
+        let other: i64 = self
+            .client
+            .query_one(
+                "SELECT min(company_id) FROM user_desks WHERE tenant_id=$1 AND company_id<>$2",
+                &[&TENANT, &COMPANY],
+            )
+            .await?
+            .try_get(0)?;
+        let user: i64 = self
+            .client
+            .query_one(
+                "WITH identity AS (
+                   INSERT INTO user_identities(kind,email,password_hash,last_tenant_id)
+                   VALUES('staff','receiver-elsewhere@example.test','not-a-sign-in',$1) RETURNING id
+                 )
+                 INSERT INTO users(tenant_id,identity_id,kind,name)
+                 SELECT $1,id,'staff','Receiver elsewhere' FROM identity RETURNING id",
+                &[&TENANT],
+            )
+            .await?
+            .get(0);
+        self.client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+                 VALUES($1,$2,$3,true)",
+                &[&TENANT, &user, &RECEIVE_ORDERS],
+            )
+            .await?;
+        self.seal(user, other).await
+    }
+
+    async fn draft(&self, db: &mut Db) -> Result<i64> {
+        let Outcome::Saved(draft) = self
+            .purchasing
+            .portal_create_notice(
+                db,
+                self.supplier,
+                &NewDeliveryNotice {
+                    order_id: self.order_id,
+                    reference: "DO-4470".into(),
+                    lines: vec![NewDeliveryLine {
+                        order_line_id: self.line_id,
+                        quantity: "1".into(),
+                    }],
+                    ..NewDeliveryNotice::default()
+                },
+            )
+            .await?
+        else {
+            return Err(Error::Internal);
+        };
+        self.attach(db, draft.id).await?;
+        Ok(draft.id)
+    }
+
+    async fn attach(&self, db: &mut Db, notice: i64) -> Result<()> {
+        match self
+            .purchasing
+            .portal_upload_notice_document(
+                db,
+                self.supplier,
+                notice,
+                DeliveryDocumentKind::ShippingDocument,
+                super::documents::pdf("shipping-document"),
+            )
+            .await?
+        {
+            Outcome::Saved(_) => Ok(()),
+            _ => Err(Error::Internal),
+        }
+    }
+
+    /// One rejected and one cancelled notice, each holding a paper, and
+    /// whether `clerk` opened the second one's paper while it was a draft.
+    async fn closed_notices(
+        &self,
+        db: &mut Db,
+        staff: &Scope,
+        clerk: &Scope,
+    ) -> Result<(i64, i64, bool)> {
+        let rejected = self.draft(db).await?;
+        let Outcome::Saved(_) = self
+            .purchasing
+            .portal_submit_notice(db, self.supplier, rejected, &DeliveryChanges::default())
+            .await?
+        else {
+            return Err(Error::Internal);
+        };
+        let Outcome::Saved(_) = self
+            .purchasing
+            .decide_delivery_notice(db, staff, COMPANY, rejected, false, Some("Wrong order"))
+            .await?
+        else {
+            return Err(Error::Internal);
+        };
+        let cancelled = self.draft(db).await?;
+        let on_draft = self.opens(db, clerk, cancelled).await;
+        let Outcome::Saved(_) = self
+            .purchasing
+            .portal_cancel_notice(db, self.supplier, cancelled)
+            .await?
+        else {
+            return Err(Error::Internal);
+        };
+        Ok((rejected, cancelled, on_draft))
+    }
+
+    async fn opens(&self, db: &mut Db, reader: &Scope, notice: i64) -> bool {
+        self.purchasing
+            .open_notice_document(
+                db,
+                reader,
+                COMPANY,
+                notice,
+                DeliveryDocumentKind::ShippingDocument,
+            )
+            .await
+            .is_ok()
+    }
 }

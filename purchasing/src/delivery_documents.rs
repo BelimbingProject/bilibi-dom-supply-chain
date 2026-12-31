@@ -35,12 +35,37 @@ impl SubjectOwner for NoticeMedia {
                     return Err(Error::Forbidden);
                 }
                 let row = client.query_opt(
-                    "SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND id=$2",
+                    "SELECT company_id,status FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND id=$2",
                     &[&scope.tenant(), &id],
                 ).await?.ok_or(Error::NotFound)?;
-                bilibi_company::authorize_work_target(client, scope, row.get(0), crate::VIEW)
-                    .await?;
-                return Ok(());
+                let company: i64 = row.get(0);
+                let status: String = row.get(1);
+                // Purchasing view reads every notice's papers. The receive
+                // capability reads them only to check goods against them:
+                // while the notice awaits goods or is received, never a
+                // draft, rejected or cancelled one.
+                return match bilibi_company::authorize_work_target(
+                    client,
+                    scope,
+                    company,
+                    crate::VIEW,
+                )
+                .await
+                {
+                    Err(Error::Forbidden)
+                        if matches!(status.as_str(), "submitted" | "accepted" | "received") =>
+                    {
+                        bilibi_company::authorize_work_target(
+                            client,
+                            scope,
+                            company,
+                            crate::RECEIVE_ORDERS,
+                        )
+                        .await
+                        .map(|_| ())
+                    }
+                    other => other.map(|_| ()),
+                };
             }
             let portal = PortalScope::seal(scope.clone())?;
             let cap = if read {
@@ -52,7 +77,7 @@ impl SubjectOwner for NoticeMedia {
             let (_, _, status) = supplier_binding(client, &portal, id).await?;
             match action {
                 SubjectAction::Download | SubjectAction::Inspect => Ok(()),
-                // A paper may follow the notice until the goods are received.
+                // A paper may follow until every item on the notice has arrived.
                 SubjectAction::Upload | SubjectAction::Retain
                     if status == DeliveryStatus::Draft || status.awaits_goods() =>
                 {
@@ -188,7 +213,9 @@ impl Purchasing {
         .await
     }
 
-    /// Opens a notice document for staff with view access to the buying company.
+    /// Opens a notice document for staff with view access to the buying
+    /// company, or with [`crate::RECEIVE_ORDERS`] there while the notice
+    /// awaits goods or is received.
     pub async fn open_notice_document(
         &self,
         db: &mut Db,
@@ -197,10 +224,17 @@ impl Purchasing {
         notice_id: i64,
         kind: DeliveryDocumentKind,
     ) -> Result<FileStream> {
-        let notice = self
+        let notice = match self
             .get_delivery_notice(db, scope, company, notice_id)
-            .await?
-            .ok_or(Error::NotFound)?;
+            .await
+        {
+            Err(Error::Forbidden) => self
+                .delivery_notice_in_tenant(db, scope, notice_id)
+                .await?
+                .filter(|notice| notice.company_id == company && notice.papers_for_receiving()),
+            other => other?,
+        }
+        .ok_or(Error::NotFound)?;
         self.open_document(db, scope, &notice, kind).await
     }
 

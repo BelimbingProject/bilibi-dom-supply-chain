@@ -126,7 +126,7 @@ pub(super) fn portal_card(notice: &DeliveryNotice, uploads: Option<&Uploads>) ->
         body.push(&render(&bilibi_ui::Alert {
             kind: bilibi_ui::StatusKind::Info,
             id: "portal-notice-late-documents",
-            body: Html::text("A paper that was not ready can still be added until the goods are received. An attached paper is kept as sent."),
+            body: Html::text("A paper that was not ready can still be added until every item on this notice has arrived. An attached paper is kept as sent."),
             ..bilibi_ui::Alert::default()
         })?);
     }

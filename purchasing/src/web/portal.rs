@@ -595,6 +595,7 @@ impl PortalPage {
                     form_id,
                     line.line_number,
                     &line.description,
+                    &line.unit,
                     open,
                     "",
                 )?);

@@ -278,7 +278,7 @@ impl ReceiptDraft {
                 .required()
                 .kind(InputKind::Date)
                 .value(value("received_on").unwrap_or_else(|| today.to_owned())),
-            supplier_reference: field("supplier_reference", "Delivery note"),
+            supplier_reference: field("supplier_reference", "Delivery order number"),
             notes: field("notes", "Notes").kind(InputKind::Textarea),
             lines,
 

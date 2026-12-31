@@ -364,11 +364,17 @@ impl DeliveryDocumentKind {
 }
 
 impl DeliveryNotice {
+    /// The receiving team may open this notice's papers: while it awaits
+    /// goods or is received, never a draft, rejected or cancelled notice.
+    pub fn papers_for_receiving(&self) -> bool {
+        self.status.awaits_goods() || self.status == DeliveryStatus::Received
+    }
     pub fn has_document(&self, kind: DeliveryDocumentKind) -> bool {
         self.documents.contains_key(&kind)
     }
     /// A document may still be added: any slot on a draft, and an empty slot
-    /// until the goods are received.
+    /// until every item on the notice has arrived (a part arrival does not
+    /// close it).
     pub fn takes_document(&self, kind: DeliveryDocumentKind) -> bool {
         self.status == DeliveryStatus::Draft
             || (self.status.awaits_goods() && !self.has_document(kind))

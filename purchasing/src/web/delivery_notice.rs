@@ -381,17 +381,20 @@ impl NoticePage {
         let mut items = Vec::new();
         for kind in DeliveryDocumentKind::ALL {
             let value = match notice.documents.get(&kind) {
-                // Base Media serves a paper to purchasing staff only.
-                Some(id) if self.can_view => super::delivery_documents::download_link(
-                    kind,
-                    &format!("/media/attachments/{id}"),
-                )?,
+                // Base Media serves a paper to purchasing view, and to the
+                // receiving team while the notice awaits goods or is received.
+                Some(id) if self.can_view || notice.papers_for_receiving() => {
+                    super::delivery_documents::download_link(
+                        kind,
+                        &format!("/media/attachments/{id}"),
+                    )?
+                }
                 Some(_) => Html::text("Attached"),
                 None if kind == DeliveryDocumentKind::DeliveryNote
                     && notice.status.awaits_goods() =>
                 {
                     Html::text(
-                        "Not attached yet. The supplier can add it until the goods are received.",
+                        "Not attached yet. The supplier can add it until every item on this notice has arrived.",
                     )
                 }
                 None => Html::text("None"),

@@ -444,7 +444,7 @@ impl Receipts {
                     "No goods receipts here"
                 },
                 if searching {
-                    "Try a number, an order, a supplier or a delivery note.".to_owned()
+                    "Try a number, an order, a supplier or a delivery order number.".to_owned()
                 } else if self.tab() == "all" {
                     "Receipts recorded against purchase orders appear here.".to_owned()
                 } else {
@@ -468,7 +468,7 @@ impl Receipts {
                     "search",
                     "Search goods receipts",
                     form.get("search").map_or("", String::as_str),
-                    "Number, order, supplier or delivery note",
+                    "Number, order, supplier or delivery order number",
                 ),
                 ToolbarControl::combobox(
                     "receipt-company",
@@ -546,7 +546,7 @@ fn receipt_columns() -> Vec<BuiltinColumn> {
             ("number", "Number"),
             ("kind", "Kind"),
             ("order", "Order"),
-            ("note", "Delivery note"),
+            ("note", "Delivery order number"),
             ("received", "Received on"),
             ("lines", "Lines"),
             ("status", "Status"),

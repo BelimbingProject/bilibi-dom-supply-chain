@@ -656,7 +656,7 @@ with the supplier's or forwarder's company.
   number** (the notice's `reference`); without it the field says so and nothing
   is submitted. When no delivery note PDF is attached, Submit first asks
   **Submit without the delivery note?**, because that paper can follow until
-  the goods are received. After submission the page shows, per item, what has
+  every item on the notice has arrived (a part arrival does not close uploads). After submission the page shows, per item, what has
   arrived ("300 of 500 kg") and what is still to come. The order's **On
   notices** column totals what submitted and accepted notices have still to
   deliver. **Open** is ordered quantity minus received
@@ -699,8 +699,12 @@ with the supplier's or forwarder's company.
   (`/supply-chain/receive?order=<id>&notice=<id>`), for a reader who holds
   Receiving's `view` and `receipts.manage`. The page opens with
   `supply-chain.purchasing.view` or with `supply-chain.purchasing.orders.receive`
-  alone (the Warehouse job): that reader sees no draft, no freight bill and no
-  download of a paper, only which papers are attached.
+  alone (the Warehouse job): that reader sees no draft and no freight bill,
+  and opens the delivery documents only to check goods against them: while
+  the notice is submitted, accepted or received in a company where they hold
+  `orders.receive`, never a draft, rejected or cancelled notice (there the
+  page says only which papers are attached). `open_notice_document` and Base
+  Media apply the same rule; `view` still reads every notice's papers.
   Accepting or rejecting needs `supply-chain.purchasing.orders.approve`;
   assigning a forwarder needs `.orders.manage`; forwarder configuration needs
   `.configuration.manage` (and adding a forwarder also needs Core's

@@ -276,6 +276,7 @@ impl PortalPage {
                     line.form_line_id,
                     line.line_number,
                     &line.description,
+                    &line.unit,
                     line.open,
                     &line.quantity.normalize().to_string(),
                 )?);
@@ -320,7 +321,7 @@ impl PortalPage {
             body.push(&render(&ConfirmDialog {
                 id: "notice-submit-confirm",
                 consequence: "Submit without the delivery note?",
-                detail: "The delivery note PDF can still be added until the goods are received.",
+                detail: "The delivery note PDF can still be added until every item on this notice has arrived.",
                 confirm: "Submit without it",
                 working: "Submitting…",
                 confirm_event: "confirm_submit",

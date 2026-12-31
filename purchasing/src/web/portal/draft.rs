@@ -93,6 +93,7 @@ impl Draft {
         id: i64,
         number: impl std::fmt::Display,
         description: &str,
+        unit: &str,
         open: Decimal,
         value: &str,
     ) -> Result<Html> {
@@ -100,8 +101,11 @@ impl Draft {
         render(
             &Field::named(&key)
                 .id(format!("notice-line-{id}"))
-                .label(format!("Line {number} · {description}"))
-                .hint(format!("Open quantity {}", bilibi_locale::quantity(open)))
+                .label(format!("Quantity to deliver ({unit}) · {description}"))
+                .hint(format!(
+                    "Line {number}. Open quantity {} {unit}",
+                    bilibi_locale::quantity(open)
+                ))
                 .value(self.value(&key, value))
                 .errors(self.errors(&key)),
         )
