@@ -274,17 +274,6 @@ company's data. `update_supplier` and `update_tax_code` change only the
 fields given, by the same rules; a blank optional text clears it. An
 inactive supplier or tax code takes no new orders, and its history stays.
 
-### Supplier status events v1
-
-Each time a supplier's `active` flag changes, the same mutation records
-`supply_chain/purchasing.supplier_deactivated` or
-`supply_chain/purchasing.supplier_reactivated` (version 1), so the event
-commits or rolls back with the change. Every writer does: the Suppliers page,
-`update_supplier`, `supply_chain.purchasing.supplier.update`, and the link
-that takes a vendor from a duplicate and deactivates it. A save that leaves
-`active` as it was, a preview and a refused write record no status event,
-except that linking an inactive supplier records `supplier_deactivated`.
-
 A page's Activate or Deactivate button, or on/off switch, sends the state it
 names and, as `expected_active`, the state it showed. This covers suppliers
 and tax codes on Suppliers, forwarders on Delivery notices and price
@@ -297,6 +286,17 @@ supplier therefore cannot reactivate it. `expected_active` is optional on
 `price_agreement.save`, and in `SupplierChanges`, `TaxCodeChanges`,
 `ForwarderChanges` and `PriceAgreementChanges`; a caller that omits it may
 still ask for the state a record already has.
+
+### Supplier status events v1
+
+Each time a supplier's `active` flag changes, the same mutation records
+`supply_chain/purchasing.supplier_deactivated` or
+`supply_chain/purchasing.supplier_reactivated` (version 1), so the event
+commits or rolls back with the change. Every writer does: the Suppliers page,
+`update_supplier`, `supply_chain.purchasing.supplier.update`, and the link
+that takes a vendor from a duplicate and deactivates it. A save that leaves
+`active` as it was, a preview and a refused write record no status event,
+except that linking an inactive supplier records `supplier_deactivated`.
 
 The subject is `supplier:<supplier_id>`, shared with the supplier's own
 `supplier_registered` event, so the three arrive in recording order.
@@ -997,8 +997,8 @@ record before trying again. See the [shared write requirements](../README.md#mou
   forms, Deactivate/Activate per row, and Link vendor on a supplier with no
   Core party. Supplier changes require `suppliers.manage` (adding a supplier
   also needs [Core's vendor rights](#suppliers-and-tax-codes)). Tax changes require
-  `configuration.manage`. A toggle names its row and sets the opposite of
-  what that row showed.
+  `configuration.manage`. A toggle pressed on an
+  [out-of-date page is refused](#suppliers-and-tax-codes).
 - **Purchase requests** (Bilimbi `RequestsLive`): the New purchase request
   form (title, needed-by date, currency, category, justification and the shared
   line editor described under Purchase orders, with description, quantity, unit,
