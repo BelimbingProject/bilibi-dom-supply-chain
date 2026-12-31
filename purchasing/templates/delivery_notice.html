@@ -12,7 +12,7 @@
 {% call ui::card(id="notice-lines", inner_class="p-0") %}{{ lines }}{% endcall %}
 {% call ui::card(id="notice-documents") %}{% call ui::section_heading(id="notice-documents-heading", title="Delivery documents") %}{% endcall %}{{ documents }}{% endcall %}
 {% if !decision.is_empty() %}{% call ui::card(id="notice-decision") %}{% call ui::section_heading(id="notice-decision-heading", title="Decision") %}{% endcall %}{{ decision }}{% endcall %}{% endif %}
-{% if !assign.is_empty() %}{% call ui::card(id="notice-assign") %}{% call ui::section_heading(id="notice-assign-heading", title="Forwarder") %}{% endcall %}{{ assign }}{% endcall %}{% endif %}
+{% if !assign.is_empty() %}{% call ui::card(id="notice-forwarder-card") %}{% call ui::section_heading(id="notice-forwarder-card-heading", title="Forwarder") %}{% endcall %}{{ assign }}{% endcall %}{% endif %}
 {% for bill in bills %}{{ bill }}{% endfor %}
 </div>
 {{ dialog }}

@@ -713,9 +713,9 @@ with the supplier's or forwarder's company.
   change in the same transaction, and tells the supplier or forwarder account
   that created the record when that account is still active (otherwise the
   decision commits without a notification). A submitted notice tells the
-  receiving team and the [people who may approve](#who-is-told-about-an-approval)
-  an order in the buying company, each once, with a link to the notice's own
-  address; see [Delivery notice submitted v1](#delivery-notice-submitted-v1).
+  receiving team of the buying company and the
+  [people who may approve](#who-is-told-about-an-approval) an order there, each
+  once, with a link to the notice's own address; see [Delivery notice submitted v1](#delivery-notice-submitted-v1).
   A submitted freight bill tells the approvers. The submission still
   commits when nobody can receive a notification.
 - **Delivery documents** appear on the supplier notice page and the staff
@@ -821,9 +821,9 @@ Deduplicate deliveries by tenant, publisher and key. The payload is:
   Receiving is not a subscriber: the receiving team is told directly.
 
 **Who is told.** The same mutation notifies, through Base Notifications, the
-live staff who hold `supply-chain.purchasing.orders.receive` in the buying
-company (the receiving team: the Warehouse job holds it) and the order
-approvers, each person once, at most 500. The notification says "Delivery
+receiving team of the buying company (live staff who hold
+`supply-chain.purchasing.orders.receive`, as the Warehouse job does) and the
+order approvers, each person once, at most 500. The notification says "Delivery
 notice N was submitted.", names the supplier, the delivery order number and
 the order, and opens the notice. No new role, setting or list of recipients
 exists: give someone the Warehouse job, or that capability, to tell them.

@@ -135,16 +135,20 @@ pub(super) async fn run(
             && published[0]["lines"][0]["quantity"] == "10",
         "one submission publishes exactly one delivery_notice_submitted event",
     )?;
-    let told: i64 = client
-        .query_one(
-            "SELECT count(*) FROM notifications WHERE tenant_id=$1 AND url=$2 AND user_id=$3",
-            &[&TENANT, &path, &receiver],
-        )
-        .await?
-        .get(0);
+    let mut told = Vec::new();
+    for user in [receiver, elsewhere.user()] {
+        let count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM notifications WHERE tenant_id=$1 AND url=$2 AND user_id=$3",
+                &[&TENANT, &path, &user],
+            )
+            .await?
+            .get(0);
+        told.push(count);
+    }
     check(
-        told == 1,
-        "staff who receive goods are told, with a link to the notice's own address",
+        told == [1, 0],
+        "the receiving team of the buying company is told, with a link to the notice's own address",
     )?;
 
     let receive = |quantity: &str| NewReceipt {

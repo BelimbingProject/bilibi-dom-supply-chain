@@ -194,9 +194,10 @@ pub(crate) async fn approvers(
     holders(authentication, tx, scope, company, capability, true).await
 }
 
-/// The receiving team: the live staff who may receive goods against the
-/// company's orders ([`crate::RECEIVE_ORDERS`]), at most [`MAX_RECIPIENTS`].
-/// The Warehouse job holds it without [`VIEW`], so that is not asked for.
+/// The receiving team of the buying company: the live staff who may receive
+/// goods against its orders ([`crate::RECEIVE_ORDERS`]) and have it in their
+/// reach, at most [`MAX_RECIPIENTS`]. The Warehouse job holds it without
+/// [`VIEW`], so that is not asked for.
 pub(crate) async fn receivers(
     authentication: &Authentication,
     tx: &MutationTransaction<'_>,
@@ -239,6 +240,8 @@ async fn holders(
                 && (!with_view || effective.allowed.contains(VIEW))
                 && (capability != crate::CONFIRM_DIRECT
                     || effective.allowed.contains(crate::MANAGE_ORDERS))
+                && (capability != crate::RECEIVE_ORDERS
+                    || reaches(authentication, tx, scope, company, account).await?)
             {
                 people.push(account);
                 if people.len() == MAX_RECIPIENTS {
@@ -248,6 +251,32 @@ async fn holders(
         }
     }
     Ok(people)
+}
+
+/// Whether `account` can receive for `company`, proved as the notice page
+/// proves its reader.
+async fn reaches(
+    authentication: &Authentication,
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    account: i64,
+) -> Result<bool> {
+    let other = match authentication
+        .authenticate(tx.sql(), scope.tenant(), account, String::new())
+        .await
+    {
+        Ok(other) => other,
+        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match bilibi_company::authorize_work_target(tx.sql(), &other, company, crate::RECEIVE_ORDERS)
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden | Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Ask those who can actually open and confirm this draft. This is an
