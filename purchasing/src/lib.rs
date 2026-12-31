@@ -216,7 +216,7 @@ impl Default for NewSupplier {
 /// A change to a supplier's details or `active` flag (Bilimbi
 /// `update_changeset/2`): only the fields given change, and its code never
 /// does. A blank optional text clears it; the name stays required.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct SupplierChanges {
     pub name: Option<String>,
     pub contact_name: Option<String>,
@@ -230,6 +230,9 @@ pub struct SupplierChanges {
     pub country_iso: Option<String>,
     pub admin1_code: Option<String>,
     pub active: Option<bool>,
+    /// The `active` the caller last saw. When the record has left it, the
+    /// write is refused and nothing changes; `None` asks for no such check.
+    pub expected_active: Option<bool>,
     /// Links a supplier that has no Core party to a current vendor of its
     /// company, as `(party_kind, party_id)`. A supplier with no records that
     /// holds that party gives it up and is deactivated.
@@ -276,6 +279,9 @@ pub struct TaxCodeChanges {
     pub name: Option<String>,
     pub rate: Option<String>,
     pub active: Option<bool>,
+    /// The `active` the caller last saw. When the record has left it, the
+    /// write is refused and nothing changes; `None` asks for no such check.
+    pub expected_active: Option<bool>,
 }
 
 /// The statuses a purchase request moves through: the one fixed
@@ -651,7 +657,6 @@ impl Purchasing {
     /// Changes a supplier's details or `active` flag, or links its missing Core
     /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
-    /// A change that asks only for the `active` it already has is refused.
     /// Capability [`MANAGE_SUPPLIERS`].
     pub async fn update_supplier(
         &self,

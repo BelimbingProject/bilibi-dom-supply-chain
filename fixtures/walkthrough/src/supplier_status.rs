@@ -1,23 +1,20 @@
 //! Supplier status events: each flip of `active` records one
 //! `supplier_deactivated` or `supplier_reactivated` event with a key of its
-//! own, from the Suppliers page and from a reviewed plan alike; a preview, a
-//! save that leaves `active` alone and a refused request for the state the
-//! supplier already has record none; and a supplier created
-//! inactive records its registration and then one deactivation. Two open
-//! Suppliers pages then press the same button one after the other: the second,
-//! stale press is refused and changes nothing.
+//! own, from the Suppliers page and from a reviewed plan alike; a preview and a
+//! save that leaves `active` alone record none; and a supplier created
+//! inactive records its registration and then one deactivation. The
+//! stale page proof (`stale_pages.rs`) then runs on that supplier.
 use crate::parity::Agent;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
     plans::{PlannedOperation, Plans},
 };
-use bilibi_database::{Db, Error};
+use bilibi_database::Db;
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{NewSupplier, Outcome, Purchasing, SERVICE};
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const UPDATE: &str = "supply_chain.purchasing.supplier.update";
@@ -118,10 +115,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, doors: &Doors<'_>) -> 
     doors.page(db, set(false)).await?;
     let wanted = [REGISTERED, DEACTIVATED];
     expect(&recorded(db, id).await?, &wanted, "page deactivation")?;
-    let saved = stored(db, id).await?;
-    if doors.page(db, set(false)).await.is_ok() || stored(db, id).await? != saved {
-        return Err("supplier status proof: the page set the state it already had".into());
-    }
+    doors.page(db, set(false)).await?;
     expect(&recorded(db, id).await?, &wanted, "page save, same state")?;
 
     doors.plan(db, id, set(true)).await?;
@@ -138,10 +132,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, doors: &Doors<'_>) -> 
         )
         .await?;
     expect(&recorded(db, id).await?, &wanted, "plan save, email only")?;
-    let saved = stored(db, id).await?;
-    if doors.plan(db, id, set(true)).await.is_ok() || stored(db, id).await? != saved {
-        return Err("supplier status proof: a plan set the state it already had".into());
-    }
+    doors.plan(db, id, set(true)).await?;
     expect(&recorded(db, id).await?, &wanted, "plan save, same state")?;
 
     doors.plan(db, id, set(false)).await?;
@@ -183,124 +174,10 @@ pub(super) async fn run(db: &mut Db, services: &Services, doors: &Doors<'_>) -> 
         &[REGISTERED, DEACTIVATED],
         "supplier created inactive",
     )?;
-    stale_tab(db, services, doors, inactive.id).await?;
+    crate::stale_pages::run(db, services, doors, inactive.id).await?;
     println!(
         "supplier status proof: page and plan flips record one event each with its own key; \
-         a preview and a refused same-state save record none; created inactive records a \
-         deactivation; a stale tab's Activate or Deactivate is refused and changes nothing"
+         preview and unchanged saves record none; created inactive records a deactivation"
     );
-    Ok(())
-}
-
-type Tab = Box<dyn LiveState<Scope, Error>>;
-
-/// A Suppliers page as one browser tab holds it, read once.
-async fn open_tab(db: &mut Db, services: &Services, manager: &Scope) -> Result<Tab> {
-    let pages = services.get::<PageService<Scope, Error>>(PAGES)?;
-    let mut tab = pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "suppliers",
-            scope: Some(manager),
-            path: &HashMap::new(),
-            query: &HashMap::from([("company".into(), "1".into())]),
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or("supplier status proof: the Suppliers page did not mount")?;
-    reread(db, &mut tab, manager).await?;
-    Ok(tab)
-}
-
-/// The tab's server side reads the list again, as a reconnect does.
-async fn reread(db: &mut Db, tab: &mut Tab, manager: &Scope) -> Result<()> {
-    tab.update(LiveRequest {
-        db,
-        scope: manager,
-        credential: "walkthrough",
-        input: LiveInput::Refresh,
-    })
-    .await?;
-    Ok(())
-}
-
-/// Presses the supplier's button as the tab drew it and returns the page.
-async fn press(
-    db: &mut Db,
-    tab: &mut Tab,
-    doors: &Doors<'_>,
-    supplier: i64,
-    button: &str,
-) -> Result<String> {
-    let click = json!({"type": "toggle_supplier", "id": supplier.to_string(), "key": button});
-    Ok(tab
-        .update(LiveRequest {
-            db,
-            scope: doors.manager,
-            credential: doors.credential,
-            input: LiveInput::Event(&click),
-        })
-        .await?
-        .html)
-}
-
-/// The supplier's `active` and its row version, which any write changes.
-async fn stored(db: &Db, supplier: i64) -> Result<(bool, String)> {
-    let row = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT active, xmin::text FROM supply_chain_purchasing_suppliers WHERE id=$1",
-            &[&supplier],
-        )
-        .await?;
-    Ok((row.get(0), row.get(1)))
-}
-
-/// Two tabs show the same supplier. One presses the button; the other, still
-/// showing the old button, presses it too, before and after its server side
-/// read the list again (a reconnect the screen has not caught up with, where
-/// setting the opposite of the row read would undo the first press). Each
-/// stale press must leave the supplier as the first set it, write nothing,
-/// record no event and say why.
-async fn stale_tab(db: &mut Db, services: &Services, doors: &Doors<'_>, id: i64) -> Result<()> {
-    let mut first = open_tab(db, services, doors.manager).await?;
-    let mut second = open_tab(db, services, doors.manager).await?;
-    let mut wanted = vec![REGISTERED, DEACTIVATED];
-    for (button, event, active, state) in [
-        ("activate", REACTIVATED, true, "active"),
-        ("deactivate", DEACTIVATED, false, "inactive"),
-    ] {
-        let page = press(db, &mut first, doors, id, button).await?;
-        wanted.push(event);
-        expect(&recorded(db, id).await?, &wanted, button)?;
-        let saved = stored(db, id).await?;
-        if saved.0 != active || !page.contains(&format!("Supplier STATUS-OFF is now {state}.")) {
-            return Err(format!("supplier status proof: first tab {button}").into());
-        }
-        for reconnected in [false, true] {
-            if reconnected {
-                reread(db, &mut second, doors.manager).await?;
-            }
-            let page = press(db, &mut second, doors, id, button).await?;
-            let after = stored(db, id).await?;
-            if after.0 != active {
-                return Err(format!(
-                    "supplier status proof: a stale tab's {button} left the supplier active={}",
-                    after.0
-                )
-                .into());
-            }
-            expect(&recorded(db, id).await?, &wanted, "stale tab")?;
-            if after != saved {
-                return Err(format!("supplier status proof: stale {button} wrote the row").into());
-            }
-            if !page.contains(&format!("Supplier STATUS-OFF is already {state}.")) {
-                return Err(format!("supplier status proof: stale {button} gave no reason").into());
-            }
-        }
-    }
     Ok(())
 }

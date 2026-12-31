@@ -5,10 +5,10 @@
 //! `supply-chain.purchasing.view`. Each event and its shared operation
 //! recheck suppliers.manage for suppliers or configuration.manage for tax.
 //!
-//! A supplier's toggle names its row and the state its label promises, as
-//! Bilimbi's button carries `active={not active}`, so a page read before
-//! someone else's change cannot undo it: the write is refused as already done.
-//! A tax code's toggle still sets the opposite of what its row showed.
+//! A toggle names its row and the state its label promises, as Bilimbi's
+//! button carries `active={not active}`, and the page sends the opposite as
+//! `expected_active`, so a page drawn before someone else's change cannot
+//! undo it: the write is refused as already done.
 use super::lists::{columns, sort, table, TwoLineCell};
 use super::{can, capabilities, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
@@ -464,18 +464,11 @@ impl Suppliers {
                     self.flash.error("That supplier is no longer available.");
                     return Ok(());
                 };
-                let active = match payload.get("key").and_then(Value::as_str) {
-                    Some("activate") => true,
-                    Some("deactivate") => false,
-                    _ => return Err(Error::Invalid),
-                };
-                let company = shown.company_id;
-                match run!(
-                    crate::agent_operations::suppliers::UPDATE,
-                    super::calls::flagged(company, "supplier_id", shown.id, active),
-                )
-                .await?
-                {
+                let active = wanted(payload)?;
+                let mut input =
+                    super::calls::flagged(shown.company_id, "supplier_id", shown.id, active);
+                input["expected_active"] = Value::Bool(!active);
+                match run!(crate::agent_operations::suppliers::UPDATE, input).await? {
                     Ok(saved) => self.flash.success(format!(
                         "Supplier {} is now {}.",
                         saved.text("code")?,
@@ -525,13 +518,11 @@ impl Suppliers {
                     self.flash.error("That tax code is no longer available.");
                     return Ok(());
                 };
-                let company = shown.company_id;
-                match run!(
-                    crate::agent_operations::suppliers::TAX_UPDATE,
-                    super::calls::flagged(company, "tax_code_id", shown.id, !shown.active),
-                )
-                .await?
-                {
+                let active = wanted(payload)?;
+                let mut input =
+                    super::calls::flagged(shown.company_id, "tax_code_id", shown.id, active);
+                input["expected_active"] = Value::Bool(!active);
+                match run!(crate::agent_operations::suppliers::TAX_UPDATE, input).await? {
                     Ok(saved) => self.flash.success(format!(
                         "Tax code {} is now {}.",
                         saved.text("code")?,
@@ -828,6 +819,15 @@ fn state(active: bool) -> &'static str {
         "active"
     } else {
         "inactive"
+    }
+}
+
+/// The state the pressed toggle's label promised.
+fn wanted(payload: &Value) -> Result<bool> {
+    match payload.get("key").and_then(Value::as_str) {
+        Some("activate") => Ok(true),
+        Some("deactivate") => Ok(false),
+        _ => Err(Error::Invalid),
     }
 }
 

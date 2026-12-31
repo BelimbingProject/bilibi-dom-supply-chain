@@ -694,15 +694,13 @@ pub(crate) async fn prepare_update(
     let Some(current) = get(client, scope.tenant(), company_id, supplier_id).await? else {
         return Ok(Err(Refusal::SupplierNotFound));
     };
-    // A page or plan read before someone else's change asks for the state the
-    // supplier already has: write nothing, so no audit row and no event.
-    let only_active = SupplierChanges {
-        active: changes.active,
-        ..SupplierChanges::default()
-    };
-    if changes.active == Some(current.active) && *changes == only_active {
-        let (code, active) = (current.code, current.active);
-        return Ok(Err(Refusal::SupplierUnchanged { code, active }));
+    // A page drawn before someone else's change: write nothing and say so.
+    if changes
+        .expected_active
+        .is_some_and(|shown| shown != current.active)
+    {
+        let already = Refusal::already("Supplier", &current.code, current.active);
+        return Ok(Err(already));
     }
     let mut next = match apply(&current, changes) {
         Ok(next) => next,

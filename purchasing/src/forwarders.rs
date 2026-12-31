@@ -193,6 +193,14 @@ pub(crate) async fn update(
     let Some(before) = get(tx.sql(), tenant, company_id, forwarder_id).await? else {
         return Ok(Outcome::Refused(Refusal::ForwarderNotFound));
     };
+    // A page drawn before someone else's change: write nothing and say so.
+    if changes
+        .expected_active
+        .is_some_and(|shown| shown != before.active)
+    {
+        let already = Refusal::already("Forwarder", &before.code, before.active);
+        return Ok(Outcome::Refused(already));
+    }
     let mut checks = Checks::default();
     let name = changes
         .name

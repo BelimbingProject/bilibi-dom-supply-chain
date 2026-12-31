@@ -67,6 +67,9 @@ pub struct PriceAgreementChanges {
     pub effective_on: Option<String>,
     pub effective_until: Option<String>,
     pub active: Option<bool>,
+    /// The `active` the caller last saw. When the record has left it, the
+    /// write is refused and nothing changes; `None` asks for no such check.
+    pub expected_active: Option<bool>,
 }
 
 /// The unit price an order line takes from an agreement.
@@ -501,6 +504,15 @@ pub(crate) async fn update(
             INVALID,
         )])));
     };
+    // A page drawn before someone else's change: write nothing and say so.
+    if changes
+        .expected_active
+        .is_some_and(|shown| shown != current.active)
+    {
+        let state = if current.active { "on" } else { "off" };
+        let already = format!("This price agreement is already {state}.");
+        return Ok(Outcome::Refused(Refusal::AlreadySet(already)));
+    }
     let mut checks = Checks::default();
     let mut next = current.clone();
     if let Some(value) = &changes.min_quantity {

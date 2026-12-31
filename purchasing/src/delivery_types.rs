@@ -69,6 +69,9 @@ pub struct ForwarderChanges {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub active: Option<bool>,
+    /// The `active` the caller last saw. When the record has left it, the
+    /// write is refused and nothing changes; `None` asks for no such check.
+    pub expected_active: Option<bool>,
 }
 
 /// The statuses a delivery notice moves through. The supplier owns it until

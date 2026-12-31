@@ -452,6 +452,23 @@ fn text<'a>(payload: &'a serde_json::Value, key: &str) -> &'a str {
 
 /// A positive record ID from a payload string, or `None` (Bilimbi
 /// `Forms.integer/1`).
+/// What a row's switch sends: the row and the state a press asks for, so a
+/// page drawn before someone else's change cannot set the opposite.
+fn switch_value(id: i64, on: bool) -> String {
+    format!("{id}:{}", if on { "off" } else { "on" })
+}
+
+/// The row a pressed switch names and the state it asks for.
+fn switch_press(payload: &serde_json::Value, key: &str) -> Option<(i64, bool)> {
+    let (id, state) = text(payload, key).split_once(':')?;
+    let on = match state {
+        "on" => true,
+        "off" => false,
+        _ => return None,
+    };
+    Some((bilibi_ui::params::positive_id(Some(id))?, on))
+}
+
 fn id(payload: &serde_json::Value, key: &str) -> Option<i64> {
     bilibi_ui::params::positive_id(Some(text(payload, key)))
 }

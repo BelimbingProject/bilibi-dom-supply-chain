@@ -285,10 +285,18 @@ that takes a vendor from a duplicate and deactivates it. A save that leaves
 `active` as it was, a preview and a refused write record no status event,
 except that linking an inactive supplier records `supplier_deactivated`.
 
-A change that asks only for the `active` the supplier already has is refused
-and writes nothing: "Supplier ACME is already inactive." The Suppliers page
-sends the state its button names, so a page opened before someone else
-deactivated the supplier cannot reactivate it.
+A page's Activate or Deactivate button, or on/off switch, sends the state it
+names and, as `expected_active`, the state it showed. This covers suppliers
+and tax codes on Suppliers, forwarders on Delivery notices and price
+agreements. When the record has already left that state, the write is refused
+and nothing changes: "Supplier ACME is already inactive.", "Tax code SST is
+already active.", "Forwarder FAST is already inactive." or "This price
+agreement is already off." A page opened before someone else deactivated a
+supplier therefore cannot reactivate it. `expected_active` is optional on
+`supply_chain.purchasing.supplier.update`, `tax_code.update` and
+`price_agreement.save`, and in `SupplierChanges`, `TaxCodeChanges`,
+`ForwarderChanges` and `PriceAgreementChanges`; a caller that omits it may
+still ask for the state a record already has.
 
 The subject is `supplier:<supplier_id>`, shared with the supplier's own
 `supplier_registered` event, so the three arrive in recording order.
