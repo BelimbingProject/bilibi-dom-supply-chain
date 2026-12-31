@@ -832,7 +832,8 @@ pub(super) async fn run(
         "another company's order is neither offered nor linked",
     )?;
     // Leave Kim ready for a browser: receiving in the first company, where
-    // nothing is sent. `RECEIVE_PICKER_LEAVE=list` adds the order list there.
+    // nothing is sent. `RECEIVE_PICKER_LEAVE=list` adds the order list there;
+    // `RECEIVE_PICKER_LEAVE=orders` leaves sent and partly received orders.
     match std::env::var("RECEIVE_PICKER_LEAVE").as_deref() {
         Ok("list") => proof.give(db, here_list, COMPANY, true).await?,
         Ok("orders") => {
