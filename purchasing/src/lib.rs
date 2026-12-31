@@ -51,6 +51,7 @@ mod request_guard;
 mod requests;
 mod return_approval;
 mod returns;
+mod supplier_events;
 mod supplier_records;
 mod suppliers;
 mod tax_codes;

@@ -406,6 +406,26 @@ async fn link_unlinked(
         !released.active && released.party_id.is_none(),
         "the unused duplicate gives up the vendor and is deactivated",
     )?;
+    let status = |supplier: i64| async move {
+        client
+            .query(
+                "SELECT name, payload->'party_id' FROM base_events \
+                 WHERE tenant_id=$1 AND publisher='supply_chain/purchasing' AND subject=$2 \
+                   AND name IN ('supply_chain/purchasing.supplier_deactivated',\
+                                'supply_chain/purchasing.supplier_reactivated')",
+                &[&TENANT, &format!("supplier:{supplier}")],
+            )
+            .await
+    };
+    let released_events = status(duplicate.id).await?;
+    check(
+        released_events.len() == 1
+            && released_events[0].get::<_, String>(0)
+                == "supply_chain/purchasing.supplier_deactivated"
+            && released_events[0].get::<_, serde_json::Value>(1).is_null()
+            && status(legacy.id).await?.is_empty(),
+        "the released duplicate records one deactivation without a party, the linked supplier none",
+    )?;
     check(
         matches!(
             purchasing
@@ -442,6 +462,57 @@ async fn link_unlinked(
         relinked.party_id == Some(other),
         "the released duplicate is linked to another vendor",
     )?;
+    let recorded = || async {
+        let rows = client
+            .query(
+                "SELECT split_part(name, '.', 2) FROM base_events \
+                 WHERE tenant_id=$1 AND publisher='supply_chain/purchasing' AND subject=$2 \
+                 ORDER BY id",
+                &[&TENANT, &format!("supplier:{}", duplicate.id)],
+            )
+            .await?;
+        Ok::<Vec<String>, Error>(rows.iter().map(|row| row.get(0)).collect())
+    };
+    let mut wanted = vec![
+        "supplier_registered",
+        "supplier_deactivated",
+        "supplier_registered",
+        "supplier_deactivated",
+    ];
+    check(
+        recorded().await? == wanted,
+        "linking an inactive supplier records its registration, then a deactivation",
+    )?;
+    for (active, status) in [
+        (true, "supplier_reactivated"),
+        (false, "supplier_deactivated"),
+    ] {
+        client
+            .execute(
+                "UPDATE supply_chain_purchasing_suppliers SET party_kind=NULL,party_id=NULL WHERE id=$1",
+                &[&duplicate.id],
+            )
+            .await?;
+        saved(
+            purchasing
+                .update_supplier(
+                    db,
+                    manager,
+                    COMPANY,
+                    duplicate.id,
+                    &SupplierChanges {
+                        active: Some(active),
+                        ..link(other)
+                    },
+                )
+                .await?,
+        )?;
+        wanted.extend(["supplier_registered", status]);
+        check(
+            recorded().await? == wanted,
+            "a link that changes active records its registration, then the status",
+        )?;
+    }
     let sent: i64 = client
         .query_one(
             "SELECT count(*) FROM base_events WHERE name='supply_chain/purchasing.supplier_registered' \

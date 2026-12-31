@@ -324,6 +324,12 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(EVENTS, crate::party_sync::SUPPLIER_REGISTERED, provenance!(), &EventType { version: 1 })
 }
+inventory::submit! {
+    Contribution::new(EVENTS, crate::supplier_events::DEACTIVATED, provenance!(), &EventType { version: 1 })
+}
+inventory::submit! {
+    Contribution::new(EVENTS, crate::supplier_events::REACTIVATED, provenance!(), &EventType { version: 1 })
+}
 
 /// The registry service ID of the module's pages.
 pub(crate) const PAGES: &str = "supply_chain/purchasing.pages";

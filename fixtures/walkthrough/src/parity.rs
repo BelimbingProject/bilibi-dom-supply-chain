@@ -393,6 +393,19 @@ pub(super) async fn run(db: &mut Db, services: &Services) -> Result<()> {
     {
         return Err(format!("request.cancel disclosed hidden fields: {cancel_rec}").into());
     }
+    crate::supplier_status::run(
+        db,
+        services,
+        &crate::supplier_status::Doors {
+            pages: &pages,
+            plans: &plans,
+            agent: &agent,
+            agent_scope: &agent_scope,
+            manager: &manager,
+            credential: &login.token,
+        },
+    )
+    .await?;
     access.revoke(db, &manager, agent.claims.connection).await?;
     accounts.logout(db, &login.token, &login.csrf).await?;
 
