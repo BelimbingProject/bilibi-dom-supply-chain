@@ -2,6 +2,7 @@
 //! address fields follow Core Address's shape (lines, locality, postcode,
 //! country ISO code, first-level division code) so a later move to a shared
 //! party record is a copy, not a translation. Private to the facade.
+use crate::supplier_events::{self, registration_key};
 use crate::validate::{
     code, country_iso, email, optional_text, required_text, Checks, INVALID, TAKEN,
 };
@@ -349,45 +350,9 @@ async fn insert(
             })
         })
         .await?;
-    register(events, tx, &created, registration_key(&created)).await?;
+    supplier_events::register(events, tx, &created, registration_key(&created)).await?;
+    supplier_events::status_changed(events, tx, true, &created).await?;
     Ok(created)
-}
-
-fn registration_key(supplier: &Supplier) -> String {
-    format!(
-        "{}:{}:{}",
-        crate::party_sync::SUPPLIER_REGISTERED,
-        supplier.company_id,
-        supplier.id
-    )
-}
-
-async fn register(
-    events: &bilibi_events::Events,
-    tx: &mut MutationTransaction<'_>,
-    supplier: &Supplier,
-    key: String,
-) -> Result<()> {
-    let subject = format!("supplier:{}", supplier.id);
-    events
-        .record(
-            tx,
-            bilibi_events::NewEvent {
-                name: crate::party_sync::SUPPLIER_REGISTERED,
-                subject: &subject,
-                key: &key,
-                payload: json!({
-                    "company_id": supplier.company_id,
-                    "supplier_id": supplier.id,
-                    "party_kind": supplier.party_kind,
-                    "party_id": supplier.party_id,
-                    "code": supplier.code,
-                    "name": supplier.name,
-                }),
-            },
-        )
-        .await?;
-    Ok(())
 }
 
 /// The buying company's supplier already bound to this Core company, if any.
@@ -853,10 +818,12 @@ pub(crate) async fn update(
         ),
         None => None,
     };
-    let updated = tx
+    let was_active = current.active;
+    let (updated, released) = tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = Vec::with_capacity(2);
+                let mut released = None;
                 if let Some(duplicate) = duplicate {
                     let row = sql
                         .query_one(
@@ -867,12 +834,14 @@ pub(crate) async fn update(
                             &[&company_id, &duplicate.id],
                         )
                         .await?;
+                    let after = from_row(&row)?;
                     changes.push(Change {
                         kind: "supply_chain.purchasing.supplier".into(),
                         id: duplicate.id,
                         old: to_json(&duplicate),
-                        new: to_json(&from_row(&row)?),
+                        new: to_json(&after),
                     });
+                    released = Some((duplicate.active, after));
                 }
                 let row = sql
                     .query_one(
@@ -895,23 +864,20 @@ pub(crate) async fn update(
                     old: to_json(&current),
                     new: to_json(&updated),
                 });
-                Ok((updated, changes))
+                Ok(((updated, released), changes))
             })
         })
         .await?;
+    if let Some((was_active, released)) = &released {
+        supplier_events::status_changed(events, tx, *was_active, released).await?;
+    }
+    supplier_events::status_changed(events, tx, was_active, &updated).await?;
     if link.is_some() {
         // A supplier that gave up a vendor keeps its earlier registration
         // event, so each link needs a key of its own.
-        let seq: i64 = tx
-            .sql()
-            .query_one(
-                "SELECT nextval('supply_chain_purchasing_order_snapshot_seq')",
-                &[],
-            )
-            .await?
-            .get(0);
+        let seq = supplier_events::next_key(tx).await?;
         let key = format!("{}:{seq}", registration_key(&updated));
-        register(events, tx, &updated, key).await?;
+        supplier_events::register(events, tx, &updated, key).await?;
         let links: Vec<Value> = open_order_ids(tx.sql(), scope.tenant(), company_id, supplier_id)
             .await?
             .into_iter()

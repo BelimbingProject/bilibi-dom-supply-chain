@@ -274,6 +274,46 @@ company's data. `update_supplier` and `update_tax_code` change only the
 fields given, by the same rules; a blank optional text clears it. An
 inactive supplier or tax code takes no new orders, and its history stays.
 
+### Supplier status events v1
+
+Each time a supplier's `active` flag changes, the same mutation records
+`supply_chain/purchasing.supplier_deactivated` or
+`supply_chain/purchasing.supplier_reactivated` (version 1), so the event
+commits or rolls back with the change. Every writer does: the Suppliers page,
+`update_supplier`, `supply_chain.purchasing.supplier.update`, and the link
+that takes a vendor from a duplicate and deactivates it. A save that leaves
+`active` as it was, a preview and a refused write record nothing.
+
+The subject is `supplier:<supplier_id>`, shared with the supplier's own
+`supplier_registered` event, so the three arrive in recording order.
+Deduplicate deliveries by tenant, publisher and key. Each transition has a key
+of its own (`<event name>:<company_id>:<supplier_id>:<n>`), so deactivating,
+reactivating and deactivating again is three events. The payload has the
+fields of `supplier_registered`, read after the change:
+
+```json
+{
+  "company_id": 7, "supplier_id": 42,
+  "party_kind": "company", "party_id": 311,
+  "code": "ACME", "name": "Acme Supplies"
+}
+```
+
+`party_kind` and `party_id` are null for a supplier with no Core party. That
+includes the duplicate that has just given up its vendor: its deactivation
+names the supplier row only, because the party now belongs to the supplier
+that took it, which stays as it was. Match a status event to your own record
+by `supplier_id` (with `company_id`), not by party: one Core party may be a
+supplier of several buying companies, each active or not on its own.
+
+`supplier_registered` does not carry `active`. Treat a registered supplier as
+active until a status event says otherwise: a supplier created inactive
+records its registration and then `supplier_deactivated` in the same mutation.
+A supplier row inserted from `finance/payables.vendor_registered` is active
+and records no event until it is deactivated. Suppliers deactivated before
+this contract have no event; read `active` from the facade or
+`supply_chain.purchasing.supplier.list` to learn their state once.
+
 ## Purchase requests
 
 A request is a numbered ask to buy: a `title` (at most 200 characters), an

@@ -43,6 +43,7 @@ mod rounding;
 mod rules_source;
 mod scm_pr2;
 mod supplier_links;
+mod supplier_status;
 pub use rules_source::prepare_rules;
 
 mod receive_picker;

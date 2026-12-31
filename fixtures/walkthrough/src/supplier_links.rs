@@ -406,6 +406,26 @@ async fn link_unlinked(
         !released.active && released.party_id.is_none(),
         "the unused duplicate gives up the vendor and is deactivated",
     )?;
+    let status = |supplier: i64| async move {
+        client
+            .query(
+                "SELECT name, payload->'party_id' FROM base_events \
+                 WHERE tenant_id=$1 AND publisher='supply_chain/purchasing' AND subject=$2 \
+                   AND name IN ('supply_chain/purchasing.supplier_deactivated',\
+                                'supply_chain/purchasing.supplier_reactivated')",
+                &[&TENANT, &format!("supplier:{supplier}")],
+            )
+            .await
+    };
+    let released_events = status(duplicate.id).await?;
+    check(
+        released_events.len() == 1
+            && released_events[0].get::<_, String>(0)
+                == "supply_chain/purchasing.supplier_deactivated"
+            && released_events[0].get::<_, serde_json::Value>(1).is_null()
+            && status(legacy.id).await?.is_empty(),
+        "the released duplicate records one deactivation without a party, the linked supplier none",
+    )?;
     check(
         matches!(
             purchasing
