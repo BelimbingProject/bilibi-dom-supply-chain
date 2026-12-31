@@ -871,7 +871,6 @@ pub(crate) async fn update(
     if let Some((was_active, released)) = &released {
         supplier_events::status_changed(events, tx, *was_active, released).await?;
     }
-    supplier_events::status_changed(events, tx, was_active, &updated).await?;
     if link.is_some() {
         // A supplier that gave up a vendor keeps its earlier registration
         // event, so each link needs a key of its own.
@@ -891,6 +890,8 @@ pub(crate) async fn update(
             .collect();
         crate::order_events::publish_supplier_links(events, tx, &links).await?;
     }
+    let was_active = was_active || (link.is_some() && !updated.active);
+    supplier_events::status_changed(events, tx, was_active, &updated).await?;
     Ok(Outcome::Saved(updated))
 }
 

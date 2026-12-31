@@ -282,7 +282,8 @@ Each time a supplier's `active` flag changes, the same mutation records
 commits or rolls back with the change. Every writer does: the Suppliers page,
 `update_supplier`, `supply_chain.purchasing.supplier.update`, and the link
 that takes a vendor from a duplicate and deactivates it. A save that leaves
-`active` as it was, a preview and a refused write record nothing.
+`active` as it was, a preview and a refused write record no status event,
+except that linking an inactive supplier records `supplier_deactivated`.
 
 The subject is `supplier:<supplier_id>`, shared with the supplier's own
 `supplier_registered` event, so the three arrive in recording order.
@@ -306,9 +307,12 @@ that took it, which stays as it was. Match a status event to your own record
 by `supplier_id` (with `company_id`), not by party: one Core party may be a
 supplier of several buying companies, each active or not on its own.
 
-`supplier_registered` does not carry `active`. Treat a registered supplier as
-active until a status event says otherwise: a supplier created inactive
-records its registration and then `supplier_deactivated` in the same mutation.
+`supplier_registered` does not carry `active`. On subject
+`supplier:<supplier_id>`, treat each registration as active until a later
+status event says otherwise: a supplier created or linked inactive records its
+registration and then `supplier_deactivated` in the same mutation. A link that
+reactivates records `supplier_reactivated` after the registration. The copies
+of `supplier_registered` on subject `order:<id>` say nothing about `active`.
 A supplier row inserted from `finance/payables.vendor_registered` is active
 and records no event until it is deactivated. Suppliers deactivated before
 this contract have no event; read `active` from the facade or

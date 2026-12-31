@@ -50,8 +50,8 @@ pub(crate) async fn register(
 
 /// Records `supplier_deactivated` or `supplier_reactivated` when `active`
 /// differs from what it was, and nothing when it does not. A supplier created
-/// inactive passes `true`: its registration says nothing about `active`, so
-/// the deactivation follows it.
+/// or linked inactive passes `true`: its registration says nothing about
+/// `active`, so the deactivation follows it.
 pub(crate) async fn status_changed(
     events: &Events,
     tx: &mut MutationTransaction<'_>,
