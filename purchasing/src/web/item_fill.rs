@@ -265,13 +265,12 @@ impl ItemFills {
         } else {
             Some(pricing_currency.as_str())
         };
-        let allow_other = pricing_currency.is_empty();
         for plan in plans {
             let usual = usual::usual_item(
                 &plan.item_ref,
                 parse_qty(&editor.value(form, plan.row, "quantity")),
                 preferred,
-                allow_other,
+                false,
                 today,
                 agreements,
                 &self.matched,
@@ -698,6 +697,54 @@ mod tests {
         assert_eq!(field(&form, "order[currency_code]"), Some("GBP"));
         assert_eq!(field(&form, &editor.name(second, "unit_price")), Some("2"));
         assert_eq!(field(&form, &editor.name(first, "unit_price")), Some(""));
+    }
+
+    #[test]
+    fn a_blank_currency_with_a_priced_line_does_not_fill_foreign_prices() {
+        let mut editor = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        editor.load(&mut form, 3, |index, put| match index {
+            0 => {
+                put("description", "Custom fabrication".into());
+                put("unit_price", "500".into());
+            }
+            1 => put("external_item_ref", "BOLT".into()),
+            _ => put("external_item_ref", "NUT".into()),
+        });
+        let mut fills = ItemFills {
+            loaded_supplier: 7,
+            loaded_company: 3,
+            matched: vec![
+                recent("BOLT", "Hex bolt", "kg", "5", "USD"),
+                recent("NUT", "Hex nut", "each", "10", "GBP"),
+            ],
+            ..ItemFills::default()
+        };
+        run(&mut fills, &mut form, &editor, "", &[]);
+        let first = editor.rows()[0];
+        let second = editor.rows()[1];
+        let third = editor.rows()[2];
+        assert_eq!(field(&form, "order[currency_code]"), None);
+        assert_eq!(field(&form, &editor.name(first, "unit_price")), Some("500"));
+        assert_eq!(
+            field(&form, &editor.name(second, "description")),
+            Some("Hex bolt")
+        );
+        assert_eq!(field(&form, &editor.name(second, "unit")), Some("kg"));
+        assert_eq!(field(&form, &editor.name(second, "unit_price")), None);
+        assert_eq!(
+            field(&form, &editor.name(third, "description")),
+            Some("Hex nut")
+        );
+        assert_eq!(field(&form, &editor.name(third, "unit")), Some("each"));
+        assert_eq!(field(&form, &editor.name(third, "unit_price")), None);
+
+        form.insert("order[currency_code]".into(), "USD".into());
+        run(&mut fills, &mut form, &editor, "", &[]);
+        assert_eq!(field(&form, "order[currency_code]"), Some("USD"));
+        assert_eq!(field(&form, &editor.name(first, "unit_price")), Some("500"));
+        assert_eq!(field(&form, &editor.name(second, "unit_price")), Some("5"));
+        assert_eq!(field(&form, &editor.name(third, "unit_price")), None);
     }
 
     fn shelf_copy() -> PriceAgreement {
