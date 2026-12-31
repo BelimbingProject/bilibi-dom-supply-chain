@@ -2,9 +2,10 @@
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
 //! page keeps it in its address (`?order=<id>`).
 use super::attachments::{uploads, UPLOAD_FILES};
+use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::receipt_draft::ReceiptDraft;
-use super::{capabilities, label, render, text, Core, Flash};
-use crate::contributions::RECEIPTS_PATH;
+use super::{capabilities, label, render, text, CompanyName, Core, Flash};
+use crate::contributions::{RECEIPTS_PATH, RECEIVE_PATH};
 use crate::MANAGE_RECEIPTS;
 use askama::Template;
 use bilibi_agent_api::ContractFileRef;
@@ -13,30 +14,58 @@ use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, Choice, EmptyState, FilterToolbar, FlashMap, Html, StatusKind,
-    ToolbarControl, Uploads,
+    params, BackLink, Badge, BadgeKind, Button, EmptyState, FilterToolbar, FlashMap, FlexRow, Html,
+    ListColumns, ListSpec, ListState, RecordLink, SortDir, StatusKind, ToolbarControl, Uploads,
 };
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 /// The order statuses goods are received against (Bilimbi
 /// `Receiving.receivable_order_statuses/0`).
 const RECEIVABLE: [OrderStatus; 2] = [OrderStatus::Sent, OrderStatus::PartiallyReceived];
 /// Purchasing's order list, the page this picker points a reader to.
 const ORDERS_PATH: &str = "/supply-chain/purchase-orders";
+const TABLE: &str = "receivable-orders";
+const FIELDS: &[(&str, &str)] = &[
+    ("number", "Order"),
+    ("supplier", "Supplier"),
+    ("reference", "Reference"),
+    ("company", "Company"),
+    ("status", "Status"),
+];
+
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    let mut spec = with_pages(ListSpec {
+        default_sort: Some("newest".into()),
+        omit_defaults: true,
+        ..ListSpec::default()
+    });
+    spec.sortable.insert("newest".into(), SortDir::Desc);
+    for &(key, _) in FIELDS {
+        spec.sortable.insert(
+            key.into(),
+            if key == "number" {
+                SortDir::Desc
+            } else {
+                SortDir::Asc
+            },
+        );
+    }
+    spec.shared().expect("receivable orders list spec")
+});
+
 #[derive(Template)]
 #[template(path = "receive.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
     back: Html,
     can_manage: bool,
-    picker: Html,
-    /// What the empty picker says, when it has nothing to choose.
-    note: Option<&'static str>,
-    /// Shown when the picker stopped at 50 and older orders still match.
-    hidden: Option<&'static str>,
-    actions: Html,
-    order: Option<&'a ReceiptSource>,
+    search: Html,
+    orders: Html,
+    title: String,
     editor: Html,
     unavailable: Html,
     forbidden: Html,
@@ -46,9 +75,10 @@ pub(super) struct Receive {
     order_id: Option<i64>,
     order: Option<ReceiptSource>,
     orders: Vec<ReceivableOrder>,
-    has_matches: bool,
-    /// The blank or searched list stopped before every matching order.
-    more_orders: bool,
+    companies: Vec<CompanyName>,
+    list: ListState,
+    columns: ListColumns,
+    total: i64,
     /// No company where the reader may receive against orders.
     no_companies: bool,
     /// The order read was refused or the company was gone.
@@ -56,7 +86,6 @@ pub(super) struct Receive {
     /// The active company when the reader may both receive and view purchase
     /// orders there: the only company the order list may be linked to.
     listable_company: Option<i64>,
-    order_search: String,
     can_manage: bool,
     draft: ReceiptDraft,
     /// Today where the order's company is, the receipt date the form starts on.
@@ -66,31 +95,41 @@ pub(super) struct Receive {
     redirect: Option<(String, String)>,
 }
 impl Receive {
-    pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Self {
-        Self {
+    pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+        let mut columns =
+            ListColumns::mount(TABLE, columns(FIELDS, &[])).map_err(|_| Error::Internal)?;
+        columns.from_params(query);
+        Ok(Self {
             core,
             order_id: chosen(query),
             order: None,
             orders: vec![],
-            has_matches: false,
-            more_orders: false,
+            companies: vec![],
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns,
+            total: 0,
             no_companies: false,
             read_failed: false,
             listable_company: None,
-            order_search: String::new(),
             can_manage: false,
             draft: ReceiptDraft::default(),
             today: String::new(),
             uploads: uploads(),
             flash: Flash::default(),
             redirect: None,
-        }
+        })
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
+        self.orders.clear();
+        self.total = 0;
+        if !self.can_manage {
+            self.order = None;
+            return Ok(());
+        }
         let p = &self.core.purchasing;
-        let companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
-        let ids: Vec<i64> = companies.iter().map(|company| company.id).collect();
+        self.companies = super::allowed_companies(p, db, scope, crate::contributions::VIEW).await?;
+        let ids: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
         let order_companies = {
             let c = db.get().await?;
             bilibi_authz::companies_reaching(
@@ -105,18 +144,6 @@ impl Receive {
             .await?
             .into_iter()
             .collect::<Vec<_>>()
-        };
-        self.no_companies = order_companies.is_empty();
-        self.listable_company = match scope
-            .current_company()
-            .map(|id| id.get())
-            .filter(|id| order_companies.contains(id))
-        {
-            Some(company) => super::purchasing_view_companies(p, db, scope, &[company])
-                .await?
-                .into_iter()
-                .next(),
-            None => None,
         };
         let previous = self.order.as_ref().map(|o| o.id);
         self.order = match self.order_id {
@@ -135,53 +162,47 @@ impl Receive {
             if previous != Some(order.id) {
                 self.draft.fill_outstanding(order);
             }
-        }
-        let company = match &self.order {
-            Some(order) => bilibi_party_ids::OrganisationId::new(order.company_id).ok(),
-            None => scope.current_company(),
-        };
-        self.today = {
             let client = db.get().await?;
-            bilibi_datetime::company_today(&**client, scope, company)
-                .await?
-                .to_string()
-        };
-        // Ask for one past the 50 shown. The extra row means older orders
-        // are hidden until a search. The order already open stays a choice
-        // even when the search would leave it out.
-        self.read_failed = false;
-        let mut orders = match p
-            .receivable_orders(db, scope, &order_companies, &self.order_search, 51)
-            .await
+            self.today = bilibi_datetime::company_today(
+                &**client,
+                scope,
+                bilibi_party_ids::OrganisationId::new(order.company_id).ok(),
+            )
+            .await?
+            .to_string();
+            return Ok(());
+        }
+        self.no_companies = order_companies.is_empty();
+        self.listable_company = match scope
+            .current_company()
+            .map(|id| id.get())
+            .filter(|id| order_companies.contains(id))
         {
-            Ok(list) => list,
-            Err(Error::Forbidden | Error::NotFound) => {
-                self.read_failed = !order_companies.is_empty();
-                Vec::new()
-            }
-            Err(e) => return Err(e),
+            Some(company) => super::purchasing_view_companies(p, db, scope, &[company])
+                .await?
+                .into_iter()
+                .next(),
+            None => None,
         };
-        self.more_orders = orders.len() > 50;
-        if self.more_orders {
-            orders.truncate(50);
-        }
-        self.has_matches = !orders.is_empty();
-        if let Some(order) = &self.order {
-            if !orders.iter().any(|choice| choice.id == order.id) {
-                orders.insert(
-                    0,
-                    ReceivableOrder {
-                        id: order.id,
-                        company_id: order.company_id,
-                        order_number: order.order_number,
-                        reference: order.reference.clone(),
-                        status: order.status,
-                        supplier_name: order.supplier_name.clone(),
-                    },
-                );
+        self.read_failed = false;
+        // An old link can point past the last page after deliveries are posted.
+        for attempt in 0..2 {
+            match p
+                .receivable_orders(db, scope, &order_companies, &browse_of(&self.list))
+                .await
+            {
+                Ok(page) => {
+                    if attempt == 0 && realign(&mut self.list, page.total) {
+                        continue;
+                    }
+                    self.total = page.total;
+                    self.orders = page.rows;
+                }
+                Err(Error::Forbidden | Error::NotFound) => self.read_failed = !self.no_companies,
+                Err(e) => return Err(e),
             }
+            break;
         }
-        self.orders = orders;
         Ok(())
     }
     async fn event(
@@ -196,19 +217,19 @@ impl Receive {
             "filters" => {
                 let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let Some(value) = posted.get("order_search") {
-                    self.order_search = value.clone();
-                }
-                if let Some(value) = posted.get("order") {
-                    let next = params::positive_id(Some(value.as_str()));
-                    if next != self.order_id {
-                        self.draft = ReceiptDraft::default();
-                        let _ = self.uploads.consume(UPLOAD_FILES);
-                    }
-                    self.order_id = next;
-                }
+                self.list.apply_filters(&posted);
             }
-            "clear_search" => self.order_search.clear(),
+            "clear_search" => self.list.reset_filters(),
+            "page" => self
+                .list
+                .put_page(payload.get("page").and_then(Value::as_str)),
+            "orders_grid" => {
+                self.columns.handle_sort(
+                    &params::string_values_checked(payload, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
+                    &mut self.list,
+                );
+            }
             "receipt_form" => self.draft.read_form(payload),
             "save_receipt" => {
                 self.can_manage = capabilities(db, scope).await?.contains(MANAGE_RECEIPTS);
@@ -261,39 +282,32 @@ impl Receive {
         }
         Ok(())
     }
-    /// What an empty picker says and offers: one distinct answer for no
-    /// company, a failed read, no order and a search that found none, and
-    /// never a destination the reader may not open.
-    fn way_out(&self) -> Result<(Option<&'static str>, Html)> {
-        let searching = !self.order_search.trim().is_empty();
-        let list = self.orders_href();
-        let (note, clear) = if self.no_companies {
-            (
-                "No company is open to you for receiving goods. Ask an administrator for access.",
-                false,
+    fn empty(&self) -> Result<EmptyState> {
+        let list = self
+            .listable_company
+            .map(|company| format!("{ORDERS_PATH}?company={company}"));
+        let empty = if self.no_companies {
+            EmptyState::missing(
+                "No company is open to you for receiving goods.",
+                "Ask an administrator for access.",
             )
         } else if self.read_failed {
-            ("The purchase orders could not be read. Try again.", false)
-        } else if self.has_matches {
-            return Ok((None, Html::EMPTY));
-        } else if searching {
-            (
-                "No sent or partly received order matches this search.",
-                true,
-            )
+            EmptyState::missing("The purchase orders could not be read.", "Try again.")
+        } else if !self.list.search.trim().is_empty() {
+            EmptyState::missing("No sent or partly received order matches this search.", "")
         } else if list.is_some() {
-            (
-                "Choose a sent or partly received order. Opening orders are for history.",
-                false,
-            )
+            EmptyState::missing("No orders to receive", "")
         } else {
-            (
-                "Choose a sent or partly received order. Opening orders are for history. Ask Purchasing to check that the order was sent or released.",
-                false,
+            EmptyState::missing(
+                "No orders to receive",
+                "Ask Purchasing to check that the order was sent or released.",
             )
         };
+        if self.no_companies || self.read_failed {
+            return Ok(empty.id("order-picker-empty"));
+        }
         let mut actions = Html::EMPTY;
-        if clear {
+        if !self.list.search.trim().is_empty() {
             actions.push(&render(&Button {
                 id: "order-picker-clear",
                 event: "clear_search",
@@ -302,7 +316,7 @@ impl Receive {
                 ..Button::default()
             })?);
         }
-        if let (Some(href), false) = (list, self.no_companies || self.read_failed) {
+        if let Some(href) = list {
             actions.push(&render(&Button {
                 id: "order-picker-orders",
                 href: &href,
@@ -310,38 +324,80 @@ impl Receive {
                 ..Button::default()
             })?);
         }
-        Ok((Some(note), actions))
+        Ok(empty.id("order-picker-empty").action(actions))
     }
-    /// The purchase order list for the active company, only when the reader
-    /// holds Purchasing view there. The list takes one status at a time, so it
-    /// stays unfiltered.
-    fn orders_href(&self) -> Option<String> {
-        self.listable_company
-            .map(|company| format!("{ORDERS_PATH}?company={company}"))
+
+    fn company(&self, id: i64) -> &str {
+        self.companies
+            .iter()
+            .find(|company| company.id == id)
+            .map_or("", |company| &company.name)
     }
-    pub(super) fn render(&self) -> Result<String> {
-        let picked = self
+
+    fn query(&self, order: Option<i64>) -> HashMap<String, String> {
+        let mut query = self.list.to_params();
+        query.extend(self.columns.to_params());
+        if let Some(id) = order {
+            query.insert("order".into(), id.to_string());
+        }
+        query
+    }
+
+    fn table(&self) -> Result<Html> {
+        let visible = self.columns.visible_ids();
+        let rows = self
             .orders
             .iter()
-            .find(|order| Some(order.id) == self.order_id)
-            .map(|order| Choice::new(order_label(order), order.id.to_string()))
-            .unwrap_or_else(|| Choice::new("Choose a sent order", ""));
-        let picker = render(&FilterToolbar::new(
-            "order-filters",
-            vec![ToolbarControl::combobox(
-                "order-picker-order",
-                "order",
-                "Order",
-                &picked,
-                "",
-                &self.order_search,
-                self.orders
-                    .iter()
-                    .map(|order| Choice::new(order_label(order), order.id.to_string()))
-                    .collect(),
-            )],
-        ))?;
-        let (note, actions) = self.way_out()?;
+            .map(|order| {
+                let link = render(&RecordLink {
+                    workspace: false,
+                    kind: crate::MODULE,
+                    record_id: &order.id.to_string(),
+                    href: &params::address(RECEIVE_PATH, &self.query(Some(order.id))),
+                    class: "text-link hover:underline",
+                    body: Html::text(&format!("Receive PO #{}", order.order_number)),
+                })?;
+                let kind = if order.status == OrderStatus::Sent {
+                    BadgeKind::Success
+                } else {
+                    BadgeKind::Warning
+                };
+                let mut row = FlexRow::new(order.id.to_string())
+                    .slot("supplier", Html::text(&order.supplier_name))
+                    .slot(
+                        "reference",
+                        Html::text(order.reference.as_deref().unwrap_or("—")),
+                    )
+                    .slot("company", Html::text(self.company(order.company_id)))
+                    .slot(
+                        "status",
+                        render(&Badge::status(kind, &label(order.status.as_str())))?,
+                    );
+                // Keep the only way into the form when someone hides Order.
+                if visible.contains(&"number") {
+                    row = row.slot("number", link);
+                } else if let Some(cell) = visible.first().and_then(|key| row.slots.get_mut(*key)) {
+                    cell.push(&Html::text(" · "));
+                    cell.push(&link);
+                }
+                Ok(row)
+            })
+            .collect::<Result<_>>()?;
+        paged_table(
+            TABLE,
+            "Open purchase orders",
+            "orders_grid",
+            &self.columns,
+            &self.list,
+            rows,
+            &["number", "status", "supplier", "reference", "company"],
+            self.total,
+            self.empty()?,
+        )
+    }
+
+    pub(super) fn render(&self) -> Result<String> {
+        let choosing = self.can_manage && self.order.is_none();
         let editor = if let Some(order) = &self.order {
             let files = render(
                 &self
@@ -354,21 +410,23 @@ impl Receive {
         } else {
             Html::EMPTY
         };
+        let orders_href = params::address(RECEIVE_PATH, &self.query(None));
         View {
             flash: self.flash.map(),
             back: render(&BackLink {
-                href: RECEIPTS_PATH,
-                title: "Back to goods receipts",
+                href: if self.order.is_some() { &orders_href } else { RECEIPTS_PATH },
+                title: if self.order.is_some() { "Back to open orders" } else { "Back to goods receipts" },
                 ..BackLink::default()
             })?,
             can_manage: self.can_manage,
-            picker,
-            note,
-            hidden: self.more_orders.then_some(
-                "Older orders are hidden until you search by number, reference or supplier.",
-            ),
-            actions,
-            order: self.order.as_ref(),
+            search: if choosing {
+                render(&FilterToolbar::new("order-filters", vec![ToolbarControl::search(
+                    "order-search", "search", "Search purchase orders", &self.list.search,
+                    "Order number, reference or supplier",
+                )]))?
+            } else { Html::EMPTY },
+            orders: if choosing { self.table()? } else { Html::EMPTY },
+            title: self.order.as_ref().map(|order| format!("PO #{} · {} · {}", order.order_number, order.supplier_name, self.company(order.company_id))).unwrap_or_default(),
             editor,
             unavailable: if self.order_id.is_some() && self.order.is_none() {
                 render(
@@ -395,6 +453,8 @@ impl LiveState<Scope, Error> for Receive {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(q) => {
+                    self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(q);
                     let next = chosen(q);
                     if next != self.order_id {
                         self.draft = ReceiptDraft::default();
@@ -416,10 +476,8 @@ impl LiveState<Scope, Error> for Receive {
                 });
             Ok(LiveBody {
                 html: self.render()?,
-                query: self
-                    .order_id
-                    .map(|id| HashMap::from([("order".into(), id.to_string())]))
-                    .unwrap_or_default(),
+                query: self.query(self.order_id),
+                rows: self.orders.len(),
                 redirect,
                 flash,
                 ..LiveBody::default()
@@ -434,23 +492,4 @@ impl LiveState<Scope, Error> for Receive {
 
 fn chosen(query: &HashMap<String, String>) -> Option<i64> {
     params::positive_id(query.get("order").map(String::as_str))
-}
-fn order_label(order: &ReceivableOrder) -> String {
-    let supplier = if order.supplier_name.is_empty() {
-        "supplier"
-    } else {
-        order.supplier_name.as_str()
-    };
-    let status = label(order.status.as_str());
-    match order
-        .reference
-        .as_deref()
-        .filter(|reference| !reference.is_empty())
-    {
-        Some(reference) => format!(
-            "PO #{} · {reference} · {supplier} · {status}",
-            order.order_number
-        ),
-        None => format!("PO #{} · {supplier} · {status}", order.order_number),
-    }
 }

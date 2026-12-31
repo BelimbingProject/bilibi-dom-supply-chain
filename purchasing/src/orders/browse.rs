@@ -150,42 +150,51 @@ pub(crate) async fn browse(
     })
 }
 
-/// Sent and partially received orders, newest number first, at most `limit`.
-/// Opening orders are left out: they take no normal goods receipt.
+/// Opening orders take no normal goods receipt. Order numbers are local to
+/// each company, so use the order id for the default cross-company chronology.
 pub(crate) async fn receivable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
-    pattern: &Option<String>,
-    limit: i64,
-) -> Result<Vec<crate::ReceivableOrder>> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::NotFound);
-    }
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<crate::ReceivableOrder>> {
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let sort = match browse.sort.as_str() {
+        "company" | "number" | "reference" | "supplier" | "status" => order_sort(browse),
+        _ => "o.id DESC".into(),
+    };
+    let from = r#"FROM supply_chain_purchasing_orders o
+        JOIN supply_chain_purchasing_suppliers s
+          ON s.id=o.supplier_id AND s.company_id=o.company_id AND s.tenant_id=o.tenant_id
+        JOIN companies c ON c.tenant_id=o.tenant_id AND c.id=o.company_id
+        WHERE o.tenant_id=$1 AND o.company_id = ANY($2)
+          AND o.status IN ('sent','partially_received') AND NOT o.opening
+          AND ($3::text IS NULL OR o.order_number::text ILIKE $3 ESCAPE '\'
+               OR COALESCE(o.reference, '') ILIKE $3 ESCAPE '\'
+               OR s.name ILIKE $3 ESCAPE '\'
+               OR s.code ILIKE $3 ESCAPE '\')"#;
     let rows = client
         .query(
-            r#"SELECT o.id, o.company_id, o.order_number, o.reference, o.status, s.name
-               FROM supply_chain_purchasing_orders o
-               JOIN supply_chain_purchasing_suppliers s
-                 ON s.id=o.supplier_id AND s.company_id=o.company_id AND s.tenant_id=o.tenant_id
-               WHERE o.tenant_id=$1 AND o.company_id = ANY($2) AND o.company_id > 0
-                 AND o.status = ANY($3) AND NOT o.opening
-                 AND ($4::text IS NULL OR o.order_number::text ILIKE $4 ESCAPE '\'
-                      OR COALESCE(o.reference, '') ILIKE $4 ESCAPE '\'
-                      OR s.name ILIKE $4 ESCAPE '\'
-                      OR s.code ILIKE $4 ESCAPE '\')
-               ORDER BY o.order_number DESC
-               LIMIT $5"#,
-            &[
-                &scope.tenant(),
-                &companies,
-                &vec!["sent", "partially_received"],
-                pattern,
-                &limit,
-            ],
+            &format!(
+                "SELECT o.id, o.company_id, o.order_number, o.reference, o.status, s.name,
+                      count(*) OVER () AS matches {from} ORDER BY {sort} LIMIT $4 OFFSET $5"
+            ),
+            &[&scope.tenant(), &companies, &pattern, &limit, &offset],
         )
         .await?;
-    rows.iter()
+    let total = match rows.first() {
+        Some(row) => row.try_get("matches")?,
+        None if offset == 0 => 0,
+        None => client
+            .query_one(
+                &format!("SELECT count(*) {from}"),
+                &[&scope.tenant(), &companies, &pattern],
+            )
+            .await?
+            .try_get(0)?,
+    };
+    let rows = rows
+        .iter()
         .map(|row| {
             Ok(crate::ReceivableOrder {
                 id: row.try_get(0)?,
@@ -196,7 +205,8 @@ pub(crate) async fn receivable(
                 supplier_name: row.try_get(5)?,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(crate::ListPage { rows, total })
 }
 
 pub(crate) struct LinkedOrder {

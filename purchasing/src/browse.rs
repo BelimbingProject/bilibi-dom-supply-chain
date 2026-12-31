@@ -358,28 +358,25 @@ impl Purchasing {
         orders::browse(&**client, scope, companies, status, filter, browse).await
     }
 
-    /// Non-opening sent and partially received orders for the receive form. A
-    /// blank search returns the newest `limit` (1 to 51). A search matches
-    /// order number, reference, supplier name or supplier code across every
-    /// such order, still at most `limit` rows. The receive page asks for 51
-    /// and shows 50 when the extra row is present. Requires purchasing view or receipt authority.
+    /// One page of non-opening sent and partially received orders, newest first
+    /// unless sorted. Requires purchasing view or receipt authority.
     pub async fn receivable_orders(
         &self,
         db: &Db,
         scope: &Scope,
         companies: &[i64],
-        search: &str,
-        limit: i64,
-    ) -> Result<Vec<ReceivableOrder>> {
-        if !(1..=51).contains(&limit) {
-            return Err(Error::Invalid);
-        }
+        browse: &ListBrowse,
+    ) -> Result<ListPage<ReceivableOrder>> {
+        prepare(browse)?;
         if companies.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ListPage {
+                rows: vec![],
+                total: 0,
+            });
         }
         let client = db.get().await?;
         prove_companies_any(&**client, scope, companies, &[crate::RECEIVE_ORDERS, VIEW]).await?;
-        orders::receivable(&**client, scope, companies, &like_pattern(search), limit).await
+        orders::receivable(&**client, scope, companies, browse).await
     }
 
     /// Price agreements matching supplier name, supplier code or item

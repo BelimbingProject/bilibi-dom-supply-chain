@@ -1,37 +1,19 @@
-{# Bilimbi Receiving.Web.ReceiveLive. The line grid is part of the form, not a list. #}
 {%- import "components.html" as ui -%}
 {%- import "feedback.html" as feedback -%}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
-{% call ui::page(id="receiving-receive", variant=bilibi_ui::PageVariant::Detail) %}
+{% call ui::page(id="receiving-receive") %}
 {% call ui::header(actions=back) %}Receive goods{% endcall %}
 {%- if !can_manage %}
-<div class="mt-5">{{ forbidden }}</div>
-{%- else %}
-<div class="mt-5 space-y-5">
-{% call ui::card(id="order-picker-card", title="Purchase order") %}
-<div id="order-picker" class="p-4">
-{{ picker }}
-{%- if let Some(note) = note %}
-<div id="order-picker-empty" class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-{%- if !actions.is_empty() %}<div id="order-picker-actions" class="flex flex-wrap gap-2">{{ actions }}</div>{% endif %}
-<p class="text-sm text-ink-muted">{{ note }}</p>
-</div>
-{%- endif %}
-{%- if let Some(hidden) = hidden %}
-<p id="order-picker-more" class="mt-2 text-sm text-ink-muted">{{ hidden }}</p>
-{%- endif %}
-</div>
-{% endcall %}
-{%- if let Some(order) = order %}
-{% call ui::card(id="receipt-editor", title=format!("PO #{} · {}", order.order_number, order.supplier_name)) %}
+{{ forbidden }}
+{%- else if !editor.is_empty() %}
+{% call ui::card(id="receipt-editor", title=title) %}
 {{ editor }}
 {% endcall %}
-{%- endif %}
-{%- if !unavailable.is_empty() %}
-<div class="mt-5">{{ unavailable }}</div>
-{%- endif %}
-</div>
+{%- else %}
+{{ unavailable }}
+{{ search }}
+{% call ui::card(id="order-picker-card", inner_class="p-0") %}{{ orders }}{% endcall %}
 {%- endif %}
 {% endcall %}
 </div>
