@@ -17,6 +17,7 @@ use bilibi_currency::Currencies;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
+use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
@@ -259,6 +260,7 @@ pub(crate) fn bind(
     engine: Arc<Engine>,
     currencies: Arc<Currencies>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 ) -> bilibi_module_registry::Result<()> {
     let _ = BOUND.set(Bound {
         engine: engine.clone(),
@@ -270,6 +272,7 @@ pub(crate) fn bind(
         Arc::new(RequestApprovalOwner {
             currencies,
             authentication,
+            directory,
         }),
     )?;
     contracts::bind(engine)
@@ -278,6 +281,7 @@ pub(crate) fn bind(
 struct RequestApprovalOwner {
     currencies: Arc<Currencies>,
     authentication: Arc<Authentication>,
+    directory: Arc<PrincipalDirectory>,
 }
 
 fn capability(access: ApprovalAccess) -> &'static str {
@@ -416,6 +420,8 @@ fn build_subject(
     request: &Request,
     currency: String,
     kept: Option<String>,
+    lines: Vec<ApprovalSummary>,
+    requested_by: Option<String>,
 ) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
@@ -432,19 +438,25 @@ fn build_subject(
         .clone()
         .unwrap_or_else(|| DEFAULT_CATEGORY.to_owned());
     let total = request.estimated_total();
-    let mut summary = vec![
-        ApprovalSummary {
-            label: "Title".into(),
-            value: request.title.clone(),
-        },
-        ApprovalSummary {
-            label: "Amount".into(),
-            value: format!(
-                "{} {currency}",
-                bilibi_locale::money(total, request.minor_units)
-            ),
-        },
-    ];
+    let mut summary = Vec::new();
+    if let Some(requested_by) = requested_by {
+        summary.push(ApprovalSummary {
+            label: "Requested by".into(),
+            value: requested_by,
+        });
+    }
+    summary.extend(lines);
+    summary.push(ApprovalSummary {
+        label: "Title".into(),
+        value: request.title.clone(),
+    });
+    summary.push(ApprovalSummary {
+        label: "Amount".into(),
+        value: format!(
+            "{} {currency}",
+            bilibi_locale::money(total, request.minor_units)
+        ),
+    });
     if let Some(cat) = &request.category {
         summary.push(ApprovalSummary {
             label: "Category".into(),
@@ -478,6 +490,14 @@ fn build_subject(
         ),
         url: format!("/supply-chain/purchase-requests/{}", request.id),
         summary,
+    }
+}
+
+async fn holds_view(sql: &Transaction<'_>, scope: &Scope, company_id: i64) -> Result<bool> {
+    match bilibi_company::authorize_work_target(sql, scope, company_id, crate::VIEW).await {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden | Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -570,7 +590,27 @@ impl ApprovalAdapter for RequestApprovalOwner {
             .ok_or(Error::Invalid)?;
             crate::money::price_requests(sql, scope, std::slice::from_mut(&mut request)).await?;
             let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
-            Ok(build_subject(company_id, &request, currency, kept))
+            let requested_by = crate::approvals::lines::account_label(
+                &self.directory,
+                sql,
+                scope,
+                request.created_by_user_id,
+                request.created_by_impersonator_id,
+            )
+            .await;
+            let compare = matches!(access, ApprovalAccess::Read)
+                && holds_view(sql, scope, company_id).await?;
+            let lines =
+                crate::approvals::lines::request_lines(sql, scope, &request, &currency, compare)
+                    .await?;
+            Ok(build_subject(
+                company_id,
+                &request,
+                currency,
+                kept,
+                lines,
+                requested_by,
+            ))
         })
     }
 
@@ -620,7 +660,25 @@ impl ApprovalAdapter for RequestApprovalOwner {
             .ok_or(Error::Invalid)?;
             crate::money::price_requests(sql, &scope, std::slice::from_mut(&mut request)).await?;
             let kept = crate::money::kept_amount(sql, scope.tenant(), &request).await?;
-            Ok(build_subject(company_id, &request, currency, kept))
+            let requested_by = crate::approvals::lines::account_label(
+                &self.directory,
+                sql,
+                &scope,
+                request.created_by_user_id,
+                request.created_by_impersonator_id,
+            )
+            .await;
+            let lines =
+                crate::approvals::lines::request_lines(sql, &scope, &request, &currency, false)
+                    .await?;
+            Ok(build_subject(
+                company_id,
+                &request,
+                currency,
+                kept,
+                lines,
+                requested_by,
+            ))
         })
     }
 

@@ -473,47 +473,44 @@ fn capability(access: ApprovalAccess) -> &'static str {
     }
 }
 
-fn build_subject(company_id: i64, order: &Order, preparers: ApprovalIdentities) -> ApprovalSubject {
+fn build_subject(
+    company_id: i64,
+    order: &Order,
+    preparers: ApprovalIdentities,
+    lines: Vec<ApprovalSummary>,
+) -> ApprovalSubject {
     let supplier_name = order
         .supplier
         .as_ref()
         .map_or("Supplier", |s| s.name.as_str());
-    let formatted_total = format!(
-        "{} {}",
-        bilibi_locale::money(order.total, order.minor_units),
-        order.currency_code,
-    );
-    let mut summary = vec![
-        ApprovalSummary {
-            label: "Purchase order number".into(),
-            value: format!("#{}", order.order_number),
-        },
-        ApprovalSummary {
-            label: "Supplier".into(),
-            value: supplier_name.to_owned(),
-        },
-        ApprovalSummary {
-            label: "Amount".into(),
-            value: formatted_total,
-        },
-    ];
-    if let Some(reference) = &order.reference {
-        summary.push(ApprovalSummary {
-            label: "Supplier reference".into(),
-            value: reference.clone(),
-        });
-    }
-    if let Some(address) = &order.deliver_to {
-        summary.push(ApprovalSummary {
-            label: "Deliver to".into(),
-            value: address.clone(),
-        });
-    }
-    if let Some(expected_on) = &order.expected_on {
-        summary.push(ApprovalSummary {
-            label: "Expected delivery".into(),
-            value: expected_on.clone(),
-        });
+    let mut summary = vec![ApprovalSummary {
+        label: "Supplier".into(),
+        value: supplier_name.to_owned(),
+    }];
+    summary.extend(lines);
+    summary.push(ApprovalSummary {
+        label: "Purchase order number".into(),
+        value: format!("#{}", order.order_number),
+    });
+    summary.push(ApprovalSummary {
+        label: "Amount".into(),
+        value: format!(
+            "{} {}",
+            bilibi_locale::money(order.total, order.minor_units),
+            order.currency_code,
+        ),
+    });
+    for (label, value) in [
+        ("Supplier reference", &order.reference),
+        ("Deliver to", &order.deliver_to),
+        ("Expected delivery", &order.expected_on),
+    ] {
+        if let Some(value) = value {
+            summary.push(ApprovalSummary {
+                label: label.into(),
+                value: value.clone(),
+            });
+        }
     }
     if order.amendment_count > 0 {
         summary.push(ApprovalSummary {
@@ -591,6 +588,9 @@ impl ApprovalAdapter for OrderReviews {
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
             bilibi_company::authorize_work_target(sql, scope, company, capability(access)).await?;
+            if matches!(access, ApprovalAccess::Decide | ApprovalAccess::Delegate) {
+                bilibi_company::authorize_work_target(sql, scope, company, VIEW).await?;
+            }
             Ok(())
         })
     }
@@ -623,13 +623,26 @@ impl ApprovalAdapter for OrderReviews {
                 _ => {}
             }
             let preparers = preparers::round_preparers(sql, &order).await?;
-            let mut subject = build_subject(company_id, &order, preparers.accounts);
+            let lines = crate::approvals::lines::order_lines(sql, scope, &order).await?;
+            let mut subject = build_subject(company_id, &order, preparers.accounts, lines);
             if matches!(access, ApprovalAccess::Read) {
-                let prepared_by =
-                    preparers::resolve_actor(&self.directory, sql, scope, preparers.shown).await;
+                let prepared_by = crate::approvals::lines::account_label(
+                    &self.directory,
+                    sql,
+                    scope,
+                    preparers.shown.user_id,
+                    preparers.shown.impersonator_id,
+                )
+                .await;
                 if let Some(prepared_by) = prepared_by {
+                    let at = subject
+                        .summary
+                        .iter()
+                        .position(|fact| fact.label == "Purchase order number")
+                        .map(|index| index + 1)
+                        .unwrap_or(subject.summary.len());
                     subject.summary.insert(
-                        1,
+                        at,
                         ApprovalSummary {
                             label: "Prepared by".into(),
                             value: prepared_by,
@@ -677,13 +690,15 @@ impl ApprovalAdapter for OrderReviews {
     ) -> OwnerFuture<'a, ApprovalSubject> {
         Box::pin(async move {
             let company_id = subject_company(subject)?;
-            let mut order = unscoped_order(sql, scope.tenant(), company_id, subject.id)
+            let tenant = scope.tenant();
+            let mut order = unscoped_order(sql, tenant, company_id, subject.id)
                 .await?
                 .ok_or(Error::NotFound)?;
             let scope = self.authentication.for_system(sql, scope).await?;
             money::price_orders(sql, &scope, std::slice::from_mut(&mut order)).await?;
             let preparers = preparers::round_preparers(sql, &order).await?.accounts;
-            Ok(build_subject(company_id, &order, preparers))
+            let lines = crate::approvals::lines::order_lines(sql, &scope, &order).await?;
+            Ok(build_subject(company_id, &order, preparers, lines))
         })
     }
 

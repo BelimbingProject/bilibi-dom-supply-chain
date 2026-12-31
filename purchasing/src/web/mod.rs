@@ -12,6 +12,7 @@ mod calls;
 mod deliveries;
 mod delivery_detail;
 pub(crate) mod delivery_documents;
+mod item_fill;
 mod line_draft;
 mod line_editor;
 mod lists;

@@ -1,15 +1,12 @@
 use crate::{Order, OrderStatus};
 use bilibi_database::Result;
-use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
-use bilibi_tenancy::Scope;
 use bilibi_workflow::ApprovalIdentities;
-use std::collections::HashMap;
 use tokio_postgres::Transaction;
 
 #[derive(Clone, Copy)]
 pub(super) struct Actor {
-    user_id: i64,
-    impersonator_id: Option<i64>,
+    pub(super) user_id: i64,
+    pub(super) impersonator_id: Option<i64>,
 }
 
 pub(super) struct RoundPreparers {
@@ -162,41 +159,4 @@ pub(super) async fn round_preparers(
         accounts,
         shown: submission.or(amendment).unwrap_or(creator),
     })
-}
-
-pub(super) async fn resolve_actor(
-    directory: &PrincipalDirectory,
-    sql: &Transaction<'_>,
-    scope: &Scope,
-    actor: Actor,
-) -> Option<String> {
-    let user = PrincipalRef::new(PrincipalKind::User, actor.user_id).ok()?;
-    let impersonator = actor.impersonator_id.filter(|&id| id > 0).and_then(|id| {
-        PrincipalRef::new(PrincipalKind::User, id)
-            .ok()
-            .map(|principal| (id, principal))
-    });
-    let mut refs = vec![user];
-    if let Some((_, imp)) = impersonator.filter(|&(id, _)| id != actor.user_id) {
-        refs.push(imp);
-    }
-    let ranked = directory
-        .rank(sql, scope, &refs, &Query::default())
-        .await
-        .ok();
-    let label = |principal: PrincipalRef| {
-        ranked
-            .as_ref()
-            .map_or_else(|| principal.durable_label(), |names| names.label(principal))
-    };
-    let mut names = HashMap::new();
-    names.insert(actor.user_id, label(user));
-    if let Some((imp_id, imp)) = impersonator {
-        names.insert(imp_id, label(imp));
-    }
-    Some(crate::web::actor_label(
-        &names,
-        actor.user_id,
-        actor.impersonator_id,
-    ))
 }

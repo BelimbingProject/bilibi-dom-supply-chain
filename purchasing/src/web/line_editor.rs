@@ -97,6 +97,10 @@ impl LineEditor {
         }
     }
 
+    pub(super) fn rows(&self) -> &[u32] {
+        self.draft.rows()
+    }
+
     pub(super) fn name(&self, row: u32, field: &str) -> String {
         line_draft::name(self.kind.form, row, field)
     }

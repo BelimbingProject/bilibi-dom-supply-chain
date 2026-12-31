@@ -1,5 +1,6 @@
 //! Edit a draft purchase order on its record page using the shared line editor
 //! and the `supply_chain.purchasing.order.update` contract.
+use super::super::item_fill::{FillTarget, ItemFills};
 use super::super::line_editor::{refusal_text, LineEditor, LineKind};
 use super::super::orders::{
     draft_order_lines, paste_order_lines, take_order_lines, LineGuide, ORDER_LINE_FIELDS,
@@ -49,6 +50,7 @@ pub(super) struct DraftEditor {
     currency_combo: Combobox,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
+    item_fills: ItemFills,
     flash: Flash,
 }
 
@@ -127,8 +129,15 @@ impl DraftEditor {
             currency_combo,
             definitions,
             custom_controls: Vec::new(),
+            item_fills: ItemFills::default(),
             flash: Flash::default(),
         };
+        editor.item_fills.keep_saved(
+            &editor.lines,
+            &editor.form,
+            order.company_id,
+            order.supplier_id,
+        );
         editor.refresh(db, core, scope).await?;
         Ok(editor)
     }
@@ -156,6 +165,40 @@ impl DraftEditor {
         };
         self.custom_controls =
             crate::custom::controls(db, scope, "order", &self.form, &self.definitions).await?;
+        let company =
+            bilibi_party_ids::OrganisationId::new(self.company_id).map_err(|_| Error::Invalid)?;
+        let today =
+            bilibi_datetime::company_today(&**db.get().await?, scope, Some(company)).await?;
+        let supplier_id = self.selected_supplier().unwrap_or(0);
+        let suggestion = super::super::order_currency::suggest(
+            db,
+            scope,
+            &self.suppliers,
+            self.company_id,
+            self.selected_supplier(),
+        )
+        .await?;
+        self.item_fills
+            .prepare(
+                db,
+                scope,
+                FillTarget {
+                    company_id: self.company_id,
+                    supplier_id,
+                },
+                &self.lines,
+                &self.form,
+                "order[currency_code]",
+            )
+            .await?;
+        self.item_fills.apply(
+            &mut self.form,
+            &self.lines,
+            "order[currency_code]",
+            &suggestion.suggested,
+            &today.to_string(),
+            &self.agreements,
+        );
         Ok(())
     }
 
@@ -279,8 +322,7 @@ impl DraftEditor {
             render(&field("expected_on", "Expected delivery").kind(InputKind::Date))?,
         ];
         let today = today.to_string();
-        let item_ref_suggestions =
-            super::super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
+        let item_ref_suggestions = self.item_fills.suggestions(&self.agreements, &today);
         let lines = draft_order_lines(
             &self.lines,
             &self.form,
