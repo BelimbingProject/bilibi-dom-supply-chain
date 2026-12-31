@@ -123,12 +123,12 @@ impl ItemFills {
                 continue;
             }
             items
-                .entry(agreement.external_item_ref.to_lowercase())
+                .entry(usual::item_key(&agreement.external_item_ref))
                 .or_insert_with(|| agreement.external_item_ref.clone());
         }
         for recent in &self.suggestions {
             items
-                .entry(recent.item_ref.to_lowercase())
+                .entry(usual::item_key(&recent.item_ref))
                 .or_insert_with(|| recent.item_ref.clone());
         }
         items.into_values().collect()
@@ -176,7 +176,7 @@ impl ItemFills {
             owned_price: Option<String>,
         }
         let mut plans = Vec::new();
-        for row in present {
+        for &row in &present {
             let item_ref = editor
                 .value(form, row, "external_item_ref")
                 .trim()
@@ -189,7 +189,7 @@ impl ItemFills {
                 match self.rows.get(&row) {
                     None => (false, true, None, None, None),
                     Some(owned) => (
-                        !owned.item_ref.eq_ignore_ascii_case(&item_ref)
+                        usual::item_key(&owned.item_ref) != usual::item_key(&item_ref)
                             || owned.supplier_id != supplier_id,
                         false,
                         owned.description.clone(),
@@ -208,17 +208,28 @@ impl ItemFills {
             });
         }
 
-        let typed_price = plans.iter().any(|plan| {
-            let price = editor.value(form, plan.row, "unit_price");
-            !price.trim().is_empty() && plan.owned_price.as_ref() != Some(&price)
+        let typed_price = present.iter().any(|&row| {
+            let price = editor.value(form, row, "unit_price");
+            if price.trim().is_empty() {
+                return false;
+            }
+            let owned = plans
+                .iter()
+                .find(|plan| plan.row == row)
+                .and_then(|plan| plan.owned_price.as_deref());
+            owned != Some(price.as_str())
         });
-        let seek_currency =
-            current_currency.is_empty() || plans.iter().any(|plan| plan.switched || plan.fresh);
+        let any_priced = present
+            .iter()
+            .any(|&row| !editor.value(form, row, "unit_price").trim().is_empty());
+        let seek_currency = current_currency.is_empty()
+            || !any_priced
+            || plans.iter().any(|plan| plan.switched || plan.fresh);
         let mut pricing_currency = current_currency.clone();
         let mut currency_from_item = false;
         if may_replace_currency && !typed_price && seek_currency {
             for plan in &plans {
-                if !(current_currency.is_empty() || plan.switched || plan.fresh) {
+                if !(current_currency.is_empty() || !any_priced || plan.switched || plan.fresh) {
                     continue;
                 }
                 let preferred = if current_currency.is_empty() {
@@ -603,6 +614,156 @@ mod tests {
             form.get(&editor.name(row, "unit_price"))
                 .map(String::as_str),
             Some("4")
+        );
+    }
+
+    #[test]
+    fn a_custom_line_price_locks_the_order_currency() {
+        let mut editor = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        editor.load(&mut form, 2, |index, put| {
+            if index == 0 {
+                put("description", "Custom fabrication".into());
+                put("unit_price", "500".into());
+            } else {
+                put("external_item_ref", "BOLT".into());
+            }
+        });
+        form.insert("order[currency_code]".into(), "EUR".into());
+        let mut fills = fills(recent("BOLT", "Hex bolt", "kg", "6.50", "USD"));
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            &[],
+        );
+        let second = editor.rows()[1];
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("EUR")
+        );
+        assert_eq!(
+            form.get(&editor.name(second, "description"))
+                .map(String::as_str),
+            Some("Hex bolt")
+        );
+        assert_eq!(
+            form.get(&editor.name(second, "unit_price"))
+                .map(String::as_str),
+            None
+        );
+    }
+
+    #[test]
+    fn entering_a_qualifying_quantity_after_the_item_fills_tier_currency_and_price() {
+        let (editor, mut form) = editor("BOLT");
+        form.insert("order[currency_code]".into(), "EUR".into());
+        let mut fills = ItemFills {
+            loaded_supplier: 7,
+            loaded_company: 3,
+            ..ItemFills::default()
+        };
+        let tier = PriceAgreement {
+            id: 2,
+            min_quantity: Decimal::from(10),
+            unit_price: Decimal::from(4),
+            ..shelf_copy()
+        };
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            std::slice::from_ref(&tier),
+        );
+        let row = editor.rows()[0];
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("EUR")
+        );
+        assert_eq!(
+            form.get(&editor.name(row, "unit_price"))
+                .map(String::as_str),
+            None
+        );
+        form.insert(editor.name(row, "quantity"), "10".into());
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            &[tier],
+        );
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("USD")
+        );
+        assert_eq!(
+            form.get(&editor.name(row, "unit_price"))
+                .map(String::as_str),
+            Some("4")
+        );
+    }
+
+    #[test]
+    fn two_items_in_different_currencies_do_not_oscillate_on_refresh() {
+        let mut editor = LineEditor::new(&KIND);
+        let mut form = HashMap::new();
+        editor.load(&mut form, 1, |_, put| {
+            put("external_item_ref", "BOLT".into());
+        });
+        form.insert("order[currency_code]".into(), "EUR".into());
+        let mut fills = ItemFills {
+            loaded_supplier: 7,
+            loaded_company: 3,
+            matched: vec![
+                recent("BOLT", "Hex bolt", "kg", "5", "USD"),
+                recent("NUT", "Hex nut", "kg", "10", "GBP"),
+            ],
+            ..ItemFills::default()
+        };
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            &[],
+        );
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("USD")
+        );
+        editor.add().unwrap();
+        let second = editor.rows()[1];
+        form.insert(editor.name(second, "external_item_ref"), "NUT".into());
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            &[],
+        );
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("GBP")
+        );
+        fills.apply(
+            &mut form,
+            &editor,
+            "order[currency_code]",
+            "EUR",
+            "2026-06-01",
+            &[],
+        );
+        assert_eq!(
+            form.get("order[currency_code]").map(String::as_str),
+            Some("GBP")
         );
     }
 

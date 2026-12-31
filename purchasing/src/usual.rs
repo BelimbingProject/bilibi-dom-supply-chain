@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-/// The latest non-draft line a supplier sold for one item.
+/// The latest approved-or-later line a supplier sold for one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecentItem {
     pub(crate) item_ref: String,
@@ -22,6 +22,7 @@ pub(crate) struct RecentItem {
 pub(crate) struct EarlierPrice {
     pub(crate) unit_price: Decimal,
     pub(crate) currency_code: String,
+    pub(crate) minor_units: u32,
     pub(crate) unit: String,
     pub(crate) supplier_name: String,
     pub(crate) same_supplier: bool,
@@ -56,10 +57,7 @@ pub(crate) fn agreement_live(agreement: &PriceAgreement, today: &str) -> bool {
 }
 
 fn same_item(agreement: &PriceAgreement, item_ref: &str) -> bool {
-    agreement
-        .external_item_ref
-        .trim()
-        .eq_ignore_ascii_case(item_ref.trim())
+    item_key(&agreement.external_item_ref) == item_key(item_ref)
 }
 
 /// The active agreement with the greatest minimum at or below `quantity`, then
@@ -254,16 +252,16 @@ fn keys(refs: &[String]) -> Vec<String> {
 
 const RECENT_SQL: &str = "\
 SELECT item_ref, description, unit, unit_price, currency_code FROM (
-  SELECT DISTINCT ON (lower(btrim(l.external_item_ref)))
-    btrim(l.external_item_ref) AS item_ref, l.description, l.unit, l.unit_price, o.currency_code, o.id AS order_id
+  SELECT DISTINCT ON (lower(l.external_item_ref))
+    l.external_item_ref AS item_ref, l.description, l.unit, l.unit_price, o.currency_code, o.id AS order_id
   FROM supply_chain_purchasing_order_lines l
   JOIN supply_chain_purchasing_orders o
     ON o.tenant_id = l.tenant_id AND o.company_id = l.company_id AND o.id = l.order_id
   WHERE l.tenant_id = $1 AND l.company_id = $2 AND o.supplier_id = $3
     AND l.superseded_by_amendment_id IS NULL
-    AND l.external_item_ref IS NOT NULL AND btrim(l.external_item_ref) <> ''
-    AND o.status NOT IN ('draft', 'cancelled')
-  ORDER BY lower(btrim(l.external_item_ref)), o.id DESC, l.id DESC
+    AND l.external_item_ref IS NOT NULL AND l.external_item_ref <> ''
+    AND o.status IN ('approved', 'sent', 'partially_received', 'closed')
+  ORDER BY lower(l.external_item_ref), o.id DESC, l.id DESC
 ) latest ORDER BY order_id DESC LIMIT 50";
 
 /// The fifty most recent distinct items this supplier has on a real order.
@@ -283,17 +281,17 @@ pub(crate) async fn recent_suggestions(
 }
 
 const NAMED_SQL: &str = "\
-SELECT DISTINCT ON (lower(btrim(l.external_item_ref)))
-  btrim(l.external_item_ref), l.description, l.unit, l.unit_price, o.currency_code
+SELECT DISTINCT ON (lower(l.external_item_ref))
+  l.external_item_ref, l.description, l.unit, l.unit_price, o.currency_code
 FROM supply_chain_purchasing_order_lines l
 JOIN supply_chain_purchasing_orders o
   ON o.tenant_id = l.tenant_id AND o.company_id = l.company_id AND o.id = l.order_id
 WHERE l.tenant_id = $1 AND l.company_id = $2 AND o.supplier_id = $3
   AND l.superseded_by_amendment_id IS NULL
-  AND l.external_item_ref IS NOT NULL AND btrim(l.external_item_ref) <> ''
-  AND o.status NOT IN ('draft', 'cancelled')
-  AND lower(btrim(l.external_item_ref)) = ANY($4::text[])
-ORDER BY lower(btrim(l.external_item_ref)), o.id DESC, l.id DESC";
+  AND l.external_item_ref IS NOT NULL AND l.external_item_ref <> ''
+  AND o.status IN ('approved', 'sent', 'partially_received', 'closed')
+  AND lower(l.external_item_ref) = ANY($4::text[])
+ORDER BY lower(l.external_item_ref), o.id DESC, l.id DESC";
 
 /// The latest line for each of `refs`, including an item outside the suggestion list.
 pub(crate) async fn items_named(
@@ -314,20 +312,33 @@ pub(crate) async fn items_named(
 }
 
 const SUPERSEDED_SQL: &str = "\
-SELECT DISTINCT ON (lower(btrim(l.external_item_ref)))
-  btrim(l.external_item_ref), l.unit_price, l.unit, o.currency_code
+SELECT DISTINCT ON (lower(l.external_item_ref))
+  l.external_item_ref, l.unit_price, l.unit, o.currency_code
 FROM supply_chain_purchasing_order_lines l
 JOIN supply_chain_purchasing_orders o
   ON o.tenant_id = l.tenant_id AND o.company_id = l.company_id AND o.id = l.order_id
+JOIN supply_chain_purchasing_order_amendments s
+  ON s.tenant_id = l.tenant_id AND s.company_id = l.company_id
+ AND s.order_id = l.order_id AND s.id = l.superseded_by_amendment_id
 WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.order_id = $3
   AND l.superseded_by_amendment_id IS NOT NULL
-  AND l.external_item_ref IS NOT NULL AND btrim(l.external_item_ref) <> ''
-  AND lower(btrim(l.external_item_ref)) = ANY($4::text[])
-ORDER BY lower(btrim(l.external_item_ref)), l.id DESC";
+  AND l.external_item_ref IS NOT NULL AND l.external_item_ref <> ''
+  AND lower(l.external_item_ref) = ANY($4::text[])
+  AND (
+    l.amendment_id IS NULL
+    OR (
+      SELECT e.to_status
+      FROM supply_chain_purchasing_order_events e
+      WHERE e.tenant_id = l.tenant_id AND e.company_id = l.company_id
+        AND e.order_id = l.order_id AND e.occurred_at < s.occurred_at
+      ORDER BY e.id DESC LIMIT 1
+    ) IN ('approved', 'sent')
+  )
+ORDER BY lower(l.external_item_ref), l.id DESC";
 
 const EARLIER_SQL: &str = "\
-SELECT DISTINCT ON (lower(btrim(l.external_item_ref)))
-  btrim(l.external_item_ref), l.unit_price, l.unit, o.currency_code, s.name,
+SELECT DISTINCT ON (lower(l.external_item_ref))
+  l.external_item_ref, l.unit_price, l.unit, o.currency_code, s.name,
   (o.supplier_id = $5) AS same_supplier
 FROM supply_chain_purchasing_order_lines l
 JOIN supply_chain_purchasing_orders o
@@ -336,11 +347,11 @@ JOIN supply_chain_purchasing_suppliers s
   ON s.tenant_id = o.tenant_id AND s.company_id = o.company_id AND s.id = o.supplier_id
 WHERE l.tenant_id = $1 AND l.company_id = $2
   AND l.superseded_by_amendment_id IS NULL
-  AND l.external_item_ref IS NOT NULL AND btrim(l.external_item_ref) <> ''
-  AND o.status NOT IN ('draft', 'cancelled')
+  AND l.external_item_ref IS NOT NULL AND l.external_item_ref <> ''
+  AND o.status IN ('approved', 'sent', 'partially_received', 'closed')
   AND ($4::bigint IS NULL OR o.id <> $4)
-  AND lower(btrim(l.external_item_ref)) = ANY($3::text[])
-ORDER BY lower(btrim(l.external_item_ref)),
+  AND lower(l.external_item_ref) = ANY($3::text[])
+ORDER BY lower(l.external_item_ref),
   CASE WHEN $5 > 0 AND o.supplier_id = $5 THEN 0 ELSE 1 END,
   o.id DESC, l.id DESC";
 
@@ -352,8 +363,8 @@ fn remember(map: &mut HashMap<String, EarlierPrice>, item: String, price: Earlie
     map.insert(key, price);
 }
 
-/// Previous price of each item. A changed order prefers its own superseded
-/// line; otherwise the latest other real order, this supplier first.
+/// Previous price of each item. A changed order prefers its own last approved
+/// superseded line; otherwise the latest other approved order, this supplier first.
 pub(crate) async fn earlier_prices(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -380,6 +391,7 @@ pub(crate) async fn earlier_prices(
                     unit_price: row.try_get(1)?,
                     unit: row.try_get(2)?,
                     currency_code: row.try_get(3)?,
+                    minor_units: crate::money::DEFAULT_MINOR_UNITS,
                     supplier_name: String::new(),
                     same_supplier: true,
                 },
@@ -401,6 +413,7 @@ pub(crate) async fn earlier_prices(
                 unit_price: row.try_get(1)?,
                 unit: row.try_get(2)?,
                 currency_code: row.try_get(3)?,
+                minor_units: crate::money::DEFAULT_MINOR_UNITS,
                 supplier_name: row.try_get(4)?,
                 same_supplier: row.try_get(5)?,
             },
@@ -527,5 +540,33 @@ mod tests {
             Some(Decimal::from_str_exact("6.50").unwrap())
         );
         assert_eq!(usual.currency_code.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn unicode_item_references_match_agreements_case_insensitively() {
+        let agreements = vec![agreement(1, "ÉCROU-10", "EUR", "0", "3.25", "2026-01-01")];
+        assert!(matching_agreement(
+            &agreements,
+            "EUR",
+            "écrou-10",
+            Decimal::from(2),
+            "2026-06-01",
+        )
+        .is_some());
+        assert!(shelf_agreement(&agreements, "EUR", "écrou-10", "2026-06-01").is_some());
+        let usual = usual_item(
+            "écrou-10",
+            None,
+            Some("EUR"),
+            false,
+            "2026-06-01",
+            &agreements,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            usual.unit_price,
+            Some(Decimal::from_str_exact("3.25").unwrap())
+        );
     }
 }

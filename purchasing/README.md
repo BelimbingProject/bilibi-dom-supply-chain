@@ -519,8 +519,9 @@ bell list; Workflow **Approvals** is the single inbox whenever a company
 publishes an approval rule. The approval summary for a purchase request or a
 purchase order leads with who it is for: the supplier, or the person who
 requested it. Each line is labeled Line 1, Line 2, and so on. The text names
-the item and its reference, the quantity, the unit, the unit price and the
-last unit price with its unit, above the amount.
+the item and its reference, the quantity, the unit, the unit price and, when
+the reader holds `supply-chain.purchasing.view`, the last unit price with its
+unit, above the amount.
 
 ## Orders already partly billed
 

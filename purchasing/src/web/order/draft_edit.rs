@@ -131,6 +131,9 @@ impl DraftEditor {
             item_fills: super::super::item_fill::ItemFills::default(),
             flash: Flash::default(),
         };
+        editor
+            .item_fills
+            .keep_saved(&editor.lines, &editor.form, order.supplier_id);
         editor.refresh(db, core, scope).await?;
         Ok(editor)
     }
@@ -181,8 +184,6 @@ impl DraftEditor {
                 &self.form,
             )
             .await?;
-        self.item_fills
-            .keep_saved(&self.lines, &self.form, supplier_id);
         self.item_fills.apply(
             &mut self.form,
             &self.lines,

@@ -493,6 +493,14 @@ fn build_subject(
     }
 }
 
+async fn holds_view(sql: &Transaction<'_>, scope: &Scope, company_id: i64) -> Result<bool> {
+    match bilibi_company::authorize_work_target(sql, scope, company_id, crate::VIEW).await {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden | Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl RequestApprovalOwner {
     async fn reaches(
         &self,
@@ -590,8 +598,10 @@ impl ApprovalAdapter for RequestApprovalOwner {
                 request.created_by_impersonator_id,
             )
             .await;
+            let compare = matches!(access, ApprovalAccess::Read)
+                && holds_view(sql, scope, company_id).await?;
             let lines =
-                crate::approval_lines::request_lines(sql, scope.tenant(), &request, &currency)
+                crate::approval_lines::request_lines(sql, scope, &request, &currency, compare)
                     .await?;
             Ok(build_subject(
                 company_id,
@@ -659,7 +669,7 @@ impl ApprovalAdapter for RequestApprovalOwner {
             )
             .await;
             let lines =
-                crate::approval_lines::request_lines(sql, scope.tenant(), &request, &currency)
+                crate::approval_lines::request_lines(sql, &scope, &request, &currency, false)
                     .await?;
             Ok(build_subject(
                 company_id,

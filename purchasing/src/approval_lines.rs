@@ -22,58 +22,6 @@ struct ComparedLine {
     minor_units: u32,
 }
 
-const RESERVED: &[&str] = &[
-    "Supplier",
-    "Purchase order number",
-    "Amount",
-    "Supplier reference",
-    "Deliver to",
-    "Expected delivery",
-    "Amendment",
-    "Prepared by",
-    "Requested by",
-    "Title",
-    "Category",
-    "Needed by",
-    "More lines",
-];
-
-fn clip_label(value: &str) -> String {
-    let cleaned: String = value
-        .chars()
-        .filter(|ch| *ch != '\n' && *ch != '\r' && *ch != '\0')
-        .collect();
-    let mut out = String::new();
-    for ch in cleaned.trim().chars() {
-        if out.len() + ch.len_utf8() > 255 {
-            break;
-        }
-        out.push(ch);
-    }
-    out.trim().to_owned()
-}
-
-fn take_label(label: String, seen: &mut HashMap<String, u32>) -> String {
-    if !seen.contains_key(&label) {
-        seen.insert(label.clone(), 1);
-        return label;
-    }
-    for number in 2..1000 {
-        let candidate = clip_label(&format!("{label} ({number})"));
-        if !candidate.is_empty() && !seen.contains_key(&candidate) {
-            seen.insert(candidate.clone(), 1);
-            return candidate;
-        }
-    }
-    let fallback = clip_label(&format!("Item {}", seen.len()));
-    seen.insert(fallback.clone(), 1);
-    fallback
-}
-
-fn line_label(index: usize, seen: &mut HashMap<String, u32>) -> String {
-    take_label(format!("Line {}", index + 1), seen)
-}
-
 fn item_heading(line: &ComparedLine) -> String {
     let name = plain(line.description.trim());
     let item = line
@@ -116,9 +64,9 @@ fn comparison(line: &ComparedLine, earlier: Option<&EarlierPrice>) -> String {
     let Some(earlier) = earlier else {
         return " No earlier order.".into();
     };
-    let last = bilibi_locale::unit_price(earlier.unit_price, line.minor_units);
+    let last = bilibi_locale::unit_price(earlier.unit_price, earlier.minor_units);
     let currency = earlier.currency_code.to_ascii_uppercase();
-    let same_unit = line.unit.trim().eq_ignore_ascii_case(earlier.unit.trim());
+    let same_unit = line.unit.trim().to_lowercase() == earlier.unit.trim().to_lowercase();
     let same_currency = line.currency.eq_ignore_ascii_case(&earlier.currency_code);
     // Name the unit. A bare amount is easy to read as the previous total.
     let priced = |unit: &str| {
@@ -165,8 +113,8 @@ fn cap_value(mut text: String) -> String {
     text
 }
 
-fn line_value(line: &ComparedLine, earlier: &HashMap<String, EarlierPrice>) -> String {
-    let quantity = line.quantity.normalize().to_string();
+fn line_value(line: &ComparedLine, earlier: Option<&HashMap<String, EarlierPrice>>) -> String {
+    let quantity = bilibi_locale::quantity(line.quantity);
     let unit = line.unit.trim();
     let body = if let Some(price) = line.unit_price {
         let shown = bilibi_locale::unit_price(price, line.minor_units);
@@ -181,48 +129,66 @@ fn line_value(line: &ComparedLine, earlier: &HashMap<String, EarlierPrice>) -> S
     } else {
         format!("{quantity} {unit}")
     };
-    let previous = line
-        .item_ref
-        .as_deref()
-        .map(usual::item_key)
-        .filter(|key| !key.is_empty())
-        .and_then(|key| earlier.get(&key));
-    cap_value(format!(
-        "{}{body}.{}",
-        item_heading(line),
-        comparison(line, previous)
-    ))
+    let compared = match earlier {
+        Some(earlier) => {
+            let previous = line
+                .item_ref
+                .as_deref()
+                .map(usual::item_key)
+                .filter(|key| !key.is_empty())
+                .and_then(|key| earlier.get(&key));
+            comparison(line, previous)
+        }
+        None => String::new(),
+    };
+    cap_value(format!("{}{body}.{compared}", item_heading(line)))
 }
 
 fn line_facts(
     lines: &[ComparedLine],
-    earlier: &HashMap<String, EarlierPrice>,
+    earlier: Option<&HashMap<String, EarlierPrice>>,
+    noun: &str,
 ) -> Vec<ApprovalSummary> {
-    let mut seen: HashMap<String, u32> = RESERVED
-        .iter()
-        .map(|label| ((*label).to_owned(), 1))
-        .collect();
     let mut facts = Vec::new();
     for (index, line) in lines.iter().take(LINE_BUDGET).enumerate() {
         facts.push(ApprovalSummary {
-            label: line_label(index, &mut seen),
+            label: format!("Line {}", index + 1),
             value: line_value(line, earlier),
         });
     }
     let more = lines.len().saturating_sub(LINE_BUDGET);
     if more > 0 {
-        // Reserved before the lines, so a line cannot take this label.
         facts.push(ApprovalSummary {
             label: "More lines".into(),
-            value: format!("{more} more on the order."),
+            value: format!(
+                "{} more on the {noun}.",
+                bilibi_locale::quantity(Decimal::from(more))
+            ),
         });
     }
     facts
 }
 
+async fn load_earlier(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    order_id: Option<i64>,
+    supplier_id: i64,
+    refs: &[String],
+) -> Result<HashMap<String, EarlierPrice>> {
+    let mut earlier =
+        usual::earlier_prices(sql, scope.tenant(), company_id, order_id, supplier_id, refs).await?;
+    let mut units = crate::money::MinorUnits::default();
+    for price in earlier.values_mut() {
+        price.minor_units = units.of(sql, scope, &price.currency_code).await?;
+    }
+    Ok(earlier)
+}
+
 pub(crate) async fn order_lines(
     sql: &Transaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     order: &Order,
 ) -> Result<Vec<ApprovalSummary>> {
     let current: Vec<&crate::OrderLine> = order
@@ -234,9 +200,9 @@ pub(crate) async fn order_lines(
         .iter()
         .filter_map(|line| line.external_item_ref.clone())
         .collect();
-    let earlier = usual::earlier_prices(
+    let earlier = load_earlier(
         sql,
-        tenant,
+        scope,
         order.company_id,
         Some(order.id),
         order.supplier_id,
@@ -255,21 +221,26 @@ pub(crate) async fn order_lines(
             minor_units: order.minor_units,
         })
         .collect::<Vec<_>>();
-    Ok(line_facts(&compared, &earlier))
+    Ok(line_facts(&compared, Some(&earlier), "order"))
 }
 
 pub(crate) async fn request_lines(
     sql: &Transaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     request: &Request,
     currency: &str,
+    compare: bool,
 ) -> Result<Vec<ApprovalSummary>> {
-    let refs: Vec<String> = request
-        .lines
-        .iter()
-        .filter_map(|line| line.external_item_ref.clone())
-        .collect();
-    let earlier = usual::earlier_prices(sql, tenant, request.company_id, None, 0, &refs).await?;
+    let earlier = if compare {
+        let refs: Vec<String> = request
+            .lines
+            .iter()
+            .filter_map(|line| line.external_item_ref.clone())
+            .collect();
+        Some(load_earlier(sql, scope, request.company_id, None, 0, &refs).await?)
+    } else {
+        None
+    };
     let compared = request
         .lines
         .iter()
@@ -283,7 +254,7 @@ pub(crate) async fn request_lines(
             minor_units: request.minor_units,
         })
         .collect::<Vec<_>>();
-    Ok(line_facts(&compared, &earlier))
+    Ok(line_facts(&compared, earlier.as_ref(), "request"))
 }
 
 /// The name shown for the person who asked. None when there is no account.
@@ -348,6 +319,7 @@ mod tests {
     fn earlier(
         price: &str,
         currency: &str,
+        minor_units: u32,
         unit: &str,
         supplier: &str,
         same: bool,
@@ -355,6 +327,7 @@ mod tests {
         EarlierPrice {
             unit_price: Decimal::from_str_exact(price).unwrap(),
             currency_code: currency.into(),
+            minor_units,
             unit: unit.into(),
             supplier_name: supplier.into(),
             same_supplier: same,
@@ -365,8 +338,8 @@ mod tests {
     fn a_line_says_what_changed_since_last_time() {
         let lines = vec![line("Hex bolt", Some("BOLT"), "10", Some("4"))];
         let mut earlier_prices = HashMap::new();
-        earlier_prices.insert("bolt".into(), earlier("5", "USD", "kg", "", true));
-        let facts = line_facts(&lines, &earlier_prices);
+        earlier_prices.insert("bolt".into(), earlier("5", "USD", 2, "kg", "", true));
+        let facts = line_facts(&lines, Some(&earlier_prices), "order");
         assert_eq!(facts[0].label, "Line 1");
         assert_eq!(
             facts[0].value,
@@ -377,15 +350,15 @@ mod tests {
     #[test]
     fn the_last_unit_price_names_its_unit() {
         let mut earlier_prices = HashMap::new();
-        earlier_prices.insert("bolt".into(), earlier("5", "USD", "kg", "", true));
+        earlier_prices.insert("bolt".into(), earlier("5", "USD", 2, "kg", "", true));
         let same = vec![line("Hex bolt", Some("BOLT"), "10", Some("5"))];
-        let facts = line_facts(&same, &earlier_prices);
+        let facts = line_facts(&same, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
             "Hex bolt (BOLT). 10 kg at 5.00 USD per kg. Same unit price as last time."
         );
         let up = vec![line("Hex bolt", Some("BOLT"), "10", Some("8"))];
-        let facts = line_facts(&up, &earlier_prices);
+        let facts = line_facts(&up, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
             "Hex bolt (BOLT). 10 kg at 8.00 USD per kg. Up from 5.00 USD per kg."
@@ -398,9 +371,9 @@ mod tests {
         let mut earlier_prices = HashMap::new();
         earlier_prices.insert(
             "bolt".into(),
-            earlier("3", "EUR", "box", "North Mill", false),
+            earlier("3", "EUR", 2, "box", "North Mill", false),
         );
-        let facts = line_facts(&lines, &earlier_prices);
+        let facts = line_facts(&lines, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
             "Hex bolt (BOLT). 2 kg at 4.00 USD per kg. Last time 3.00 EUR per box. Last supplier North Mill."
@@ -408,9 +381,40 @@ mod tests {
     }
 
     #[test]
+    fn earlier_price_uses_its_own_currency_decimals() {
+        let mut jpy_line = line("Hex bolt", Some("BOLT"), "10000", Some("500"));
+        jpy_line.currency = "JPY".into();
+        jpy_line.minor_units = 0;
+        let mut earlier_usd = HashMap::new();
+        earlier_usd.insert("bolt".into(), earlier("5", "USD", 2, "kg", "", true));
+        let facts = line_facts(&[jpy_line], Some(&earlier_usd), "order");
+        assert_eq!(
+            facts[0].value,
+            "Hex bolt (BOLT). 10,000 kg at 500 JPY per kg. Last time 5.00 USD per kg."
+        );
+
+        let usd_line = line("Hex bolt", Some("BOLT"), "10", Some("5"));
+        let mut earlier_jpy = HashMap::new();
+        earlier_jpy.insert("bolt".into(), earlier("500", "JPY", 0, "kg", "", true));
+        let facts = line_facts(&[usd_line], Some(&earlier_jpy), "order");
+        assert_eq!(
+            facts[0].value,
+            "Hex bolt (BOLT). 10 kg at 5.00 USD per kg. Last time 500 JPY per kg."
+        );
+    }
+
+    #[test]
+    fn withheld_comparison_omits_prior_order_and_supplier() {
+        let lines = vec![line("Hex bolt", Some("BOLT"), "10", Some("4"))];
+        let facts = line_facts(&lines, None, "request");
+        assert_eq!(facts[0].label, "Line 1");
+        assert_eq!(facts[0].value, "Hex bolt (BOLT). 10 kg at 4.00 USD per kg.");
+    }
+
+    #[test]
     fn no_item_reference_skips_the_comparison() {
         let lines = vec![line("Tape", None, "1", Some("2"))];
-        let facts = line_facts(&lines, &HashMap::new());
+        let facts = line_facts(&lines, Some(&HashMap::new()), "order");
         assert_eq!(facts[0].label, "Line 1");
         assert_eq!(facts[0].value, "Tape. 1 kg at 2.00 USD per kg.");
     }
@@ -420,16 +424,19 @@ mod tests {
         let lines: Vec<_> = (0..25)
             .map(|n| line(&format!("Item {n}"), Some("X"), "1", Some("1")))
             .collect();
-        let facts = line_facts(&lines, &HashMap::new());
-        assert_eq!(facts.len(), 21);
-        assert_eq!(facts[20].label, "More lines");
-        assert_eq!(facts[20].value, "5 more on the order.");
+        let order_facts = line_facts(&lines, Some(&HashMap::new()), "order");
+        assert_eq!(order_facts.len(), 21);
+        assert_eq!(order_facts[20].label, "More lines");
+        assert_eq!(order_facts[20].value, "5 more on the order.");
+        let request_facts = line_facts(&lines, None, "request");
+        assert_eq!(request_facts[20].label, "More lines");
+        assert_eq!(request_facts[20].value, "5 more on the request.");
     }
 
     #[test]
     fn a_header_word_does_not_become_a_second_amount() {
         let lines = vec![line("Amount", Some("AMT"), "1", Some("1"))];
-        let facts = line_facts(&lines, &HashMap::new());
+        let facts = line_facts(&lines, Some(&HashMap::new()), "order");
         assert_eq!(facts[0].label, "Line 1");
         assert_eq!(
             facts[0].value,
