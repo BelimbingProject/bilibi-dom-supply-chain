@@ -69,9 +69,7 @@ pub(crate) fn matching_agreement<'a>(
     quantity: Decimal,
     today: &str,
 ) -> Option<&'a PriceAgreement> {
-    let Some(currency) = valid_currency(currency) else {
-        return None;
-    };
+    let currency = valid_currency(currency)?;
     if item_ref.trim().is_empty() || quantity <= Decimal::ZERO {
         return None;
     }
@@ -100,9 +98,7 @@ pub(crate) fn shelf_agreement<'a>(
     item_ref: &str,
     today: &str,
 ) -> Option<&'a PriceAgreement> {
-    let Some(currency) = valid_currency(currency) else {
-        return None;
-    };
+    let currency = valid_currency(currency)?;
     if item_ref.trim().is_empty() {
         return None;
     }
