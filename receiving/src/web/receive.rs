@@ -97,6 +97,7 @@ pub(super) struct Receive {
 }
 impl Receive {
     pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
+        // no table: reads Purchasing's receivable summary, not full order rows
         let mut columns =
             ListColumns::mount(TABLE, columns(FIELDS, &[])).map_err(|_| Error::Internal)?;
         columns.from_params(query);
