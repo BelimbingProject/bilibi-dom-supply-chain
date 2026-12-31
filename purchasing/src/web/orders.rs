@@ -325,7 +325,6 @@ impl Orders {
                 if previous.as_deref() != self.form.get("order[company_id]").map(String::as_str) {
                     self.form.remove("order[supplier_id]");
                     self.form.retain(|key, _| !key.contains("[tax_code_id]"));
-                    self.item_fills.clear();
                 }
             }
             "add_order_line" | "remove_order_line" | "paste_order_lines" => {

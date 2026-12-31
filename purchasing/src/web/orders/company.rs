@@ -100,7 +100,15 @@ impl Orders {
             .filter(|id| *id > 0 && self.suppliers.iter().any(|supplier| supplier.id == *id))
             .unwrap_or(0);
         self.item_fills
-            .prepare(db, scope, company_id, supplier_id, &self.lines, &self.form)
+            .prepare(
+                db,
+                scope,
+                company_id,
+                supplier_id,
+                &self.lines,
+                &self.form,
+                "order[currency_code]",
+            )
             .await?;
         let today = self.today.to_string();
         self.item_fills.apply(

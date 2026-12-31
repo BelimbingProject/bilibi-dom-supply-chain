@@ -131,9 +131,12 @@ impl DraftEditor {
             item_fills: super::super::item_fill::ItemFills::default(),
             flash: Flash::default(),
         };
-        editor
-            .item_fills
-            .keep_saved(&editor.lines, &editor.form, order.supplier_id);
+        editor.item_fills.keep_saved(
+            &editor.lines,
+            &editor.form,
+            order.company_id,
+            order.supplier_id,
+        );
         editor.refresh(db, core, scope).await?;
         Ok(editor)
     }
@@ -182,6 +185,7 @@ impl DraftEditor {
                 supplier_id,
                 &self.lines,
                 &self.form,
+                "order[currency_code]",
             )
             .await?;
         self.item_fills.apply(
