@@ -216,7 +216,7 @@ impl Default for NewSupplier {
 /// A change to a supplier's details or `active` flag (Bilimbi
 /// `update_changeset/2`): only the fields given change, and its code never
 /// does. A blank optional text clears it; the name stays required.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SupplierChanges {
     pub name: Option<String>,
     pub contact_name: Option<String>,
@@ -651,6 +651,7 @@ impl Purchasing {
     /// Changes a supplier's details or `active` flag, or links its missing Core
     /// party; its code never changes. Linking sends the party to its open orders.
     /// An inactive supplier takes no new orders; its orders and history stay.
+    /// A change that asks only for the `active` it already has is refused.
     /// Capability [`MANAGE_SUPPLIERS`].
     pub async fn update_supplier(
         &self,

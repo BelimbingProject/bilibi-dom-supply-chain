@@ -9,6 +9,11 @@ pub enum Refusal {
     /// The input broke a rule; one message per field (an invalid changeset).
     Invalid(Vec<FieldError>),
     SupplierNotFound,
+    /// The write asks only for the `active` state the supplier already has.
+    SupplierUnchanged {
+        code: String,
+        active: bool,
+    },
     /// The order names a supplier that has been deactivated.
     SupplierInactive,
     SupplierEmail,
@@ -70,6 +75,10 @@ impl Refusal {
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::SupplierNotFound => "That supplier is no longer available.".into(),
+            Self::SupplierUnchanged { code, active } => format!(
+                "Supplier {code} is already {}.",
+                if *active { "active" } else { "inactive" }
+            ),
             Self::MailUnavailable => "Ask your administrator to set up outgoing email.".into(),
             Self::SupplierEmail => "Add a valid supplier email on the purchase order.".into(),
             Self::EmailPending => {

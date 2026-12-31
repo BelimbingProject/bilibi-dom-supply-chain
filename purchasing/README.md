@@ -285,6 +285,11 @@ that takes a vendor from a duplicate and deactivates it. A save that leaves
 `active` as it was, a preview and a refused write record no status event,
 except that linking an inactive supplier records `supplier_deactivated`.
 
+A change that asks only for the `active` the supplier already has is refused
+and writes nothing: "Supplier ACME is already inactive." The Suppliers page
+sends the state its button names, so a page opened before someone else
+deactivated the supplier cannot reactivate it.
+
 The subject is `supplier:<supplier_id>`, shared with the supplier's own
 `supplier_registered` event, so the three arrive in recording order.
 Deduplicate deliveries by tenant, publisher and key. Each transition has a key
