@@ -21,7 +21,9 @@ mod contributions;
 mod custom;
 mod delivery;
 mod delivery_documents;
+mod delivery_events;
 mod delivery_portal;
+mod delivery_receipts;
 mod delivery_types;
 mod delivery_writes;
 mod follow_up;
@@ -66,11 +68,12 @@ pub use contributions::{
     MANAGE_APPROVAL_RULES, MANAGE_ORDERS, MANAGE_REQUESTS, MANAGE_SUPPLIERS, RECEIVE_ORDERS,
     RECORD_OPENING_ORDERS, VIEW, VIEW_REQUESTS,
 };
+pub use delivery_events::notice_path as delivery_notice_path;
 pub use delivery_types::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryEvent, DeliveryLine, DeliveryNotice,
     DeliveryStatus, Forwarder, ForwarderChanges, FreightBill, FreightChanges, FreightEvent,
     FreightStatus, NewDeliveryLine, NewDeliveryNotice, NewForwarder, NewFreightBill, NoticeBalance,
-    SupplierOrder,
+    NoticeForReceipt, NoticeLineForReceipt, SupplierOrder,
 };
 pub use order_approval::{
     default_order_approval_rules, CASE as ORDER_APPROVAL_CASE, DECIDE as ORDER_APPROVAL_DECIDE,

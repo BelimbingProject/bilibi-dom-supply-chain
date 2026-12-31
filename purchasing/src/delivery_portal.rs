@@ -636,14 +636,7 @@ pub(crate) async fn supplier_notice_write(
                     return Ok(Outcome::Refused(refusal));
                 }
 
-                notify_approvers(
-                    facade,
-                    &mut tx,
-                    portal,
-                    company,
-                    format!("Delivery notice {} was submitted.", notice.notice_number),
-                )
-                .await?;
+                crate::delivery_events::submitted(facade, &mut tx, portal, notice).await?;
             }
             outcome
         }
@@ -744,12 +737,19 @@ pub(crate) async fn forwarder_bill_write(
             )
             .await?;
             if let Outcome::Saved(bill) = &outcome {
-                notify_approvers(
+                let mut people =
+                    crate::delivery_events::approvers(facade, &tx, portal, locked.company_id)
+                        .await?;
+                crate::delivery_events::tell(
                     facade,
                     &mut tx,
                     portal,
-                    locked.company_id,
-                    format!("Freight bill {} was submitted.", bill.bill_number),
+                    &mut people,
+                    bilibi_notifications::Notice::new(format!(
+                        "Freight bill {} was submitted.",
+                        bill.bill_number
+                    ))
+                    .url(crate::contributions::DELIVERIES_PATH),
                 )
                 .await?;
             }
@@ -758,36 +758,4 @@ pub(crate) async fn forwarder_bill_write(
     };
     crate::finish(tx, &outcome).await?;
     Ok(outcome)
-}
-
-/// Tells the buying company's order approvers.
-async fn notify_approvers(
-    facade: &Purchasing,
-    tx: &mut MutationTransaction<'_>,
-    portal: &PortalScope,
-    company: i64,
-    title: String,
-) -> Result<()> {
-    let scope = portal.scope();
-    let people = crate::approvals::approvers(
-        &facade.authentication,
-        tx,
-        scope,
-        company,
-        crate::APPROVE_ORDERS,
-    )
-    .await?;
-    let recipients = facade.notifications.eligible(tx, &people).await?;
-    if !recipients.is_empty() {
-        facade
-            .notifications
-            .notify(
-                tx,
-                scope,
-                &recipients,
-                &bilibi_notifications::Notice::new(title).url("/supply-chain/delivery-notices"),
-            )
-            .await?;
-    }
-    Ok(())
 }

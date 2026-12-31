@@ -45,6 +45,8 @@ pub enum Refusal {
     /// The delivery notice is not in this company, or not in the caller's reach.
     DeliveryNotFound,
     StaleDraft,
+    /// Goods are received against the notice, so it is not rejected.
+    NoticeGoodsReceived,
     /// A selected delivery document failed its security check and must be
     /// replaced before submitting.
     DeliveryDocumentQuarantined,
@@ -113,6 +115,10 @@ impl Refusal {
             Self::ReturnNotFound => "That purchase return is no longer available.".into(),
             Self::StaleDraft => "This record changed since you opened it. Review the latest values before saving or submitting.".into(),
             Self::DeliveryNotFound => "That delivery notice is no longer available.".into(),
+            Self::NoticeGoodsReceived => {
+                "Goods are received against this delivery notice. Reverse the receipts to reject it."
+                    .into()
+            }
             Self::DeliveryDocumentQuarantined => {
                 "Replace the PDF that failed the security check before submitting.".into()
             }

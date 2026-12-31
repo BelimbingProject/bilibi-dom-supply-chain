@@ -362,47 +362,55 @@ bilibi_authz::page_history!(
     ["deliveries"],
     Shows::Owner {
         owner: &Lists {
-            lists: &[
-                List {
-                    table: "supply_chain_purchasing_forwarders",
-                    kind: "supply_chain.purchasing.forwarder",
-                    title: "Forwarder",
-                    name: &["code", "name"],
-                    edit: &[CONFIGURE],
-                    part: None,
+            lists: &[List {
+                table: "supply_chain_purchasing_forwarders",
+                kind: "supply_chain.purchasing.forwarder",
+                title: "Forwarder",
+                name: &["code", "name"],
+                edit: &[CONFIGURE],
+                part: None,
+            },],
+            current_company: true,
+            hidden: &["company_id", "party_id", "party_kind"],
+        },
+        query: &[],
+    }
+);
+
+bilibi_authz::page_history!(
+    "supply_chain/purchasing",
+    PAGES,
+    ["delivery"],
+    Shows::Owner {
+        owner: &Record {
+            table: "supply_chain_purchasing_delivery_notices",
+            view: VIEW,
+            edit: &[MANAGE_ORDERS, APPROVE_ORDERS],
+            kind: "supply_chain.purchasing.delivery_notice",
+            title: "Delivery notice",
+            number: "notice_number",
+            parts: &[
+                Part {
+                    kind: "supply_chain.purchasing.delivery_notice_line",
+                    title: "Delivery notice line",
+                    name: &[],
+                    record: "notice_id",
                 },
-                List {
-                    table: "supply_chain_purchasing_delivery_notices",
-                    kind: "supply_chain.purchasing.delivery_notice",
-                    title: "Delivery notice",
-                    name: &["notice_number"],
-                    edit: &[MANAGE_ORDERS, APPROVE_ORDERS],
-                    part: Some(Part {
-                        kind: "supply_chain.purchasing.delivery_notice_line",
-                        title: "Delivery notice line",
-                        name: &[],
-                        record: "notice_id",
-                    }),
-                },
-                List {
-                    table: "supply_chain_purchasing_freight_bills",
+                Part {
                     kind: "supply_chain.purchasing.freight_bill",
                     title: "Freight bill",
                     name: &["bill_number"],
-                    edit: &[APPROVE_ORDERS],
-                    part: None,
+                    record: "notice_id",
                 },
             ],
-            current_company: true,
             hidden: &[
                 "company_id",
                 "documents",
                 "order_line_id",
-                "party_id",
-                "party_kind",
                 "submitted_at",
                 "decided_at",
             ],
+            own_requests: false,
         },
         query: &[],
     }

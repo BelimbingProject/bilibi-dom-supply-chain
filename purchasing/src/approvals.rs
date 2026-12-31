@@ -6,7 +6,8 @@
 //! published rule Base Workflow owns approver notifications and `/workflow/approvals`.
 //! Purchasing notifies the submitter when someone else rejects, returns or
 //! cancels a submitted document, and notifies order approvers when a supplier
-//! or forwarder submits a delivery notice or freight bill.
+//! or forwarder submits a delivery notice or freight bill. A submitted
+//! notice also reaches the receiving team (`delivery_events`).
 use crate::contributions::{ORDERS_PATH, REQUESTS_PATH};
 use crate::{Order, Request, VIEW};
 use bilibi_database::{Error, MutationTransaction, Result};
@@ -190,6 +191,37 @@ pub(crate) async fn approvers(
     company: i64,
     capability: &str,
 ) -> Result<Vec<i64>> {
+    holders(authentication, tx, scope, company, capability, true).await
+}
+
+/// The receiving team: the live staff who may receive goods against the
+/// company's orders ([`crate::RECEIVE_ORDERS`]), at most [`MAX_RECIPIENTS`].
+/// The Warehouse job holds it without [`VIEW`], so that is not asked for.
+pub(crate) async fn receivers(
+    authentication: &Authentication,
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+) -> Result<Vec<i64>> {
+    holders(
+        authentication,
+        tx,
+        scope,
+        company,
+        crate::RECEIVE_ORDERS,
+        false,
+    )
+    .await
+}
+
+async fn holders(
+    authentication: &Authentication,
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+    with_view: bool,
+) -> Result<Vec<i64>> {
     let mut people = Vec::new();
     for page in candidates(tx, scope, company, capability)
         .await?
@@ -204,7 +236,7 @@ pub(crate) async fn approvers(
             )
             .await?;
             if effective.allowed.contains(capability)
-                && effective.allowed.contains(VIEW)
+                && (!with_view || effective.allowed.contains(VIEW))
                 && (capability != crate::CONFIRM_DIRECT
                     || effective.allowed.contains(crate::MANAGE_ORDERS))
             {

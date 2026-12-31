@@ -62,6 +62,9 @@ records; the schema is private.
 | `browse_returns` | `supply-chain.purchasing.view` | One page of returns with lines plus the count. Search matches return number, order number or reason. `list_returns` stays capped |
 | `browse_delivery_notices` | `supply-chain.purchasing.view` | One page of notices for one company plus the count. Search matches notice number, order number, supplier, reference or forwarder. |
 | `get_delivery_notice` | `supply-chain.purchasing.view` | One notice with lines, history and freight bills, or `None` |
+| `delivery_notice_in_tenant` | `supply-chain.purchasing.view` or `.orders.receive` | The same notice by its id alone, for its own page. With `orders.receive` alone: no draft and no freight bills |
+| `notice_for_receipt`, `notice_for_receipt_on` | `supply-chain.purchasing.view` or `.orders.receive` | A notice as a receipt reads it: order, status, delivery order number and, per current order line, the announced and arrived quantities. See [Goods received against a notice](#goods-received-against-a-notice) |
+| `record_notice_receipt_in`, `reverse_notice_receipt_in` | `supply-chain.purchasing.orders.receive` | Add a posted receipt's accepted quantities to the notice it names, or take them back, on the caller's mutation transaction |
 | `open_notice_document` | `supply-chain.purchasing.view` | Opens one delivery document PDF stream on a company's notice for reading, or `Error::NotFound` |
 | `supplier_ids_matching` | `supply-chain.purchasing.view` | Supplier ids whose name or code matches the search. A blank search matches nothing |
 | `supplier_names` | `supply-chain.purchasing.view` | Names for supplier ids the caller already holds. Missing ids are absent |
@@ -649,8 +652,14 @@ with the supplier's or forwarder's company.
   received), one order with its lines and open quantities, and its delivery
   notices (advance shipping notices). It creates and edits a draft notice,
   submits or cancels it, and uploads delivery documents (and downloads them at
-  `.../notices/{id}/documents/{kind}`). The order's **On notices** column totals
-  submitted and accepted notices. **Open** is ordered quantity minus received
+  `.../notices/{id}/documents/{kind}`). **Submit** needs the **Delivery order
+  number** (the notice's `reference`); without it the field says so and nothing
+  is submitted. When no delivery note PDF is attached, Submit first asks
+  **Submit without the delivery note?**, because that paper can follow until
+  the goods are received. After submission the page shows, per item, what has
+  arrived ("300 of 500 kg") and what is still to come. The order's **On
+  notices** column totals what submitted and accepted notices have still to
+  deliver. **Open** is ordered quantity minus received
   quantity and those claims, with a minimum of zero. A notice's own **Open**
   quantity excludes its claim. Drafts reserve nothing. The buying company lock
   covers the open-order check and the quantity cap when creating a notice,
@@ -674,11 +683,24 @@ with the supplier's or forwarder's company.
   form and submits the draft in one transaction. Save and Submit refuse stale
   forms. Review the latest saved values before retrying.
 - **Staff** see the same records on **Delivery notices**
-  (`/supply-chain/delivery-notices`): forwarders (add, deactivate), notices
-  searched and paged in SQL (notice number, order, supplier, reference or
-  forwarder; 25, 50 or 100 rows; newest number first) with lines, history
-  and bills, the forwarder assignment, and
-  Accept/Reject for a submitted notice or bill. A rejection needs a reason.
+  (`/supply-chain/delivery-notices`): forwarders (add, deactivate) and notices
+  searched and paged in SQL (notice number, order, supplier, delivery order
+  number or forwarder; 25, 50 or 100 rows; newest number first). Each notice
+  number opens the notice at its own address,
+  `/supply-chain/delivery-notices/{id}` (`delivery_notice_path(id)`), which a
+  notification, a search result or another module's card can link to. That
+  page shows the supplier's name, the order, the delivery order number, the
+  note, each item with its progress ("300 of 500 kg", and what is still to
+  come), the delivery documents, the forwarder assignment, the freight bills
+  and Accept/Reject for a submitted notice or bill. A rejection needs a
+  reason, and a notice with goods received against it is not rejected. While
+  the notice awaits goods and its order still takes a receipt, **Receive**
+  opens Receiving's form for the order with this notice named
+  (`/supply-chain/receive?order=<id>&notice=<id>`), for a reader who holds
+  Receiving's `view` and `receipts.manage`. The page opens with
+  `supply-chain.purchasing.view` or with `supply-chain.purchasing.orders.receive`
+  alone (the Warehouse job): that reader sees no draft, no freight bill and no
+  download of a paper, only which papers are attached.
   Accepting or rejecting needs `supply-chain.purchasing.orders.approve`;
   assigning a forwarder needs `.orders.manage`; forwarder configuration needs
   `.configuration.manage` (and adding a forwarder also needs Core's
@@ -686,8 +708,11 @@ with the supplier's or forwarder's company.
   chain role). Each decision writes a history row and an audited
   change in the same transaction, and tells the supplier or forwarder account
   that created the record when that account is still active (otherwise the
-  decision commits without a notification). A submission tells the
-  [people who may approve](#who-is-told-about-an-approval) an order in the buying company. The submission still
+  decision commits without a notification). A submitted notice tells the
+  receiving team and the [people who may approve](#who-is-told-about-an-approval)
+  an order in the buying company, each once, with a link to the notice's own
+  address; see [Delivery notice submitted v1](#delivery-notice-submitted-v1).
+  A submitted freight bill tells the approvers. The submission still
   commits when nobody can receive a notification.
 - **Delivery documents** appear on the supplier notice page and the staff
   notice record. A supplier can upload or replace a delivery note, packing
@@ -696,7 +721,12 @@ with the supplier's or forwarder's company.
   one private attachment. Media checks supplier or staff access and file
   safety on every download. Submission saves each selected PDF as submitted
   evidence and refuses a quarantined PDF
-  (`Refusal::DeliveryDocumentQuarantined`) until it is replaced.
+  (`Refusal::DeliveryDocumentQuarantined`) until it is replaced. A paper that
+  was not ready may follow: while the notice is submitted or accepted, the
+  supplier can upload to a slot that is still empty, and that PDF is submitted
+  evidence at once. A filled slot is not replaced after submission, and a
+  received, rejected or cancelled notice takes no more papers
+  (`DeliveryNotice::takes_document(kind)`).
 - Migration `supply-chain-purchasing-014-delivery-notice-documents` moves
   existing delivery notes into the delivery-note slot and keeps the same
   Media asset and file bytes.
@@ -717,6 +747,131 @@ leaves draft, and a decided notice or bill keeps its status.
 Migration `supply-chain-purchasing-015-delivery-notice-line-versions` resolves
 historical notice line links to their matching current order lines without
 rewriting stored rows.
+
+### Delivery notice submitted v1
+
+When a supplier submits a delivery notice, the same mutation records one
+`supply_chain/purchasing.delivery_notice_submitted` event (version 1), so the
+event commits or rolls back with the submission. A notice is submitted once
+and never returns to draft, so there is exactly one event per notice. Saving a
+draft, a refused submission, a decision, a late document and a receipt record
+no such event.
+
+The subject is `delivery_notice:<notice_id>` and the key is
+`supply_chain/purchasing.delivery_notice_submitted:<company_id>:<notice_id>`.
+Deduplicate deliveries by tenant, publisher and key. The payload is:
+
+```json
+{
+  "company_id": 7,
+  "notice_id": 31,
+  "notice_number": 12,
+  "url": "/supply-chain/delivery-notices/31",
+  "order_id": 42,
+  "order_number": 118,
+  "supplier_id": 9,
+  "supplier_party_kind": "company",
+  "supplier_party_id": 311,
+  "supplier_code": "ACME",
+  "supplier_name": "Acme Supplies",
+  "delivery_order_number": "DO-4471",
+  "expected_on": "2027-01-15",
+  "notes": "Two pallets, rear gate",
+  "submitted_at": "2027-01-12T03:20:11Z",
+  "documents": ["delivery_note", "packing_list"],
+  "line_count": 1,
+  "lines": [{
+    "order_line_id": 101,
+    "line_number": 1,
+    "item_ref": "Ev-B/02",
+    "description": "Hot-rolled coil",
+    "unit": "kg",
+    "quantity": "500"
+  }]
+}
+```
+
+- IDs and counts are JSON integers. `quantity` is an exact decimal string of
+  up to four places; do not depend on trailing zeroes. `expected_on`, `notes`,
+  `item_ref` and the supplier party fields are null when unset.
+  `delivery_order_number` is always present on a submission.
+- `url` is the notice's own staff address in this tenant, a path a card or a
+  message can link to. It opens for a reader with Purchasing `view` or
+  `orders.receive` in the buying company.
+- `documents` names the slots that held a PDF at submission (`delivery_note`,
+  `packing_list`, `shipping_document`, `certificate_of_analysis`). A missing
+  paper may be added later without a new event; read the notice for the
+  current papers.
+- `lines` holds the first 40 lines in notice order and `line_count` the number
+  the notice has, so the event stays inside Base's payload bounds whatever the
+  notice's length. `order_line_id` is the order's current line at submission,
+  the id Receiving's `goods_received` events use. A line's `description` is cut
+  at 120 characters.
+- The event states what was announced. What then arrives is on Receiving's
+  [`goods_received` and `receipt_reversed`](../receiving/README.md#durable-event-contract-version-1)
+  events, which carry `delivery_notice_id` for a receipt that names a notice.
+- Delivery is at least once and ordered per subscriber, tenant, publisher and
+  subject. Consumers own their serde types; the JSON contract is the only
+  dependency. Base Events refuses a subscriber inside this Domain, so
+  Receiving is not a subscriber: the receiving team is told directly.
+
+**Who is told.** The same mutation notifies, through Base Notifications, the
+live staff who hold `supply-chain.purchasing.orders.receive` in the buying
+company (the receiving team: the Warehouse job holds it) and the order
+approvers, each person once, at most 500. The notification says "Delivery
+notice N was submitted.", names the supplier, the delivery order number and
+the order, and opens the notice. No new role, setting or list of recipients
+exists: give someone the Warehouse job, or that capability, to tell them.
+
+### Goods received against a notice
+
+A goods receipt may name one delivery notice of its order
+(`NewReceipt::delivery_notice_id` in Receiving). When that receipt is posted,
+Receiving calls `record_notice_receipt_in` on its own mutation transaction,
+after `record_receipt_in`: each notice line gains the accepted quantity of the
+order line it follows (`DeliveryLine::arrived`), and once every line has
+arrived in full the notice becomes `received`, with a history row. Reversing
+the receipt calls `reverse_notice_receipt_in`, which takes the quantity back
+and reopens a received notice to `accepted` (when staff had accepted it) or
+`submitted`. Receipt, order, notice, audit and outbox commit together.
+
+- A notice takes receipts while it is `submitted` or `accepted`; staff need
+  not accept it first. Naming a draft, rejected, cancelled or already received
+  notice, or one of another order, is refused. More than was announced may
+  arrive on the last receipt; the order's own tolerance still applies.
+- A notice's claim on its order line is what it has still to deliver
+  (announced minus arrived), so goods received against a notice are not
+  counted twice in **Open**. A received notice claims nothing.
+- Receipts that name no notice leave every notice as it was. Close such a
+  notice by receiving against it.
+- The statuses are `draft`, `submitted`, `accepted`, `rejected`, `cancelled`
+  and `received`. They stay the notice's own status column with its history
+  table, as on orders, requests and returns; Base Workflow is used in this
+  module for approvals only.
+
+Migration `supply-chain-purchasing-025-delivery-notice-receipts` adds
+`received_quantity` (0 for every existing line) to
+`supply_chain_purchasing_delivery_notice_lines`, admits the `received` status,
+and lets a submitted line change only that quantity. Existing notices keep
+their status.
+
+### Upgrade notes for agents
+
+- A notice is submitted only with a delivery order number. Pass it as
+  `DeliveryChanges::reference` (or set it on the draft first); a submission
+  without it is `Refusal::Invalid` on field `delivery_order_number`. Notices
+  submitted before this rule keep whatever reference they had, including none.
+- `DeliveryStatus` has a sixth value, `Received`. A `match` on it needs the
+  new arm; treat it as final unless a receipt is reversed. Use
+  `DeliveryStatus::awaits_goods()` for "submitted or accepted".
+- `DeliveryNotice` gains `supplier_name`; `DeliveryLine` gains `item_ref` and
+  `arrived` (with `to_come()`).
+- Staff decide a notice and its freight bills on the notice's own page. The
+  list page no longer opens a notice in place; link to
+  `delivery_notice_path(id)`.
+- To be told about new notices, subscribe to
+  `supply_chain/purchasing.delivery_notice_submitted` version 1 from another
+  Domain, or hold `supply-chain.purchasing.orders.receive` for the bell.
 
 ## Database
 
@@ -939,7 +1094,9 @@ The Supply chain menu (`supply_chain`, order 55) offers Purchase requests
 (`/supply-chain/price-agreements`), Purchase returns
 (`/supply-chain/purchase-returns`), Suppliers (`/supply-chain/suppliers`)
 and Delivery notices (`/supply-chain/delivery-notices`) to accounts holding
-the corresponding read grant. Purchasing also contributes the `Warehouse`
+the corresponding read grant. One delivery notice has its own page at
+`/supply-chain/delivery-notices/{id}`, which also opens with
+`supply-chain.purchasing.orders.receive` alone. Purchasing also contributes the `Warehouse`
 (`supply_chain.warehouse`) group under `Supply chain` for
 [Receiving](../receiving/README.md#pages-and-menu) and
 [Warehouse](../warehouse/README.md#pages-menu-and-ai-connect) daily pages. Purchase requests uses `supply-chain.purchasing.requests.view`.

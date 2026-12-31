@@ -66,6 +66,7 @@ fn lines(input: &Value) -> Vec<NewReceiptLine> {
 pub(super) fn new_receipt(input: &Value, order_id: i64) -> NewReceipt {
     NewReceipt {
         order_id,
+        delivery_notice_id: input.get("delivery_notice_id").and_then(Value::as_i64),
         received_on: received_on(input),
         supplier_reference: bilibi_agent_api::text_field(input, "supplier_reference"),
         notes: bilibi_agent_api::text_field(input, "notes"),
@@ -535,6 +536,7 @@ pub(crate) fn create_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["company_id","order_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "order_id":{"type":"integer","minimum":1},
+        "delivery_notice_id":{"type":"integer","minimum":1,"description":"Optional. A submitted or accepted delivery notice of this order that the goods answer; posting adds the accepted quantities to it."},
         "received_on": text_prop(),
         "supplier_reference": text_prop(),
         "notes": text_prop(),

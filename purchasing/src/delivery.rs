@@ -24,7 +24,7 @@ pub(crate) const NOTICE_SELECT: &str = "SELECT n.id,n.company_id,n.notice_number
  n.supplier_id,s.code,n.forwarder_id,f.code,f.name,n.status,n.reference,\
  to_char(n.expected_on,'YYYY-MM-DD'),n.notes,n.documents,n.version,n.submitted_at,\
  n.decided_at,n.decision_reason,n.decided_by_user_id,n.created_by_user_id,\
- n.created_by_impersonator_id,n.inserted_at,n.updated_at,o.status,o.opening \
+ n.created_by_impersonator_id,n.inserted_at,n.updated_at,o.status,o.opening,s.name \
  FROM supply_chain_purchasing_delivery_notices n \
  JOIN supply_chain_purchasing_orders o ON o.id=n.order_id AND o.company_id=n.company_id AND o.tenant_id=n.tenant_id \
  JOIN supply_chain_purchasing_suppliers s ON s.id=n.supplier_id AND s.company_id=n.company_id AND s.tenant_id=n.tenant_id \
@@ -43,6 +43,7 @@ pub(crate) fn notice_from_row(row: &Row) -> Result<DeliveryNotice> {
         order_number: row.try_get(4)?,
         supplier_id: row.try_get(5)?,
         supplier_code: row.try_get(6)?,
+        supplier_name: row.try_get(26)?,
         forwarder_id: row.try_get(7)?,
         forwarder_code: row.try_get(8)?,
         forwarder_name: row.try_get(9)?,
@@ -82,7 +83,8 @@ pub(crate) fn notice_json(notice: &DeliveryNotice) -> Value {
 }
 
 pub(crate) const NOTICE_CLAIMS: &str =
-    "SELECT versions.current_line_id, n.id AS notice_id, sum(l.quantity) AS quantity
+    "SELECT versions.current_line_id, n.id AS notice_id,
+            sum(GREATEST(l.quantity-l.received_quantity,0)) AS quantity
      FROM versions
      JOIN supply_chain_purchasing_delivery_notices n ON n.tenant_id=$1 AND n.order_id=versions.order_id
      JOIN supply_chain_purchasing_delivery_notice_lines l
@@ -178,7 +180,7 @@ pub(crate) async fn load_notice_details(
              CASE WHEN $4 IS NULL THEN COALESCE(ol.quantity,saved.quantity) ELSE 0 END,
              CASE WHEN $4 IS NULL THEN COALESCE(ol.received_quantity,saved.received_quantity) ELSE 0 END,
              COALESCE(totals.quantity,0)-COALESCE(claims.quantity,0), \
-             l.quantity,ol.id IS NOT NULL,l.order_line_id \
+             l.quantity,ol.id IS NOT NULL,l.order_line_id,l.received_quantity,saved.external_item_ref,ol.id \
              FROM supply_chain_purchasing_delivery_notice_lines l \
              JOIN supply_chain_purchasing_delivery_notices n ON (n.tenant_id,n.company_id,n.id)=(l.tenant_id,l.company_id,l.notice_id) \
              JOIN supply_chain_purchasing_orders o ON (o.tenant_id,o.company_id,o.id)=(n.tenant_id,n.company_id,n.order_id) \
@@ -237,6 +239,9 @@ pub(crate) async fn load_notice_details(
                         Decimal::ZERO
                     },
                     quantity: row.try_get(9)?,
+                    arrived: row.try_get(12)?,
+                    item_ref: row.try_get(13)?,
+                    current_line_id: row.try_get(14)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -268,7 +273,8 @@ pub(crate) async fn load_notice_details(
 fn notice_sort(browse: &crate::ListBrowse) -> String {
     let expr = match browse.sort.as_str() {
         "order" => "o.order_number",
-        "supplier" => "s.code",
+        "supplier" => "s.name",
+        "reference" => "n.reference",
         "status" => "n.status",
         "forwarder" => "f.code",
         "expected" => "n.expected_on",
@@ -492,7 +498,11 @@ pub(crate) async fn create_notice(
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
     let mut checks = Checks::default();
-    let reference = checks.take(optional_text("reference", &input.reference, 100));
+    let reference = checks.take(optional_text(
+        "delivery_order_number",
+        &input.reference,
+        100,
+    ));
     let expected_on = checks.take(date("expected_on", &input.expected_on));
     let notes = checks.take(optional_text("notes", &input.notes, 1000));
     if let Err(errors) = checks.finish() {

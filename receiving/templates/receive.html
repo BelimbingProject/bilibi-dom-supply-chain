@@ -13,6 +13,9 @@
 {% call ui::fact(title="Reference") %}{{ reference }}{% endcall %}
 {% endif %}
 {% call ui::fact(title="Buying company") %}{{ company }}{% endcall %}
+{% if !notice.is_empty() %}
+{% call ui::fact(title="Delivery notice", id="receipt-notice") %}{{ notice }}{% endcall %}
+{% endif %}
 {% endcall %}
 {{ editor }}
 {% endcall %}

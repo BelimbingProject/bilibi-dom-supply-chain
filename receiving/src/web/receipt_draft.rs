@@ -3,7 +3,7 @@ use super::{render, Flash};
 use crate::{NewReceipt, NewReceiptLine, Receipt};
 use askama::Template;
 use bilibi_database::Result;
-use bilibi_supply_chain_purchasing::ReceiptSource;
+use bilibi_supply_chain_purchasing::{NoticeForReceipt, ReceiptSource};
 use bilibi_ui::{params, Field, FlashMap, Html, InputKind};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -82,6 +82,28 @@ impl ReceiptDraft {
         }
     }
 
+    /// Starts from what the notice still has to come on each of the order's
+    /// lines, and from its delivery order number.
+    pub(super) fn fill_notice(&mut self, order: &ReceiptSource, notice: &NoticeForReceipt) {
+        self.rows.clear();
+        for line in &notice.lines {
+            let to_come = line.to_come();
+            if !to_come.is_zero() && order.lines.iter().any(|l| l.id == line.order_line_id) {
+                let row = self.rows.entry(line.order_line_id).or_default();
+                let sum = row
+                    .get("received_quantity")
+                    .and_then(|shown| shown.parse::<rust_decimal::Decimal>().ok())
+                    .unwrap_or_default()
+                    + to_come;
+                row.insert("received_quantity".into(), sum.normalize().to_string());
+            }
+        }
+        if let Some(number) = &notice.reference {
+            self.form
+                .insert("supplier_reference".into(), number.clone());
+        }
+    }
+
     fn from_receipt(receipt: &Receipt) -> Self {
         let mut draft = Self {
             form: HashMap::from([
@@ -118,6 +140,7 @@ impl ReceiptDraft {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
         NewReceipt {
             order_id,
+            delivery_notice_id: None,
             received_on: Some(value("received_on")),
             supplier_reference: value("supplier_reference"),
             notes: value("notes"),

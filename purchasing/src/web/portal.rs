@@ -8,6 +8,7 @@
 //! write's transaction.
 mod bills;
 mod draft;
+mod notice;
 use crate::{
     DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, FreightBill, FreightStatus,
     NewDeliveryNotice, Outcome, PortalScope, Purchasing, Refusal,
@@ -83,6 +84,7 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
     table.phone_columns = match id {
         "portal-order-lines" => vec!["description", "quantity", "received", "announced", "open"],
         "portal-notice-lines" => vec!["description", "quantity", "open", "unit"],
+        "portal-notice-progress" => vec!["description", "progress", "number"],
         "portal-orders-table" => vec!["number", "status", "currency", "total", "expected"],
         _ => Vec::new(),
     };
@@ -94,7 +96,7 @@ fn table(id: &str, caption: &str, columns: &[(&str, &str)], rows: Vec<FlexRow>) 
 pub(super) fn delivery_badge(status: DeliveryStatus) -> Result<Html> {
     let kind = match status {
         DeliveryStatus::Submitted => BadgeKind::Warning,
-        DeliveryStatus::Accepted => BadgeKind::Success,
+        DeliveryStatus::Accepted | DeliveryStatus::Received => BadgeKind::Success,
         DeliveryStatus::Rejected | DeliveryStatus::Cancelled => BadgeKind::Danger,
         DeliveryStatus::Draft => BadgeKind::Neutral,
     };
@@ -129,6 +131,9 @@ struct PortalPage {
     bill_refusals: HashMap<i64, Draft>,
     currency: Combobox,
     redirect: Option<String>,
+    /// A submission waiting for the supplier to confirm it goes without the
+    /// delivery note.
+    pending_submit: Option<serde_json::Value>,
     flash: super::Flash,
     form: Draft,
 }
@@ -155,6 +160,7 @@ impl PortalPage {
             bill_refusals: HashMap::new(),
             currency: Combobox::default(),
             redirect: None,
+            pending_submit: None,
             flash: super::Flash::default(),
             form: Draft::default(),
         }
@@ -262,9 +268,8 @@ impl PortalPage {
             .and_then(serde_json::Value::as_str)
             .ok_or(Error::Invalid)?;
         let manage = match kind {
-            "create_notice" | "save_notice" | "cancel_notice" | "upload_document" => {
-                Some(crate::contributions::PORTAL_SUPPLIER_MANAGE)
-            }
+            "create_notice" | "save_notice" | "confirm_submit" | "cancel_notice"
+            | "upload_document" => Some(crate::contributions::PORTAL_SUPPLIER_MANAGE),
             "create_bill" | "update_bill" => Some(crate::contributions::PORTAL_FORWARDER_MANAGE),
             _ => None,
         };
@@ -278,7 +283,7 @@ impl PortalPage {
                 self.form = Draft::posted(payload);
                 let input = NewDeliveryNotice {
                     order_id: self.id,
-                    reference: posted(payload, "reference"),
+                    reference: posted(payload, "delivery_order_number"),
                     expected_on: posted(payload, "expected_on"),
                     notes: posted(payload, "notes"),
                     lines: self.form.lines(),
@@ -292,56 +297,11 @@ impl PortalPage {
                 }
                 self.report(outcome, "saved");
             }
-            "save_notice" if self.operation == "notice" => {
-                self.form = Draft::posted(payload);
-                let changes = crate::DeliveryChanges {
-                    expected_version: Some(Draft::version(payload)?),
-                    ..self.form.changes()
-                };
-                let submitting = posted(payload, "action") == "submit";
-                let outcome = if submitting {
-                    self.purchasing
-                        .portal_submit_notice(db, portal, self.id, &changes)
-                        .await?
-                } else {
-                    self.purchasing
-                        .portal_update_notice(db, portal, self.id, &changes)
-                        .await?
-                };
-                self.report(outcome, if submitting { "submitted" } else { "saved" });
-            }
-            "cancel_notice" if self.operation == "notice" => {
-                let out = self
-                    .purchasing
-                    .portal_cancel_notice(db, portal, self.id)
-                    .await?;
-                self.report(out, "cancelled");
-            }
-            "upload_document" if self.operation == "notice" => {
-                let document = DeliveryDocumentKind::parse(&posted(payload, "document_kind"))
-                    .ok_or(Error::Invalid)?;
-                let Some(file) = self.uploads.consume(document.as_str()).into_iter().next() else {
-                    self.flash.error("Choose a PDF first.");
-                    return Ok(());
-                };
-                match self
-                    .purchasing
-                    .portal_upload_notice_document(
-                        db,
-                        portal,
-                        self.id,
-                        document,
-                        bilibi_media::Upload {
-                            filename: file.name,
-                            bytes: file.bytes,
-                        },
-                    )
-                    .await
-                {
-                    Ok(out) => Self::feedback(&mut self.flash, &mut Draft::default(), out, "saved"),
-                    Err(Error::Refused(message)) => self.flash.error(message),
-                    Err(error) => return Err(error),
-                }
+            "save_notice" | "confirm_submit" | "dismiss_submit" | "cancel_notice"
+            | "upload_document"
+                if self.operation == "notice" =>
+            {
+                self.notice_event(db, portal, kind, payload).await?
             }
             "create_bill" if self.operation == "bills" => {
                 self.create_bill(db, portal, payload).await?
@@ -661,165 +621,6 @@ impl PortalPage {
             })?,
             ..Card::default()
         })?);
-        Ok(body)
-    }
-
-    fn can_upload(&self) -> bool {
-        self.can_manage
-            && self
-                .notice
-                .as_ref()
-                .is_some_and(|n| n.status == DeliveryStatus::Draft)
-    }
-
-    fn notice_view(&self) -> Result<Html> {
-        let Some(notice) = &self.notice else {
-            return render(&EmptyState::missing(
-                "This delivery notice is not available.",
-                "It may belong to another supplier, or the link is out of date.",
-            ));
-        };
-        let mut body = render(&Header {
-            title: t(self.qualified(
-                notice.company_id,
-                format!("Delivery notice #{}", notice.notice_number),
-            )),
-            ..Header::default()
-        })?;
-        let mut facts = Facts {
-            id: "portal-notice-facts",
-            items: vec![
-                Fact {
-                    title: "Order",
-                    id: "portal-notice-order",
-                    value: t(format!("PO #{}", notice.order_number)),
-                },
-                Fact {
-                    title: "Status",
-                    id: "portal-notice-status",
-                    value: delivery_badge(notice.status)?,
-                },
-                Fact {
-                    title: "Forwarder",
-                    id: "portal-notice-forwarder",
-                    value: t(notice.forwarder_code.as_deref().unwrap_or("Not assigned")),
-                },
-            ],
-        };
-        if !self.can_upload() {
-            for (title, id, value) in [
-                (
-                    "Reference",
-                    "portal-notice-reference",
-                    notice.reference.clone(),
-                ),
-                (
-                    "Expected on",
-                    "portal-notice-expected",
-                    notice
-                        .expected_on
-                        .as_deref()
-                        .map(|date| super::format_date(&DisplayContext::anonymous(), date)),
-                ),
-                ("Notes", "portal-notice-notes", notice.notes.clone()),
-            ] {
-                if let Some(value) = value {
-                    facts.items.push(Fact {
-                        title,
-                        id,
-                        value: t(value),
-                    });
-                }
-            }
-        }
-        body.push(&render(&facts)?);
-        let rows = notice
-            .lines
-            .iter()
-            .map(|line| {
-                FlexRow::new(line.id.to_string())
-                    .slot("number", t(line.line_number.to_string()))
-                    .slot("description", t(&line.description))
-                    .slot("quantity", t(bilibi_locale::quantity(line.quantity)))
-                    .slot("open", t(bilibi_locale::quantity(line.open)))
-                    .slot("unit", t(&line.unit))
-            })
-            .collect::<Vec<_>>();
-        body.push(&self.table_or_empty(
-            "portal-notice-lines",
-            "Delivery notice lines",
-            &[
-                ("number", "#"),
-                ("description", "Description"),
-                (
-                    "quantity",
-                    if self.can_upload() {
-                        "Saved quantity"
-                    } else {
-                        "Quantity"
-                    },
-                ),
-                ("open", "Open"),
-                ("unit", "Unit"),
-            ],
-            rows,
-            "No lines.",
-        )?);
-        if self.can_upload() {
-            let mut form = Html::EMPTY;
-            let mut actions = Html::EMPTY;
-            if notice.order_open {
-                form.push(&self.form.version_field("notice-version", notice.version)?);
-                for line in &notice.lines {
-                    form.push(&self.form.quantity(
-                        line.form_line_id,
-                        line.line_number,
-                        &line.description,
-                        line.open,
-                        &line.quantity.normalize().to_string(),
-                    )?);
-                }
-                form.push(&self.form.header(Some(notice))?);
-                actions.push(&render(&Button {
-                    id: "notice-save",
-                    button_type: "submit",
-                    body: t("Save draft"),
-                    ..Button::default()
-                })?);
-                actions.push(&render(&Button {
-                    id: "notice-submit",
-                    button_type: "submit",
-                    name: "action",
-                    value: "submit",
-                    variant: ButtonVariant::Primary,
-                    body: t("Submit"),
-                    ..Button::default()
-                })?);
-            }
-            actions.push(&render(&Button {
-                id: "notice-cancel",
-                button_type: "button",
-                variant: ButtonVariant::Danger,
-                event: "cancel_notice",
-                body: t("Cancel notice"),
-                ..Button::default()
-            })?);
-            body.push(&render(&Card {
-                id: "portal-notice-editor",
-                body: render(&Form {
-                    id: "portal-notice-lines-form",
-                    event: "save_notice",
-                    body: form,
-                    actions,
-                    ..Form::default()
-                })?,
-                ..Card::default()
-            })?);
-        }
-        body.push(&super::delivery_documents::portal_card(
-            notice,
-            self.can_upload().then_some(&self.uploads),
-        )?);
         Ok(body)
     }
 

@@ -12,6 +12,7 @@ mod calls;
 mod deliveries;
 mod delivery_detail;
 pub(crate) mod delivery_documents;
+mod delivery_notice;
 mod item_fill;
 mod line_draft;
 mod line_editor;
@@ -213,6 +214,7 @@ impl Page<Scope, Error> for Pages {
             "returns" => Some("Purchase returns"),
             "return" => Some("Purchase return"),
             "deliveries" => Some("Delivery notices"),
+            "delivery" => Some("Delivery notice"),
             _ => None,
         }
     }
@@ -274,6 +276,12 @@ impl Page<Scope, Error> for Pages {
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
+                "delivery" => {
+                    let mut page = delivery_notice::NoticePage::new(self.0.clone(), request.path);
+                    page.load(request.db, scope).await?;
+                    title = Some(page.title());
+                    page.render()?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -313,6 +321,10 @@ impl Page<Scope, Error> for Pages {
                 "deliveries" => {
                     Box::new(deliveries::Deliveries::new(self.0.clone(), request.query)?)
                 }
+                "delivery" => Box::new(delivery_notice::NoticePage::new(
+                    self.0.clone(),
+                    request.path,
+                )),
                 _ => return Ok(None),
             };
             Ok(Some(state))

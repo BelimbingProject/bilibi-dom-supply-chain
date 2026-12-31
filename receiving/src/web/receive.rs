@@ -1,6 +1,8 @@
 //! Receive goods against one sent purchase order and save a draft receipt
 //! (Bilimbi `Receiving.Web.ReceiveLive`). Choosing an order is a read: the
-//! page keeps it in its address (`?order=<id>`).
+//! page keeps it in its address (`?order=<id>`). A delivery notice's Receive
+//! button adds `&notice=<id>`: the form then starts with what that notice
+//! still has to come and the receipt names the notice.
 use super::attachments::{uploads, UPLOAD_FILES};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
 use super::receipt_draft::ReceiptDraft;
@@ -10,7 +12,9 @@ use crate::MANAGE_RECEIPTS;
 use askama::Template;
 use bilibi_agent_api::ContractFileRef;
 use bilibi_database::{Error, Result};
-use bilibi_supply_chain_purchasing::{OrderStatus, ReceiptSource, ReceivableOrder};
+use bilibi_supply_chain_purchasing::{
+    NoticeForReceipt, OrderStatus, ReceiptSource, ReceivableOrder,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -67,6 +71,7 @@ struct View<'a> {
     orders: Html,
     order: Option<&'a ReceiptSource>,
     company: &'a str,
+    notice: Html,
     editor: Html,
     unavailable: Html,
     forbidden: Html,
@@ -75,6 +80,10 @@ pub(super) struct Receive {
     core: Arc<Core>,
     order_id: Option<i64>,
     order: Option<ReceiptSource>,
+    /// The delivery notice the address names, while it is one of the chosen
+    /// order's and still awaits goods.
+    notice_id: Option<i64>,
+    notice: Option<NoticeForReceipt>,
     orders: Vec<ReceivableOrder>,
     companies: Vec<CompanyName>,
     list: ListState,
@@ -105,6 +114,8 @@ impl Receive {
             core,
             order_id: chosen(query),
             order: None,
+            notice_id: chosen_notice(query),
+            notice: None,
             orders: vec![],
             companies: vec![],
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -160,9 +171,21 @@ impl Receive {
             },
             None => None,
         };
+        self.notice = match (&self.order, self.notice_id) {
+            (Some(order), Some(id)) => match p.notice_for_receipt(db, scope, id).await {
+                Ok(notice) => notice
+                    .filter(|notice| notice.order_id == order.id && notice.status.awaits_goods()),
+                Err(Error::Forbidden | Error::NotFound) => None,
+                Err(e) => return Err(e),
+            },
+            _ => None,
+        };
         if let Some(order) = &self.order {
             if previous != Some(order.id) {
-                self.draft.fill_outstanding(order);
+                match &self.notice {
+                    Some(notice) => self.draft.fill_notice(order, notice),
+                    None => self.draft.fill_outstanding(order),
+                }
             }
             let client = db.get().await?;
             self.today = bilibi_datetime::company_today(
@@ -249,7 +272,8 @@ impl Receive {
                 let order_id = order.id;
                 let company = order.company_id;
                 self.draft.read_form(payload);
-                let input = self.draft.input(order_id);
+                let mut input = self.draft.input(order_id);
+                input.delivery_notice_id = self.notice.as_ref().map(|notice| notice.id);
                 let outcome = {
                     let ready = self.uploads.ready(UPLOAD_FILES);
                     let refs: Vec<ContractFileRef<'_>> =
@@ -341,6 +365,9 @@ impl Receive {
         query.extend(self.columns.to_params());
         if let Some(id) = order {
             query.insert("order".into(), id.to_string());
+            if let Some(notice) = self.notice_id.filter(|_| Some(id) == self.order_id) {
+                query.insert("notice".into(), notice.to_string());
+            }
         }
         query
     }
@@ -398,6 +425,32 @@ impl Receive {
         )
     }
 
+    /// The notice this receipt will name, or why the one asked for is not used.
+    fn notice_fact(&self) -> Result<Html> {
+        let Some(notice) = &self.notice else {
+            return Ok(if self.notice_id.is_some() && self.order.is_some() {
+                Html::text(
+                    "The delivery notice in this link no longer awaits goods, so this receipt names none.",
+                )
+            } else {
+                Html::EMPTY
+            });
+        };
+        render(&RecordLink {
+            workspace: false,
+            kind: bilibi_supply_chain_purchasing::MODULE,
+            record_id: &notice.id.to_string(),
+            href: &bilibi_supply_chain_purchasing::delivery_notice_path(notice.id),
+            class: "text-link underline underline-offset-2",
+            body: Html::text(&match &notice.reference {
+                Some(number) => {
+                    format!("Notice #{} · Delivery order {number}", notice.notice_number)
+                }
+                None => format!("Notice #{}", notice.notice_number),
+            }),
+        })
+    }
+
     pub(super) fn render(&self) -> Result<String> {
         let choosing = self.can_manage && self.order.is_none();
         let editor = if let Some(order) = &self.order {
@@ -430,6 +483,7 @@ impl Receive {
             orders: if choosing { self.table()? } else { Html::EMPTY },
             order: self.order.as_ref(),
             company: self.order.as_ref().map_or("", |order| self.company(order.company_id)),
+            notice: self.notice_fact()?,
             editor,
             unavailable: if self.order_id.is_some() && self.order.is_none() {
                 render(
@@ -464,6 +518,7 @@ impl LiveState<Scope, Error> for Receive {
                         let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                     self.order_id = next;
+                    self.notice_id = chosen_notice(q);
                 }
                 LiveInput::Event(p) => {
                     self.event(request.db, request.scope, request.credential, p)
@@ -495,4 +550,8 @@ impl LiveState<Scope, Error> for Receive {
 
 fn chosen(query: &HashMap<String, String>) -> Option<i64> {
     params::positive_id(query.get("order").map(String::as_str))
+}
+
+fn chosen_notice(query: &HashMap<String, String>) -> Option<i64> {
+    params::positive_id(query.get("notice").map(String::as_str))
 }
