@@ -835,6 +835,7 @@ pub(super) async fn run(
         Ok("list") => proof.give(db, here_list, COMPANY, true).await?,
         Ok("orders") => {
             proof.give(db, dock, OTHER_COMPANY, true).await?;
+            proof.token = sign_in(db, services).await?;
             proof
                 .sent(db, OTHER_COMPANY, "East gate / van 18", "28")
                 .await?;
