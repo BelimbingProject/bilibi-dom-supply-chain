@@ -478,44 +478,38 @@ fn build_subject(
     order: &Order,
     preparers: ApprovalIdentities,
     lines: Vec<ApprovalSummary>,
-    show_details: bool,
 ) -> ApprovalSubject {
     let supplier_name = order
         .supplier
         .as_ref()
         .map_or("Supplier", |s| s.name.as_str());
-    let mut summary = Vec::new();
-    if show_details {
-        summary.push(ApprovalSummary {
-            label: "Supplier".into(),
-            value: supplier_name.to_owned(),
-        });
-        summary.extend(lines);
-    }
+    let mut summary = vec![ApprovalSummary {
+        label: "Supplier".into(),
+        value: supplier_name.to_owned(),
+    }];
+    summary.extend(lines);
     summary.push(ApprovalSummary {
         label: "Purchase order number".into(),
         value: format!("#{}", order.order_number),
     });
-    if show_details {
-        summary.push(ApprovalSummary {
-            label: "Amount".into(),
-            value: format!(
-                "{} {}",
-                bilibi_locale::money(order.total, order.minor_units),
-                order.currency_code,
-            ),
-        });
-        for (label, value) in [
-            ("Supplier reference", &order.reference),
-            ("Deliver to", &order.deliver_to),
-            ("Expected delivery", &order.expected_on),
-        ] {
-            if let Some(value) = value {
-                summary.push(ApprovalSummary {
-                    label: label.into(),
-                    value: value.clone(),
-                });
-            }
+    summary.push(ApprovalSummary {
+        label: "Amount".into(),
+        value: format!(
+            "{} {}",
+            bilibi_locale::money(order.total, order.minor_units),
+            order.currency_code,
+        ),
+    });
+    for (label, value) in [
+        ("Supplier reference", &order.reference),
+        ("Deliver to", &order.deliver_to),
+        ("Expected delivery", &order.expected_on),
+    ] {
+        if let Some(value) = value {
+            summary.push(ApprovalSummary {
+                label: label.into(),
+                value: value.clone(),
+            });
         }
     }
     if order.amendment_count > 0 {
@@ -594,6 +588,9 @@ impl ApprovalAdapter for OrderReviews {
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
             bilibi_company::authorize_work_target(sql, scope, company, capability(access)).await?;
+            if matches!(access, ApprovalAccess::Decide | ApprovalAccess::Delegate) {
+                bilibi_company::authorize_work_target(sql, scope, company, VIEW).await?;
+            }
             Ok(())
         })
     }
@@ -626,15 +623,9 @@ impl ApprovalAdapter for OrderReviews {
                 _ => {}
             }
             let preparers = preparers::round_preparers(sql, &order).await?;
-            let show_details = matches!(access, ApprovalAccess::Read);
-            let lines = if show_details {
-                crate::approval_lines::order_lines(sql, scope, &order).await?
-            } else {
-                Vec::new()
-            };
-            let mut subject =
-                build_subject(company_id, &order, preparers.accounts, lines, show_details);
-            if show_details {
+            let lines = crate::approval_lines::order_lines(sql, scope, &order).await?;
+            let mut subject = build_subject(company_id, &order, preparers.accounts, lines);
+            if matches!(access, ApprovalAccess::Read) {
                 let prepared_by = crate::approval_lines::account_label(
                     &self.directory,
                     sql,
@@ -706,13 +697,8 @@ impl ApprovalAdapter for OrderReviews {
             let scope = self.authentication.for_system(sql, scope).await?;
             money::price_orders(sql, &scope, std::slice::from_mut(&mut order)).await?;
             let preparers = preparers::round_preparers(sql, &order).await?.accounts;
-            Ok(build_subject(
-                company_id,
-                &order,
-                preparers,
-                Vec::new(),
-                false,
-            ))
+            let lines = crate::approval_lines::order_lines(sql, &scope, &order).await?;
+            Ok(build_subject(company_id, &order, preparers, lines))
         })
     }
 
