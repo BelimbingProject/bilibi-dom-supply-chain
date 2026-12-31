@@ -382,9 +382,6 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         ),
         "a normal receipt is refused, because it would add stock twice",
     )?;
-    let choices = p
-        .receivable_orders(db, manager, &[COMPANY], "Finished order", 50)
-        .await?;
     let browse = |search: &str| ListBrowse {
         search: search.into(),
         sort: "number".into(),
@@ -392,6 +389,9 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         offset: 0,
         limit: 100,
     };
+    let choices = p
+        .receivable_orders(db, manager, &[COMPANY], &browse("Finished order"))
+        .await?;
     let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     let overdue = p
         .browse_orders(db, manager, &[COMPANY], None, Some(today), &browse(""))
@@ -400,7 +400,7 @@ pub(super) async fn run(db: &mut Db, services: &Services, admin: &Scope) -> Resu
         .browse_orders(db, manager, &[COMPANY], None, None, &browse("OLD-PO-1"))
         .await?;
     check(
-        choices.is_empty()
+        choices.rows.is_empty()
             && !recorded.is_overdue_on(today)
             && overdue.rows.iter().all(|row| row.id != id),
         "the receive form does not offer it and it is never overdue",

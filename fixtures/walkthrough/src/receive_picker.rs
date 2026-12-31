@@ -341,9 +341,7 @@ pub(super) async fn run(
     let page = proof.page(db, &kim, &[], &[]).await?;
     check(
         empty(&page.html)
-            && page.html.contains(
-                "Choose a sent or partly received order. Opening orders are for history.",
-            )
+            && page.html.contains("No orders to receive")
             && page.html.contains("Ask Purchasing to check")
             && !page.html.contains(LIST)
             && !page.html.contains("View purchase orders")
@@ -446,7 +444,7 @@ pub(super) async fn run(
             db,
             &active_no_list,
             &[],
-            &[json!({"type": "filters", "filters[order_search]": "no-such-order"})],
+            &[json!({"type": "filters", "filters[search]": "no-such-order"})],
         )
         .await?;
     check(
@@ -475,8 +473,18 @@ pub(super) async fn run(
     let order = proof.sent(db, OTHER_COMPANY, "PICKER-SENT", "10").await?;
     let page = proof.page(db, &kim, &[], &[]).await?;
     check(
-        !empty(&page.html) && page.html.contains(&format!("PO #{}", order.order_number)),
-        "a sent order fills the picker",
+        page.rows == 1
+            && page
+                .html
+                .contains(&format!("Receive PO #{}", order.order_number))
+            && page.html.contains(&format!(
+                "href=\"/supply-chain/receive?order={}\"",
+                order.id
+            ))
+            && page.html.contains("PICKER-SENT")
+            && page.html.contains("Dock Co.")
+            && !page.html.contains("receipt-editor"),
+        "a sent order links directly to receiving, with its supplier and reference",
     )?;
     let list = proof
         .services
@@ -587,7 +595,7 @@ pub(super) async fn run(
             db,
             &kim,
             &[],
-            &[json!({"type": "filters", "filters[order_search]": "no-such-order"})],
+            &[json!({"type": "filters", "filters[search]": "no-such-order"})],
         )
         .await?;
     check(
@@ -604,7 +612,7 @@ pub(super) async fn run(
             &kim,
             &[],
             &[
-                json!({"type": "filters", "filters[order_search]": "no-such-order"}),
+                json!({"type": "filters", "filters[search]": "no-such-order"}),
                 json!({"type": "clear_search"}),
             ],
         )
@@ -702,10 +710,12 @@ pub(super) async fn run(
         .page(db, &kim, &[("order", order.id.to_string())], &[])
         .await?;
     check(
-        balance.html.contains(&format!(
-            "id=\"receipt_lines_{line}_received_quantity\" value=\"6\""
-        )),
-        "a new delivery starts with the outstanding balance",
+        balance.html.contains("PICKER-SENT")
+            && balance.html.contains("Company 002")
+            && balance.html.contains(&format!(
+                "id=\"receipt_lines_{line}_received_quantity\" value=\"6\""
+            )),
+        "a new delivery identifies the reference and buying company and starts with the outstanding balance",
     )?;
     let rest = proof
         .page(
@@ -746,18 +756,61 @@ pub(super) async fn run(
             .await?;
     }
     let blank = proof.page(db, &kim, &[], &[]).await?;
-    check(!empty(&blank.html), "a full picker shows no empty note")?;
+    check(
+        blank.rows == 25
+            && blank
+                .html
+                .find("PICKER-BULK-51")
+                .zip(blank.html.find("PICKER-BULK-50"))
+                .is_some_and(|(newer, older)| newer < older)
+            && !blank.html.contains("PICKER-OLDEST"),
+        "the first page shows the newest sent orders first",
+    )?;
+    let last = proof
+        .page(db, &kim, &[], &[json!({"type":"page", "page":"999"})])
+        .await?;
+    check(
+        last.rows == 3
+            && last.html.contains("PICKER-OLDEST")
+            && last.query.get("page").is_some_and(|page| page == "3"),
+        "a page past the end returns the last three orders",
+    )?;
     let found = proof
         .page(
             db,
             &kim,
             &[],
-            &[json!({"type": "filters", "filters[order_search]": "PICKER-OLDEST"})],
+            &[json!({"type": "filters", "filters[search]": "PICKER-OLDEST"})],
         )
         .await?;
     check(
-        !empty(&found.html) && found.html.contains(&format!("PO #{}", oldest.order_number)),
+        found.rows == 1
+            && found.html.contains(&format!("PO #{}", oldest.order_number))
+            && found
+                .query
+                .get("search")
+                .is_some_and(|term| term == "PICKER-OLDEST"),
         "a search finds an order beyond the first 50",
+    )?;
+
+    let editor = proof
+        .page(
+            db,
+            &kim,
+            &[
+                ("order", oldest.id.to_string()),
+                ("search", "PICKER-OLDEST".into()),
+            ],
+            &[],
+        )
+        .await?;
+    check(
+        editor.html.contains("receipt-editor")
+            && editor
+                .html
+                .contains("/supply-chain/receive?search=PICKER-OLDEST")
+            && !editor.html.contains("order-filters"),
+        "the form opens without a list above it and links back to the search",
     )?;
 
     // A second company: a member who may receive only in the first company
@@ -779,9 +832,49 @@ pub(super) async fn run(
         "another company's order is neither offered nor linked",
     )?;
     // Leave Kim ready for a browser: receiving in the first company, where
-    // nothing is sent. `RECEIVE_PICKER_LEAVE=list` adds the order list there.
-    if std::env::var("RECEIVE_PICKER_LEAVE").as_deref() == Ok("list") {
-        proof.give(db, here_list, COMPANY, true).await?;
+    // nothing is sent. `RECEIVE_PICKER_LEAVE=list` adds the order list there;
+    // `RECEIVE_PICKER_LEAVE=orders` leaves sent and partly received orders.
+    match std::env::var("RECEIVE_PICKER_LEAVE").as_deref() {
+        Ok("list") => proof.give(db, here_list, COMPANY, true).await?,
+        Ok("orders") => {
+            proof.give(db, dock, OTHER_COMPANY, true).await?;
+            proof.token = sign_in(db, services).await?;
+            proof
+                .sent(db, OTHER_COMPANY, "East gate / van 18", "28")
+                .await?;
+            let split = proof
+                .sent(db, OTHER_COMPANY, "Bay 6 • second delivery", "10")
+                .await?;
+            let kim = proof.member(db).await?;
+            let draft = proof
+                .page(
+                    db,
+                    &kim,
+                    &[("order", split.id.to_string())],
+                    &[json!({"type":"save_receipt","receipt[received_on]":today(),
+                    format!("receipt[lines][{}][received_quantity]", split.lines[0].id):"3"})],
+                )
+                .await?;
+            post(
+                r.post_receipt(
+                    db,
+                    manager,
+                    OTHER_COMPANY,
+                    saved_id(&draft, "split delivery")?,
+                )
+                .await?,
+                "split delivery",
+            )?;
+            proof
+                .sent(
+                    db,
+                    OTHER_COMPANY,
+                    "North depot – crates & pallets / 2345",
+                    "12",
+                )
+                .await?;
+        }
+        _ => {}
     }
     Ok(())
 }

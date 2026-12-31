@@ -210,7 +210,7 @@ impl Page<Scope, Error> for Pages {
                     page.render()?
                 }
                 "receive" => {
-                    let mut page = receive::Receive::new(self.0.clone(), request.query);
+                    let mut page = receive::Receive::new(self.0.clone(), request.query)?;
                     page.load(request.db, scope).await?;
                     page.render()?
                 }
@@ -257,7 +257,7 @@ impl Page<Scope, Error> for Pages {
                     request.query,
                     request.framed,
                 )?),
-                "receive" => Box::new(receive::Receive::new(self.0.clone(), request.query)),
+                "receive" => Box::new(receive::Receive::new(self.0.clone(), request.query)?),
                 "receipt" => Box::new(receipt::ReceiptPage::new(
                     self.0.clone(),
                     request.path,

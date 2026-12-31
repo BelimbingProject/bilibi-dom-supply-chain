@@ -559,7 +559,21 @@ pub(super) async fn run(ctx: &WalkthroughContext, db: &mut Db) -> Result<()> {
         "warehouse accessing valuations",
     );
     assert_eq!(
-        p.receivable_orders(db, &worker, &[COMPANY], "", 10).await?[0].id,
+        p.receivable_orders(
+            db,
+            &worker,
+            &[COMPANY],
+            &buy::ListBrowse {
+                search: String::new(),
+                sort: "number".into(),
+                descending: true,
+                offset: 0,
+                limit: 10,
+            }
+        )
+        .await?
+        .rows[0]
+            .id,
         sent.id
     );
     let goods::Outcome::Saved(receipt) = r.create_receipt(db, &worker, COMPANY, &delivery).await?
