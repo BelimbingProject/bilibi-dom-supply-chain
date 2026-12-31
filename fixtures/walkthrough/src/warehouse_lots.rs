@@ -523,7 +523,8 @@ pub(super) async fn exercise(
             path: &HashMap::from([("id".into(), id.to_string())]),
             query: &HashMap::new(),
         })
-        .await?;
+        .await
+        .map_err(crate::warehouse::pdf_engine::named("packing list PDF"))?;
     assert!(document.bytes.starts_with(b"%PDF-"));
     let (packer, token) = packing_role(services, forms.db, admin).await?;
     Forms {

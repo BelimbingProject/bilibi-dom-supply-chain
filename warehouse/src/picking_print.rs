@@ -1,6 +1,7 @@
 //! Picking list PDF download backed by Base Templates and Base Artifacts.
 use crate::contributions::VIEW;
 use crate::display_names::{resolve_customers, resolve_locations};
+use crate::picking_contributions::PICKING_LISTS_PATH;
 use crate::picking_layout::{CONTRACT, KEY};
 use crate::{PickingList, PickingListLine, PickingStatus, Warehouse};
 use bilibi_agent_api::Registry;
@@ -290,16 +291,19 @@ impl Download<Scope, Error> for PickingPrint {
                     &options,
                 )
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             let doc = documents
                 .read(r.db, &metadata.document.id)
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             Ok(FileBody::inline(
                 doc.bytes,
                 "application/pdf",
                 &format!("picking-list-{}.pdf", list.picking_number),
             ))
         })
+    }
+    fn refusal_way_back(&self, _operation: &'static str) -> Option<(&'static str, &'static str)> {
+        Some(("Back to picking lists", PICKING_LISTS_PATH))
     }
 }

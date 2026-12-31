@@ -684,7 +684,8 @@ pub(crate) async fn exercise_picking_and_packing(
             query: &empty,
             db,
         })
-        .await?;
+        .await
+        .map_err(crate::warehouse::pdf_engine::named("picking list PDF"))?;
     check(
         pdf.content_type == "application/pdf"
             && pdf.disposition == Disposition::Inline

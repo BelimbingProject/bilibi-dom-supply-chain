@@ -2,6 +2,7 @@
 use crate::contributions::VIEW;
 use crate::display_names::{resolve_customers, resolve_locations};
 use crate::packing_layout::{CONTRACT, KEY};
+use crate::picking_contributions::PACKING_LISTS_PATH;
 use crate::{PackingList, PackingPackage, PackingStatus, Warehouse};
 use bilibi_agent_api::Registry;
 use bilibi_artifacts::{Artifacts, Operation, Owner, PdfOptions, Reference};
@@ -329,16 +330,19 @@ impl Download<Scope, Error> for PackingPrint {
                     &options,
                 )
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             let doc = documents
                 .read(r.db, &metadata.document.id)
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             Ok(FileBody::inline(
                 doc.bytes,
                 "application/pdf",
                 &format!("packing-list-{}.pdf", packing.packing_number),
             ))
         })
+    }
+    fn refusal_way_back(&self, _operation: &'static str) -> Option<(&'static str, &'static str)> {
+        Some(("Back to packing lists", PACKING_LISTS_PATH))
     }
 }
