@@ -673,8 +673,8 @@ with the supplier's or forwarder's company.
   at least as high as its total claim.
 - **Forwarder pages** (`/portal/supply-chain/freight-bills`): the notices staff
   assigned to the forwarder and its own freight bills. Forwarders see the
-  quantities on their assigned shipment. To draft a bill, choose a submitted or
-  accepted shipment and enter the currency, amount and any reference or notes.
+  quantities on their assigned shipment. To draft a bill, choose a submitted,
+  accepted or received shipment and enter the currency, amount and any reference or notes.
   An undecided bill stays editable, and only a draft can be submitted.
 - **Buyer labels.** When the portal party has records for multiple buying
   companies, portal references include the buyer's name. Same-named buyers
@@ -742,7 +742,8 @@ Migration `supply-chain-purchasing-008-delivery-portal` creates
 `supply_chain_purchasing_forwarders`, `_delivery_notices`, `_delivery_notice_lines`,
 `_delivery_notice_events`, `_freight_bills` and `_freight_bill_events`. Notices,
 lines, bills and history are never deleted; a notice's lines are fixed once it
-leaves draft, and a decided notice or bill keeps its status.
+leaves draft, and a decided notice or bill keeps its status. Migration 025 makes
+the exceptions for [goods received against a notice](#goods-received-against-a-notice).
 
 Migration `supply-chain-purchasing-015-delivery-notice-line-versions` resolves
 historical notice line links to their matching current order lines without
@@ -864,7 +865,8 @@ accepted it) or `submitted`. Each change writes a history row.
 Migration `supply-chain-purchasing-025-delivery-notice-receipts` adds
 `received_quantity` (0 for every existing line) to
 `supply_chain_purchasing_delivery_notice_lines`, admits the `received` status,
-and lets a submitted line change only that quantity. Existing notices keep
+and lets a submitted line change only that quantity. It also lets an accepted
+notice become `received`, and a received one reopen. Existing notices keep
 their status.
 
 ### Upgrade notes for agents
