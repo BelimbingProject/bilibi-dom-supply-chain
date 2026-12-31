@@ -4,7 +4,7 @@
 //! together. Every receipt posted or reversed against an order, whether or
 //! not it names a notice, settles that order's submitted, accepted and
 //! received notices: one is `received` when goods arrived on it and nothing
-//! is still to come, and open otherwise.
+//! is still to come. Only a reversal opens a received notice again.
 use crate::delivery::{get_notice, lock_notice, transition_refusal};
 use crate::delivery_types::{
     DeliveryNotice, DeliveryStatus, NoticeForReceipt, NoticeLineForReceipt,
@@ -100,8 +100,6 @@ impl Purchasing {
             order_id: notice.order_id,
             status: notice.status,
             reference: notice.reference,
-            notes: notice.notes,
-            expected_on: notice.expected_on,
             lines: notice
                 .lines
                 .iter()
@@ -281,7 +279,7 @@ async fn apply(
             })
         })
         .await?;
-        settle(tx, scope, company_id, locked.order_id).await?;
+        settle(tx, scope, company_id, locked.order_id, reverse).await?;
     }
     Ok(Outcome::Saved(
         get_notice(tx.sql(), scope, company_id, notice_id)
@@ -298,12 +296,14 @@ struct Settled {
 
 /// The one rule for a notice's status once goods move on its order. A line
 /// has nothing to come when it arrived in full, or the order no longer has
-/// it, has it filled, or is closed. The caller holds the company lock.
+/// it, has it filled, or is closed. A posting only closes; `reverse` also
+/// reopens. The caller holds the company lock.
 pub(crate) async fn settle(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
     order_id: i64,
+    reverse: bool,
 ) -> Result<()> {
     let tenant = scope.tenant();
     let settled: Vec<Settled> = tx
@@ -332,8 +332,10 @@ pub(crate) async fn settle(
             let from = DeliveryStatus::parse(row.try_get(1)?).ok_or(Error::Internal)?;
             let to = match (row.try_get::<_, bool>(3)?, from) {
                 (true, _) => DeliveryStatus::Received,
-                (false, DeliveryStatus::Received) if row.try_get(2)? => DeliveryStatus::Accepted,
-                (false, DeliveryStatus::Received) => DeliveryStatus::Submitted,
+                (false, DeliveryStatus::Received) if reverse && row.try_get(2)? => {
+                    DeliveryStatus::Accepted
+                }
+                (false, DeliveryStatus::Received) if reverse => DeliveryStatus::Submitted,
                 (false, status) => status,
             };
             Ok(Settled {

@@ -835,10 +835,11 @@ notice, audit and outbox commit together.
 
 Every receipt posted or reversed against an order (`record_receipt_in`,
 `reverse_receipt_in` and their wrappers), whether or not it names a notice,
-settles the order's submitted, accepted and received notices by one rule. A
-notice is `received` when goods arrived on it and nothing is still to come on
-any line. Otherwise it is open: a received one reopens to `accepted` (when
-staff had accepted it) or `submitted`. Each change writes a history row.
+settles the order's submitted, accepted and received notices. A notice is
+`received` when goods arrived on it and nothing is still to come on any line.
+Posting a receipt only closes a notice. Only a reversal moves a received
+notice that no longer meets the rule back to `accepted` (when staff had
+accepted it) or `submitted`. Each change writes a history row.
 
 - A notice takes receipts while it is `submitted` or `accepted`; staff need
   not accept it first. Naming a draft, rejected, cancelled or already received

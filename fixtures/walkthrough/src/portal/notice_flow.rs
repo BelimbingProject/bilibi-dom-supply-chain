@@ -7,7 +7,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_supply_chain_purchasing::{
     DeliveryChanges, DeliveryDocumentKind, DeliveryStatus, NewDeliveryLine, NewDeliveryNotice,
-    NewOrder, NewOrderLine, OrderAmendment, Outcome, Purchasing, Refusal, RECEIVE_ORDERS,
+    NewGoodsReturn, NewOrder, NewOrderLine, OrderAmendment, Outcome, Purchasing, Refusal,
+    ReturnLineInput, ReturnStatus, RECEIVE_ORDERS,
 };
 use bilibi_supply_chain_receiving::{
     self as receiving, NewReceipt, NewReceiptLine, Outcome as ReceiptOutcome, Receiving, Reversal,
@@ -434,6 +435,30 @@ async fn short_orders(
         refilled.status == DeliveryStatus::Received,
         "a receipt that names no notice closes it once its order line is filled",
     )?;
+    let Outcome::Saved(back) = purchasing
+        .create_return(
+            db,
+            staff,
+            COMPANY,
+            &NewGoodsReturn {
+                order_id: Some(order.id),
+                reason: "Damaged on arrival".into(),
+                lines: vec![ReturnLineInput {
+                    order_line_id: first,
+                    quantity: "5".into(),
+                }],
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let Outcome::Saved(back) = purchasing
+        .submit_return(db, staff, COMPANY, back.id)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
 
     let elsewhere = submitted(purchasing, db, supplier, &notice(second, "5")).await?;
     posted(goods, db, staff, &receipt(second, "5", None)).await?;
@@ -445,6 +470,14 @@ async fn short_orders(
     check(
         empty.status == DeliveryStatus::Submitted && empty.lines[0].to_come().is_zero(),
         "a notice with nothing arrived is not received, even with its line filled",
+    )?;
+    let closed_short = purchasing
+        .delivery_notice_in_tenant(db, staff, amended)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        back.status == ReturnStatus::Posted && closed_short.status == DeliveryStatus::Received,
+        "a later receipt does not reopen a received notice, though a return made room",
     )?;
 
     let open = submitted(purchasing, db, supplier, &notice(third, "4")).await?;

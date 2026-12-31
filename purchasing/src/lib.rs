@@ -1412,7 +1412,7 @@ impl Purchasing {
         .await?;
         order_events::publish(&self.events, tx, company_id, before, &outcome).await?;
         if matches!(outcome, Outcome::Saved(_)) {
-            delivery_receipts::settle(tx, scope, company_id, order_id).await?;
+            delivery_receipts::settle(tx, scope, company_id, order_id, false).await?;
         }
         Ok(outcome)
     }
@@ -1436,7 +1436,7 @@ impl Purchasing {
             order_changes::reverse_receipt(tx, scope, company_id, order_id, lines, reason).await?;
         order_events::publish(&self.events, tx, company_id, before, &outcome).await?;
         if matches!(outcome, Outcome::Saved(_)) {
-            delivery_receipts::settle(tx, scope, company_id, order_id).await?;
+            delivery_receipts::settle(tx, scope, company_id, order_id, true).await?;
         }
         Ok(outcome)
     }

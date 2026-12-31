@@ -385,9 +385,6 @@ pub struct NoticeForReceipt {
     pub status: DeliveryStatus,
     /// The supplier's delivery order number.
     pub reference: Option<String>,
-    pub notes: Option<String>,
-    /// An ISO date (`YYYY-MM-DD`).
-    pub expected_on: Option<String>,
     pub lines: Vec<NoticeLineForReceipt>,
 }
 
