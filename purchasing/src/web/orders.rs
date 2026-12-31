@@ -1,8 +1,9 @@
 //! Purchase orders list and draft form (Bilimbi `Purchasing.Web.OrdersLive`).
+use super::item_fill::ItemFills;
 use super::line_editor::{refusal_text, LineEditor};
 use super::lists::{browse_of, columns, paged_table, realign, with_pages};
-use super::order_currency::{apply_form, suggest, CurrencyFill};
-use super::{can, can_open_approval_rules, capabilities, id, or_empty, render, text, Core, Flash};
+use super::order_currency::CurrencyFill;
+use super::{can, can_open_approval_rules, capabilities, id, render, text, Core, Flash};
 use crate::contributions::ORDERS_PATH;
 use crate::{
     ListPage, NewOrder, Order, OrderStatus, PriceAgreement, Supplier, TaxCode, MANAGE_ORDERS,
@@ -23,6 +24,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod company;
 mod due;
 mod lines;
 mod tabs;
@@ -134,6 +136,8 @@ pub(super) struct Orders {
     agreements: Vec<PriceAgreement>,
     /// The currency last filled in, so a buyer can change it and keep that choice.
     currency_fill: CurrencyFill,
+    /// What the last item choice wrote, so a later choice can replace only that.
+    item_fills: ItemFills,
     display: bilibi_datetime::DisplayContext,
     today: jiff::civil::Date,
     flash: Flash,
@@ -185,6 +189,7 @@ impl Orders {
             taxes: vec![],
             agreements: vec![],
             currency_fill: CurrencyFill::default(),
+            item_fills: ItemFills::default(),
             display: bilibi_datetime::DisplayContext::anonymous(),
             today: jiff::civil::Date::ZERO,
             flash: Flash::default(),
@@ -267,83 +272,6 @@ impl Orders {
                 .await,
         )
     }
-    /// Suppliers and tax codes follow the company chosen on the draft, not the
-    /// list filter. Archived companies are not writable.
-    async fn load_form_company(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        if !self.can_manage || !self.creating {
-            self.suppliers.clear();
-            self.taxes.clear();
-            self.agreements.clear();
-            return Ok(());
-        }
-        if self.currency.options.is_empty() {
-            self.currency = crate::request_approval::currencies()?
-                .combobox(
-                    &**db.get().await?,
-                    scope,
-                    "order-currency",
-                    "order[currency_code]",
-                    "Currency",
-                )
-                .await?;
-        }
-        let writable: Vec<i64> = self
-            .companies
-            .iter()
-            .filter(|company| company.id > 0 && !company.archived)
-            .map(|company| company.id)
-            .collect();
-        if !self.form.contains_key("order[company_id]") {
-            let selected = super::pick_company(
-                self.company_query.is_some(),
-                self.company_query.as_deref().unwrap_or(""),
-                scope.current_company().map(|id| id.get()),
-                &writable,
-            );
-            if let Some(company) = selected {
-                self.form
-                    .insert("order[company_id]".into(), company.to_string());
-            }
-        }
-        let company = self
-            .form
-            .get("order[company_id]")
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|id| writable.contains(id));
-        let next = if let Some(company) = company {
-            let p = &self.core.purchasing;
-            self.suppliers = or_empty(p.list_suppliers(db, scope, company, true).await)?;
-            self.taxes = or_empty(p.list_tax_codes(db, scope, company, true).await)?;
-            let supplier_id = self
-                .form
-                .get("order[supplier_id]")
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|id| *id > 0 && self.suppliers.iter().any(|s| s.id == *id));
-            self.agreements = match supplier_id {
-                Some(supplier) => or_empty(
-                    p.list_price_agreements(db, scope, company, Some(supplier), crate::MAX_LIMIT)
-                        .await,
-                )?
-                .into_iter()
-                .filter(|agreement| agreement.active)
-                .collect(),
-                None => Vec::new(),
-            };
-            suggest(db, scope, &self.suppliers, company, supplier_id).await?
-        } else {
-            self.suppliers.clear();
-            self.taxes.clear();
-            self.agreements.clear();
-            CurrencyFill::default()
-        };
-        apply_form(
-            &mut self.form,
-            "order[currency_code]",
-            &mut self.currency_fill,
-            next,
-        );
-        Ok(())
-    }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -397,6 +325,7 @@ impl Orders {
                 if previous.as_deref() != self.form.get("order[company_id]").map(String::as_str) {
                     self.form.remove("order[supplier_id]");
                     self.form.retain(|key, _| !key.contains("[tax_code_id]"));
+                    self.item_fills.clear();
                 }
             }
             "add_order_line" | "remove_order_line" | "paste_order_lines" => {
@@ -541,8 +470,7 @@ impl Orders {
             .get("order[supplier_id]")
             .and_then(|raw| raw.parse::<i64>().ok())
             .is_some_and(|id| id > 0 && self.suppliers.iter().any(|s| s.id == id));
-        let item_ref_suggestions =
-            super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
+        let item_ref_suggestions = self.item_fills.suggestions(&self.agreements, &today);
         let lines = self.draft_lines(LineGuide {
             item_ref_suggestions: &item_ref_suggestions,
             currency: &currency,

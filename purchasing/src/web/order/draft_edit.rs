@@ -49,6 +49,7 @@ pub(super) struct DraftEditor {
     currency_combo: Combobox,
     definitions: Vec<bilibi_custom_fields::Definition>,
     custom_controls: Vec<Html>,
+    item_fills: super::super::item_fill::ItemFills,
     flash: Flash,
 }
 
@@ -127,6 +128,7 @@ impl DraftEditor {
             currency_combo,
             definitions,
             custom_controls: Vec::new(),
+            item_fills: super::super::item_fill::ItemFills::default(),
             flash: Flash::default(),
         };
         editor.refresh(db, core, scope).await?;
@@ -156,6 +158,39 @@ impl DraftEditor {
         };
         self.custom_controls =
             crate::custom::controls(db, scope, "order", &self.form, &self.definitions).await?;
+        let company =
+            bilibi_party_ids::OrganisationId::new(self.company_id).map_err(|_| Error::Invalid)?;
+        let today =
+            bilibi_datetime::company_today(&**db.get().await?, scope, Some(company)).await?;
+        let supplier_id = self.selected_supplier().unwrap_or(0);
+        let suggestion = super::super::order_currency::suggest(
+            db,
+            scope,
+            &self.suppliers,
+            self.company_id,
+            self.selected_supplier(),
+        )
+        .await?;
+        self.item_fills
+            .prepare(
+                db,
+                scope,
+                self.company_id,
+                supplier_id,
+                &self.lines,
+                &self.form,
+            )
+            .await?;
+        self.item_fills
+            .keep_saved(&self.lines, &self.form, supplier_id);
+        self.item_fills.apply(
+            &mut self.form,
+            &self.lines,
+            "order[currency_code]",
+            &suggestion.suggested,
+            &today.to_string(),
+            &self.agreements,
+        );
         Ok(())
     }
 
@@ -279,8 +314,7 @@ impl DraftEditor {
             render(&field("expected_on", "Expected delivery").kind(InputKind::Date))?,
         ];
         let today = today.to_string();
-        let item_ref_suggestions =
-            super::super::order_prices::item_ref_suggestions(&self.agreements, &currency, &today);
+        let item_ref_suggestions = self.item_fills.suggestions(&self.agreements, &today);
         let lines = draft_order_lines(
             &self.lines,
             &self.form,

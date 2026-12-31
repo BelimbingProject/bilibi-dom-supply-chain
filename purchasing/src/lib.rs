@@ -15,6 +15,7 @@
 //! company's purchasing writes run one at a time. See `README.md`.
 mod agent_contracts;
 mod agent_operations;
+mod approval_lines;
 mod approvals;
 mod browse;
 mod contributions;
@@ -54,6 +55,7 @@ mod returns;
 mod supplier_records;
 mod suppliers;
 mod tax_codes;
+mod usual;
 mod validate;
 mod vendor_rights;
 mod web;

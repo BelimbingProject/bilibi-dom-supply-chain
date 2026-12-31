@@ -130,6 +130,7 @@ inventory::submit! {
         ("supply-chain-purchasing-021-request-attachments",include_str!("../migrations/021-request-attachments.sql")),
         ("supply-chain-purchasing-022-order-delivery",include_str!("../migrations/022-order-delivery.sql")),
         ("supply-chain-purchasing-023-reduce-excess-receipts",include_str!("../migrations/023-reduce-excess-receipts.sql")),
+        ("supply-chain-purchasing-024-item-ref-lookup",include_str!("../migrations/024-item-ref-lookup.sql")),
 ],
         services: &[
             Service {
@@ -160,6 +161,7 @@ inventory::submit! {
                         workflow.clone(),
                         services.get(bilibi_currency::SERVICE)?,
                         authentication.clone(),
+                        services.get("base/principal_directory.directory")?,
                     )?;
                     crate::order_approval::bind(
                         workflow.clone(),
