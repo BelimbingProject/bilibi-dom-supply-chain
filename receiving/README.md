@@ -38,16 +38,16 @@ or `delivery_notice_id` on `supply_chain.receiving.receipt.create`. Purchasing
 owns the notice. Receiving asks its facade (`notice_for_receipt_on`) when the
 draft is saved, and refuses a notice that is not this order's or no longer
 awaits goods (Purchasing's sentence, `Refusal::Purchasing`). The receipt keeps
-the notice's id and number (`Receipt::delivery_notice_id`,
-`delivery_notice_number`) for good, and a reversal carries those of the
-receipt it reverses. An opening receipt names no notice.
+the notice's id (`Receipt::delivery_notice_id`) for good, and a reversal
+carries that of the receipt it reverses. An opening receipt names no notice.
 
 Posting a receipt with accepted quantity calls Purchasing's
 `record_notice_receipt_in` after `record_receipt_in`, and reversing calls
 `reverse_notice_receipt_in`, both on Receiving's own mutation transaction: the
-notice shows what has arrived, becomes `received` when nothing is still to
-come, and reopens when a reversal leaves it short. A refusal from either rolls
-the whole posting back. Reversing is never refused because the notice was
+notice shows what has arrived. Every posting and reversal, with or without a
+notice, also lets Purchasing [settle the order's
+notices](../purchasing/README.md#goods-received-against-a-notice). A refusal
+rolls the whole posting back. Reversing is never refused because the notice was
 rejected. If the notice was rejected after the draft was saved, posting is
 refused: cancel the draft and receive against the order without the notice.
 
@@ -57,10 +57,10 @@ has to come on each line (not the order's whole outstanding quantity, and never
 more than the order line can still take) and
 **Delivery note** with the supplier's delivery order number. A notice in the
 address that is not this order's, or no longer awaits goods, is left out and
-the form says so. The receipt page links back to the notice.
+the form says so.
 
-Migration `supply-chain-receiving-005-receipt-delivery-notice` adds the two
-nullable columns; existing receipts name no notice.
+Migration `supply-chain-receiving-005-receipt-delivery-notice` adds the
+nullable column; existing receipts name no notice.
 
 ## Opening receipts
 

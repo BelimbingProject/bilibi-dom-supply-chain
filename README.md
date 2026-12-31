@@ -47,7 +47,7 @@ Landed costs and Warehouse pages have separate read grants. Tenant Owner
 holds every staff Purchasing, Receiving and Warehouse capability. The
 portal roles hold the portal-audience ones.
 
-Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal). A submitted delivery notice publishes v1 `supply_chain/purchasing.delivery_notice_submitted` on subject `delivery_notice:<id>` and tells the receiving team ([contract](purchasing/README.md#delivery-notice-submitted-v1)); receipts that name the notice [close it or show what is still to come](purchasing/README.md#goods-received-against-a-notice).
+Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal). A submitted delivery notice publishes v1 `supply_chain/purchasing.delivery_notice_submitted` on subject `delivery_notice:<id>` and tells the receiving team ([contract](purchasing/README.md#delivery-notice-submitted-v1)); receipts against the order [close it or show what is still to come](purchasing/README.md#goods-received-against-a-notice).
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 

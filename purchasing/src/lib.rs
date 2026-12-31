@@ -1411,6 +1411,9 @@ impl Purchasing {
         )
         .await?;
         order_events::publish(&self.events, tx, company_id, before, &outcome).await?;
+        if matches!(outcome, Outcome::Saved(_)) {
+            delivery_receipts::settle(tx, scope, company_id, order_id).await?;
+        }
         Ok(outcome)
     }
 
@@ -1432,6 +1435,9 @@ impl Purchasing {
         let outcome =
             order_changes::reverse_receipt(tx, scope, company_id, order_id, lines, reason).await?;
         order_events::publish(&self.events, tx, company_id, before, &outcome).await?;
+        if matches!(outcome, Outcome::Saved(_)) {
+            delivery_receipts::settle(tx, scope, company_id, order_id).await?;
+        }
         Ok(outcome)
     }
 

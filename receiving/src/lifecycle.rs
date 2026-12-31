@@ -128,8 +128,8 @@ pub(crate) struct Draft {
     pub(crate) order_id: i64,
     pub(crate) order_number: i64,
     pub(crate) supplier_id: i64,
-    /// The delivery notice answered: its id and number.
-    pub(crate) notice: Option<(i64, i64)>,
+    /// The id of the delivery notice answered.
+    pub(crate) notice: Option<i64>,
     pub(crate) currency_code: Option<String>,
     pub(crate) reverses: Option<i64>,
     pub(crate) reason: Option<String>,
@@ -148,7 +148,7 @@ pub(crate) async fn insert(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let kind = if draft.reverses.is_some() { "reversal" } else { "receipt" };
         let h = &draft.header;
-        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,opening,opening_reference,delivery_notice_id,delivery_notice_number,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,base_company_today($1,$2)),$11,$12,$13,$14,$15,$16,$17,$18,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user()), &draft.opening, &draft.opening_reference, &draft.notice.map(|n| n.0), &draft.notice.map(|n| n.1)]).await?;
+        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,opening,opening_reference,delivery_notice_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,base_company_today($1,$2)),$11,$12,$13,$14,$15,$16,$17,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user()), &draft.opening, &draft.opening_reference, &draft.notice]).await?;
         let receipt = records::header(&row)?;
         let mut changes = vec![change("receipt", receipt.id, json!({}), header_json(&receipt))];
         records::insert_lines(sql, &scope, company, receipt.id, &draft.lines, &mut changes).await?;
@@ -168,7 +168,7 @@ async fn notice(
     scope: &Scope,
     company: i64,
     input: &NewReceipt,
-) -> Result<std::result::Result<Option<(i64, i64)>, Refusal>> {
+) -> Result<std::result::Result<Option<i64>, Refusal>> {
     let Some(id) = input.delivery_notice_id else {
         return Ok(Ok(None));
     };
@@ -189,7 +189,7 @@ async fn notice(
                 target: "received",
             }))
         }
-        Some(notice) => Ok(Some((notice.id, notice.notice_number))),
+        Some(notice) => Ok(Some(notice.id)),
     })
 }
 
@@ -725,9 +725,7 @@ pub(crate) async fn reverse(
             order_id: original.order_id,
             order_number: original.order_number,
             supplier_id: original.supplier_id,
-            notice: original
-                .delivery_notice_id
-                .zip(original.delivery_notice_number),
+            notice: original.delivery_notice_id,
             currency_code: original.currency_code.clone(),
             reverses: Some(id),
             reason: reason.clone(),

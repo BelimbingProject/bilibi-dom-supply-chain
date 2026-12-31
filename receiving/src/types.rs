@@ -66,7 +66,6 @@ pub struct Receipt {
     /// The delivery notice of the order this receipt answers, when it names
     /// one. A reversal carries the notice of the receipt it reverses.
     pub delivery_notice_id: Option<i64>,
-    pub delivery_notice_number: Option<i64>,
     pub currency_code: Option<String>,
     pub reverses_receipt_id: Option<i64>,
     pub reason: Option<String>,

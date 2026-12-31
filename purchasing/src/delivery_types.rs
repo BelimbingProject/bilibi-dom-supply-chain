@@ -167,9 +167,11 @@ pub struct DeliveryLine {
     pub(crate) room: Decimal,
 }
 impl DeliveryLine {
-    /// What the notice announced and has not arrived yet, never below zero
-    /// nor above what the order line can still take. Zero on a received
-    /// notice.
+    /// What the notice announced and has not arrived yet, never below zero.
+    /// Capped at what the order line can still take, except on forwarder
+    /// reads and, for the supplier, while the order is not sent. Zero on a
+    /// received, rejected or cancelled notice and on a closed or cancelled
+    /// order.
     pub fn to_come(&self) -> Decimal {
         to_come(self.quantity, self.arrived, self.room)
     }

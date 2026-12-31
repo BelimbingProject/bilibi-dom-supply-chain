@@ -71,7 +71,7 @@ pub(super) fn progress(line: &DeliveryLine, id: &str) -> Result<Html> {
         value: steps(line.arrived.min(line.quantity)),
         max: steps(line.quantity),
         caption: &caption,
-        kind: if to_come.is_zero() {
+        kind: if line.arrived >= line.quantity {
             StatusKind::Success
         } else {
             StatusKind::Info

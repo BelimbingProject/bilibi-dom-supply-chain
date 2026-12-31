@@ -1,11 +1,13 @@
 //! Goods received against a delivery notice. Receiving names the notice a
 //! receipt answers and calls these on its own mutation transaction when it
 //! posts or reverses, so the receipt, the order and the notice commit
-//! together. A notice with nothing still to come becomes `received`; a
-//! reversal that leaves a line short reopens it.
+//! together. Every receipt posted or reversed against an order, whether or
+//! not it names a notice, settles that order's submitted, accepted and
+//! received notices: one is `received` when goods arrived on it and nothing
+//! is still to come, and open otherwise.
 use crate::delivery::{get_notice, lock_notice, transition_refusal};
 use crate::delivery_types::{
-    to_come, DeliveryNotice, DeliveryStatus, NoticeForReceipt, NoticeLineForReceipt,
+    DeliveryNotice, DeliveryStatus, NoticeForReceipt, NoticeLineForReceipt,
 };
 use crate::{authorize, order_changes, orders, Outcome, Purchasing, ReceiptLine, Refusal};
 use crate::{RECEIVE_ORDERS, VIEW};
@@ -132,7 +134,7 @@ impl Purchasing {
     }
 
     /// Adds a posted receipt's accepted quantities to the notice it names and
-    /// closes the notice once nothing is still to come. Participates in the
+    /// settles the order's notices. Participates in the
     /// caller's mutation transaction with the contract of
     /// [`Purchasing::record_receipt_in`]; lines of the order the notice does
     /// not announce are passed over. Capability [`RECEIVE_ORDERS`].
@@ -148,8 +150,7 @@ impl Purchasing {
     }
 
     /// The reversal counterpart of [`Purchasing::record_notice_receipt_in`]:
-    /// takes the quantities back and reopens a received notice that is short
-    /// again.
+    /// takes the quantities back.
     pub async fn reverse_notice_receipt_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -203,21 +204,17 @@ async fn apply(
     // A receipt line and a notice line meet on the order's current line, so
     // an amendment between the notice and the receipt, or between a receipt
     // and its reversal, does not lose the quantity.
-    let current: HashMap<i64, (i64, Decimal)> = tx
+    let current: HashMap<i64, i64> = tx
         .sql()
         .query(
-            "SELECT v.line_id,v.current_line_id, \
-                    CASE WHEN o.status IN ('closed','cancelled') THEN 0 \
-                         ELSE GREATEST(ol.quantity-ol.received_quantity,0) END \
-             FROM supply_chain_purchasing_notice_line_versions($1,$2,$3) v \
-             JOIN supply_chain_purchasing_order_lines ol ON ol.id=v.current_line_id \
-             JOIN supply_chain_purchasing_orders o ON o.id=ol.order_id",
+            "SELECT line_id,current_line_id \
+             FROM supply_chain_purchasing_notice_line_versions($1,$2,$3)",
             &[&tenant, &company_id, &locked.order_id],
         )
         .await?
         .iter()
-        .map(|row| Ok((row.try_get(0)?, (row.try_get(1)?, row.try_get(2)?))))
-        .collect::<Result<_>>()?;
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
     let rows = tx
         .sql()
         .query(
@@ -228,117 +225,170 @@ async fn apply(
         )
         .await?;
     let mut arrived = Vec::with_capacity(rows.len());
-    let mut complete = !rows.is_empty();
     for row in &rows {
         let order_line_id: i64 = row.try_get(1)?;
-        let (followed, room) = match current.get(&order_line_id) {
-            Some(&(id, room)) => (Some(id), room),
-            None => (None, Decimal::ZERO),
-        };
+        let followed = current.get(&order_line_id);
         let before: Decimal = row.try_get(3)?;
         let moved: Decimal = lines
             .iter()
-            .filter(|line| {
-                followed.is_some() && current.get(&line.line_id).map(|c| c.0) == followed
-            })
+            .filter(|line| followed.is_some() && current.get(&line.line_id) == followed)
             .map(|line| line.quantity)
             .sum();
-        let after = if reverse {
-            (before - moved).max(Decimal::ZERO)
-        } else {
-            before + moved
-        };
-        complete &= to_come(row.try_get(2)?, after, room).is_zero();
         arrived.push(Arrived {
             line_id: row.try_get(0)?,
             order_line_id,
             before,
-            after,
+            after: if reverse {
+                (before - moved).max(Decimal::ZERO)
+            } else {
+                before + moved
+            },
         });
     }
-    let decided: bool = tx
+    arrived.retain(|line| line.after != line.before);
+    if !arrived.is_empty() {
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let mut changes = Vec::new();
+                for line in &arrived {
+                    sql.execute(
+                        "UPDATE supply_chain_purchasing_delivery_notice_lines SET received_quantity=$4 \
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                        &[&tenant, &company_id, &line.line_id, &line.after],
+                    )
+                    .await?;
+                    changes.push(Change {
+                        kind: "supply_chain.purchasing.delivery_notice_line".into(),
+                        id: line.line_id,
+                        old: json!({
+                            "notice_id": notice_id, "order_line_id": line.order_line_id,
+                            "received_quantity": line.before,
+                        }),
+                        new: json!({
+                            "notice_id": notice_id, "order_line_id": line.order_line_id,
+                            "received_quantity": line.after,
+                        }),
+                    });
+                }
+                sql.execute(
+                    "UPDATE supply_chain_purchasing_delivery_notices SET \
+                       version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company_id, &notice_id],
+                )
+                .await?;
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        settle(tx, scope, company_id, locked.order_id).await?;
+    }
+    Ok(Outcome::Saved(
+        get_notice(tx.sql(), scope, company_id, notice_id)
+            .await?
+            .ok_or(Error::Internal)?,
+    ))
+}
+
+struct Settled {
+    notice_id: i64,
+    from: DeliveryStatus,
+    to: DeliveryStatus,
+}
+
+/// The one rule for a notice's status once goods move on its order. A line
+/// has nothing to come when it arrived in full, or the order no longer has
+/// it, has it filled, or is closed. The caller holds the company lock.
+pub(crate) async fn settle(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    order_id: i64,
+) -> Result<()> {
+    let tenant = scope.tenant();
+    let settled: Vec<Settled> = tx
         .sql()
-        .query_one(
-            "SELECT decided_at IS NOT NULL FROM supply_chain_purchasing_delivery_notices \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-            &[&tenant, &company_id, &notice_id],
+        .query(
+            "SELECT n.id,n.status,n.decided_at IS NOT NULL, \
+                    sum(l.received_quantity)>0 AND bool_and( \
+                      l.received_quantity>=l.quantity OR ol.id IS NULL \
+                      OR ol.received_quantity>=ol.quantity OR o.status IN ('closed','cancelled')) \
+             FROM supply_chain_purchasing_delivery_notices n \
+             JOIN supply_chain_purchasing_orders o \
+               ON (o.tenant_id,o.company_id,o.id)=(n.tenant_id,n.company_id,n.order_id) \
+             JOIN supply_chain_purchasing_delivery_notice_lines l \
+               ON (l.tenant_id,l.company_id,l.notice_id)=(n.tenant_id,n.company_id,n.id) \
+             LEFT JOIN supply_chain_purchasing_notice_line_versions($1,$2,$3) v \
+               ON v.line_id=l.order_line_id \
+             LEFT JOIN supply_chain_purchasing_order_lines ol ON ol.id=v.current_line_id \
+             WHERE n.tenant_id=$1 AND n.company_id=$2 AND n.order_id=$3 \
+               AND n.status IN ('submitted','accepted','received') \
+             GROUP BY n.id ORDER BY n.id",
+            &[&tenant, &company_id, &order_id],
         )
         .await?
-        .get(0);
-    let target = match (complete, locked.status) {
-        (true, _) => DeliveryStatus::Received,
-        (false, DeliveryStatus::Received) if decided => DeliveryStatus::Accepted,
-        (false, DeliveryStatus::Received) => DeliveryStatus::Submitted,
-        (false, status) => status,
-    };
-    arrived.retain(|line| line.after != line.before);
-    if arrived.is_empty() && target == locked.status {
-        return Ok(Outcome::Saved(
-            get_notice(tx.sql(), scope, company_id, notice_id)
-                .await?
-                .ok_or(Error::Internal)?,
-        ));
+        .iter()
+        .map(|row| {
+            let from = DeliveryStatus::parse(row.try_get(1)?).ok_or(Error::Internal)?;
+            let to = match (row.try_get::<_, bool>(3)?, from) {
+                (true, _) => DeliveryStatus::Received,
+                (false, DeliveryStatus::Received) if row.try_get(2)? => DeliveryStatus::Accepted,
+                (false, DeliveryStatus::Received) => DeliveryStatus::Submitted,
+                (false, status) => status,
+            };
+            Ok(Settled {
+                notice_id: row.try_get(0)?,
+                from,
+                to,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|notice| notice.from != notice.to)
+        .collect();
+    if settled.is_empty() {
+        return Ok(());
     }
-    let from = locked.status;
     let (actor, impersonator) = orders::actor(scope);
     tx.mutate(move |sql| {
         Box::pin(async move {
             let mut changes = Vec::new();
-            for line in &arrived {
+            for Settled {
+                notice_id,
+                from,
+                to,
+            } in settled
+            {
                 sql.execute(
-                    "UPDATE supply_chain_purchasing_delivery_notice_lines SET received_quantity=$4 \
+                    "UPDATE supply_chain_purchasing_delivery_notices SET status=$4, \
+                       version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                    &[&tenant, &company_id, &line.line_id, &line.after],
+                    &[&tenant, &company_id, &notice_id, &to.as_str()],
                 )
                 .await?;
-                changes.push(Change {
-                    kind: "supply_chain.purchasing.delivery_notice_line".into(),
-                    id: line.line_id,
-                    old: json!({
-                        "notice_id": notice_id, "order_line_id": line.order_line_id,
-                        "received_quantity": line.before,
-                    }),
-                    new: json!({
-                        "notice_id": notice_id, "order_line_id": line.order_line_id,
-                        "received_quantity": line.after,
-                    }),
-                });
-            }
-            sql.execute(
-                "UPDATE supply_chain_purchasing_delivery_notices SET status=$4, \
-                   version=version+1, updated_at=now() AT TIME ZONE 'UTC' \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                &[&tenant, &company_id, &notice_id, &target.as_str()],
-            )
-            .await?;
-            if target != from {
                 let event = sql
                     .query_one(
                         "INSERT INTO supply_chain_purchasing_delivery_notice_events(tenant_id,company_id,notice_id,from_status,to_status,actor_user_id,actor_impersonator_id,occurred_at) \
                          VALUES($1,$2,$3,$4,$5,$6,$7,now() AT TIME ZONE 'UTC') RETURNING id",
-                        &[&tenant, &company_id, &notice_id, &from.as_str(), &target.as_str(), &actor, &impersonator],
+                        &[&tenant, &company_id, &notice_id, &from.as_str(), &to.as_str(), &actor, &impersonator],
                     )
                     .await?;
                 changes.push(Change {
                     kind: "supply_chain.purchasing.delivery_notice_event".into(),
                     id: event.get(0),
                     old: json!({}),
-                    new: json!({"notice_id": notice_id, "from_status": from.as_str(), "to_status": target.as_str()}),
+                    new: json!({"notice_id": notice_id, "from_status": from.as_str(), "to_status": to.as_str()}),
                 });
                 changes.push(Change {
                     kind: "supply_chain.purchasing.delivery_notice".into(),
                     id: notice_id,
                     old: json!({"status": from.as_str()}),
-                    new: json!({"status": target.as_str()}),
+                    new: json!({"status": to.as_str()}),
                 });
             }
             Ok(((), changes))
         })
     })
     .await?;
-    Ok(Outcome::Saved(
-        get_notice(tx.sql(), scope, company_id, notice_id)
-            .await?
-            .ok_or(Error::Internal)?,
-    ))
+    Ok(())
 }

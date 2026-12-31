@@ -609,15 +609,6 @@ impl ReceiptPage {
                 ..Fact::default()
             });
         }
-        if let Some((notice, number)) = r.delivery_notice_id.zip(r.delivery_notice_number) {
-            let href = bilibi_supply_chain_purchasing::delivery_notice_path(notice);
-            let body = format!("Notice #{number}");
-            items.push(Fact {
-                title: "Delivery notice",
-                value: link("receipt-notice-link", &href, body, Html::EMPTY)?,
-                ..Fact::default()
-            });
-        }
         if let Some(original) = r.reverses_receipt_id {
             items.push(Fact {
                 title: "Reverses",

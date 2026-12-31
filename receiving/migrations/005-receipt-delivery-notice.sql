@@ -1,13 +1,11 @@
 -- A goods receipt may answer one delivery notice of its order. The notice
--- belongs to Purchasing, so its id and number are kept here as data, not as
--- a foreign key; Purchasing checks the notice when the receipt is saved and
+-- belongs to Purchasing, so its id is kept here as data, not as a foreign
+-- key; Purchasing checks the notice when the receipt is saved and
 -- again when it is posted. Existing receipts answer no notice and stay NULL.
 ALTER TABLE supply_chain_receiving_receipts
   ADD COLUMN delivery_notice_id bigint,
-  ADD COLUMN delivery_notice_number bigint,
   ADD CONSTRAINT supply_chain_receiving_receipts_delivery_notice CHECK (
-    (delivery_notice_id IS NULL) = (delivery_notice_number IS NULL)
-    AND (delivery_notice_id IS NULL OR (delivery_notice_id > 0 AND NOT opening))
+    delivery_notice_id IS NULL OR (delivery_notice_id > 0 AND NOT opening)
   );
 
 CREATE INDEX supply_chain_receiving_receipts_delivery_notice_idx
@@ -18,8 +16,7 @@ CREATE INDEX supply_chain_receiving_receipts_delivery_notice_idx
 CREATE FUNCTION supply_chain_receiving_receipt_keeps_notice() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.delivery_notice_id IS DISTINCT FROM OLD.delivery_notice_id
-    OR NEW.delivery_notice_number IS DISTINCT FROM OLD.delivery_notice_number THEN
+  IF NEW.delivery_notice_id IS DISTINCT FROM OLD.delivery_notice_id THEN
     RAISE EXCEPTION 'a goods receipt keeps its delivery notice'
       USING ERRCODE = 'restrict_violation';
   END IF;

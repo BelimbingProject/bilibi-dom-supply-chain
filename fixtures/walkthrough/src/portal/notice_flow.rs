@@ -271,7 +271,8 @@ pub(super) async fn run(
 }
 
 /// A notice whose order can take less than it announced: rejected before an
-/// announced item arrives, amended, received without the notice, or closed.
+/// announced item arrives, amended, received or reversed without the notice,
+/// filled elsewhere, or closed.
 async fn short_orders(
     purchasing: &Purchasing,
     goods: &Receiving,
@@ -293,6 +294,7 @@ async fn short_orders(
         lines: vec![
             line("Announced goods", "10"),
             line("Unannounced goods", "5"),
+            line("Spare goods", "5"),
         ],
         ..NewOrder::default()
     };
@@ -339,7 +341,11 @@ async fn short_orders(
     else {
         return Err(Error::Internal);
     };
-    let (first, second) = (order_lines.lines[0].id, order_lines.lines[1].id);
+    let (first, second, third) = (
+        order_lines.lines[0].id,
+        order_lines.lines[1].id,
+        order_lines.lines[2].id,
+    );
     let other = posted(goods, db, staff, &receipt(second, "1", Some(rejected))).await?;
     let decided = purchasing
         .decide_delivery_notice(db, staff, COMPANY, rejected, false, Some("Wrong goods"))
@@ -356,19 +362,31 @@ async fn short_orders(
             },
         )
         .await?;
+    let turned_down = purchasing
+        .delivery_notice_in_tenant(db, staff, rejected)
+        .await?
+        .ok_or(Error::Internal)?;
     check(
-        matches!(decided, Outcome::Saved(_)) && matches!(reversed, ReceiptOutcome::Saved(_)),
-        "a receipt that moved nothing on a since rejected notice is still reversed",
+        matches!(decided, Outcome::Saved(_))
+            && matches!(reversed, ReceiptOutcome::Saved(_))
+            && turned_down.lines[0].to_come().is_zero(),
+        "a rejected notice has nothing to come, and a receipt that moved nothing on it is reversed",
     )?;
 
     let amended = submitted(purchasing, db, supplier, &notice(first, "10")).await?;
-    posted(goods, db, staff, &receipt(first, "8", None)).await?;
+    let Outcome::Saved(_) = purchasing
+        .decide_delivery_notice(db, staff, COMPANY, amended, true, None)
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let unnamed = posted(goods, db, staff, &receipt(first, "8", None)).await?;
     let capped = purchasing
         .delivery_notice_in_tenant(db, staff, amended)
         .await?
         .ok_or(Error::Internal)?;
     check(
-        capped.status == DeliveryStatus::Submitted && capped.lines[0].to_come() == Decimal::from(2),
+        capped.status == DeliveryStatus::Accepted && capped.lines[0].to_come() == Decimal::from(2),
         "on an amended order, what is still to come is no more than the order line can take",
     )?;
     posted(goods, db, staff, &receipt(first, "2", Some(amended))).await?;
@@ -383,7 +401,53 @@ async fn short_orders(
         "the receipt that fills the order line closes the notice at 2 of 10",
     )?;
 
-    let open = submitted(purchasing, db, supplier, &notice(second, "5")).await?;
+    let ReceiptOutcome::Saved(_) = goods
+        .reverse_receipt(
+            db,
+            staff,
+            COMPANY,
+            unnamed,
+            &Reversal {
+                reason: "Posted by mistake".into(),
+                ..Reversal::default()
+            },
+        )
+        .await?
+    else {
+        return Err(Error::Internal);
+    };
+    let reopened = purchasing
+        .delivery_notice_in_tenant(db, staff, amended)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        reopened.status == DeliveryStatus::Accepted
+            && reopened.lines[0].to_come() == Decimal::from(8),
+        "reversing a receipt that named no notice reopens the notice at 2 of 10",
+    )?;
+    posted(goods, db, staff, &receipt(first, "8", None)).await?;
+    let refilled = purchasing
+        .delivery_notice_in_tenant(db, staff, amended)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        refilled.status == DeliveryStatus::Received,
+        "a receipt that names no notice closes it once its order line is filled",
+    )?;
+
+    let elsewhere = submitted(purchasing, db, supplier, &notice(second, "5")).await?;
+    posted(goods, db, staff, &receipt(second, "5", None)).await?;
+    posted(goods, db, staff, &receipt(third, "1", Some(elsewhere))).await?;
+    let empty = purchasing
+        .delivery_notice_in_tenant(db, staff, elsewhere)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        empty.status == DeliveryStatus::Submitted && empty.lines[0].to_come().is_zero(),
+        "a notice with nothing arrived is not received, even with its line filled",
+    )?;
+
+    let open = submitted(purchasing, db, supplier, &notice(third, "4")).await?;
     let Outcome::Saved(_) = purchasing
         .close_order(db, staff, COMPANY, order.id, "Close remaining balance")
         .await?
