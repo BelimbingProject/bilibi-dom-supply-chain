@@ -111,6 +111,7 @@ impl ItemFills {
     /// Reloads the suggestion list when the company or supplier changes, and
     /// always loads the items currently typed so a fill works past the fifty
     /// most recent.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare(
         &mut self,
         db: &Db,

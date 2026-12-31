@@ -169,8 +169,8 @@ fn latest_other_currency<'a>(
 }
 
 /// `None` when the item has no known name, unit or price. `allow_other_currency`
-/// is false when the buyer has locked the order currency: the name and unit
-/// still fill, and a price in another currency does not.
+/// is false when the order currency must stay as given (or stay blank): the
+/// name and unit still fill, and a price in another currency does not.
 pub(crate) fn usual_item(
     item_ref: &str,
     quantity: Option<Decimal>,
