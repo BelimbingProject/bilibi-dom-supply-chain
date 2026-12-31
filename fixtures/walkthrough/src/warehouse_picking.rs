@@ -675,19 +675,17 @@ pub(crate) async fn exercise_picking_and_packing(
     let picking_pdf =
         services.get::<DownloadService<Scope, Error>>("supply_chain/warehouse.picking-print")?;
     let pdf_path = HashMap::from([("id".to_owned(), pkl_final.id.to_string())]);
-    let pdf = crate::pdf_engine::printed(
-        "picking list PDF",
-        picking_pdf
-            .0
-            .serve(DownloadRequest {
-                operation: "picking_list_pdf",
-                scope: manager,
-                path: &pdf_path,
-                query: &empty,
-                db,
-            })
-            .await,
-    )?;
+    let pdf = picking_pdf
+        .0
+        .serve(DownloadRequest {
+            operation: "picking_list_pdf",
+            scope: manager,
+            path: &pdf_path,
+            query: &empty,
+            db,
+        })
+        .await
+        .map_err(crate::warehouse::pdf_engine::named("picking list PDF"))?;
     check(
         pdf.content_type == "application/pdf"
             && pdf.disposition == Disposition::Inline

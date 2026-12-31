@@ -1,7 +1,7 @@
 //! The PDF engine the walkthrough's print steps need. Base Artifacts looks for
 //! the executable named by the `pdf.chromium.binary` setting (default: a
 //! `chromium` on `PATH`); `WALKTHROUGH_CHROMIUM` names another one.
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 
 const VARIABLE: &str = "WALKTHROUGH_CHROMIUM";
 
@@ -24,13 +24,14 @@ pub(crate) async fn configure(db: &mut Db) -> Result<()> {
     Ok(())
 }
 
-/// Names the print step and the error it returned before the walkthrough
-/// stops on it, with what a print step needs.
-pub(crate) fn printed<T>(step: &str, result: Result<T>) -> Result<T> {
-    result.inspect_err(|error| {
+/// For `map_err` on a print step: names the step and the error it returned
+/// before the walkthrough stops on it, with what a print step needs.
+pub(crate) fn named(step: &'static str) -> impl Fn(Error) -> Error {
+    move |error| {
         eprintln!(
-            "WALKTHROUGH PRINT STEP FAILED ({step}): {error} [{error:?}]. Print steps need a \
+            "WALKTHROUGH PRINT STEP FAILED ({step}): {error} Print steps need a \
              Chromium executable: put `chromium` on PATH or set {VARIABLE} to its absolute path."
         );
-    })
+        error
+    }
 }

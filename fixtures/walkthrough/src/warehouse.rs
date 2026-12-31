@@ -16,6 +16,8 @@ use bilibi_tenancy::{ProofFuture, Scope};
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::sync::Arc;
+
+pub(crate) mod pdf_engine;
 use tokio_postgres::Transaction;
 
 fn check(holds: bool, label: &str) -> Result<()> {
@@ -86,7 +88,7 @@ pub(crate) async fn run(
     viewer: &Scope,
 ) -> Result<()> {
     let warehouse: Arc<Warehouse> = services.get::<Warehouse>(SERVICE)?;
-    crate::pdf_engine::configure(db).await?;
+    pdf_engine::configure(db).await?;
 
     // 1. Viewer cannot read or write.
     check(
