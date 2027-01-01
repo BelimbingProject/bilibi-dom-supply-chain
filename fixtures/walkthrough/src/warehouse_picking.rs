@@ -893,6 +893,138 @@ pub(crate) async fn exercise_picking_and_packing(
         "dismiss hides cancel reason dialog again",
     )?;
 
+    // 11. Verify phone-friendly picking line editor (no cramped <table>),
+    //     searchable Platform pickers for location/item/unit/bin/lot/package fields,
+    //     auto-fill on item selection, and handheld custom code scanning.
+    let mut lists_live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "picking_lists",
+            scope: Some(manager),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let create_open = lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({"type": "open_picking"})),
+        })
+        .await?;
+    check(
+        create_open.html.contains("id=\"pick-create-line-0\"")
+            && !create_open.html.contains("<table id=\"picking-list-form-lines\"")
+            && create_open.html.contains("id=\"pick-create-item-0-options\"")
+            && create_open.html.contains("id=\"pick-create-unit-0-options\"")
+            && create_open.html.contains("id=\"pick-create-bin-0-options\"")
+            && create_open.html.contains("VALVE-40")
+            && create_open.html.contains("C-04-02"),
+        "new picking list renders responsive card lines and Platform combobox pickers for item, unit and bin",
+    )?;
+    let filled = lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({
+                "type": "picking_form",
+                "picking[warehouse_location_code]": "__custom__:EAST-WH",
+                "picking[line_0_item_ref]": "VALVE-40",
+            })),
+        })
+        .await?;
+    check(
+        filled.html.contains("Control Valve 40mm") && filled.html.contains("value=\"EAST-WH\""),
+        "choosing a known item auto-fills description/unit and custom location strips prefix",
+    )?;
+    lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({"type": "add_create_line"})),
+        })
+        .await?;
+    let after_remove = lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({"type": "remove_create_line", "index": "1"})),
+        })
+        .await?;
+    check(
+        !after_remove.html.contains("pick-create-desc-1"),
+        "remove_create_line removes line by index",
+    )?;
+    let saved_custom = lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({
+                "type": "save_picking_list",
+                "picking[warehouse_location_code]": "__custom__:EAST-WH",
+                "picking[line_0_item_ref]": "__custom__:SCAN-ITEM-7",
+                "picking[line_0_description]": "Scanned Item",
+                "picking[line_0_unit]": "__custom__:box",
+                "picking[line_0_bin_code]": "__custom__:Z-09",
+                "picking[line_0_quantity]": "4",
+            })),
+        })
+        .await?;
+    let scanned_pkl_id: i64 = saved_custom
+        .redirect
+        .as_deref()
+        .and_then(|to| to.strip_prefix("/supply-chain/picking-lists/"))
+        .and_then(|raw| raw.parse().ok())
+        .ok_or(Error::Internal)?;
+    let scanned_pkl = warehouse
+        .get_picking_list(db, manager, COMPANY, scanned_pkl_id)
+        .await?
+        .ok_or(Error::Internal)?;
+    check(
+        scanned_pkl.warehouse_location_code == "EAST-WH"
+            && scanned_pkl.lines[0].item_ref == "SCAN-ITEM-7"
+            && scanned_pkl.lines[0].unit == "box"
+            && scanned_pkl.lines[0].bin_code.as_deref() == Some("Z-09"),
+        "scanned custom codes save cleanly without internal prefix",
+    )?;
+    let pick_open = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({"type": "open_pick"})),
+        })
+        .await?;
+    check(
+        pick_open.html.contains("id=\"lot_0-options\"") && pick_open.html.contains("LOT-V40-9"),
+        "confirm pick modal renders searchable lot combobox when item lots exist",
+    )?;
+    detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({"type": "close_pick"})),
+        })
+        .await?;
+
     lots::exercise(services, db, warehouse, admin, manager, credential).await
 }
 

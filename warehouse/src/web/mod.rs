@@ -13,6 +13,8 @@ mod pack_draft;
 mod packing_list;
 mod packing_lists;
 mod pick_draft;
+mod picking_catalog_reads;
+mod picking_choices;
 mod picking_forms;
 mod picking_list;
 mod picking_lists;

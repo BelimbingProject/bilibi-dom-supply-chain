@@ -1,4 +1,5 @@
 //! The line is fixed when the dialog opens. Only its lot rows can multiply.
+use super::picking_choices::{code_control, decode_custom_code, CodeControlSpec, LotChoiceCatalog};
 use super::{render, text};
 use crate::picking_records::quantity_unit;
 use crate::picking_types::PickCap;
@@ -241,7 +242,7 @@ impl PickDraft {
                 let code = format!("lot_{}", lot.key);
                 let qty = format!("qty_{}", lot.key);
                 if let Some(v) = fields.get(&code) {
-                    lot.code.clone_from(v);
+                    lot.code = decode_custom_code(v);
                     if event == "next_pick_field" {
                         self.focus.clone_from(&qty);
                     }
@@ -286,19 +287,19 @@ impl PickDraft {
 
     // Each field posts on its own so a scanner's Enter can only advance,
     // never confirm. InlineSection focuses the newly active field.
-    fn scan_field(&self, field: Field) -> Result<Html> {
+    fn scan_field(&self, field_id: &str, control: Html) -> Result<Html> {
         let body = Form {
-            id: &format!("{}-form", field.id),
+            id: &format!("{field_id}-form"),
             event: "pick_form",
             change: true,
-            body: render(&field)?,
+            body: control,
             ..Form::default()
         }
         .submit_event("next_pick_field")
         .map_err(|_| Error::Internal)?;
         render(&InlineSection {
-            id: format!("{}-field", field.id),
-            editing: self.focus == field.id,
+            id: format!("{field_id}-field"),
+            editing: self.focus == field_id,
             cancel_event: "close_pick".into(),
             body,
         })
@@ -309,6 +310,7 @@ impl PickDraft {
         flash: FlashMap<'_>,
         display: &DisplayContext,
         can_view_sales: bool,
+        lot_catalog: &LotChoiceCatalog,
     ) -> Result<Html> {
         let mut groups = Vec::new();
         for group in &self.groups {
@@ -332,20 +334,35 @@ impl PickDraft {
             };
             let mut assigned = Decimal::ZERO;
             let mut lots = Vec::new();
+            let line_lots = lot_catalog.for_line(line);
             for lot in &group.lots {
                 let key = lot.key;
+                let lot_id = format!("lot_{key}");
+                let qty_id = format!("qty_{key}");
                 assigned += positive_quantity("quantity", &lot.quantity).unwrap_or_default();
+                let lot_html = code_control(CodeControlSpec {
+                    id: &lot_id,
+                    form: "pick",
+                    name: &lot_id,
+                    label: "Lot code",
+                    value: &lot.code,
+                    allow_custom: true,
+                    custom_label: "Use lot",
+                    wrapper_class: "mb-0",
+                    debounce: Some("180"),
+                    options: &line_lots,
+                    ..Default::default()
+                })?;
+                let qty_field = qty(
+                    qty_id.clone(),
+                    &format!("Picked quantity ({})", line.unit),
+                    &lot.quantity,
+                    !lot.code.trim().is_empty(),
+                );
                 lots.push(LotView {
                     key,
-                    code: self.scan_field(
-                        field(format!("lot_{key}"), "Lot code", &lot.code).attr("maxlength", "255"),
-                    )?,
-                    quantity: self.scan_field(qty(
-                        format!("qty_{key}"),
-                        &format!("Picked quantity ({})", line.unit),
-                        &lot.quantity,
-                        !lot.code.trim().is_empty(),
-                    ))?,
+                    code: self.scan_field(&lot_id, lot_html)?,
+                    quantity: self.scan_field(&qty_id, render(&qty_field)?)?,
                 });
             }
             let short = positive_quantity("quantity", &group.shortage).unwrap_or_default();

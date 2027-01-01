@@ -5,6 +5,7 @@
 use super::calls;
 use super::lists::Grid;
 use super::pack_draft::{build_delivery_match_combobox, PackDraft};
+use super::picking_choices::PackingChoiceCatalog;
 use super::picking_forms::build_packing_header_fields;
 use super::picking_view::render_packing_tables;
 use super::record_actions::{
@@ -82,6 +83,7 @@ pub(super) struct PackingListPage {
     delivery_drafts: Vec<DeliveryDraft>,
     edit_matched_delivery: Option<i64>,
     packages: Option<PackDraft>,
+    pack_choices: PackingChoiceCatalog,
     edit_form: HashMap<String, String>,
     dialog: PendingDialog,
     flash: Flash,
@@ -144,6 +146,7 @@ impl PackingListPage {
             delivery_drafts: Vec::new(),
             edit_matched_delivery: None,
             packages: None,
+            pack_choices: PackingChoiceCatalog::default(),
             edit_form: HashMap::new(),
             dialog: PendingDialog::None,
             flash: Flash::default(),
@@ -232,6 +235,9 @@ impl PackingListPage {
             )];
             self.customers = self.core.resolve_customers(db, scope, &c_ref).await?;
             self.locations = self.core.resolve_locations(db, scope, &[cid]).await;
+            if self.packages.is_some() && self.pack_choices.company_id != cid {
+                self.pack_choices = PackingChoiceCatalog::load(&self.core, db, scope, cid).await?;
+            }
             self.packages_grid
                 .columns
                 .load(&pk.packages, |p| p.id.to_string());
@@ -489,7 +495,7 @@ impl PackingListPage {
             pack_dialog: self
                 .packages
                 .as_ref()
-                .map(|draft| draft.dialog(self.flash.map()))
+                .map(|draft| draft.dialog(self.flash.map(), &self.pack_choices))
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             edit_fields,
@@ -533,6 +539,7 @@ impl PackingListPage {
                     {
                         self.flash = Flash::default();
                         self.shipping_revision = None;
+                        self.pack_choices = PackingChoiceCatalog::default();
                         self.packages = Some(PackDraft::new(&list, Some(pk), Vec::new()));
                     }
                 }

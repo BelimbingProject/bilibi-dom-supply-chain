@@ -5,10 +5,8 @@ use super::calls;
 use super::lists::Grid;
 use super::pack_draft::PackDraft;
 use super::pick_draft::PickDraft;
-use super::picking_forms::{
-    build_pick_line_rows, build_picking_header_fields, draft_edit_lines, picking_lines_json,
-    read_picking_draft_form, DraftPickLine, DraftPickLineRow,
-};
+use super::picking_choices::{LotChoiceCatalog, PackingChoiceCatalog};
+use super::picking_forms::{DraftPickLineRow, DraftPickingForm};
 use super::picking_view::{render_detail_tables, render_picking_facts};
 use super::record_actions::{
     render_cancel_dialog, render_record_actions, CancelDialogSpec, CancelDraft,
@@ -46,7 +44,7 @@ struct View<'a> {
     packings_table: Html,
     history_table: Html,
     editing: bool,
-    edit_fields: Vec<Field>,
+    edit_fields: Vec<Html>,
     edit_notes: Field,
     edit_lines: Vec<DraftPickLineRow>,
     pick_dialog: Html,
@@ -73,10 +71,11 @@ pub(super) struct PickingListPage {
     packings_grid: Grid,
     history_grid: Grid,
     editing: bool,
-    edit_form: HashMap<String, String>,
-    edit_lines: Vec<DraftPickLine>,
+    edit_draft: DraftPickingForm,
     picking: Option<PickDraft>,
+    lot_choices: LotChoiceCatalog,
     packing: Option<PackDraft>,
+    pack_choices: PackingChoiceCatalog,
     pending_cancel: Option<CancelDraft>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -161,10 +160,11 @@ impl PickingListPage {
                 query,
             )?,
             editing: false,
-            edit_form: HashMap::new(),
-            edit_lines: Vec::new(),
+            edit_draft: DraftPickingForm::default(),
             picking: None,
+            lot_choices: LotChoiceCatalog::default(),
             packing: None,
+            pack_choices: PackingChoiceCatalog::default(),
             pending_cancel: None,
             flash: Flash::default(),
             redirect: None,
@@ -250,10 +250,9 @@ impl PickingListPage {
             if !self.can_manage || !list.status.can_cancel() {
                 self.pending_cancel = None;
             }
-            self.order = if let Some(so_id) = list
-                .sales_order_id
-                .filter(|_| list.lines.iter().any(|l| l.short_quantity > Decimal::ZERO))
-            {
+            self.order = if let Some(so_id) = list.sales_order_id.filter(|_| {
+                self.editing || list.lines.iter().any(|l| l.short_quantity > Decimal::ZERO)
+            }) {
                 or_none(
                     self.core
                         .warehouse
@@ -277,6 +276,18 @@ impl PickingListPage {
             )];
             self.customers = self.core.resolve_customers(db, scope, &c_ref).await?;
             self.locations = self.core.resolve_locations(db, scope, &[cid]).await;
+            if self.editing {
+                self.edit_draft
+                    .ensure_choices(&self.core, db, scope, cid)
+                    .await?;
+            }
+            if self.picking.is_some() {
+                self.lot_choices =
+                    LotChoiceCatalog::load(&self.core, db, scope, list, &self.locations).await?;
+            }
+            if self.packing.is_some() && self.pack_choices.company_id != cid {
+                self.pack_choices = PackingChoiceCatalog::load(&self.core, db, scope, cid).await?;
+            }
             self.packings = self
                 .core
                 .warehouse
@@ -432,8 +443,13 @@ impl PickingListPage {
         let (lines_table, allocations_table, packings_table, history_table) =
             render_detail_tables(&self.display, list, &self.packings, &self.users, grids)?;
 
-        let (edit_fields, edit_notes) =
-            build_picking_header_fields("edit", "pick-edit", &self.edit_form, false);
+        let (edit_fields, edit_notes, edit_lines) = self.edit_draft.render(
+            "edit",
+            "pick-edit",
+            "remove_edit_line",
+            false,
+            self.order.as_ref(),
+        )?;
         let dialog = if let Some(draft) = &self.pending_cancel {
             let consequence = format!(
                 "Picking list PKL-{} will be cancelled.",
@@ -473,17 +489,24 @@ impl PickingListPage {
             editing: self.editing,
             edit_fields,
             edit_notes,
-            edit_lines: build_pick_line_rows("edit", "pick-edit", &self.edit_lines),
+            edit_lines,
             pick_dialog: self
                 .picking
                 .as_ref()
-                .map(|draft| draft.dialog(self.flash.map(), &self.display, self.can_view_sales))
+                .map(|draft| {
+                    draft.dialog(
+                        self.flash.map(),
+                        &self.display,
+                        self.can_view_sales,
+                        &self.lot_choices,
+                    )
+                })
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             pack_dialog: self
                 .packing
                 .as_ref()
-                .map(|draft| draft.dialog(self.flash.map()))
+                .map(|draft| draft.dialog(self.flash.map(), &self.pack_choices))
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             dialog,
@@ -518,58 +541,31 @@ impl PickingListPage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
                     self.editing = true;
-                    self.edit_form.clear();
-                    self.edit_form.insert(
-                        "warehouse_location_code".into(),
-                        list.warehouse_location_code.clone(),
-                    );
-                    self.edit_form.insert(
-                        "reference".into(),
-                        list.reference.clone().unwrap_or_default(),
-                    );
-                    self.edit_form
-                        .insert("notes".into(), list.notes.clone().unwrap_or_default());
-                    self.edit_lines = draft_edit_lines(list);
+                    self.edit_draft.reset_from_list(list);
                 }
             }
             "close_edit" => self.editing = false,
             "edit_form" => {
-                read_picking_draft_form(
-                    payload,
-                    "edit",
-                    &mut self.edit_form,
-                    &mut self.edit_lines,
-                    None,
-                )?;
+                self.edit_draft
+                    .read(payload, "edit", None, self.order.as_ref())?;
             }
-            "add_edit_line" => self.edit_lines.push(DraftPickLine::default()),
-            "remove_edit_line" => {
-                if let Ok(idx) = text(payload, "value").parse::<usize>() {
-                    if self.edit_lines.len() > 1 && idx < self.edit_lines.len() {
-                        self.edit_lines.remove(idx);
-                    }
-                }
-            }
+            "add_edit_line" => self.edit_draft.add_line(),
+            "remove_edit_line" => self.edit_draft.remove_line(payload),
             "update_picking_list" => {
                 self.grants(db, scope).await?;
                 if !self.can_manage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = self.list.clone() {
-                    read_picking_draft_form(
-                        payload,
-                        "edit",
-                        &mut self.edit_form,
-                        &mut self.edit_lines,
-                        None,
-                    )?;
+                    self.edit_draft
+                        .read(payload, "edit", None, self.order.as_ref())?;
                     let input = json!({
                         "company_id": list.company_id,
                         "id": list.id,
                         "expected_revision": list.revision,
-                        "warehouse_location_code": self.edit_form.get("warehouse_location_code").cloned().unwrap_or_default(),
-                        "reference": self.edit_form.get("reference").cloned().unwrap_or_default(),
-                        "notes": self.edit_form.get("notes").cloned().unwrap_or_default(),
-                        "lines": picking_lines_json(&self.edit_lines),
+                        "warehouse_location_code": self.edit_draft.get("warehouse_location_code"),
+                        "reference": self.edit_draft.get("reference"),
+                        "notes": self.edit_draft.get("notes"),
+                        "lines": self.edit_draft.lines_json(),
                     });
                     match calls::submit(
                         db,
@@ -599,6 +595,7 @@ impl PickingListPage {
                         && list.lines.iter().any(|l| l.outstanding() > Decimal::ZERO)
                     {
                         self.flash = Flash::default();
+                        self.lot_choices = LotChoiceCatalog::default();
                         self.picking = Some(PickDraft::new(list));
                     }
                 }
@@ -664,6 +661,7 @@ impl PickingListPage {
                             Vec::new()
                         };
                         self.flash = Flash::default();
+                        self.pack_choices = PackingChoiceCatalog::default();
                         self.packing = Some(PackDraft::new(list, None, drafts));
                     }
                 }

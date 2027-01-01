@@ -29,9 +29,9 @@
 {% endif %}
 {% if let Some(message) = group.problem %}<p role="alert" class="text-sm text-danger">{{ message }}</p>{% endif %}
 {% for lot in group.lots %}
-<div id="pick-lot-{{ lot.key }}" class="grid gap-3 sm:grid-cols-3">
+<div id="pick-lot-{{ lot.key }}" class="grid gap-3 {% if group.lots.len() > 1 %}sm:grid-cols-3{% else %}sm:grid-cols-2{% endif %}">
 {{ lot.code }}{{ lot.quantity }}
-{% if group.lots.len() > 1 %}<div>{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}</div>{% endif %}
+{% if group.lots.len() > 1 %}<div class="flex items-center">{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}</div>{% endif %}
 </div>
 {% endfor %}
 {% if group.can_pick %}
