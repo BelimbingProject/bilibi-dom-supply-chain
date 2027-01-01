@@ -29,6 +29,7 @@ mod fine_prices;
 mod history;
 mod opening_orders;
 mod opening_receipts;
+mod order_approvers;
 pub mod order_email;
 mod order_events;
 mod order_review;

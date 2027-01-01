@@ -129,7 +129,9 @@ without its delivery order number, submitted without its delivery note,
 publishes exactly one `delivery_notice_submitted` event and tells staff with a
 link to its own address; a part receipt shows 4 of 10 arrived, the late
 delivery note is taken once, the rest closes the notice as received, and a
-reversal reopens it with no second event. A forwarder then drafts, edits
+reversal reopens it with no second event. Order approvers who work in
+the buying company are notified of submitted delivery notices, submitted freight
+bills and orders that need confirmation. A forwarder then drafts, edits
 and submits a freight bill, staff reject it without a reason (refused) and with
 one, the decided bill is no longer editable, and a second bill and an extra
 notice are accepted even with inactive creator accounts. It uses only
