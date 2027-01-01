@@ -17,10 +17,10 @@
 <div class="space-y-2">
 <h3 class="font-semibold" aria-live="polite">Package {{ loop.index }}{% if !pkg.subtotal.is_empty() %} · {{ pkg.subtotal }}{% endif %}</h3>
 {% call forms::form(id="pkg-form-{}"|format(pkg.key), event="pack_form", change=true) %}
-{% call forms::input(field=pkg.kind) %}{% endcall %}
+{{ pkg.kind }}
 {% if !pkg.details.is_empty() %}
 <div class="grid gap-x-4 sm:grid-cols-3">
-{% for field in pkg.details %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
+{% for field in pkg.details %}{{ field }}{% endfor %}
 </div>
 {% endif %}
 {% endcall %}

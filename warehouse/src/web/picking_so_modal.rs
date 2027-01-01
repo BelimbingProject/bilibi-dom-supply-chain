@@ -1,18 +1,14 @@
 //! "Choose picking location" modal used when creating a picking list from a
 //! confirmed sales order before a default picking location is set.
-use super::{calls, or_empty, picking_address, Core};
+use super::picking_choices::{
+    code_control, decode_custom_code, load_location_choices, CodeControlSpec,
+};
+use super::{calls, picking_address, Core};
 use crate::order_lookup::OpenOrder;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{params, Field, InputKind};
+use bilibi_ui::{params, Choice, Field, Html, InputKind};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-
-#[derive(Clone, Debug)]
-pub(super) struct LocationOption {
-    pub code: String,
-    pub label: String,
-}
 
 pub(super) struct PendingSalesOrderPick {
     pub company_id: i64,
@@ -20,14 +16,13 @@ pub(super) struct PendingSalesOrderPick {
     pub sales_order_number: String,
     pub location_code: String,
     pub save_as_default: bool,
-    pub suggestions: Vec<LocationOption>,
+    pub suggestions: Vec<Choice>,
 }
 
 pub(super) struct SalesOrderPickModal {
     pub open: bool,
     pub description: String,
-    pub location: Field,
-    pub suggestions: Vec<LocationOption>,
+    pub location: Html,
     pub can_configure: bool,
     pub save_as_default: Field,
     pub settings_href: String,
@@ -44,8 +39,7 @@ impl SalesOrderPickModal {
         Self {
             open: false,
             description: String::new(),
-            location: Field::in_form("pick_so", "warehouse_location_code"),
-            suggestions: Vec::new(),
+            location: Html::EMPTY,
             can_configure: false,
             save_as_default: Field::in_form("pick_so", "save_as_default"),
             settings_href: String::new(),
@@ -58,7 +52,7 @@ impl PendingSalesOrderPick {
         let values = params::form_values_checked(payload, "pick_so", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         if let Some(code) = values.get("warehouse_location_code") {
-            self.location_code = code.clone();
+            self.location_code = decode_custom_code(code);
         }
         if let Some(flag) = values.get("save_as_default") {
             self.save_as_default = flag == "true";
@@ -66,34 +60,37 @@ impl PendingSalesOrderPick {
         Ok(())
     }
 
-    pub(super) fn build_view(&self, can_configure: bool) -> SalesOrderPickModal {
-        let mut location = Field::in_form("pick_so", "warehouse_location_code")
-            .id("picking-so-location")
-            .label("Warehouse location")
-            .placeholder("MAIN-WH")
-            .required()
-            .value(&self.location_code);
-        location.attrs.autofocus = true;
-        if !self.suggestions.is_empty() {
-            location = location.attr("list", "picking-so-location-options");
-        }
+    pub(super) fn build_view(&self, can_configure: bool) -> Result<SalesOrderPickModal> {
+        let location = code_control(CodeControlSpec {
+            id: "picking-so-location",
+            form: "pick_so",
+            name: "warehouse_location_code",
+            label: "Warehouse location",
+            value: &self.location_code,
+            required: true,
+            allow_custom: true,
+            case_insensitive: true,
+            custom_label: "Use location",
+            autofocus: true,
+            options: &self.suggestions,
+            ..Default::default()
+        })?;
         let save_as_default = Field::in_form("pick_so", "save_as_default")
             .id("picking-so-save-default")
             .label("Save as default picking location for this company")
             .kind(InputKind::Checkbox)
             .checked(self.save_as_default);
-        SalesOrderPickModal {
+        Ok(SalesOrderPickModal {
             open: true,
             description: format!(
                 "Pick {} from a warehouse location.",
                 self.sales_order_number
             ),
             location,
-            suggestions: self.suggestions.clone(),
             can_configure,
             save_as_default,
             settings_href: format!("/system/settings?company={}", self.company_id),
-        }
+        })
     }
 }
 
@@ -121,19 +118,7 @@ pub(super) async fn start_from_sales_order(
         .unwrap_or_default();
     if loc.is_empty() {
         let sales_order_number = order.sales_order_number.clone();
-        let known = or_empty(core.warehouse.list_location_codes(db, scope, cid).await)?;
-        let factory_locations = core.resolve_locations(db, scope, &[cid]).await;
-        let mut by_code: BTreeMap<String, String> = BTreeMap::new();
-        for (code, name) in factory_locations.for_company(cid) {
-            by_code.insert(code, name);
-        }
-        for code in known {
-            by_code.entry(code).or_default();
-        }
-        let suggestions = by_code
-            .into_iter()
-            .map(|(code, label)| LocationOption { code, label })
-            .collect();
+        let suggestions = load_location_choices(core, db, scope, cid).await?;
         return Ok(SalesOrderPickOutcome::Opened(PendingSalesOrderPick {
             company_id: cid,
             sales_order_id: so_id,

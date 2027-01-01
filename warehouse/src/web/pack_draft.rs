@@ -1,6 +1,9 @@
 //! Shared create and replace editor. Row keys survive moves and removals.
 //! Package numbers are their displayed order, just as in packing_packages.
 use super::pick_draft::{balance, quantity_error};
+use super::picking_choices::{
+    code_control, decode_custom_code, CodeControlSpec, PackingChoiceCatalog,
+};
 use super::picking_forms::build_packing_header_fields;
 use super::{render, text};
 use crate::delivery_drafts::DeliveryDraft;
@@ -261,7 +264,12 @@ impl PackDraft {
         for package in &mut self.packages {
             for (name, _) in FACTS {
                 if let Some(v) = values.get(&format!("{}_{name}", package.key)) {
-                    package.facts.insert(name.into(), v.clone());
+                    let val = if matches!(name, "package_type" | "weight_unit" | "dimension_unit") {
+                        decode_custom_code(v)
+                    } else {
+                        v.clone()
+                    };
+                    package.facts.insert(name.into(), val);
                 }
             }
             for item in &mut package.items {
@@ -419,8 +427,8 @@ struct Dialog<'a> {
 struct PackageView {
     key: usize,
     subtotal: String,
-    kind: Field,
-    details: Vec<Field>,
+    kind: Html,
+    details: Vec<Html>,
     items: Vec<ItemView>,
     add: Option<Combobox>,
 }
@@ -447,7 +455,7 @@ fn label(a: &PickingAllocation) -> String {
 }
 
 impl PackDraft {
-    pub fn dialog(&self, flash: FlashMap<'_>) -> Result<Html> {
+    pub fn dialog(&self, flash: FlashMap<'_>, choices: &PackingChoiceCatalog) -> Result<Html> {
         let left = self.balances();
         let available = left.values().any(|v| *v > Decimal::ZERO);
         let mut packages = Vec::new();
@@ -512,11 +520,61 @@ impl PackDraft {
                 .map(|(unit, n)| quantity_unit(*n, unit))
                 .collect::<Vec<_>>()
                 .join(" · ");
-            let field = |(name, title): (&str, &str)| {
-                Field::in_form("pack", &format!("{}_{name}", pkg.key))
-                    .id(format!("pkg-{}-{name}", pkg.key))
-                    .label(title)
-                    .value(pkg.facts.get(name).cloned().unwrap_or_default())
+            let field = |(name, title): (&str, &str)| -> Result<Html> {
+                let id = format!("pkg-{}-{name}", pkg.key);
+                let field_name = format!("{}_{name}", pkg.key);
+                let value = pkg.facts.get(name).map_or("", String::as_str);
+                match name {
+                    "package_type" => code_control(CodeControlSpec {
+                        id: &id,
+                        form: "pack",
+                        name: &field_name,
+                        label: title,
+                        value,
+                        required: true,
+                        allow_custom: true,
+                        custom_label: "Use package type",
+                        options: &choices.package_types,
+                        ..Default::default()
+                    }),
+                    "weight_unit" => code_control(CodeControlSpec {
+                        id: &id,
+                        form: "pack",
+                        name: &field_name,
+                        label: title,
+                        value,
+                        allow_custom: true,
+                        custom_label: "Use unit",
+                        options: &choices.weight_units,
+                        ..Default::default()
+                    }),
+                    "dimension_unit" => code_control(CodeControlSpec {
+                        id: &id,
+                        form: "pack",
+                        name: &field_name,
+                        label: title,
+                        value,
+                        allow_custom: true,
+                        custom_label: "Use unit",
+                        options: &choices.dimension_units,
+                        ..Default::default()
+                    }),
+                    _ => {
+                        let mut f = Field::in_form("pack", &field_name)
+                            .id(id)
+                            .label(title)
+                            .value(value);
+                        if matches!(
+                            name,
+                            "gross_weight" | "net_weight" | "length" | "width" | "height"
+                        ) {
+                            f = f.attr("inputmode", "decimal");
+                        } else if name == "notes" {
+                            f = f.wrapper_class("sm:col-span-2");
+                        }
+                        render(&f)
+                    }
+                }
             };
             let add = (self.picker == Some(Picker::Add(pkg.key)) && available).then(|| {
                 Combobox::new("pack-allocation", "allocation")
@@ -541,11 +599,15 @@ impl PackDraft {
             packages.push(PackageView {
                 key: pkg.key,
                 subtotal,
-                kind: field(FACTS[0]),
+                kind: field(FACTS[0])?,
                 items,
                 add,
                 details: if pkg.details {
-                    FACTS[1..].iter().copied().map(field).collect()
+                    FACTS[1..]
+                        .iter()
+                        .copied()
+                        .map(field)
+                        .collect::<Result<Vec<_>>>()?
                 } else {
                     Vec::new()
                 },

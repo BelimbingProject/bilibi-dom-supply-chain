@@ -16,37 +16,27 @@
 </div>
 {%- if editing %}
 {% call dialog::modal(id="picking-list-edit-dialog", title="Edit draft picking list", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
-<form id="picking-list-edit-form" data-event="edit_form" data-submit-event="update_picking_list" data-change class="p-4">
-<div class="grid gap-x-4 sm:grid-cols-2">
-{%- for field in edit_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
-</div>
+{% call forms::form(id="picking-list-edit-form", event="edit_form", submit_event="update_picking_list", change=true) %}
+{% call forms::field_row(fields=edit_fields) %}{% endcall %}
 {% call forms::input(field=edit_notes) %}{% endcall %}
-<div class="overflow-x-auto">
-<table id="picking-list-edit-lines" class="w-full text-left text-sm">
-<thead class="text-xs text-ink-muted"><tr><th class="px-1 py-1">Item reference</th><th class="px-1 py-1">Description</th><th class="px-1 py-1">Unit</th><th class="px-1 py-1">Bin</th><th class="px-1 py-1">Seq</th><th class="px-1 py-1">Qty</th><th class="px-1 py-1"></th></tr></thead>
-<tbody>
+<div id="picking-list-edit-lines" class="space-y-2">
 {%- for row in edit_lines %}
-<tr>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.item_ref) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.description) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.unit) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.bin_code) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.pick_sequence) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% call forms::input(field=row.quantity) %}{% endcall %}</td>
-  <td class="px-1 py-0.5">{% if edit_lines.len() > 1 %}{% call ui::button(id="remove-pick-edit-line-{}"|format(row.index), button_type="button", event="remove_edit_line", name="index", value=row.index.to_string()) %}Remove{% endcall %}{% endif %}</td>
-</tr>
-{%- endfor %}
-</tbody>
-</table>
+<div id="pick-edit-line-{{ row.key }}">
+{% call forms::section(labelledby="pick-edit-line-{}-heading"|format(row.key)) %}
+<div class="mb-2 flex items-center justify-between gap-2"><h2 id="pick-edit-line-{{ row.key }}-heading" class="text-sm font-semibold text-ink">Line {{ loop.index }}</h2>{{ row.remove }}</div>
+{% call forms::field_row(fields=row.fields, columns=3) %}{% endcall %}
+{% endcall %}
 </div>
-<div class="mt-2">
+{%- endfor %}
+</div>
+<div>
 {% call ui::button(id="add-pick-edit-line", button_type="button", event="add_edit_line") %}Add line{% endcall %}
 </div>
-<div class="flex items-center gap-4 pt-2">
+<div data-form-actions class="flex flex-wrap items-center gap-2">
 {% call ui::button(id="save-picking-list-edit", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save draft{% endcall %}
 {% call ui::button(id="cancel-picking-list-edit", button_type="button", event="close_edit") %}Cancel{% endcall %}
 </div>
-</form>
+{% endcall %}
 {% endcall %}
 {%- endif %}
 {{ pick_dialog }}{{ pack_dialog }}

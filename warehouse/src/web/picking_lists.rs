@@ -3,10 +3,10 @@
 use super::calls;
 use super::lists::columns;
 use super::order_form::company_select;
-use super::picking_forms::{
-    build_pick_line_rows, build_picking_header_fields, picking_lines_json, read_picking_draft_form,
-    DraftPickLine, DraftPickLineRow,
+use super::picking_choices::{
+    code_control, decode_custom_code, CodeControlSpec, LocationChoiceCatalog,
 };
+use super::picking_forms::{DraftPickLineRow, DraftPickingForm};
 use super::picking_so_modal::{
     confirm_from_sales_order, start_from_sales_order, PendingSalesOrderPick, SalesOrderPickModal,
     SalesOrderPickOutcome,
@@ -42,12 +42,12 @@ struct View<'a> {
     actions: Html,
     creating: bool,
     create_company: Html,
-    create_fields: Vec<Field>,
+    create_fields: Vec<Html>,
     create_notes: Field,
     create_lines: Vec<DraftPickLineRow>,
     configuring: bool,
     settings_company: Html,
-    settings_location: Field,
+    settings_location: Html,
     pick_so: SalesOrderPickModal,
     tabs: Html,
     toolbar: Html,
@@ -75,12 +75,12 @@ pub(super) struct PickingLists {
     customers: CustomerNames,
     locations: LocationNames,
     creating: bool,
-    create_form: HashMap<String, String>,
+    create_draft: DraftPickingForm,
     create_company: Option<i64>,
-    create_lines: Vec<DraftPickLine>,
     configuring: bool,
     settings_company: Option<i64>,
     settings_location: String,
+    settings_choices: LocationChoiceCatalog,
     pending_so_pick: Option<PendingSalesOrderPick>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -138,12 +138,12 @@ impl PickingLists {
             customers: CustomerNames::default(),
             locations: LocationNames::default(),
             creating: false,
-            create_form: HashMap::new(),
+            create_draft: DraftPickingForm::default(),
             create_company: None,
-            create_lines: vec![DraftPickLine::default()],
             configuring: false,
             settings_company: None,
             settings_location: String::new(),
+            settings_choices: LocationChoiceCatalog::default(),
             pending_so_pick: None,
             flash: Flash::default(),
             redirect: None,
@@ -178,6 +178,28 @@ impl PickingLists {
         writable.first().map(|c| c.id)
     }
 
+    fn keep_writable(&self, current: Option<i64>) -> Option<i64> {
+        current
+            .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))
+            .or_else(|| self.default_writable_company())
+    }
+
+    fn read_settings_form(&mut self, payload: &Value) -> Result<()> {
+        let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
+        if let Some(cid) = values
+            .get("company_id")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+        {
+            self.settings_company = Some(cid);
+        }
+        if let Some(v) = values.get("default_picking_location_code") {
+            self.settings_location = decode_custom_code(v);
+        }
+        Ok(())
+    }
+
     async fn grants(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let caps = capabilities(db, scope).await?;
         self.can_manage = caps.contains(PICKING_MANAGE);
@@ -187,87 +209,89 @@ impl PickingLists {
 
     pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.grants(db, scope).await?;
-        if !self.rows_changed {
-            return Ok(());
-        }
-        self.companies = allowed_companies(&self.core.warehouse, db, scope, VIEW).await?;
-        let allowed: Vec<i64> = self.companies.iter().map(|c| c.id).collect();
-        let selected = pick_company(
-            self.company_query.is_some(),
-            self.company_query.as_deref().unwrap_or(""),
-            scope.current_company().map(|c| c.get()),
-            &allowed,
-        );
-        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
-        let mut listed = match selected {
-            Some(id) => vec![id],
-            None => allowed,
-        };
-        let orders = self.tab() == "orders";
-        let names: HashMap<_, _> = self.companies.iter().map(|c| (c.id, &c.name)).collect();
-        listed.sort_by_key(|id| (names[id], *id));
-        self.orders = self
-            .core
-            .warehouse
-            .order_page(db, scope, &listed, orders.then_some(&self.list))
-            .await?;
-        if orders {
-            self.picking_lists.clear();
-            self.list
-                .clamp_to_last_page(self.orders.total.div_ceil(self.list.page_size.max(1)), true);
-            self.shipments
-                .load(&self.core, db, scope, &listed, self.list.search.trim())
-                .await?;
-            let customer_refs: Vec<_> = self
-                .orders
-                .rows
-                .iter()
-                .map(|o| {
-                    (
-                        o.customer_kind.as_deref(),
-                        o.customer_id,
-                        o.customer_code.as_deref(),
-                    )
-                })
-                .collect();
-            self.customers = self
+        if self.rows_changed {
+            self.companies = allowed_companies(&self.core.warehouse, db, scope, VIEW).await?;
+            let allowed: Vec<i64> = self.companies.iter().map(|c| c.id).collect();
+            let selected = pick_company(
+                self.company_query.is_some(),
+                self.company_query.as_deref().unwrap_or(""),
+                scope.current_company().map(|c| c.get()),
+                &allowed,
+            );
+            self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+            let mut listed = match selected {
+                Some(id) => vec![id],
+                None => allowed,
+            };
+            let orders = self.tab() == "orders";
+            let names: HashMap<_, _> = self.companies.iter().map(|c| (c.id, &c.name)).collect();
+            listed.sort_by_key(|id| (names[id], *id));
+            self.orders = self
                 .core
-                .resolve_customers(db, scope, &customer_refs)
+                .warehouse
+                .order_page(db, scope, &listed, orders.then_some(&self.list))
                 .await?;
-            self.order_columns
-                .load(&self.orders.rows, |o| o.id.to_string());
-        } else {
-            self.customers = CustomerNames::default();
-            self.locations = self.core.resolve_locations(db, scope, &listed).await;
-            let page = super::or_page(
-                self.core
-                    .warehouse
-                    .page_picking_lists(
-                        db,
-                        scope,
-                        &listed,
-                        PickingStatus::parse(self.status_filter()),
-                        &self.locations.labels(),
-                        &super::lists::browse(&self.list),
-                    )
-                    .await,
-            )?;
-            self.orders.lists_count = usize::try_from(page.total.max(0)).unwrap_or(0);
-            self.picking_lists = page.rows;
-            self.list_columns
-                .load(&self.picking_lists, |p| p.id.to_string());
+            if orders {
+                self.picking_lists.clear();
+                self.list.clamp_to_last_page(
+                    self.orders.total.div_ceil(self.list.page_size.max(1)),
+                    true,
+                );
+                self.shipments
+                    .load(&self.core, db, scope, &listed, self.list.search.trim())
+                    .await?;
+                let customer_refs: Vec<_> = self
+                    .orders
+                    .rows
+                    .iter()
+                    .map(|o| {
+                        (
+                            o.customer_kind.as_deref(),
+                            o.customer_id,
+                            o.customer_code.as_deref(),
+                        )
+                    })
+                    .collect();
+                self.customers = self
+                    .core
+                    .resolve_customers(db, scope, &customer_refs)
+                    .await?;
+                self.order_columns
+                    .load(&self.orders.rows, |o| o.id.to_string());
+            } else {
+                self.customers = CustomerNames::default();
+                self.locations = self.core.resolve_locations(db, scope, &listed).await;
+                let page = super::or_page(
+                    self.core
+                        .warehouse
+                        .page_picking_lists(
+                            db,
+                            scope,
+                            &listed,
+                            PickingStatus::parse(self.status_filter()),
+                            &self.locations.labels(),
+                            &super::lists::browse(&self.list),
+                        )
+                        .await,
+                )?;
+                self.orders.lists_count = usize::try_from(page.total.max(0)).unwrap_or(0);
+                self.picking_lists = page.rows;
+                self.list_columns
+                    .load(&self.picking_lists, |p| p.id.to_string());
+            }
         }
-        if self
-            .create_company
-            .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
-        {
-            self.create_company = self.default_writable_company();
+        self.create_company = self.keep_writable(self.create_company);
+        self.settings_company = self.keep_writable(self.settings_company);
+        if let Some(cid) = self.creating.then_some(self.create_company).flatten() {
+            self.create_draft
+                .ensure_choices(&self.core, db, scope, cid)
+                .await?;
         }
-        if self
-            .settings_company
-            .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
-        {
-            self.settings_company = self.default_writable_company();
+        if let Some(cid) = self.configuring.then_some(self.settings_company).flatten() {
+            if self.settings_choices.company_id != cid {
+                self.settings_choices =
+                    LocationChoiceCatalog::load(&self.core, db, scope, cid).await?;
+            }
         }
         Ok(())
     }
@@ -369,26 +393,35 @@ impl PickingLists {
             &writable,
             self.create_company,
         )?;
-        let (create_fields, create_notes) =
-            build_picking_header_fields("picking", "pick-create", &self.create_form, true);
-        let create_lines = build_pick_line_rows("picking", "pick-create", &self.create_lines);
+        let (create_fields, create_notes, create_lines) =
+            self.create_draft
+                .render("picking", "pick-create", "remove_create_line", true, None)?;
         let settings_company = company_select(
             "settings",
             "picking-settings-company-id",
             &writable,
             self.settings_company,
         )?;
-        let settings_location = Field::in_form("settings", "default_picking_location_code")
-            .id("picking-settings-location")
-            .label("Default picking location code")
-            .placeholder("MAIN-WH")
-            .hint("Leave blank to clear the default.")
-            .value(&self.settings_location);
+        let settings_location = code_control(CodeControlSpec {
+            id: "picking-settings-location",
+            form: "settings",
+            name: "default_picking_location_code",
+            label: "Location code",
+            value: &self.settings_location,
+            hint: "Leave blank to clear the default.",
+            required: false,
+            allow_custom: true,
+            case_insensitive: true,
+            custom_label: "Use location",
+            options: &self.settings_choices.locations,
+            ..Default::default()
+        })?;
 
         let pick_so = self
             .pending_so_pick
             .as_ref()
             .map(|pending| pending.build_view(self.can_configure))
+            .transpose()?
             .unwrap_or_else(SalesOrderPickModal::closed);
 
         View {
@@ -496,19 +529,17 @@ impl PickingLists {
                     {
                         self.create_company = self.default_writable_company();
                     }
-                    self.create_form.clear();
-                    if let Some(cid) = self.create_company {
-                        if let Ok(Some(loc)) = self
-                            .core
+                    let default_loc = if let Some(cid) = self.create_company {
+                        self.core
                             .warehouse
                             .get_default_picking_location(db, scope, cid)
                             .await
-                        {
-                            self.create_form
-                                .insert("warehouse_location_code".into(), loc);
-                        }
-                    }
-                    self.create_lines = vec![DraftPickLine::default()];
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    self.create_draft.reset_new(default_loc);
                 }
             }
             "close_picking" => {
@@ -516,25 +547,16 @@ impl PickingLists {
                 self.creating = false;
             }
             "picking_form" => {
-                read_picking_draft_form(
-                    payload,
-                    "picking",
-                    &mut self.create_form,
-                    &mut self.create_lines,
-                    Some(&mut self.create_company),
-                )?;
+                self.create_draft
+                    .read(payload, "picking", Some(&mut self.create_company), None)?;
                 self.rows_changed = false;
             }
             "add_create_line" => {
-                self.create_lines.push(DraftPickLine::default());
+                self.create_draft.add_line();
                 self.rows_changed = false;
             }
             "remove_create_line" => {
-                if let Ok(idx) = text(payload, "value").parse::<usize>() {
-                    if self.create_lines.len() > 1 && idx < self.create_lines.len() {
-                        self.create_lines.remove(idx);
-                    }
-                }
+                self.create_draft.remove_line(payload);
                 self.rows_changed = false;
             }
             "save_picking_list" => {
@@ -542,12 +564,11 @@ impl PickingLists {
                 if !self.can_manage {
                     self.flash.forbidden("create picking lists");
                 } else {
-                    read_picking_draft_form(
+                    self.create_draft.read(
                         payload,
                         "picking",
-                        &mut self.create_form,
-                        &mut self.create_lines,
                         Some(&mut self.create_company),
+                        None,
                     )?;
                     let Some(company_id) = self
                         .create_company
@@ -558,12 +579,12 @@ impl PickingLists {
                     };
                     let input = json!({
                         "company_id": company_id,
-                        "warehouse_location_code": self.create_form.get("warehouse_location_code").cloned().unwrap_or_default(),
-                        "sales_order_number": self.create_form.get("sales_order_number").cloned().unwrap_or_default(),
-                        "customer_code": self.create_form.get("customer_code").cloned().unwrap_or_default(),
-                        "reference": self.create_form.get("reference").cloned().unwrap_or_default(),
-                        "notes": self.create_form.get("notes").cloned().unwrap_or_default(),
-                        "lines": picking_lines_json(&self.create_lines),
+                        "warehouse_location_code": self.create_draft.get("warehouse_location_code"),
+                        "sales_order_number": self.create_draft.get("sales_order_number"),
+                        "customer_code": self.create_draft.get("customer_code"),
+                        "reference": self.create_draft.get("reference"),
+                        "notes": self.create_draft.get("notes"),
+                        "lines": self.create_draft.lines_json(),
                     });
                     match calls::submit(
                         db,
@@ -652,6 +673,7 @@ impl PickingLists {
                     self.flash.forbidden("configure warehouse settings");
                 } else {
                     self.configuring = true;
+                    self.settings_choices = LocationChoiceCatalog::default();
                     if self
                         .settings_company
                         .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))
@@ -673,18 +695,7 @@ impl PickingLists {
                 self.configuring = false;
             }
             "settings_form" => {
-                let values = params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                if let Some(cid) = values
-                    .get("company_id")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                {
-                    self.settings_company = Some(cid);
-                }
-                if let Some(v) = values.get("default_picking_location_code") {
-                    self.settings_location = v.clone();
-                }
+                self.read_settings_form(payload)?;
                 self.rows_changed = false;
             }
             "save_picking_settings" => {
@@ -692,19 +703,7 @@ impl PickingLists {
                 if !self.can_configure {
                     self.flash.forbidden("configure warehouse settings");
                 } else {
-                    let values =
-                        params::form_values_checked(payload, "settings", params::FIELD_LIMIT)
-                            .map_err(Error::refused)?;
-                    if let Some(cid) = values
-                        .get("company_id")
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .filter(|id| *id > 0)
-                    {
-                        self.settings_company = Some(cid);
-                    }
-                    if let Some(v) = values.get("default_picking_location_code") {
-                        self.settings_location = v.clone();
-                    }
+                    self.read_settings_form(payload)?;
                     let Some(cid) = self
                         .settings_company
                         .filter(|id| self.companies.iter().any(|c| c.id == *id && !c.archived))

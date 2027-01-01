@@ -6,7 +6,7 @@ use crate::picking_types::{
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::{GenericClient, Row};
 
 pub(crate) const HEADER: &str = "\
@@ -590,4 +590,198 @@ pub(crate) async fn list_location_codes<C: GenericClient + Sync>(
         codes.push(row.try_get(0)?);
     }
     Ok(codes)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KnownItemOption {
+    pub item_ref: String,
+    pub description: Option<String>,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KnownBinOption {
+    pub bin_code: String,
+    pub warehouse_location_code: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KnownLotOption {
+    pub item_ref: String,
+    pub lot_code: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PackingChoiceOptions {
+    pub package_types: Vec<String>,
+    pub weight_units: Vec<String>,
+    pub dimension_units: Vec<String>,
+}
+
+pub(crate) async fn list_picking_line_options<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    company: i64,
+) -> Result<(Vec<KnownItemOption>, Vec<String>, Vec<KnownBinOption>)> {
+    let item_rows = client
+        .query(
+            "SELECT DISTINCT ON (upper(item_ref)) item_ref, description, unit FROM (\
+               SELECT id, item_ref, description, unit, 1 AS src \
+               FROM supply_chain_warehouse_picking_list_lines \
+               WHERE tenant_id=$1 AND company_id=$2 AND btrim(item_ref) <> '' AND btrim(unit) <> '' \
+               UNION ALL \
+               SELECT id, item_ref, description, unit, 2 AS src \
+               FROM supply_chain_warehouse_sales_order_lines \
+               WHERE tenant_id=$1 AND company_id=$2 AND btrim(item_ref) <> '' AND btrim(unit) <> '' \
+               UNION ALL \
+               SELECT id, item_ref, description, unit, 3 AS src \
+               FROM supply_chain_warehouse_transfer_order_lines \
+               WHERE tenant_id=$1 AND company_id=$2 AND btrim(item_ref) <> '' AND btrim(unit) <> '' \
+             ) AS items \
+             ORDER BY upper(item_ref), src ASC, id DESC \
+             LIMIT 200",
+            &[&tenant, &company],
+        )
+        .await?;
+    let mut items = Vec::with_capacity(item_rows.len());
+    for row in item_rows {
+        items.push(KnownItemOption {
+            item_ref: row.try_get(0)?,
+            description: row.try_get(1)?,
+            unit: row.try_get(2)?,
+        });
+    }
+
+    let unit_rows = client
+        .query(
+            "SELECT DISTINCT unit FROM (\
+               SELECT unit FROM supply_chain_warehouse_picking_list_lines \
+               WHERE tenant_id=$1 AND company_id=$2 \
+               UNION \
+               SELECT unit FROM supply_chain_warehouse_sales_order_lines \
+               WHERE tenant_id=$1 AND company_id=$2 \
+               UNION \
+               SELECT unit FROM supply_chain_warehouse_transfer_order_lines \
+               WHERE tenant_id=$1 AND company_id=$2\
+             ) AS units \
+             WHERE unit IS NOT NULL AND btrim(unit) <> '' \
+             ORDER BY unit ASC \
+             LIMIT 100",
+            &[&tenant, &company],
+        )
+        .await?;
+    let mut units = Vec::with_capacity(unit_rows.len());
+    for row in unit_rows {
+        units.push(row.try_get(0)?);
+    }
+
+    let bin_rows = client
+        .query(
+            "SELECT DISTINCT l.bin_code, p.warehouse_location_code \
+             FROM supply_chain_warehouse_picking_list_lines l \
+             JOIN supply_chain_warehouse_picking_lists p \
+               ON p.id = l.picking_list_id AND p.company_id = l.company_id \
+             WHERE l.tenant_id=$1 AND l.company_id=$2 \
+               AND l.bin_code IS NOT NULL AND btrim(l.bin_code) <> '' \
+             ORDER BY l.bin_code ASC, p.warehouse_location_code ASC \
+             LIMIT 200",
+            &[&tenant, &company],
+        )
+        .await?;
+    let mut bins = Vec::with_capacity(bin_rows.len());
+    for row in bin_rows {
+        bins.push(KnownBinOption {
+            bin_code: row.try_get(0)?,
+            warehouse_location_code: row.try_get(1)?,
+        });
+    }
+
+    Ok((items, units, bins))
+}
+
+pub(crate) async fn list_lot_codes<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    company: i64,
+    item_refs: &[String],
+) -> Result<Vec<KnownLotOption>> {
+    let keys: Vec<String> = item_refs
+        .iter()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = client
+        .query(
+            "SELECT DISTINCT item_ref, lot_code FROM (\
+               SELECT a.item_ref, a.lot_code \
+               FROM supply_chain_warehouse_picking_allocations a \
+               WHERE a.tenant_id=$1 AND a.company_id=$2 \
+                 AND upper(a.item_ref) = ANY($3::text[]) \
+                 AND a.lot_code IS NOT NULL AND btrim(a.lot_code) <> '' \
+               UNION \
+               SELECT l.item_ref, sl.lot_code \
+               FROM supply_chain_warehouse_transfer_shipment_lines sl \
+               JOIN supply_chain_warehouse_transfer_order_lines l \
+                 ON l.id = sl.transfer_order_line_id AND l.company_id = sl.company_id \
+               WHERE sl.tenant_id=$1 AND sl.company_id=$2 \
+                 AND upper(l.item_ref) = ANY($3::text[]) \
+                 AND sl.lot_code IS NOT NULL AND btrim(sl.lot_code) <> ''\
+             ) AS lots \
+             ORDER BY item_ref ASC, lot_code ASC \
+             LIMIT 200",
+            &[&tenant, &company, &keys],
+        )
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(KnownLotOption {
+            item_ref: row.try_get(0)?,
+            lot_code: row.try_get(1)?,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) async fn list_packing_choice_options<C: GenericClient + Sync>(
+    client: &C,
+    tenant: i64,
+    company: i64,
+) -> Result<PackingChoiceOptions> {
+    let type_rows = client
+        .query(
+            "SELECT DISTINCT btrim(package_type) AS v \
+             FROM supply_chain_warehouse_packing_packages \
+             WHERE tenant_id=$1 AND company_id=$2 AND btrim(package_type) <> '' \
+             ORDER BY v ASC LIMIT 100",
+            &[&tenant, &company],
+        )
+        .await?;
+    let weight_rows = client
+        .query(
+            "SELECT DISTINCT btrim(weight_unit) AS v \
+             FROM supply_chain_warehouse_packing_packages \
+             WHERE tenant_id=$1 AND company_id=$2 AND weight_unit IS NOT NULL AND btrim(weight_unit) <> '' \
+             ORDER BY v ASC LIMIT 100",
+            &[&tenant, &company],
+        )
+        .await?;
+    let dim_rows = client
+        .query(
+            "SELECT DISTINCT btrim(dimension_unit) AS v \
+             FROM supply_chain_warehouse_packing_packages \
+             WHERE tenant_id=$1 AND company_id=$2 AND dimension_unit IS NOT NULL AND btrim(dimension_unit) <> '' \
+             ORDER BY v ASC LIMIT 100",
+            &[&tenant, &company],
+        )
+        .await?;
+    Ok(PackingChoiceOptions {
+        package_types: type_rows.into_iter().map(|r| r.get(0)).collect(),
+        weight_units: weight_rows.into_iter().map(|r| r.get(0)).collect(),
+        dimension_units: dim_rows.into_iter().map(|r| r.get(0)).collect(),
+    })
 }

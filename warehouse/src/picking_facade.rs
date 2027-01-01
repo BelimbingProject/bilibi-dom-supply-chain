@@ -57,6 +57,44 @@ impl Warehouse {
         picking_records::list_location_codes(&**c, scope.tenant(), company_id).await
     }
 
+    pub(crate) async fn list_picking_line_options(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<(
+        Vec<picking_records::KnownItemOption>,
+        Vec<String>,
+        Vec<picking_records::KnownBinOption>,
+    )> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        picking_records::list_picking_line_options(&**c, scope.tenant(), company_id).await
+    }
+
+    pub(crate) async fn list_lot_codes(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_refs: &[String],
+    ) -> Result<Vec<picking_records::KnownLotOption>> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        picking_records::list_lot_codes(&**c, scope.tenant(), company_id, item_refs).await
+    }
+
+    pub(crate) async fn list_packing_choice_options(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<picking_records::PackingChoiceOptions> {
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        picking_records::list_packing_choice_options(&**c, scope.tenant(), company_id).await
+    }
+
     pub async fn configure_default_picking_location(
         &self,
         db: &mut Db,

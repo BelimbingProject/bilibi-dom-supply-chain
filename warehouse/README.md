@@ -103,7 +103,14 @@ With both domains mounted, run `BILIBI_ENV=development cargo run -p bilibi-suppl
 
 ### Picking & packing pages, menu and AI Connect
 
-Enter a quantity for each lot on its pick line. Leave a line blank to pick later. Enter after a lot code advances to quantity, then Enter adds a split on that line. A short quantity and reason close only that shortage.
+New and edit picking list forms show each line as a card instead of a wide table so inputs stay readable on a phone. Code fields use searchable pickers built from the company's saved Warehouse codes—plus Factory Inventory and Core Product catalogs when mounted and permitted—and still accept custom or scanned entries where allowed:
+
+- **Locations** (drafts, default picking location and sales-order location modal): Factory Inventory locations and previously used Warehouse locations.
+- **Items, units and bins** (picking drafts): for manual drafts, Factory Inventory materials and units, Core products and previously used Warehouse codes (listing bins at the selected warehouse location first); picking a known item fills its description and unit, and switching items clears stale auto-filled values. For sales-order-linked draft edits, item and unit choices come from the sales order's lines without custom entry.
+- **Lot codes** (**Confirm pick**): available Factory Inventory lots matching the line's SKU (listing lots at the picking location first) plus the company's saved lot codes for the list's items; custom scanned codes keep their exact case.
+- **Package types and units** (packing drafts): previously used company values and Factory Inventory units.
+
+Enter a quantity for each lot on its pick line; picked and short quantity fields show the line's unit, and multiple splits on a line appear as separate cards. Leave a line blank to pick later. Enter after a lot code advances to quantity, then Enter adds a split on that line. A short quantity and reason close only that shortage.
 
 The packing draft starts with a package per unpacked lot. Move a lot to another package to pack them together. To split a lot across packages, reduce its quantity and use **Add picked lot** in the other package. **Edit shipping details** changes only the destination, reference, matched delivery draft and notes. **Edit packages** replaces the draft packages. Review every lot and quantity before completing. The PDF shows weight and dimensions once per package. On phones, each packing list card displays the packing number, status, permitted customer, sales order and reference, destination, and quantity by unit with package count; tapping the card opens the packing list and any picking list link stays a separate related-record pill.
 
