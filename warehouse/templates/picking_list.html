@@ -32,7 +32,7 @@
 <div>
 {% call ui::button(id="add-pick-edit-line", button_type="button", event="add_edit_line") %}Add line{% endcall %}
 </div>
-<div data-form-actions class="flex flex-wrap items-center gap-2">
+<div data-form-actions class="sticky bottom-0 z-10 -mx-panel -mb-2 flex flex-wrap items-center gap-2 border-t border-line bg-surface px-panel pb-2 pt-3">
 {% call ui::button(id="save-picking-list-edit", variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", working="Saving…") %}Save draft{% endcall %}
 {% call ui::button(id="cancel-picking-list-edit", button_type="button", event="close_edit") %}Cancel{% endcall %}
 </div>

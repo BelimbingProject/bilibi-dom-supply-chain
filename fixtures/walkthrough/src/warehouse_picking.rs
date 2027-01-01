@@ -932,8 +932,15 @@ pub(crate) async fn exercise_picking_and_packing(
             && create_open.html.contains("id=\"pick-create-unit-0-options\"")
             && create_open.html.contains("id=\"pick-create-bin-0-options\"")
             && create_open.html.contains("VALVE-40")
-            && create_open.html.contains("C-04-02"),
-        "new picking list renders responsive card lines and Platform combobox pickers for item, unit and bin",
+            && create_open.html.contains("C-04-02")
+            && create_open.html.contains("Sales order number")
+            && create_open.html.contains("Pick sequence")
+            && create_open.html.contains("Quantity")
+            && !create_open.html.contains(">Seq<")
+            && !create_open.html.contains(">Qty<")
+            && !create_open.html.contains("Sales order ref")
+            && create_open.html.contains("data-form-actions class=\"sticky"),
+        "new picking list renders responsive card lines, plain field labels, pinned save/cancel actions and Platform combobox pickers for item, unit and bin",
     )?;
     let filled = lists_live
         .update(LiveRequest {
