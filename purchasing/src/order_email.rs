@@ -170,6 +170,10 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
         let _ = writeln!(text, "Expected delivery: {date}");
     }
     for l in &o.lines {
+        let unit_price = format!(
+            "{currency} {}",
+            bilibi_locale::unit_price(l.unit_price, o.minor_units)
+        );
         let _ = writeln!(
             text,
             "\n{}. {}\n{} {} × {} = {}\nTax: {}",
@@ -177,10 +181,7 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
             l.description,
             l.quantity.normalize(),
             l.unit,
-            format!(
-                "{currency} {}",
-                bilibi_locale::unit_price(l.unit_price, o.minor_units)
-            ),
+            unit_price,
             money(l.line_total),
             money(l.tax_amount)
         );
