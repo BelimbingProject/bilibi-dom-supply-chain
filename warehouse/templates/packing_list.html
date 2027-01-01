@@ -18,6 +18,10 @@
 {{ pack_dialog }}
 {%- if editing %}
 {% call dialog::modal(id="packing-list-edit-dialog", title="Edit shipping details", cancel_event="close_edit", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Narrow) %}
+<div class="ui-wide-stack">
+{% if let Some(combo) = edit_delivery_match %}
+{% call forms::form(id="packing-edit-delivery-match-form", event="match_delivery", change=true) %}{% call forms::combobox(combo=combo) %}{% endcall %}{% endcall %}
+{% endif %}
 <form id="packing-list-edit-form" data-event="edit_form" data-submit-event="update_packing_list" data-change class="p-4">
 {%- for field in edit_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 {% call forms::input(field=edit_notes) %}{% endcall %}
@@ -26,6 +30,7 @@
 {% call ui::button(id="cancel-packing-list-edit", button_type="button", event="close_edit") %}Cancel{% endcall %}
 </div>
 </form>
+</div>
 {% endcall %}
 {%- endif %}
 {% else %}

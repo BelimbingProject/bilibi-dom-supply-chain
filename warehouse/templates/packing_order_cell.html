@@ -1,0 +1,1 @@
+{%- if let Some(order) = order -%}{{ order }}{% if let Some(r) = reference %}<span class="sm:hidden"> · Ref {{ r }}</span>{% endif %}{%- else -%}<span class="max-sm:hidden">—</span><span class="sm:hidden">{% if let Some(r) = reference %}Ref {{ r }}{% else %}—{% endif %}</span>{%- endif -%}

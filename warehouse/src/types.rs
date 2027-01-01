@@ -383,6 +383,11 @@ pub enum Refusal {
         line_number: i32,
         remaining: Decimal,
     },
+    PickBalanceReduced {
+        line_number: i32,
+        remaining: Decimal,
+        shipped: Option<Decimal>,
+    },
     OverPacked {
         allocation_id: i64,
         remaining: Decimal,
@@ -392,6 +397,11 @@ pub enum Refusal {
         remaining: Decimal,
     },
     ActivePackingListExists,
+    DeliveryDraftUnavailable,
+    DeliveryDraftNotFound,
+    DeliveryDraftAlreadyMatched {
+        delivery_number: String,
+    },
 }
 
 impl Refusal {
@@ -439,6 +449,20 @@ impl Refusal {
             Self::OverPicked { line_number, remaining } => format!(
                 "Line {line_number} cannot pick or short-pick more than the remaining quantity ({remaining})."
             ),
+            Self::PickBalanceReduced {
+                line_number,
+                remaining,
+                shipped: Some(shipped),
+            } => format!(
+                "Line {line_number} can only pick {remaining}: {shipped} already shipped elsewhere. Reset stale pick entries and review before confirming."
+            ),
+            Self::PickBalanceReduced {
+                line_number,
+                remaining,
+                shipped: None,
+            } => format!(
+                "Line {line_number} can only pick {remaining} because the open sales order balance changed. Reset stale pick entries and review before confirming."
+            ),
             Self::OverPacked { allocation_id, remaining } => format!(
                 "Pick allocation #{allocation_id} cannot pack more than the remaining unpacked quantity ({remaining})."
             ),
@@ -448,6 +472,15 @@ impl Refusal {
             Self::ActivePackingListExists => {
                 "Cancel active packing lists for this picking list before cancelling it.".into()
             }
+            Self::DeliveryDraftUnavailable => {
+                "Delivery draft matching is unavailable right now. Clear the matched delivery draft to save.".into()
+            }
+            Self::DeliveryDraftNotFound => {
+                "The matched delivery draft is no longer open for this sales order. Choose another draft or clear the match.".into()
+            }
+            Self::DeliveryDraftAlreadyMatched { delivery_number } => format!(
+                "Delivery draft {delivery_number} is already matched to another active packing list."
+            ),
         }
     }
 }

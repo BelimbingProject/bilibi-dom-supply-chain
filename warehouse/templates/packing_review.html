@@ -1,4 +1,9 @@
 <div id="packing-review" class="max-h-64 overflow-y-auto space-y-2 text-sm" tabindex="0">
+{% if let Some(did) = packing.matched_delivery_id %}
+<p class="text-xs text-ink-muted">Completing updates matched delivery {% if let Some(num) = packing.matched_delivery_number %}{% if num.starts_with('#') %}{{ num }}{% else %}#{{ num }}{% endif %}{% else %}#{{ did }}{% endif %} instead of creating another draft.</p>
+{% elif let Some(so) = packing.sales_order_number %}
+<p class="text-xs text-ink-muted">Completing prepares a draft delivery order for sales order {{ so }}.</p>
+{% endif %}
 {% for package in packing.packages %}
 <section>
 <h3 class="font-semibold">Package {{ package.package_number }} · {{ package.package_type }}</h3>

@@ -110,6 +110,22 @@ impl Warehouse {
             .await
     }
 
+    pub(crate) async fn get_confirmed_sales_order(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        sales_order_id: i64,
+    ) -> Result<Option<ConfirmedSalesOrder>> {
+        if sales_order_id < 1 {
+            return Ok(None);
+        }
+        let c = db.get().await?;
+        authorize(&**c, scope, company_id, VIEW).await?;
+        self.sales_order((&**c).into(), scope, company_id, sales_order_id)
+            .await
+    }
+
     pub async fn list_picking_lists(
         &self,
         db: &Db,
@@ -368,7 +384,7 @@ impl Warehouse {
             company_id,
             PICKING_MANAGE,
             "supply_chain.warehouse.create_packing_list",
-            |tx| packing_ops::create(&mut tx, scope, company_id, input)
+            |tx| packing_ops::create(self, &mut tx, scope, company_id, input)
         )
     }
 
@@ -390,7 +406,7 @@ impl Warehouse {
             company_id,
             PICKING_MANAGE,
             "supply_chain.warehouse.update_packing_list",
-            |tx| packing_ops::update(&mut tx, scope, company_id, id, input)
+            |tx| packing_ops::update(self, &mut tx, scope, company_id, id, input)
         )
     }
 

@@ -4,13 +4,14 @@
 //! packing list PDF link.
 use super::calls;
 use super::lists::Grid;
-use super::pack_draft::PackDraft;
+use super::pack_draft::{build_delivery_match_combobox, PackDraft};
 use super::picking_forms::build_packing_header_fields;
 use super::picking_view::render_packing_tables;
 use super::record_actions::{
     render_cancel_dialog, render_record_actions, CancelDialogSpec, CancelDraft,
 };
 use super::{capabilities, or_none, packing_badge, picking_address, render, text, Core, Flash};
+use crate::delivery_drafts::DeliveryDraft;
 use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{PACKING_LISTS_PATH, PICKING_LIST_RECORD_KIND};
 use crate::{PackingList, PACK, PICKING_MANAGE};
@@ -20,8 +21,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, Cluster, EmptyState, Fact, Facts, Field, FlashMap,
-    Html, RecordLink,
+    params, BackLink, Button, ButtonVariant, Cluster, Combobox, EmptyState, Fact, Facts, Field,
+    FlashMap, Html, RecordLink,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -39,6 +40,7 @@ struct View<'a> {
     items_table: Html,
     history_table: Html,
     editing: bool,
+    edit_delivery_match: Option<Combobox>,
     edit_fields: Vec<Field>,
     edit_notes: Field,
     pack_dialog: Html,
@@ -77,6 +79,8 @@ pub(super) struct PackingListPage {
     items_grid: Grid,
     history_grid: Grid,
     shipping_revision: Option<i32>,
+    delivery_drafts: Vec<DeliveryDraft>,
+    edit_matched_delivery: Option<i64>,
     packages: Option<PackDraft>,
     edit_form: HashMap<String, String>,
     dialog: PendingDialog,
@@ -137,6 +141,8 @@ impl PackingListPage {
                 query,
             )?,
             shipping_revision: None,
+            delivery_drafts: Vec::new(),
+            edit_matched_delivery: None,
             packages: None,
             edit_form: HashMap::new(),
             dialog: PendingDialog::None,
@@ -207,6 +213,18 @@ impl PackingListPage {
                 }
             }
             let cid = pk.company_id;
+            self.delivery_drafts = if pk.status.can_edit() && self.can_manage {
+                if let Some(so_id) = pk.sales_order_id {
+                    self.core
+                        .warehouse
+                        .delivery_drafts_available(db, scope, cid, so_id, Some(pk.id))
+                        .await?
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
             let c_ref = [(
                 pk.customer_kind.as_deref(),
                 pk.customer_id,
@@ -231,6 +249,8 @@ impl PackingListPage {
         } else {
             self.customers = CustomerNames::default();
             self.locations = LocationNames::default();
+            self.delivery_drafts.clear();
+            self.edit_matched_delivery = None;
             self.shipping_revision = None;
             self.packages = None;
             self.dialog = PendingDialog::None;
@@ -260,6 +280,7 @@ impl PackingListPage {
                 items_table: Html::EMPTY,
                 history_table: Html::EMPTY,
                 editing: false,
+                edit_delivery_match: None,
                 edit_fields: Vec::new(),
                 edit_notes: Field::named("notes"),
                 pack_dialog: Html::EMPTY,
@@ -341,6 +362,18 @@ impl PackingListPage {
                 value: Html::text(packing.notes.as_deref().unwrap_or("—")),
             },
         ];
+        if let Some(did) = packing.matched_delivery_id {
+            let label = match packing.matched_delivery_number.as_deref() {
+                Some(n) if n.starts_with('#') => format!("Delivery {n}"),
+                Some(n) if !n.is_empty() => format!("Delivery #{n}"),
+                _ => format!("Delivery #{did}"),
+            };
+            fact_items.push(Fact {
+                title: "Matched delivery",
+                id: "fact-matched-delivery",
+                value: Html::text(&label),
+            });
+        }
         if let Some(reason) = &packing.cancel_reason {
             fact_items.push(Fact {
                 title: "Cancellation reason",
@@ -444,6 +477,15 @@ impl PackingListPage {
             items_table,
             history_table,
             editing: self.shipping_revision.is_some(),
+            edit_delivery_match: if self.shipping_revision.is_some() {
+                build_delivery_match_combobox(
+                    "packing-edit-matched-delivery",
+                    &self.delivery_drafts,
+                    self.edit_matched_delivery,
+                )
+            } else {
+                None
+            },
             pack_dialog: self
                 .packages
                 .as_ref()
@@ -491,7 +533,7 @@ impl PackingListPage {
                     {
                         self.flash = Flash::default();
                         self.shipping_revision = None;
-                        self.packages = Some(PackDraft::new(&list, Some(pk)));
+                        self.packages = Some(PackDraft::new(&list, Some(pk), Vec::new()));
                     }
                 }
             }
@@ -504,6 +546,7 @@ impl PackingListPage {
                     self.flash = Flash::default();
                     self.packages = None;
                     self.shipping_revision = Some(pk.revision);
+                    self.edit_matched_delivery = pk.matched_delivery_id;
                     self.edit_form.clear();
                     self.edit_form
                         .insert("ship_to".into(), pk.ship_to.clone().unwrap_or_default());
@@ -513,7 +556,31 @@ impl PackingListPage {
                         .insert("notes".into(), pk.notes.clone().unwrap_or_default());
                 }
             }
-            "close_edit" => self.shipping_revision = None,
+            "close_edit" => {
+                self.shipping_revision = None;
+                self.edit_matched_delivery = None;
+            }
+            "match_delivery" if self.shipping_revision.is_some() => {
+                let raw = text(payload, "matched_delivery_id").trim();
+                if raw.is_empty() {
+                    self.edit_matched_delivery = None;
+                } else if let Ok(did) = raw.parse::<i64>() {
+                    if let Some(draft) = self.delivery_drafts.iter().find(|d| d.id == did) {
+                        self.edit_matched_delivery = Some(did);
+                        if let Some(ship_to) = draft.ship_to.as_deref().map(str::trim) {
+                            if !ship_to.is_empty() {
+                                self.edit_form.insert("ship_to".into(), ship_to.to_owned());
+                            }
+                        }
+                        if let Some(reference) = draft.reference.as_deref().map(str::trim) {
+                            if !reference.is_empty() {
+                                self.edit_form
+                                    .insert("reference".into(), reference.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
             "edit_form" => {
                 let values = params::form_values_checked(payload, "edit", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -546,6 +613,7 @@ impl PackingListPage {
                             "ship_to": self.edit_form.get("ship_to").cloned().unwrap_or_default(),
                             "reference": self.edit_form.get("reference").cloned().unwrap_or_default(),
                             "notes": self.edit_form.get("notes").cloned().unwrap_or_default(),
+                            "matched_delivery_id": self.edit_matched_delivery,
                         })
                     } else {
                         return Ok(());

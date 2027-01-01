@@ -90,20 +90,22 @@ With both domains mounted, run `BILIBI_ENV=development cargo run -p bilibi-suppl
 - **Sales order quantities:** Every line on a linked pick reserves the matching order line. An added row can split a quantity across bins. If the item and unit match more than one order line, use the original row or supply `source_order_line_number`. All splits together must fit the open quantity. A short pick releases its share.
 - **Pick sequence:** each line carries an optional `bin_code` and a 1-based `pick_sequence`. When `pick_sequence` is omitted, lines are sequenced automatically by `bin_code NULLS LAST, line_number`.
 - **Shared lot allocation:** `confirm_pick` reuses `validate::validate_lot_allocations` (the same validator used by transfer-order shipping) so lot code rules, decimal precision (up to 4 places), and remaining-quantity caps stay identical across transfers and outbound picks.
-- **Partial & short picks:** pickers can confirm partial quantities across multiple pick waves (`draft` → `in_progress` → `picked` → `packed`, or `cancelled`), or close a shortage on any line by recording `short_quantity` with a required `reason`. Once every line satisfies `picked_quantity + short_quantity = requested_quantity`, the picking list moves to `picked` (or directly to `packed` if all picked allocations are already packed and no draft packing lists remain).
+- **Partial & short picks:** pickers can confirm partial quantities across multiple pick waves (`draft` → `in_progress` → `picked` → `packed`, or `cancelled`), or close a shortage on any line by recording `short_quantity` with a required `reason`. Once every line satisfies `picked_quantity + short_quantity = requested_quantity`, the picking list moves to `picked` (or directly to `packed` if all picked allocations are already packed and no draft packing lists remain). Status history records the picked and short quantities alongside the short reason and actor. On the picking list page (desktop and phone), any shortage displays a top summary with picked and short counts, reason, actor and follow-up actions for the open balance, and the pick lines phone table keeps requested, picked, short, remaining and the short reason visible.
+- **Stale pick refusal and reviewed reset:** when another shipment or update reduces the pickable balance while the **Confirm pick** dialog is open, saving still refuses over-picking, explains the changed balance (and shows delivery provenance when `commerce/sales.shipped_lines` supplies optional `delivery_id`, `delivery_number` and `shipped_at` fields), and offers a reviewed reset button that clears stale pick entries while keeping any entered shortage and reason for review before confirming.
 
 ### Packing lists, PDF printing & `packing_completed` v1 event
 
 - **Packages:** a packing list (`draft` → `packed` | `cancelled`) groups unpacked `PickingAllocation` quantities from an `in_progress` or `picked` picking list into numbered packages (`package_number`, `package_type`, optional `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), refusing `net_weight > gross_weight` or packing beyond unpacked lot quantities. Completing a packing list transitions a `picked` picking list to `packed` once all allocations are packed and no other draft packing lists remain.
+- **Explicit delivery draft matching:** when Commerce provides the optional `commerce/sales.delivery_drafts` read port, **Create packing list** and **Edit shipping details** offer unclaimed draft deliveries for the same sales order so warehouse staff can explicitly select one to prefill `ship_to` and `reference` and record `matched_delivery_id` / `matched_delivery_number`. A partial unique index and write-lock recheck prevent two active packing lists from claiming the same delivery draft and refuse completing a packing list if the matched draft is no longer open.
 - **PDF printing:** `GET /supply-chain/packing-lists/{id}/pdf` renders an A4 PDF via Base Templates (`supply_chain.warehouse.packing_list`, English & Bahasa Melayu defaults) and Base Artifacts (`PackingPrint`), matching Commerce's delivery-order print path. When the server's PDF engine (Chromium) is missing or times out, this and the picking list PDF answer with the Platform's refusal sentence (`bilibi_artifacts::Error::into_print_error`) and a link back to the list, not an internal error.
-- **Durable event (`supply_chain/warehouse.packing_completed`, v1):** completing a packing list emits one event per packed line atomically in the write's `MutationTransaction`, ordered under subject `packing_list:<packing_list_id>` with idempotency key `packing_list:<packing_list_id>:line:<part_index>`. Payload includes `company_id`, `packing_list_id`, `packing_number`, `picking_list_id`, `picking_number`, `warehouse_location_code`, `sales_order_id`, `sales_order_number`, `customer_kind`, `customer_id`, `customer_code`, `ship_to`, `reference`, `notes`, `packed_at` (UTC ISO-8601), `package_count`, `part_index`, `part_count`, `package` (`id`, `package_number`, `package_type`, `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), and `line` (`id`, `line_number`, `picking_list_line_id`, `picking_allocation_id`, `source_order_line_number`, `product_id`, `item_ref`, `description`, `unit`, `lot_code`, `quantity`).
+- **Durable event (`supply_chain/warehouse.packing_completed`, v1):** completing a packing list emits one event per packed line atomically in the write's `MutationTransaction`, ordered under subject `packing_list:<packing_list_id>` with idempotency key `packing_list:<packing_list_id>:line:<part_index>`. Payload includes `company_id`, `packing_list_id`, `packing_number`, `picking_list_id`, `picking_number`, `warehouse_location_code`, `sales_order_id`, `sales_order_number`, `customer_kind`, `customer_id`, `customer_code`, `ship_to`, `reference`, `notes`, `matched_delivery_id`, `matched_delivery_number`, `packed_at` (UTC ISO-8601), `package_count`, `part_index`, `part_count`, `package` (`id`, `package_number`, `package_type`, `gross_weight`, `net_weight`, `weight_unit`, `length`, `width`, `height`, `dimension_unit`, `notes`), and `line` (`id`, `line_number`, `picking_list_line_id`, `picking_allocation_id`, `source_order_line_number`, `product_id`, `item_ref`, `description`, `unit`, `lot_code`, `quantity`).
 - **Delivery orders.** Commerce collects the parts by packing list and uses the source order line and lot quantities to draft delivery orders for linked sales. A manual pick without a sales order has no linked delivery. Completing a packing list does not deduct stock.
 
 ### Picking & packing pages, menu and AI Connect
 
 Enter a quantity for each lot on its pick line. Leave a line blank to pick later. Enter after a lot code advances to quantity, then Enter adds a split on that line. A short quantity and reason close only that shortage.
 
-The packing draft starts with a package per unpacked lot. Move a lot to another package to pack them together. To split a lot across packages, reduce its quantity and use **Add picked lot** in the other package. **Edit shipping details** changes only the destination, reference and notes. **Edit packages** replaces the draft packages. Review every lot and quantity before completing. The PDF shows weight and dimensions once per package.
+The packing draft starts with a package per unpacked lot. Move a lot to another package to pack them together. To split a lot across packages, reduce its quantity and use **Add picked lot** in the other package. **Edit shipping details** changes only the destination, reference, matched delivery draft and notes. **Edit packages** replaces the draft packages. Review every lot and quantity before completing. The PDF shows weight and dimensions once per package. On phones, each packing list card displays the packing number, status, permitted customer, sales order and reference, destination, and quantity by unit with package count; tapping the card opens the packing list and any picking list link stays a separate related-record pill.
 
 - **Menu:** `Picking lists` (`/supply-chain/picking-lists`) and `Packing lists` (`/supply-chain/packing-lists`) under `Supply chain` → `Warehouse`.
 - **Detail pages:** `/supply-chain/picking-lists/{id}` (sequenced pick lines, lot allocations, packing list creation, draft edit, cancel, history) and `/supply-chain/packing-lists/{id}` (packages, packed lot items, edit shipping details, edit packages, complete packing, cancel, history, and PDF print link).
@@ -157,3 +159,33 @@ Run `cargo run -p bilibi-supply-chain-walkthrough --bin shipment-lookup` with
 `BILIBI_ENV=development` and `DATABASE_URL` pointing at a fresh disposable
 database. Run the `warehouse` binary on another fresh database for picking
 without a provider.
+
+### Delivery draft matching and shipment provenance (Commerce follow-up)
+
+Migration `supply-chain-warehouse-004-packing-delivery-match` adds nullable
+`matched_delivery_id` and `matched_delivery_number` columns and a partial unique
+index to `supply_chain_warehouse_packing_lists`. Existing rows require no
+backfill, and Warehouse works without Commerce changes.
+
+To enable explicit delivery draft matching and stale-pick shipment provenance in
+Commerce (`commerce/sales`):
+
+1. Contribute read-only port `commerce/sales.delivery_drafts` to
+   `bilibi_ports::PORTS`. Accept `{"company_id": <i64>, "order_id": <i64>}`,
+   recheck Warehouse work access (`supply-chain.warehouse.view`,
+   `supply-chain.warehouse.picking.manage`, or
+   `supply-chain.warehouse.packing.pack`) on `company_id`, and return a JSON
+   array of open `draft` deliveries for that order:
+   `{"id", "number", "ship_to", "reference", "packing_list_id", "lines": [{"order_line_number", "quantity"}]}`.
+2. Update the `commerce/sales` `packing_completed` subscriber to honour the
+   optional `matched_delivery_id` field on `supply_chain/warehouse.packing_completed`
+   v1 events so completing a matched packing list links or reconciles that draft
+   instead of creating a duplicate delivery order.
+3. Optionally include `delivery_id`, `delivery_number` and `shipped_at` (UTC
+   ISO-8601) on `commerce/sales.shipped_lines` entries when permitted for the
+   caller so stale-pick refusals name the shipment and time.
+
+Run `BILIBI_ENV=development cargo run -p bilibi-supply-chain-walkthrough --bin bay-followups`
+against a fresh disposable `DATABASE_URL` with Commerce mounted to verify short
+pick visibility, explicit delivery draft matching, duplicate-match refusal,
+two-session stale pick reset and packing list phone cards.

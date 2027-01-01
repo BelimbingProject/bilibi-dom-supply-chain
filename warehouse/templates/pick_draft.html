@@ -1,12 +1,28 @@
-{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "dialog.html" as dialog %}
+{% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "feedback.html" as feedback %}{% import "dialog.html" as dialog %}
 {% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Leave a line blank to pick it later.") %}
 <div id="picking-confirm-lines" class="ui-wide-stack">
 {% for group in groups %}
 {% let line = group.line %}
 <section id="pick-line-{{ line.id }}" class="space-y-2">
-<h3 class="font-semibold break-words">Line {{ line.line_number }} · {{ line.item_ref }}{% if let Some(description) = line.description %} — {{ description }}{% endif %}</h3>
+<h3 class="font-semibold break-words">Line {{ line.line_number }} · {{ line.item_ref }}{% if let Some(description) = line.description %}{% if !description.trim().is_empty() && description.trim() != line.item_ref.trim() %} — {{ description }}{% endif %}{% endif %}</h3>
 {% if let Some(bin) = line.bin_code %}<p class="text-sm">Bin {{ bin }}</p>{% endif %}
 <p class="text-sm font-medium" aria-live="polite">{{ group.balance }}</p>
+{% if let Some(stale) = group.stale %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning, id="pick-stale-{}"|format(line.id)) %}
+<div class="space-y-1.5">
+<p class="font-medium">{{ stale.summary }}</p>
+{% if !stale.shipments.is_empty() %}
+<ul class="space-y-0.5 text-xs">
+{% for ship in stale.shipments %}
+<li>{% if let Some(href) = ship.href %}<a href="{{ href }}" class="text-link underline">{{ ship.label }}</a>{% else %}{{ ship.label }}{% endif %}{% if let Some(when) = ship.when %} · {{ when }}{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<p class="text-xs">{{ stale.reset_hint }}</p>
+<div>{% call ui::button(id="reset-stale-pick-{}"|format(line.id), button_type="button", event="reset_stale_pick", data_key=line.id.to_string()) %}{{ stale.reset_label }}{% endcall %}</div>
+</div>
+{% endcall %}
+{% endif %}
 {% if let Some(message) = group.problem %}<p role="alert" class="text-sm text-danger">{{ message }}</p>{% endif %}
 {% for lot in group.lots %}
 <div id="pick-lot-{{ lot.key }}" class="grid gap-3 sm:grid-cols-3">

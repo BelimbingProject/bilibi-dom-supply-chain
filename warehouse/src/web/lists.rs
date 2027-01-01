@@ -75,14 +75,10 @@ impl Table<'_> {
         rows: Vec<FlexRow>,
         empty: EmptyState,
         phone_columns: &[&str],
-        phone_table: bool,
     ) -> Result<Html> {
         let none = rows.is_empty();
         let mut table = FlexTable::new(self.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
-        if phone_table {
-            table = table.phone_table();
-        }
         if !phone_columns.is_empty() {
             table = table.phone_columns(phone_columns);
         }
@@ -177,23 +173,6 @@ impl Grid {
             columns: &self.columns,
             list: &self.list,
         }
-        .render_with_phone(rows, empty, phone_columns, false)
-    }
-
-    pub(super) fn table_phone_table(
-        &self,
-        caption: &str,
-        rows: Vec<FlexRow>,
-        empty: EmptyState,
-        phone_columns: &[&str],
-    ) -> Result<Html> {
-        Table {
-            id: self.id,
-            caption,
-            event: self.event,
-            columns: &self.columns,
-            list: &self.list,
-        }
-        .render_with_phone(rows, empty, phone_columns, true)
+        .render_with_phone(rows, empty, phone_columns)
     }
 }

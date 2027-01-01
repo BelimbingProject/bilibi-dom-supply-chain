@@ -280,6 +280,7 @@ bilibi_authz::page_history!(
                 "picking_list_id",
                 "picking_allocation_id",
                 "package_id",
+                "matched_delivery_id",
             ],
         },
         query: &[],

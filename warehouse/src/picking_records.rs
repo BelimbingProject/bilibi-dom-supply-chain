@@ -93,6 +93,48 @@ pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     }
 }
 
+pub(crate) fn pick_event_note(
+    pick_number: i32,
+    lines: &[PickingListLine],
+    allocations: &[crate::validate::ValidLotAllocation],
+    short_picks: &[crate::picking_validate::ValidShortPick],
+) -> String {
+    let mut parts = vec![format!("Pick #{pick_number}")];
+    let mut picked_by_unit = std::collections::BTreeMap::<&str, rust_decimal::Decimal>::new();
+    for alloc in allocations {
+        *picked_by_unit.entry(alloc.unit.as_str()).or_default() += alloc.quantity;
+    }
+    if !picked_by_unit.is_empty() {
+        let picked = picked_by_unit
+            .into_iter()
+            .map(|(unit, qty)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!("{picked} picked"));
+    }
+    if !short_picks.is_empty() {
+        let multiple = lines.len() > 1;
+        let shorts = short_picks
+            .iter()
+            .map(|sp| {
+                let line = lines.iter().find(|l| l.id == sp.picking_list_line_id);
+                let unit = line.map(|l| l.unit.as_str()).unwrap_or("");
+                let qty = bilibi_locale::quantity(sp.short_quantity);
+                let label = if multiple {
+                    line.map(|l| format!(" ({})", l.item_ref))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                format!("{qty} {unit} short{label}: {}", sp.reason)
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        parts.push(shorts);
+    }
+    parts.join(" · ").chars().take(500).collect()
+}
+
 pub(crate) async fn insert_event(
     sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
@@ -380,6 +422,19 @@ impl crate::Warehouse {
         query: SalesOrderQuery,
     ) -> Result<Vec<ConfirmedSalesOrder>> {
         let shipments = self.shipments_for(client, scope, companies, target).await?;
+        self.sales_orders_with_shipments(client, scope, companies, target, &shipments, query)
+            .await
+    }
+
+    pub(crate) async fn sales_orders_with_shipments(
+        &self,
+        client: bilibi_ports::PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        target: Option<&[i64]>,
+        shipments: &Value,
+        query: SalesOrderQuery,
+    ) -> Result<Vec<ConfirmedSalesOrder>> {
         let sql = format!(
             "{}, selected AS (
                 SELECT o.* FROM supply_chain_warehouse_sales_orders o

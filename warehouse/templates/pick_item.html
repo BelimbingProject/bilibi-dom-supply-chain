@@ -1,1 +1,1 @@
-{{ item }}{% if let Some(code) = bin %}<div class="text-xs text-ink-muted sm:hidden">Bin {{ code }}</div>{% endif %}
+{{ item }}{% if let Some(code) = bin %}<div class="text-xs text-ink-muted sm:hidden">Bin {{ code }}</div>{% endif %}{% if let Some(note) = short_note %}<div class="text-xs text-warning-ink sm:hidden">{{ note }}</div>{% endif %}

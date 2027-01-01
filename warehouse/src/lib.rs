@@ -5,6 +5,7 @@
 //! One authorized facade over private SQL, validation, lifecycle and v1 events.
 mod agent;
 mod contributions;
+mod delivery_drafts;
 mod display_names;
 mod events;
 mod external_shipments;

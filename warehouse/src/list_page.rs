@@ -270,7 +270,14 @@ impl Warehouse {
         let customers = if ask.search.is_empty() {
             Value::Array(Vec::new())
         } else {
-            customer_labels(self, client, scope, companies).await?
+            customer_labels(
+                self,
+                client,
+                scope,
+                companies,
+                "supply_chain_warehouse_picking_lists",
+            )
+            .await?
         };
         let dir = direction(ask.descending);
         let order = match ask.sort.as_str() {
@@ -356,12 +363,28 @@ impl Warehouse {
         }
         let client = db.get().await?;
         prove(&**client, scope, companies).await?;
+        let customers = if ask.search.is_empty() && ask.sort != "customer" {
+            Value::Array(Vec::new())
+        } else {
+            customer_labels(
+                self,
+                client,
+                scope,
+                companies,
+                "supply_chain_warehouse_packing_lists",
+            )
+            .await?
+        };
         let dir = direction(ask.descending);
         let order = match ask.sort.as_str() {
             "company" => format!("company_name {dir} NULLS LAST, id DESC"),
+            "customer" => format!("customer_label {dir} NULLS LAST, id DESC"),
             "picking" => format!("picking_number {dir}, id DESC"),
             "warehouse" => format!("warehouse_label {dir}, id DESC"),
             "sales_order" => format!("sales_order_number {dir} NULLS LAST, id DESC"),
+            "reference" => format!("reference {dir} NULLS LAST, id DESC"),
+            "ship_to" => format!("ship_to {dir} NULLS LAST, id DESC"),
+            "quantity" => format!("packed_qty {dir}, id DESC"),
             "packages" => format!("package_count {dir}, id DESC"),
             "status" => format!("status {dir}, id DESC"),
             _ => format!("packing_number {dir}, id DESC"),
@@ -372,25 +395,35 @@ impl Warehouse {
             &format!(
                 "SELECT {header}, coalesce(c.name, '') AS company_name, \
                  coalesce(loc.label, pk.warehouse_location_code) AS warehouse_label, \
+                 coalesce(nullif(cust.label, ''), pk.customer_code, '') AS customer_label, \
                  (SELECT count(*) FROM supply_chain_warehouse_packing_packages g \
-                    WHERE g.tenant_id=pk.tenant_id AND g.packing_list_id=pk.id) AS package_count \
+                    WHERE g.tenant_id=pk.tenant_id AND g.packing_list_id=pk.id) AS package_count, \
+                 (SELECT coalesce(sum(l.quantity), 0) FROM supply_chain_warehouse_packing_package_lines l \
+                    WHERE l.tenant_id=pk.tenant_id AND l.packing_list_id=pk.id) AS packed_qty \
                  FROM supply_chain_warehouse_packing_lists pk \
                  JOIN supply_chain_warehouse_picking_lists p \
                    ON p.id=pk.picking_list_id AND p.company_id=pk.company_id \
                  LEFT JOIN companies c ON c.tenant_id=pk.tenant_id AND c.id=pk.company_id \
                  LEFT JOIN jsonb_to_recordset($5) AS loc(company bigint, code text, label text) \
                    ON loc.company=pk.company_id AND upper(loc.code)=upper(pk.warehouse_location_code) \
+                 LEFT JOIN jsonb_to_recordset($6) AS cust(kind text, party bigint, code text, label text) \
+                   ON cust.kind=coalesce(pk.customer_kind, '') AND cust.party=coalesce(pk.customer_id, 0) \
+                  AND cust.code=coalesce(pk.customer_code, '') \
                  WHERE pk.tenant_id=$1 AND pk.company_id = ANY($2) \
                    AND ($3::text IS NULL OR pk.status=$3) \
                    AND ($4 = '' OR strpos(lower('pkg-' || pk.packing_number::text), $4) > 0 \
                         OR strpos(lower('pkl-' || p.picking_number::text), $4) > 0 \
                         OR strpos(lower(pk.warehouse_location_code), $4) > 0 \
                         OR strpos(lower(coalesce(loc.label, '')), $4) > 0 \
-                        OR strpos(lower(coalesce(pk.sales_order_number, '')), $4) > 0)"
+                        OR strpos(lower(coalesce(pk.sales_order_number, '')), $4) > 0 \
+                        OR strpos(lower(coalesce(cust.label, '')), $4) > 0 \
+                        OR strpos(lower(coalesce(pk.customer_code, '')), $4) > 0 \
+                        OR strpos(lower(coalesce(pk.reference, '')), $4) > 0 \
+                        OR strpos(lower(coalesce(pk.ship_to, '')), $4) > 0)"
             ),
             &order,
-            6,
             7,
+            8,
         );
         let rows = client
             .query(
@@ -401,6 +434,7 @@ impl Warehouse {
                     &status,
                     &ask.search,
                     locations,
+                    &customers,
                     &ask.limit,
                     &ask.offset,
                 ],
@@ -449,16 +483,15 @@ async fn customer_labels(
     client: &tokio_postgres::Client,
     scope: &Scope,
     companies: &[i64],
+    table: &'static str,
 ) -> Result<Value> {
-    let found = client
-        .query(
-            "SELECT DISTINCT coalesce(customer_kind, ''), coalesce(customer_id, 0), \
-                    coalesce(customer_code, '') \
-             FROM supply_chain_warehouse_picking_lists \
-             WHERE tenant_id=$1 AND company_id = ANY($2)",
-            &[&scope.tenant(), &companies],
-        )
-        .await?;
+    let sql = format!(
+        "SELECT DISTINCT coalesce(customer_kind, ''), coalesce(customer_id, 0), \
+                coalesce(customer_code, '') \
+         FROM {table} \
+         WHERE tenant_id=$1 AND company_id = ANY($2)"
+    );
+    let found = client.query(&sql, &[&scope.tenant(), &companies]).await?;
     let owned: Vec<(String, i64, String)> = found
         .iter()
         .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?)))

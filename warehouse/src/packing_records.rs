@@ -12,7 +12,8 @@ pub(crate) const HEADER: &str = "\
     pk.id,pk.company_id,pk.packing_number,pk.picking_list_id,p.picking_number,\
     pk.status,pk.warehouse_location_code,\
     pk.sales_order_id,pk.sales_order_number,pk.customer_kind,pk.customer_id,pk.customer_code,\
-    pk.ship_to,pk.reference,pk.notes,pk.cancel_reason,\
+    pk.ship_to,pk.reference,pk.notes,pk.matched_delivery_id,pk.matched_delivery_number,\
+    pk.cancel_reason,\
     pk.created_by_user_id,pk.created_by_impersonator_id,\
     pk.packed_by_user_id,pk.packed_by_impersonator_id,pk.packed_at,\
     pk.cancelled_by_user_id,pk.cancelled_by_impersonator_id,pk.cancelled_at,\
@@ -37,6 +38,8 @@ pub(crate) fn header(row: &Row) -> Result<PackingList> {
         ship_to: row.try_get("ship_to")?,
         reference: row.try_get("reference")?,
         notes: row.try_get("notes")?,
+        matched_delivery_id: row.try_get("matched_delivery_id")?,
+        matched_delivery_number: row.try_get("matched_delivery_number")?,
         cancel_reason: row.try_get("cancel_reason")?,
         created_by_user_id: row.try_get("created_by_user_id")?,
         created_by_impersonator_id: row.try_get("created_by_impersonator_id")?,
@@ -65,6 +68,8 @@ pub(crate) fn header_json(list: &PackingList) -> Value {
         "ship_to": list.ship_to,
         "reference": list.reference,
         "notes": list.notes,
+        "matched_delivery_id": list.matched_delivery_id,
+        "matched_delivery_number": list.matched_delivery_number,
         "cancel_reason": list.cancel_reason,
         "revision": list.revision,
     })

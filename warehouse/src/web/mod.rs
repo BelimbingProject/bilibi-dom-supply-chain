@@ -20,6 +20,7 @@ mod picking_so_modal;
 mod picking_view;
 mod record_actions;
 mod shipment_view;
+mod short_pick_view;
 
 use crate::display_names::{resolve_customers, resolve_locations, CustomerNames, LocationNames};
 use crate::{PackingStatus, PickingStatus, TransferStatus, Warehouse};
@@ -304,6 +305,9 @@ struct Flash(Option<(StatusKind, String)>);
 impl Flash {
     fn success(&mut self, message: impl Into<String>) {
         self.0 = Some((StatusKind::Success, message.into()));
+    }
+    fn info(&mut self, message: impl Into<String>) {
+        self.0 = Some((StatusKind::Info, message.into()));
     }
     fn error(&mut self, message: impl Into<String>) {
         self.0 = Some((StatusKind::Error, message.into()));

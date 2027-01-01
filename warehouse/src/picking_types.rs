@@ -170,10 +170,19 @@ pub(crate) enum PickCap {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShippedProvenance {
+    pub(crate) delivery_id: Option<i64>,
+    pub(crate) delivery_number: Option<String>,
+    pub(crate) shipped_at: Option<String>,
+    pub(crate) quantity: Decimal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PickLimit {
     pub(crate) pickable: Decimal,
     pub(crate) cap: Option<PickCap>,
+    pub(crate) shipments: Vec<ShippedProvenance>,
 }
 
 #[derive(Clone, Debug)]
@@ -199,11 +208,18 @@ impl PickingListLine {
     /// balance when linked).
     pub fn remaining_quantity(&self) -> Decimal {
         self.pick_limit
+            .as_ref()
             .map_or_else(|| self.outstanding(), |limit| limit.pickable)
     }
 
     pub(crate) fn pick_cap(&self) -> Option<PickCap> {
-        self.pick_limit.and_then(|limit| limit.cap)
+        self.pick_limit.as_ref().and_then(|limit| limit.cap)
+    }
+
+    pub(crate) fn shipped_provenance(&self) -> &[ShippedProvenance] {
+        self.pick_limit
+            .as_ref()
+            .map_or(&[], |limit| limit.shipments.as_slice())
     }
 
     pub(crate) fn outstanding(&self) -> Decimal {
@@ -263,6 +279,8 @@ pub struct PackingList {
     pub ship_to: Option<String>,
     pub reference: Option<String>,
     pub notes: Option<String>,
+    pub matched_delivery_id: Option<i64>,
+    pub matched_delivery_number: Option<String>,
     pub cancel_reason: Option<String>,
     pub created_by_user_id: i64,
     pub created_by_impersonator_id: Option<i64>,
@@ -402,6 +420,7 @@ pub struct NewPackingList {
     pub ship_to: String,
     pub reference: String,
     pub notes: String,
+    pub matched_delivery_id: Option<i64>,
     pub packages: Vec<NewPackingPackage>,
 }
 
@@ -410,6 +429,9 @@ pub struct PackingListChanges {
     pub ship_to: Option<String>,
     pub reference: Option<String>,
     pub notes: Option<String>,
+    /// `None` leaves the matched delivery unchanged; `Some(None)` clears it;
+    /// `Some(Some(id))` binds to that open delivery draft.
+    pub matched_delivery_id: Option<Option<i64>>,
     pub packages: Option<Vec<NewPackingPackage>>,
 }
 

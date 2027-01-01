@@ -1,6 +1,6 @@
 //! Current dispatches and active picks share one balance, before pagination.
 //! The caller has proved company access and, on writes, locked that company.
-use crate::picking_types::{PickCap, PickLimit};
+use crate::picking_types::{PickCap, PickLimit, ShippedProvenance};
 use crate::{ConfirmedSalesOrder, PickingList, Warehouse};
 use bilibi_database::{Error, Result};
 use bilibi_ports::{on_client, PortClient, PortError};
@@ -18,7 +18,15 @@ struct Shipment {
     line_number: i32,
     packing_list_id: Option<i64>,
     quantity: Decimal,
+    #[serde(default)]
+    delivery_id: Option<i64>,
+    #[serde(default)]
+    delivery_number: Option<String>,
+    #[serde(default)]
+    shipped_at: Option<String>,
 }
+
+pub(crate) type ProvenanceMap = BTreeMap<(i64, i64, i32), Vec<ShippedProvenance>>;
 
 impl Warehouse {
     pub(crate) async fn shipments_for(
@@ -28,9 +36,23 @@ impl Warehouse {
         companies: &[i64],
         order: Option<&[i64]>,
     ) -> Result<Value> {
+        let (value, _) = self
+            .shipments_with_provenance(client, scope, companies, order)
+            .await?;
+        Ok(value)
+    }
+
+    pub(crate) async fn shipments_with_provenance(
+        &self,
+        client: PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        order: Option<&[i64]>,
+    ) -> Result<(Value, ProvenanceMap)> {
         let mut shipped = Vec::new();
+        let mut provenance = ProvenanceMap::new();
         if !self.commerce_mounted && !self.ports.available(SHIPPED) {
-            return Ok(Value::Array(shipped));
+            return Ok((Value::Array(shipped), provenance));
         }
         // Batch only keys. Never load whole orders or issue one call per row.
         let keys = on_client!(client, |c| c
@@ -70,13 +92,39 @@ impl Warehouse {
                         _ => Error::Internal,
                     })?;
                 for row in rows {
+                    if row.delivery_id.is_some()
+                        || row
+                            .delivery_number
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                        || row
+                            .shipped_at
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        provenance
+                            .entry((company, row.order_id, row.line_number))
+                            .or_default()
+                            .push(ShippedProvenance {
+                                delivery_id: row.delivery_id.filter(|id| *id > 0),
+                                delivery_number: row
+                                    .delivery_number
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| !s.is_empty()),
+                                shipped_at: row
+                                    .shipped_at
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| !s.is_empty()),
+                                quantity: row.quantity,
+                            });
+                    }
                     shipped.push(json!({"company_id":company,"order_id":row.order_id,
                         "line_number":row.line_number,"packing_list_id":row.packing_list_id,
                         "quantity":row.quantity.to_string()}));
                 }
             }
         }
-        Ok(Value::Array(shipped))
+        Ok((Value::Array(shipped), provenance))
     }
 }
 
@@ -123,7 +171,11 @@ WITH picks AS (
 /// Give this list back only its unpicked reservations. Already picked stock
 /// stays allocated, even if a packing list has since shipped. Split rows
 /// consume their common source balance in pick sequence.
-fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
+fn limit_pick(
+    list: &mut PickingList,
+    order: &ConfirmedSalesOrder,
+    provenance: &ProvenanceMap,
+) {
     if order.status != "confirmed" {
         let cap = if order.status == "cancelled" {
             PickCap::SalesOrderCancelled
@@ -135,6 +187,7 @@ fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
                 line.pick_limit = Some(PickLimit {
                     pickable: Decimal::ZERO,
                     cap: (line.outstanding() > Decimal::ZERO).then_some(cap),
+                    shipments: Vec::new(),
                 });
             }
         }
@@ -182,7 +235,19 @@ fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
             } else {
                 None
             };
-            line.pick_limit = Some(PickLimit { pickable: qty, cap });
+            let shipments = if matches!(cap, Some(PickCap::AlreadyShipped(_))) {
+                provenance
+                    .get(&(order.company_id, order.sales_order_id, number))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            line.pick_limit = Some(PickLimit {
+                pickable: qty,
+                cap,
+                shipments,
+            });
         }
     }
 }
@@ -205,12 +270,17 @@ impl Warehouse {
         if ids.is_empty() {
             return Ok(());
         }
+        let company_list: Vec<i64> = companies.into_iter().collect();
+        let (shipments, provenance) = self
+            .shipments_with_provenance(client, scope, &company_list, Some(&ids))
+            .await?;
         let orders = self
-            .sales_orders(
+            .sales_orders_with_shipments(
                 client,
                 scope,
-                &companies.into_iter().collect::<Vec<_>>(),
+                &company_list,
                 Some(&ids),
+                &shipments,
                 crate::SalesOrderQuery {
                     open_only: false,
                     limit: i64::MAX,
@@ -224,7 +294,7 @@ impl Warehouse {
         for list in lists.iter_mut().filter(|list| list.status.can_pick()) {
             if let Some(id) = list.sales_order_id {
                 let order = orders.get(&(list.company_id, id)).ok_or(Error::NotFound)?;
-                limit_pick(list, order);
+                limit_pick(list, order, &provenance);
             }
         }
         Ok(())
