@@ -2,7 +2,7 @@
 //! detail page whenever any line has a recorded shortage.
 use super::{actor_label, render};
 use crate::picking_contributions::PICKING_LISTS_PATH;
-use crate::picking_records::quantity_unit;
+use crate::picking_records::{event_records_short_pick, quantity_unit};
 use crate::{ConfirmedSalesOrder, PickingList, PickingStatus};
 use askama::Template;
 use bilibi_database::Result;
@@ -89,17 +89,19 @@ pub(super) fn render_short_pick_summary(
         .collect::<Vec<_>>()
         .join(" · ");
 
-    let recorded_by = list
-        .events
-        .iter()
-        .rev()
-        .find(|e| {
-            matches!(
-                e.to_status,
-                PickingStatus::InProgress | PickingStatus::Picked
-            )
-        })
-        .map(|e| actor_label(users, e.actor_user_id, e.actor_impersonator_id));
+    let mut actors = Vec::new();
+    for event in list.events.iter().filter(|e| {
+        matches!(
+            e.to_status,
+            PickingStatus::InProgress | PickingStatus::Picked
+        ) && event_records_short_pick(e.reason.as_deref())
+    }) {
+        let label = actor_label(users, event.actor_user_id, event.actor_impersonator_id);
+        if !actors.contains(&label) {
+            actors.push(label);
+        }
+    }
+    let recorded_by = (!actors.is_empty()).then(|| actors.join(", "));
 
     let lines = short_lines
         .into_iter()
@@ -121,6 +123,16 @@ pub(super) fn render_short_pick_summary(
         })
         .collect();
 
+    let orders_href = |so_num: &str| {
+        params::address(
+            PICKING_LISTS_PATH,
+            &HashMap::from([
+                ("company".to_owned(), list.company_id.to_string()),
+                ("tab".to_owned(), "orders".to_owned()),
+                ("search".to_owned(), so_num.to_owned()),
+            ]),
+        )
+    };
     let (follow_up_text, follow_up_action, activity_hint) = match (
         list.sales_order_number.as_deref(),
         order,
@@ -151,13 +163,7 @@ pub(super) fn render_short_pick_summary(
                     .map(|(unit, qty)| quantity_unit(qty, unit))
                     .collect::<Vec<_>>()
                     .join(" · ");
-                let href = params::address(
-                    PICKING_LISTS_PATH,
-                    &HashMap::from([
-                        ("tab".to_owned(), "orders".to_owned()),
-                        ("search".to_owned(), so_num.to_owned()),
-                    ]),
-                );
+                let href = orders_href(so_num);
                 let button = render(&Button {
                     id: "short-pick-open-balance",
                     href: &href,
@@ -191,13 +197,7 @@ pub(super) fn render_short_pick_summary(
             } else {
                 format!("#{so_num}")
             };
-            let href = params::address(
-                PICKING_LISTS_PATH,
-                &HashMap::from([
-                    ("tab".to_owned(), "orders".to_owned()),
-                    ("search".to_owned(), so_num.to_owned()),
-                ]),
-            );
+            let href = orders_href(so_num);
             let button = render(&Button {
                 id: "short-pick-open-balance",
                 href: &href,

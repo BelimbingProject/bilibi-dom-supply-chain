@@ -171,6 +171,18 @@ pub(crate) fn pick_event_note(
     parts.join(" · ").chars().take(500).collect()
 }
 
+pub(crate) fn event_records_short_pick(reason: Option<&str>) -> bool {
+    let Some(note) = reason else {
+        return false;
+    };
+    if note.contains("(includes short pick)") {
+        return true;
+    }
+    note.split(" · ")
+        .skip(1)
+        .any(|segment| segment.contains(" short: ") || segment.contains(" short ("))
+}
+
 pub(crate) async fn insert_event(
     sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,

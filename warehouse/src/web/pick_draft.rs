@@ -19,11 +19,20 @@ struct Lot {
 
 struct Group {
     line: PickingListLine,
+    revision: i32,
     opened_pickable: Decimal,
     opened_outstanding: Decimal,
     lots: Vec<Lot>,
     shortage: String,
     reason: String,
+}
+
+impl Group {
+    fn changed(&self, latest_revision: i32) -> bool {
+        self.line.remaining_quantity() < self.opened_pickable
+            || self.line.outstanding() < self.opened_outstanding
+            || self.revision != latest_revision
+    }
 }
 
 pub(super) struct PickDraft {
@@ -109,6 +118,7 @@ impl PickDraft {
                 let opened_outstanding = line.outstanding();
                 Group {
                     line: line.clone(),
+                    revision: list.revision,
                     opened_pickable,
                     opened_outstanding,
                     lots,
@@ -127,17 +137,20 @@ impl PickDraft {
         }
     }
 
-    pub fn refresh(&mut self, list: &PickingList) {
+    pub fn refresh(&mut self, list: &PickingList) -> bool {
+        if self
+            .groups
+            .iter()
+            .any(|group| !list.lines.iter().any(|l| l.id == group.line.id))
+        {
+            return false;
+        }
         self.latest_revision = list.revision;
         for group in &mut self.groups {
             let Some(line) = list.lines.iter().find(|l| l.id == group.line.id) else {
-                continue;
+                return false;
             };
-            if list.revision == self.revision {
-                group.line.pick_limit = line.pick_limit.clone();
-            } else {
-                group.line = line.clone();
-            }
+            group.line = line.clone();
             if group.line.remaining_quantity() > Decimal::ZERO {
                 if group.lots.is_empty() {
                     group.lots.push(Lot {
@@ -154,23 +167,26 @@ impl PickDraft {
                 group.lots.clear();
             }
         }
+        true
     }
 
     pub fn reset_stale(&mut self, line_id: i64) -> Option<String> {
-        self.revision = self.latest_revision;
+        let latest = self.latest_revision;
+        let next_key = &mut self.next_key;
         let group = self.groups.iter_mut().find(|g| g.line.id == line_id)?;
         let pickable = group.line.remaining_quantity();
         let outstanding = group.line.outstanding();
         group.lots.clear();
         if pickable > Decimal::ZERO {
             group.lots.push(Lot {
-                key: self.next_key,
+                key: *next_key,
                 ..Lot::default()
             });
-            self.next_key += 1;
+            *next_key += 1;
         }
         group.opened_pickable = pickable;
         group.opened_outstanding = outstanding;
+        group.revision = latest;
         let kept_short = positive_quantity("quantity", &group.shortage).ok();
         let msg = if let Some(qty) = kept_short {
             format!(
@@ -184,6 +200,9 @@ impl PickDraft {
                 group.line.line_number
             )
         };
+        if self.groups.iter().all(|g| !g.changed(latest)) {
+            self.revision = latest;
+        }
         self.reset_notice = Some(msg.clone());
         Some(msg)
     }
@@ -397,9 +416,7 @@ impl PickDraft {
             } else {
                 format!(" · {} short", bilibi_locale::quantity(short))
             };
-            let balance_changed = pickable < group.opened_pickable
-                || outstanding < group.opened_outstanding
-                || self.latest_revision != self.revision;
+            let balance_changed = group.changed(self.latest_revision);
             let stale = if balance_changed {
                 let summary = match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if pickable > Decimal::ZERO => format!(

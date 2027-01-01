@@ -1,5 +1,5 @@
 //! Packing list lifecycle: create, edit draft, complete (emitting durable v1 event), and cancel.
-use crate::delivery_drafts::{claimed_delivery_ids, DeliveryDraftLookup};
+use crate::delivery_drafts::resolve_matched_delivery;
 use crate::events;
 use crate::packing_records::{self, change, header_json};
 use crate::picking_records;
@@ -22,62 +22,6 @@ macro_rules! refuse {
             Err(reason) => return Ok(Outcome::Refused(reason)),
         }
     };
-}
-
-async fn resolve_matched_delivery(
-    service: &Warehouse,
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    company: i64,
-    sales_order_id: Option<i64>,
-    requested: Option<i64>,
-    exclude_packing_id: Option<i64>,
-) -> Result<std::result::Result<(Option<i64>, Option<String>), Refusal>> {
-    let Some(did) = requested else {
-        return Ok(Ok((None, None)));
-    };
-    if did <= 0 {
-        return Ok(Err(Refusal::Invalid(vec![crate::FieldError::new(
-            "matched_delivery_id",
-            "must be a positive integer",
-        )])));
-    }
-    let Some(so_id) = sales_order_id else {
-        return Ok(Err(Refusal::DeliveryDraftNotFound));
-    };
-    let claimed =
-        claimed_delivery_ids(tx.sql().into(), scope.tenant(), company, exclude_packing_id).await?;
-    if claimed.contains(&did) {
-        let number: Option<String> = tx
-            .sql()
-            .query_opt(
-                "SELECT matched_delivery_number \
-                 FROM supply_chain_warehouse_packing_lists \
-                 WHERE tenant_id=$1 AND company_id=$2 AND matched_delivery_id=$3 \
-                   AND status <> 'cancelled' \
-                   AND ($4::bigint IS NULL OR id <> $4) \
-                 LIMIT 1",
-                &[&scope.tenant(), &company, &did, &exclude_packing_id],
-            )
-            .await?
-            .and_then(|row| row.try_get::<_, Option<String>>(0).ok().flatten());
-        let delivery_number = number
-            .map(|n| if n.starts_with('#') { n } else { format!("#{n}") })
-            .unwrap_or_else(|| format!("#{did}"));
-        return Ok(Err(Refusal::DeliveryDraftAlreadyMatched { delivery_number }));
-    }
-    match service
-        .delivery_drafts_for(tx.sql().into(), scope, company, so_id, exclude_packing_id)
-        .await?
-    {
-        DeliveryDraftLookup::Unavailable => Ok(Err(Refusal::DeliveryDraftUnavailable)),
-        DeliveryDraftLookup::Available(drafts) => {
-            let Some(draft) = drafts.into_iter().find(|d| d.id == did) else {
-                return Ok(Err(Refusal::DeliveryDraftNotFound));
-            };
-            Ok(Ok((Some(draft.id), draft.normalized_number())))
-        }
-    }
 }
 
 pub(crate) async fn create(
@@ -120,7 +64,7 @@ pub(crate) async fn create(
     let (matched_delivery_id, matched_delivery_number) = refuse!(
         resolve_matched_delivery(
             service,
-            tx,
+            tx.sql().into(),
             scope,
             company,
             picking.sales_order_id,
@@ -276,7 +220,7 @@ pub(crate) async fn update(
         Some(requested) => refuse!(
             resolve_matched_delivery(
                 service,
-                tx,
+                tx.sql().into(),
                 scope,
                 company,
                 picking.sales_order_id,
@@ -427,7 +371,7 @@ pub(crate) async fn complete(
         refuse!(
             resolve_matched_delivery(
                 service,
-                tx,
+                tx.sql().into(),
                 scope,
                 company,
                 current.sales_order_id,

@@ -214,11 +214,26 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
-            if let Some(draft) = &mut self.picking {
-                draft.refresh(list);
+            if let Some(err) = match &mut self.picking {
+                Some(_) if !self.can_pick => Some(None),
+                Some(_) if !list.status.can_pick() => {
+                    Some(Some("This picking list can no longer be picked."))
+                }
+                Some(draft) if !draft.refresh(list) => {
+                    Some(Some("This picking list changed. Open Confirm pick again."))
+                }
+                _ => None,
+            } {
+                self.picking = None;
+                match err {
+                    Some(msg) => self.flash.error(msg),
+                    None => self.flash.forbidden("confirm picks"),
+                }
             }
             let cid = list.company_id;
-            if let Some(draft) = &mut self.packing {
+            if !list.status.can_pack() || !self.can_manage {
+                self.packing = None;
+            } else if let Some(draft) = &mut self.packing {
                 draft.refresh(list, None);
                 if let Some(so_id) = list.sales_order_id {
                     let drafts = self
@@ -228,6 +243,12 @@ impl PickingListPage {
                         .await?;
                     draft.set_delivery_drafts(drafts);
                 }
+            }
+            if !self.can_manage || list.status != PickingStatus::Draft {
+                self.editing = false;
+            }
+            if !self.can_manage || !list.status.can_cancel() {
+                self.pending_cancel = None;
             }
             self.order = if let Some(so_id) = list
                 .sales_order_id

@@ -8,7 +8,7 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub const DELIVERY_DRAFTS_PORT: &str = "commerce/sales.delivery_drafts";
 
@@ -109,7 +109,7 @@ impl Warehouse {
             .into_iter()
             .filter(|draft| {
                 draft.id > 0
-                    && !claimed.contains(&draft.id)
+                    && !claimed.contains_key(&draft.id)
                     && draft
                         .packing_list_id
                         .is_none_or(|pid| exclude_packing_id == Some(pid))
@@ -150,10 +150,10 @@ pub(crate) async fn claimed_delivery_ids(
     tenant: i64,
     company_id: i64,
     exclude_packing_id: Option<i64>,
-) -> Result<BTreeSet<i64>> {
+) -> Result<BTreeMap<i64, Option<String>>> {
     let rows = on_client!(client, |c| c
         .query(
-            "SELECT matched_delivery_id \
+            "SELECT matched_delivery_id, matched_delivery_number \
              FROM supply_chain_warehouse_packing_lists \
              WHERE tenant_id=$1 AND company_id=$2 \
                AND matched_delivery_id IS NOT NULL \
@@ -162,10 +162,65 @@ pub(crate) async fn claimed_delivery_ids(
             &[&tenant, &company_id, &exclude_packing_id],
         )
         .await)?;
-    let mut set = BTreeSet::new();
+    let mut map = BTreeMap::new();
     for row in rows {
         let id: i64 = row.try_get(0)?;
-        set.insert(id);
+        let number: Option<String> = row.try_get(1)?;
+        map.insert(id, number);
     }
-    Ok(set)
+    Ok(map)
+}
+
+pub(crate) async fn resolve_matched_delivery(
+    service: &Warehouse,
+    client: PortClient<'_>,
+    scope: &Scope,
+    company_id: i64,
+    sales_order_id: Option<i64>,
+    requested: Option<i64>,
+    exclude_packing_id: Option<i64>,
+) -> Result<std::result::Result<(Option<i64>, Option<String>), crate::Refusal>> {
+    let Some(did) = requested else {
+        return Ok(Ok((None, None)));
+    };
+    if did <= 0 {
+        return Ok(Err(crate::Refusal::Invalid(vec![crate::FieldError::new(
+            "matched_delivery_id",
+            "must be a positive integer",
+        )])));
+    }
+    let Some(so_id) = sales_order_id else {
+        return Ok(Err(crate::Refusal::DeliveryDraftNotFound));
+    };
+    let claimed =
+        claimed_delivery_ids(client, scope.tenant(), company_id, exclude_packing_id).await?;
+    if let Some(number) = claimed.get(&did) {
+        let delivery_number = number
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                if n.starts_with('#') {
+                    n.to_owned()
+                } else {
+                    format!("#{n}")
+                }
+            })
+            .unwrap_or_else(|| format!("#{did}"));
+        return Ok(Err(crate::Refusal::DeliveryDraftAlreadyMatched {
+            delivery_number,
+        }));
+    }
+    match service
+        .delivery_drafts_for(client, scope, company_id, so_id, exclude_packing_id)
+        .await?
+    {
+        DeliveryDraftLookup::Unavailable => Ok(Err(crate::Refusal::DeliveryDraftUnavailable)),
+        DeliveryDraftLookup::Available(drafts) => {
+            let Some(draft) = drafts.into_iter().find(|d| d.id == did) else {
+                return Ok(Err(crate::Refusal::DeliveryDraftNotFound));
+            };
+            Ok(Ok((Some(draft.id), draft.normalized_number())))
+        }
+    }
 }

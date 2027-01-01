@@ -457,6 +457,7 @@ pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> 
         "length" => "Length",
         "lines" => "Lines",
         "lot_code" => "Lot code",
+        "matched_delivery_id" => "Matched delivery",
         "net_weight" => "Net weight",
         "notes" => "Notes",
         "ordered_quantity" => "Quantity",

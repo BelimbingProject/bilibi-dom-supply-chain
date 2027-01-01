@@ -2,7 +2,7 @@
 use super::picking_reads::{packing_detail_json, packing_summary_json, port_client};
 use super::service;
 use super::support::{agent_handler, company_write, db, expected_revision, id, review};
-use crate::delivery_drafts::{claimed_delivery_ids, DeliveryDraftLookup};
+use crate::delivery_drafts::resolve_matched_delivery;
 use crate::{
     packing_ops, packing_records, picking_records, NewPackingList, NewPackingPackage,
     NewPackingPackageLine, PackingList, PackingListChanges, Refusal, PACK, PICKING_MANAGE,
@@ -53,41 +53,39 @@ fn parse_packages(input: &Value) -> Vec<NewPackingPackage> {
         .collect()
 }
 
-fn optional_positive_i64(input: &Value, key: &str) -> Option<Option<i64>> {
-    let val = input.get(key)?;
+fn optional_positive_i64(input: &Value, key: &str) -> Result<Option<Option<i64>>> {
+    let Some(val) = input.get(key) else {
+        return Ok(None);
+    };
     if val.is_null() {
-        Some(None)
-    } else if let Some(raw) = val.as_str() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Some(None)
-        } else {
-            Some(trimmed.parse::<i64>().ok())
-        }
-    } else {
-        Some(val.as_i64())
+        return Ok(Some(None));
     }
+    let parsed = val
+        .as_i64()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| bilibi_agent_api::invalid(key, "must be a positive integer"))?;
+    Ok(Some(Some(parsed)))
 }
 
-fn new_packing_list(input: &Value) -> NewPackingList {
-    NewPackingList {
+fn new_packing_list(input: &Value) -> Result<NewPackingList> {
+    Ok(NewPackingList {
         picking_list_id: input["picking_list_id"].as_i64().unwrap_or(0),
         ship_to: bilibi_agent_api::text_field(input, "ship_to"),
         reference: bilibi_agent_api::text_field(input, "reference"),
         notes: bilibi_agent_api::text_field(input, "notes"),
-        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id").flatten(),
+        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id")?.flatten(),
         packages: parse_packages(input),
-    }
+    })
 }
 
-fn packing_changes(input: &Value) -> PackingListChanges {
-    PackingListChanges {
+fn packing_changes(input: &Value) -> Result<PackingListChanges> {
+    Ok(PackingListChanges {
         ship_to: optional_text(input, "ship_to"),
         reference: optional_text(input, "reference"),
         notes: optional_text(input, "notes"),
-        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id"),
+        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id")?,
         packages: input.get("packages").map(|_| parse_packages(input)),
-    }
+    })
 }
 
 async fn load_packing(
@@ -140,47 +138,23 @@ async fn preview_matched_delivery(
     matched_delivery_id: Option<i64>,
     exclude_packing_id: Option<i64>,
 ) -> Result<()> {
-    let Some(did) = matched_delivery_id else {
+    if matched_delivery_id.is_none() {
         return Ok(());
-    };
-    if did <= 0 {
-        return Err(bilibi_agent_api::invalid(
-            "matched_delivery_id",
-            "must be a positive integer",
-        ));
     }
-    let Some(so_id) = sales_order_id else {
-        return Err(super::support::refusal(scope, Refusal::DeliveryDraftNotFound));
-    };
     let pc = port_client(client).await?;
-    let claimed = claimed_delivery_ids(pc, scope.tenant(), company_id, exclude_packing_id)
-        .await
-        .map_err(db)?;
-    if claimed.contains(&did) {
-        return Err(super::support::refusal(
-            scope,
-            Refusal::DeliveryDraftAlreadyMatched {
-                delivery_number: format!("#{did}"),
-            },
-        ));
-    }
-    match service()?
-        .delivery_drafts_for(pc, scope, company_id, so_id, exclude_packing_id)
-        .await
-        .map_err(db)?
-    {
-        DeliveryDraftLookup::Unavailable => Err(super::support::refusal(
-            scope,
-            Refusal::DeliveryDraftUnavailable,
-        )),
-        DeliveryDraftLookup::Available(drafts) => {
-            if drafts.iter().any(|d| d.id == did) {
-                Ok(())
-            } else {
-                Err(super::support::refusal(scope, Refusal::DeliveryDraftNotFound))
-            }
-        }
-    }
+    resolve_matched_delivery(
+        service()?,
+        pc,
+        scope,
+        company_id,
+        sales_order_id,
+        matched_delivery_id,
+        exclude_packing_id,
+    )
+    .await
+    .map_err(db)?
+    .map_err(|r| super::support::refusal(scope, r))?;
+    Ok(())
 }
 
 async fn preview_create(
@@ -197,7 +171,7 @@ async fn preview_create(
     )
     .await?;
     let company_id = id(input, "company_id")?;
-    let data = new_packing_list(input);
+    let data = new_packing_list(input)?;
     if let Some(did) = data.matched_delivery_id {
         let picking = if let Some(tx) = client.transaction() {
             picking_records::get(tx, scope.tenant(), company_id, data.picking_list_id, false)
@@ -232,7 +206,7 @@ async fn commit_create(
     input: &Value,
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
-    let data = new_packing_list(input);
+    let data = new_packing_list(input)?;
     let warehouse = service()?;
     company_write!(
         tx,
@@ -260,7 +234,7 @@ async fn preview_update(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    let changes = packing_changes(input);
+    let changes = packing_changes(input)?;
     let current = load_packing(client, scope, company_id, packing_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
@@ -289,7 +263,7 @@ async fn commit_update(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    let changes = packing_changes(input);
+    let changes = packing_changes(input)?;
     let warehouse = service()?;
     company_write!(
         tx,
