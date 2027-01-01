@@ -3,6 +3,8 @@
 use super::pick_draft::{balance, quantity_error};
 use super::picking_forms::build_packing_header_fields;
 use super::{render, text};
+use crate::delivery_drafts::DeliveryDraft;
+use crate::picking_records::quantity_unit;
 use crate::{validate::positive_quantity, PackingList, PickingAllocation, PickingList};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -71,17 +73,96 @@ enum Picker {
 pub(super) struct PackDraft {
     revision: Option<i32>,
     header: HashMap<String, String>,
+    delivery_drafts: Vec<DeliveryDraft>,
+    matched_delivery_id: Option<i64>,
     packages: Vec<Package>,
     allocations: BTreeMap<i64, PickingAllocation>,
     next_key: usize,
     picker: Option<Picker>,
 }
 
+pub(super) fn delivery_draft_choice_label(draft: &DeliveryDraft) -> String {
+    let mut parts = vec![format!("Delivery {}", draft.display_number())];
+    if let Some(reference) = draft
+        .reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(reference.to_owned());
+    }
+    if !draft.lines.is_empty() {
+        let lines = draft
+            .lines
+            .iter()
+            .map(|l| {
+                format!(
+                    "L{} {}",
+                    l.order_line_number,
+                    bilibi_locale::quantity(l.quantity)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(lines);
+    }
+    if let Some(ship_to) = draft
+        .ship_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let first_line = ship_to
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(ship_to);
+        parts.push(first_line.chars().take(60).collect());
+    }
+    parts.join(" · ")
+}
+
+pub(super) fn build_delivery_match_combobox(
+    id: &str,
+    drafts: &[DeliveryDraft],
+    selected: Option<i64>,
+) -> Option<Combobox> {
+    if drafts.is_empty() && selected.is_none() {
+        return None;
+    }
+    let mut options = vec![Choice::new("No matched delivery draft", "")];
+    for draft in drafts {
+        options.push(Choice::new(
+            delivery_draft_choice_label(draft),
+            draft.id.to_string(),
+        ));
+    }
+    if let Some(sel) = selected {
+        if !drafts.iter().any(|d| d.id == sel) {
+            options.push(Choice::new(format!("Delivery #{sel}"), sel.to_string()));
+        }
+    }
+    let current = selected.map(|id| id.to_string()).unwrap_or_default();
+    Some(
+        Combobox::new(id, "matched_delivery_id")
+            .label("Match delivery draft")
+            .hint("Choose an open delivery draft to fill address and reference and avoid a duplicate delivery.")
+            .value(current)
+            .options(options),
+    )
+}
+
 impl PackDraft {
-    pub fn new(list: &PickingList, current: Option<&PackingList>) -> Self {
+    pub fn new(
+        list: &PickingList,
+        current: Option<&PackingList>,
+        delivery_drafts: Vec<DeliveryDraft>,
+    ) -> Self {
         let mut draft = Self {
             revision: current.map(|p| p.revision),
             header: HashMap::new(),
+            delivery_drafts,
+            matched_delivery_id: current.and_then(|p| p.matched_delivery_id),
             packages: Vec::new(),
             allocations: BTreeMap::new(),
             next_key: 0,
@@ -144,6 +225,10 @@ impl PackDraft {
                 }
             }
         }
+    }
+
+    pub fn set_delivery_drafts(&mut self, drafts: Vec<DeliveryDraft>) {
+        self.delivery_drafts = drafts;
     }
 
     fn key(&mut self) -> usize {
@@ -223,6 +308,27 @@ impl PackDraft {
         if event == "pack_form" {
             return self.read(payload);
         }
+        if event == "match_delivery" {
+            let raw = text(payload, "matched_delivery_id").trim();
+            if raw.is_empty() {
+                self.matched_delivery_id = None;
+            } else if let Ok(did) = raw.parse::<i64>() {
+                if let Some(draft) = self.delivery_drafts.iter().find(|d| d.id == did) {
+                    self.matched_delivery_id = Some(did);
+                    if let Some(ship_to) = draft.ship_to.as_deref().map(str::trim) {
+                        if !ship_to.is_empty() {
+                            self.header.insert("ship_to".into(), ship_to.to_owned());
+                        }
+                    }
+                    if let Some(reference) = draft.reference.as_deref().map(str::trim) {
+                        if !reference.is_empty() {
+                            self.header.insert("reference".into(), reference.to_owned());
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         if event == "choose_package" {
             if let (Some(Picker::Move(key)), Ok(to)) =
                 (self.picker, text(payload, "destination").parse())
@@ -286,6 +392,9 @@ impl PackDraft {
         } else {
             let mut header = json!(self.header);
             header["picking_list_id"] = json!(id);
+            if let Some(did) = self.matched_delivery_id {
+                header["matched_delivery_id"] = json!(did);
+            }
             header
         };
         input["company_id"] = json!(company);
@@ -300,6 +409,7 @@ struct Dialog<'a> {
     flash: FlashMap<'a>,
     editing: bool,
     heading: &'static str,
+    delivery_match: Option<Combobox>,
     header: Vec<Field>,
     notes: Field,
     packages: Vec<PackageView>,
@@ -361,9 +471,8 @@ impl PackDraft {
                     quantity.errors.push(message);
                 } else if remaining < Decimal::ZERO {
                     quantity.errors.push(format!(
-                        "Reduce the total by {} {}.",
-                        bilibi_locale::quantity(-remaining),
-                        a.unit
+                        "Reduce the total by {}.",
+                        quantity_unit(-remaining, &a.unit)
                     ));
                 }
                 *totals.entry(&a.unit).or_default() +=
@@ -391,9 +500,8 @@ impl PackDraft {
                     quantity,
                     destination,
                     balance: format!(
-                        "{} {} picked · {} assigned · {}",
-                        bilibi_locale::quantity(a.picked_quantity),
-                        a.unit,
+                        "{} picked · {} assigned · {}",
+                        quantity_unit(a.picked_quantity, &a.unit),
                         bilibi_locale::quantity(a.picked_quantity - remaining),
                         balance(remaining)
                     ),
@@ -401,7 +509,7 @@ impl PackDraft {
             }
             let subtotal = totals
                 .iter()
-                .map(|(unit, n)| format!("{} {unit}", bilibi_locale::quantity(*n)))
+                .map(|(unit, n)| quantity_unit(*n, unit))
                 .collect::<Vec<_>>()
                 .join(" · ");
             let field = |(name, title): (&str, &str)| {
@@ -420,10 +528,9 @@ impl PackDraft {
                             .map(|a| {
                                 Choice::new(
                                     format!(
-                                        "{} · {} {} left",
+                                        "{} · {} left",
                                         label(a),
-                                        bilibi_locale::quantity(left[&a.id]),
-                                        a.unit
+                                        quantity_unit(left[&a.id], &a.unit)
                                     ),
                                     a.id.to_string(),
                                 )
@@ -445,6 +552,15 @@ impl PackDraft {
             });
         }
         let (header, notes) = build_packing_header_fields("pack", "pack", &self.header);
+        let delivery_match = if self.revision.is_none() {
+            build_delivery_match_combobox(
+                "pack-matched-delivery",
+                &self.delivery_drafts,
+                self.matched_delivery_id,
+            )
+        } else {
+            None
+        };
         render(&Dialog {
             flash,
             editing: self.revision.is_some(),
@@ -453,6 +569,7 @@ impl PackDraft {
             } else {
                 "Create packing list"
             },
+            delivery_match,
             header,
             notes,
             packages,

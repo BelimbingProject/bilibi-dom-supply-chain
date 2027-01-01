@@ -4,10 +4,11 @@ use super::{
     allowed_companies, company_choices, or_page, packing_address, packing_badge, pick_company,
     picking_address, render, text, CompanyName, Core, Flash,
 };
-use crate::display_names::LocationNames;
+use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
+use crate::picking_records::quantity_unit;
 use crate::{PackingList, PackingStatus, VIEW};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -17,8 +18,9 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Button, Choice, Cluster, ColumnsOutcome, EmptyState, Filter, FilterToolbar, FlashMap,
     FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink,
-    SortDir, TableEmpty, ToolbarControl,
+    RecordState, RelatedRecord, SortDir, TableEmpty, ToolbarControl,
 };
+use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -32,10 +34,14 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         sortable: BTreeMap::from([
             ("company".into(), SortDir::Asc),
             ("number".into(), SortDir::Desc),
+            ("customer".into(), SortDir::Asc),
+            ("sales_order".into(), SortDir::Asc),
+            ("reference".into(), SortDir::Asc),
+            ("ship_to".into(), SortDir::Asc),
+            ("quantity".into(), SortDir::Desc),
+            ("packages".into(), SortDir::Desc),
             ("picking".into(), SortDir::Desc),
             ("warehouse".into(), SortDir::Asc),
-            ("sales_order".into(), SortDir::Asc),
-            ("packages".into(), SortDir::Desc),
             ("status".into(), SortDir::Asc),
         ]),
         default_sort: Some("number".into()),
@@ -72,6 +78,20 @@ struct View<'a> {
     table: Html,
 }
 
+#[derive(Template)]
+#[template(path = "packing_order_cell.html")]
+struct PackingOrderCell<'a> {
+    order: Option<&'a str>,
+    reference: Option<&'a str>,
+}
+
+#[derive(Template)]
+#[template(path = "packing_qty_cell.html")]
+struct PackingQtyCell {
+    qty: String,
+    packages: usize,
+}
+
 pub(super) struct PackingLists {
     core: Arc<Core>,
     list: ListState,
@@ -83,6 +103,7 @@ pub(super) struct PackingLists {
     company_search: String,
     packing_lists: Vec<PackingList>,
     total: i64,
+    customers: CustomerNames,
     locations: LocationNames,
     flash: Flash,
 }
@@ -102,13 +123,17 @@ impl PackingLists {
                     &[
                         ("company", "Company"),
                         ("number", "Number"),
+                        ("customer", "Customer"),
+                        ("sales_order", "Sales order"),
+                        ("reference", "Reference"),
+                        ("ship_to", "Destination"),
+                        ("quantity", "Quantity"),
+                        ("packages", "Packages"),
                         ("picking", "Picking list"),
                         ("warehouse", "Warehouse"),
-                        ("sales_order", "Sales order"),
-                        ("packages", "Packages"),
                         ("status", "Status"),
                     ],
-                    &["packages"],
+                    &["quantity", "packages"],
                 ),
             )
             .map_err(|_| Error::Internal)?,
@@ -119,6 +144,7 @@ impl PackingLists {
             company_search: String::new(),
             packing_lists: Vec::new(),
             total: 0,
+            customers: CustomerNames::default(),
             locations: LocationNames::default(),
             flash: Flash::default(),
         })
@@ -172,6 +198,21 @@ impl PackingLists {
         )?;
         self.total = page.total;
         self.packing_lists = page.rows;
+        let customer_refs: Vec<_> = self
+            .packing_lists
+            .iter()
+            .map(|pk| {
+                (
+                    pk.customer_kind.as_deref(),
+                    pk.customer_id,
+                    pk.customer_code.as_deref(),
+                )
+            })
+            .collect();
+        self.customers = self
+            .core
+            .resolve_customers(db, scope, &customer_refs)
+            .await?;
         self.table_columns
             .load(&self.packing_lists, |p| p.id.to_string());
         Ok(())
@@ -236,8 +277,39 @@ impl PackingLists {
         let toolbar = render(&FilterToolbar::new("packing-filters", controls))?;
 
         let locations = &self.locations;
+        let customers = &self.customers;
         fn warehouse_label<'a>(locations: &'a LocationNames, pk: &'a PackingList) -> &'a str {
             locations.display(pk.company_id, &pk.warehouse_location_code)
+        }
+        fn one_line_destination(raw: Option<&str>) -> String {
+            let Some(text) = raw else {
+                return "—".into();
+            };
+            let joined = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if joined.is_empty() {
+                "—".into()
+            } else {
+                joined
+            }
+        }
+        fn packed_quantity_summary(pk: &PackingList) -> String {
+            let mut by_unit = BTreeMap::<&str, Decimal>::new();
+            for line in pk.packages.iter().flat_map(|p| &p.lines) {
+                *by_unit.entry(line.unit.as_str()).or_default() += line.quantity;
+            }
+            if by_unit.is_empty() {
+                return "—".into();
+            }
+            by_unit
+                .into_iter()
+                .map(|(unit, qty)| quantity_unit(qty, unit))
+                .collect::<Vec<_>>()
+                .join(" · ")
         }
         let total = u64::try_from(self.total.max(0)).unwrap_or(0);
         self.list
@@ -247,6 +319,29 @@ impl PackingLists {
             .packing_lists
             .iter()
             .map(|pk| {
+                let customer = customers
+                    .display(
+                        pk.customer_kind.as_deref(),
+                        pk.customer_id,
+                        pk.customer_code.as_deref(),
+                    )
+                    .unwrap_or("—");
+                let order_cell = render(&PackingOrderCell {
+                    order: pk
+                        .sales_order_number
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    reference: pk
+                        .reference
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                })?;
+                let qty_cell = render(&PackingQtyCell {
+                    qty: packed_quantity_summary(pk),
+                    packages: pk.packages.len(),
+                })?;
                 Ok(FlexRow::new(pk.id.to_string())
                     .slot("company", Html::text(self.company_name(pk.company_id)))
                     .slot(
@@ -260,23 +355,40 @@ impl PackingLists {
                             body: Html::text(&format!("PKG-{}", pk.packing_number)),
                         })?,
                     )
+                    .slot("customer", Html::text(customer))
+                    .slot("sales_order", order_cell)
+                    .slot(
+                        "reference",
+                        Html::text(
+                            pk.reference
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("—"),
+                        ),
+                    )
+                    .slot(
+                        "ship_to",
+                        Html::text(&one_line_destination(pk.ship_to.as_deref())),
+                    )
+                    .slot("quantity", qty_cell)
+                    .slot("packages", Html::text(&pk.packages.len().to_string()))
                     .slot(
                         "picking",
-                        render(&RecordLink {
-                            workspace: self.framed,
-                            kind: PICKING_LIST_RECORD_KIND,
-                            record_id: &pk.picking_list_id.to_string(),
-                            href: &picking_address(pk.picking_list_id),
-                            class: "text-link hover:underline",
-                            body: Html::text(&format!("PKL-{}", pk.picking_number)),
-                        })?,
+                        render(
+                            &RelatedRecord::new(
+                                format!("packing-{}-picking", pk.id),
+                                PICKING_LIST_RECORD_KIND,
+                                pk.picking_list_id.to_string(),
+                                RecordState::Named {
+                                    label: format!("PKL-{}", pk.picking_number),
+                                    href: Some(picking_address(pk.picking_list_id)),
+                                },
+                            )
+                            .workspace(self.framed),
+                        )?,
                     )
                     .slot("warehouse", Html::text(warehouse_label(locations, pk)))
-                    .slot(
-                        "sales_order",
-                        Html::text(pk.sales_order_number.as_deref().unwrap_or("—")),
-                    )
-                    .slot("packages", Html::text(&pk.packages.len().to_string()))
                     .slot("status", packing_badge(pk.status)?))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -286,6 +398,14 @@ impl PackingLists {
             self.table_columns.flex_columns(),
             rows,
         )
+        .phone_columns(&[
+            "number",
+            "status",
+            "customer",
+            "sales_order",
+            "ship_to",
+            "quantity",
+        ])
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
         .pagination(Pagination::new("packing-pager", counts, &PAGE_SIZES));
         table.event = "packing_grid";

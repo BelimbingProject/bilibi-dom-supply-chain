@@ -279,7 +279,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
     let runner = tokio::spawn(async move { executor.run(shutdown).await });
     let order = sales.order(db, &wh, &worker).await?;
     let initial = queue(&ctx, db, &worker).await?;
-    assert!(initial.contains("5 box") && initial.contains("10 pcs"));
+    assert!(initial.contains("5 boxes") && initial.contains("10 pcs"));
     assert!(registry
         .read(
             db,
@@ -344,7 +344,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
     }
     sales.ship(db, linked.ok_or(Error::NotFound)?).await?;
     let html = queue(&ctx, db, &worker).await?;
-    assert!(html.contains("7 pcs") && html.contains("5 box"));
+    assert!(html.contains("7 pcs") && html.contains("5 boxes"));
     // A staff member with a desk but no picking role and a picker with a
     // second desk outside the company grant must both be refused by the port.
     users.set_desk(db, &ctx.admin, COMPANY, 7, true).await?;
@@ -392,7 +392,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
     assert!(queue(&ctx, db, &worker).await?.contains("7 pcs"));
     sales.ship(db, manual).await?;
     let html = queue(&ctx, db, &worker).await?;
-    assert!(html.contains("4.5 pcs") && !html.contains("5 box"));
+    assert!(html.contains("4.5 pcs") && !html.contains("5 boxes"));
     for request in [line(1, "5"), line(2, "1")] {
         assert!(matches!(
             wh.create_picking_list(db, &worker, COMPANY, &draft(order, vec![request]))
@@ -659,7 +659,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
     )
     .await?;
     assert!(
-        opened.contains("3 box to pick · 2 already shipped · 0 assigned · 5 left")
+        opened.contains("3 boxes to pick · 2 already shipped · 0 assigned · 5 left")
             && opened.contains(&format!("add-pick-row-{partial_line}"))
     );
     let over = live_event(
@@ -670,7 +670,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
         json!({"type":"pick_form","pick[qty_0]":"4"}),
     )
     .await?;
-    assert!(over.contains("Only 3 box unshipped to pick"));
+    assert!(over.contains("Only 3 boxes unshipped to pick"));
     let refused = live_event(
         &mut page,
         db,
@@ -749,7 +749,7 @@ pub async fn run_shipped_lines(url: &str) -> Result<()> {
             framed: false,
         })
         .await?;
-    assert!(page.html.contains("0 / 2 box") && page.html.contains("2 / 6 pcs"));
+    assert!(page.html.contains("0 / 2 boxes") && page.html.contains("2 / 6 pcs"));
     println!("Mixed units on picking list {}", mixed.id);
     let _ = stop.send(true);
     runner.await.map_err(|_| Error::Internal)??;

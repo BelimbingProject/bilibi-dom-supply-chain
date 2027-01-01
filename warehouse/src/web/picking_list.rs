@@ -13,10 +13,11 @@ use super::picking_view::{render_detail_tables, render_picking_facts};
 use super::record_actions::{
     render_cancel_dialog, render_record_actions, CancelDialogSpec, CancelDraft,
 };
+use super::short_pick_view::{render_short_pick_summary, short_summary_badge};
 use super::{capabilities, or_none, packing_address, picking_badge, render, text, Core, Flash};
 use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::PICKING_LISTS_PATH;
-use crate::{PackingList, PickingList, PickingStatus, PICK, PICKING_MANAGE};
+use crate::{ConfirmedSalesOrder, PackingList, PickingList, PickingStatus, PICK, PICKING_MANAGE};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -36,6 +37,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     list: Option<&'a PickingList>,
     status_line: Html,
+    short_summary: Html,
     header_actions: Html,
     facts: Html,
     actions: Html,
@@ -57,11 +59,14 @@ pub(super) struct PickingListPage {
     core: Arc<Core>,
     id: i64,
     list: Option<PickingList>,
+    order: Option<ConfirmedSalesOrder>,
     packings: Vec<PackingList>,
+    users: HashMap<i64, String>,
     customers: CustomerNames,
     locations: LocationNames,
     can_manage: bool,
     can_pick: bool,
+    can_view_sales: bool,
     display: DisplayContext,
     lines_grid: Grid,
     allocs_grid: Grid,
@@ -88,11 +93,14 @@ impl PickingListPage {
             core,
             id,
             list: None,
+            order: None,
             packings: Vec::new(),
+            users: HashMap::new(),
             customers: CustomerNames::default(),
             locations: LocationNames::default(),
             can_manage: false,
             can_pick: false,
+            can_view_sales: false,
             display: DisplayContext::anonymous(),
             lines_grid: Grid::new(
                 "picking-lines-table",
@@ -143,7 +151,12 @@ impl PickingListPage {
                 "picking-history-table",
                 "history_grid",
                 "history",
-                &[("when", "When"), ("move", "Status"), ("reason", "Note")],
+                &[
+                    ("when", "When"),
+                    ("move", "Status"),
+                    ("reason", "Note"),
+                    ("by", "By"),
+                ],
                 &[],
                 query,
             )?,
@@ -169,6 +182,7 @@ impl PickingListPage {
         let caps = capabilities(db, scope).await?;
         self.can_manage = caps.contains(PICKING_MANAGE);
         self.can_pick = caps.contains(PICK);
+        self.can_view_sales = caps.contains("commerce.sales.view");
         Ok(())
     }
 
@@ -200,13 +214,62 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
-            if let Some(draft) = &mut self.picking {
-                draft.refresh(list);
-            }
-            if let Some(draft) = &mut self.packing {
-                draft.refresh(list, None);
+            let close_picking = match &mut self.picking {
+                None => None,
+                Some(_) if !self.can_pick => Some(None),
+                Some(_) if !list.status.can_pick() => {
+                    Some(Some("This picking list can no longer be picked."))
+                }
+                Some(draft) => (!draft.refresh(list))
+                    .then_some(Some("This picking list changed. Open Confirm pick again.")),
+            };
+            if let Some(err) = close_picking {
+                self.picking = None;
+                match err {
+                    Some(msg) => self.flash.error(msg),
+                    None => self.flash.forbidden("confirm picks"),
+                }
             }
             let cid = list.company_id;
+            if !list.status.can_pack() || !self.can_manage {
+                self.packing = None;
+            } else if let Some(draft) = &mut self.packing {
+                draft.refresh(list, None);
+                if let Some(so_id) = list.sales_order_id {
+                    let drafts = self
+                        .core
+                        .warehouse
+                        .delivery_drafts_available(db, scope, cid, so_id, None)
+                        .await?;
+                    draft.set_delivery_drafts(drafts);
+                }
+            }
+            if !self.can_manage || list.status != PickingStatus::Draft {
+                self.editing = false;
+            }
+            if !self.can_manage || !list.status.can_cancel() {
+                self.pending_cancel = None;
+            }
+            self.order = if let Some(so_id) = list
+                .sales_order_id
+                .filter(|_| list.lines.iter().any(|l| l.short_quantity > Decimal::ZERO))
+            {
+                or_none(
+                    self.core
+                        .warehouse
+                        .get_confirmed_sales_order(db, scope, cid, so_id)
+                        .await,
+                )?
+            } else {
+                None
+            };
+            let user_ids: Vec<i64> = list
+                .events
+                .iter()
+                .flat_map(|e| [Some(e.actor_user_id), e.actor_impersonator_id])
+                .flatten()
+                .collect();
+            self.users = self.core.resolve_users(db, scope, user_ids).await?;
             let c_ref = [(
                 list.customer_kind.as_deref(),
                 list.customer_id,
@@ -232,7 +295,9 @@ impl PickingListPage {
                 .columns
                 .load(&list.events, |e| e.id.to_string());
         } else {
+            self.order = None;
             self.packings.clear();
+            self.users.clear();
             self.customers = CustomerNames::default();
             self.locations = LocationNames::default();
             self.editing = false;
@@ -258,6 +323,7 @@ impl PickingListPage {
                 flash: self.flash.map(),
                 list: None,
                 status_line: Html::EMPTY,
+                short_summary: Html::EMPTY,
                 header_actions: back,
                 facts: Html::EMPTY,
                 actions: Html::EMPTY,
@@ -278,7 +344,14 @@ impl PickingListPage {
             .map_err(|_| Error::Internal);
         };
 
-        let status_line = picking_badge(list.status)?;
+        let mut status_parts = vec![picking_badge(list.status)?];
+        if let Some(short_badge) = short_summary_badge(list)? {
+            status_parts.push(short_badge);
+        }
+        let status_line = render(&Cluster {
+            parts: status_parts,
+        })?;
+        let short_summary = render_short_pick_summary(list, self.order.as_ref(), &self.users)?;
         let pdf_href = format!("/supply-chain/picking-lists/{}/pdf", list.id);
         let header_actions = render(&Cluster {
             parts: vec![
@@ -350,15 +423,14 @@ impl PickingListPage {
             "change picking lists",
         )?;
 
-        let (lines_table, allocations_table, packings_table, history_table) = render_detail_tables(
-            &self.display,
-            list,
-            &self.packings,
+        let grids = [
             &self.lines_grid,
             &self.allocs_grid,
             &self.packings_grid,
             &self.history_grid,
-        )?;
+        ];
+        let (lines_table, allocations_table, packings_table, history_table) =
+            render_detail_tables(&self.display, list, &self.packings, &self.users, grids)?;
 
         let (edit_fields, edit_notes) =
             build_picking_header_fields("edit", "pick-edit", &self.edit_form, false);
@@ -390,6 +462,7 @@ impl PickingListPage {
             flash: self.flash.map(),
             list: Some(list),
             status_line,
+            short_summary,
             header_actions,
             facts,
             actions,
@@ -404,7 +477,7 @@ impl PickingListPage {
             pick_dialog: self
                 .picking
                 .as_ref()
-                .map(|draft| draft.dialog(self.flash.map()))
+                .map(|draft| draft.dialog(self.flash.map(), &self.display, self.can_view_sales))
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             pack_dialog: self
@@ -536,6 +609,20 @@ impl PickingListPage {
                     draft.event(payload)?;
                 }
             }
+            "reset_stale_pick" => {
+                if let (Some(draft), Ok(line_id)) =
+                    (&mut self.picking, text(payload, "key").parse::<i64>())
+                {
+                    if draft.reset_stale(line_id).is_some() {
+                        self.flash = Flash::default();
+                    }
+                }
+            }
+            "dismiss_pick_notice" => {
+                if let Some(draft) = &mut self.picking {
+                    draft.dismiss_notice();
+                }
+            }
             "save_pick" => {
                 self.grants(db, scope).await?;
                 if !self.can_pick {
@@ -568,8 +655,16 @@ impl PickingListPage {
                     self.flash.forbidden("edit or cancel picking lists");
                 } else if let Some(list) = &self.list {
                     if list.status.can_pack() {
+                        let drafts = if let Some(so_id) = list.sales_order_id {
+                            self.core
+                                .warehouse
+                                .delivery_drafts_available(db, scope, list.company_id, so_id, None)
+                                .await?
+                        } else {
+                            Vec::new()
+                        };
                         self.flash = Flash::default();
-                        self.packing = Some(PackDraft::new(list, None));
+                        self.packing = Some(PackDraft::new(list, None, drafts));
                     }
                 }
             }

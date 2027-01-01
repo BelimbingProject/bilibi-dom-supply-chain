@@ -620,11 +620,12 @@ pub(crate) async fn confirm_pick(
                 header_json(&old_snapshot),
                 header_json(&updated),
             ));
-            let note = if valid.short_picks.is_empty() {
-                format!("Pick #{next_pick_number}")
-            } else {
-                format!("Pick #{next_pick_number} (includes short pick)")
-            };
+            let note = picking_records::pick_event_note(
+                next_pick_number,
+                &old_snapshot.lines,
+                &valid.allocations,
+                &valid.short_picks,
+            );
             changes.push(
                 picking_records::insert_event(
                     sql,

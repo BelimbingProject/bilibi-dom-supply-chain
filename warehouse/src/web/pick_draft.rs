@@ -1,9 +1,11 @@
 //! The line is fixed when the dialog opens. Only its lot rows can multiply.
 use super::{render, text};
+use crate::picking_records::quantity_unit;
 use crate::picking_types::PickCap;
 use crate::{validate::positive_quantity, PickingList, PickingListLine};
 use askama::Template;
 use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_ui::{params, Field, FlashMap, Form, Html, InlineSection};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -17,23 +19,50 @@ struct Lot {
 
 struct Group {
     line: PickingListLine,
+    revision: i32,
+    opened_pickable: Decimal,
+    opened_outstanding: Decimal,
     lots: Vec<Lot>,
     shortage: String,
     reason: String,
 }
 
+impl Group {
+    fn changed(&self, latest_revision: i32) -> bool {
+        self.line.remaining_quantity() < self.opened_pickable
+            || self.line.outstanding() < self.opened_outstanding
+            || self.revision != latest_revision
+    }
+}
+
 pub(super) struct PickDraft {
     revision: i32,
+    latest_revision: i32,
     groups: Vec<Group>,
     next_key: usize,
     focus: String,
+    reset_notice: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "pick_draft.html")]
 struct Dialog<'a> {
     flash: FlashMap<'a>,
+    reset_notice: Option<&'a str>,
     groups: Vec<GroupView<'a>>,
+}
+
+struct ShipmentLink {
+    label: String,
+    href: Option<String>,
+    when: Option<String>,
+}
+
+struct StaleNotice {
+    summary: String,
+    shipments: Vec<ShipmentLink>,
+    reset_hint: &'static str,
+    reset_label: &'static str,
 }
 
 struct GroupView<'a> {
@@ -43,6 +72,7 @@ struct GroupView<'a> {
     balance: String,
     shortage: Field,
     reason: Field,
+    stale: Option<StaleNotice>,
     problem: Option<String>,
 }
 
@@ -84,8 +114,13 @@ impl PickDraft {
                 } else {
                     Vec::new()
                 };
+                let opened_pickable = line.remaining_quantity();
+                let opened_outstanding = line.outstanding();
                 Group {
                     line: line.clone(),
+                    revision: list.revision,
+                    opened_pickable,
+                    opened_outstanding,
                     lots,
                     shortage: String::new(),
                     reason: String::new(),
@@ -94,21 +129,28 @@ impl PickDraft {
             .collect();
         Self {
             revision: list.revision,
+            latest_revision: list.revision,
             next_key,
             groups,
             focus: String::new(),
+            reset_notice: None,
         }
     }
 
-    pub fn refresh(&mut self, list: &PickingList) {
-        if list.revision != self.revision {
-            return;
+    pub fn refresh(&mut self, list: &PickingList) -> bool {
+        if self
+            .groups
+            .iter()
+            .any(|group| !list.lines.iter().any(|l| l.id == group.line.id))
+        {
+            return false;
         }
+        self.latest_revision = list.revision;
         for group in &mut self.groups {
             let Some(line) = list.lines.iter().find(|l| l.id == group.line.id) else {
-                continue;
+                return false;
             };
-            group.line.pick_limit = line.pick_limit;
+            group.line = line.clone();
             if group.line.remaining_quantity() > Decimal::ZERO {
                 if group.lots.is_empty() {
                     group.lots.push(Lot {
@@ -125,6 +167,48 @@ impl PickDraft {
                 group.lots.clear();
             }
         }
+        true
+    }
+
+    pub fn reset_stale(&mut self, line_id: i64) -> Option<String> {
+        let latest = self.latest_revision;
+        let next_key = &mut self.next_key;
+        let group = self.groups.iter_mut().find(|g| g.line.id == line_id)?;
+        let pickable = group.line.remaining_quantity();
+        let outstanding = group.line.outstanding();
+        group.lots.clear();
+        if pickable > Decimal::ZERO {
+            group.lots.push(Lot {
+                key: *next_key,
+                ..Lot::default()
+            });
+            *next_key += 1;
+        }
+        group.opened_pickable = pickable;
+        group.opened_outstanding = outstanding;
+        group.revision = latest;
+        let kept_short = positive_quantity("quantity", &group.shortage).ok();
+        let msg = if let Some(qty) = kept_short {
+            format!(
+                "Stock changed. Pick entries on line {} were cleared and the shortage of {} was kept. Review before confirming.",
+                group.line.line_number,
+                quantity_unit(qty, &group.line.unit),
+            )
+        } else {
+            format!(
+                "Stock changed. Pick entries on line {} were cleared. Review before confirming.",
+                group.line.line_number
+            )
+        };
+        if self.groups.iter().all(|g| !g.changed(latest)) {
+            self.revision = latest;
+        }
+        self.reset_notice = Some(msg.clone());
+        Some(msg)
+    }
+
+    pub fn dismiss_notice(&mut self) {
+        self.reset_notice = None;
     }
 
     pub fn clear_focus(&mut self) {
@@ -134,6 +218,9 @@ impl PickDraft {
     pub fn event(&mut self, payload: &Value) -> Result<()> {
         self.focus.clear();
         let event = text(payload, "type");
+        if event != "dismiss_pick_notice" {
+            self.reset_notice = None;
+        }
         let target = text(payload, "key");
         let fields = params::form_values_checked(payload, "pick", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
@@ -217,7 +304,12 @@ impl PickDraft {
         })
     }
 
-    pub fn dialog(&self, flash: FlashMap<'_>) -> Result<Html> {
+    pub fn dialog(
+        &self,
+        flash: FlashMap<'_>,
+        display: &DisplayContext,
+        can_view_sales: bool,
+    ) -> Result<Html> {
         let mut groups = Vec::new();
         for group in &self.groups {
             let line = &group.line;
@@ -324,13 +416,90 @@ impl PickDraft {
             } else {
                 format!(" · {} short", bilibi_locale::quantity(short))
             };
+            let balance_changed = group.changed(self.latest_revision);
+            let stale = if balance_changed {
+                let summary = match cap {
+                    Some(PickCap::AlreadyShipped(shipped)) if pickable > Decimal::ZERO => format!(
+                        "Balance changed while this form was open: {} already shipped. Only {} can still be picked (down from {}).",
+                        quantity_unit(shipped, &line.unit),
+                        quantity_unit(pickable, &line.unit),
+                        quantity_unit(group.opened_pickable, &line.unit),
+                    ),
+                    Some(PickCap::AlreadyShipped(shipped)) => format!(
+                        "Balance changed while this form was open: {} already shipped. Nothing remains to pick on this line.",
+                        quantity_unit(shipped, &line.unit),
+                    ),
+                    Some(PickCap::SalesOrderCancelled) => {
+                        "Balance changed while this form was open: sales order was cancelled. Nothing remains to pick on this line.".into()
+                    }
+                    Some(PickCap::SalesOrderNotConfirmed) => {
+                        "Balance changed while this form was open: sales order is no longer confirmed. Nothing remains to pick on this line.".into()
+                    }
+                    _ if pickable < group.opened_pickable => format!(
+                        "Balance changed while this form was open: pickable quantity dropped from {} to {}.",
+                        quantity_unit(group.opened_pickable, &line.unit),
+                        quantity_unit(pickable, &line.unit),
+                    ),
+                    _ if outstanding < group.opened_outstanding => format!(
+                        "Balance changed while this form was open: remaining quantity changed from {} to {}.",
+                        quantity_unit(group.opened_outstanding, &line.unit),
+                        quantity_unit(outstanding, &line.unit),
+                    ),
+                    _ => "This picking list changed while this form was open. Review the live balance before confirming.".into(),
+                };
+                let shipments = line
+                    .shipped_provenance()
+                    .iter()
+                    .map(|prov| {
+                        let num = prov
+                            .delivery_number
+                            .as_deref()
+                            .map(|n| {
+                                if n.starts_with('#') {
+                                    format!("Delivery {n}")
+                                } else {
+                                    format!("Delivery #{n}")
+                                }
+                            })
+                            .or_else(|| prov.delivery_id.map(|id| format!("Delivery #{id}")))
+                            .unwrap_or_else(|| "Delivery".into());
+                        let label = format!("{num} ({})", quantity_unit(prov.quantity, &line.unit));
+                        let href = can_view_sales
+                            .then_some(prov.delivery_id)
+                            .flatten()
+                            .map(|id| format!("/commerce/delivery-orders/{id}"));
+                        let when = prov
+                            .shipped_at
+                            .as_deref()
+                            .and_then(|raw| raw.parse::<jiff::Timestamp>().ok())
+                            .map(|ts| display.render(ts, Format::DateTime, Precision::Minute).text);
+                        ShipmentLink { label, href, when }
+                    })
+                    .collect();
+                let has_short = !group.shortage.trim().is_empty();
+                Some(StaleNotice {
+                    summary,
+                    shipments,
+                    reset_hint: if has_short {
+                        "Clear the old pick entries and keep the entered shortage to review before confirming."
+                    } else {
+                        "Clear the old pick entries to review against the current balance before confirming."
+                    },
+                    reset_label: if has_short {
+                        "Keep shortage and clear pick"
+                    } else {
+                        "Clear pick entries"
+                    },
+                })
+            } else {
+                None
+            };
             let problem = if over_pick > Decimal::ZERO && unpickable > Decimal::ZERO {
                 let lead = match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
                         format!(
-                            "Only {} {} unshipped to pick.",
-                            bilibi_locale::quantity(pickable),
-                            line.unit
+                            "Only {} unshipped to pick.",
+                            quantity_unit(pickable, &line.unit),
                         )
                     }
                     Some(PickCap::SalesOrderCancelled) => "Sales order is cancelled.".into(),
@@ -338,34 +507,47 @@ impl PickDraft {
                         "Sales order is no longer confirmed.".into()
                     }
                     _ => format!(
-                        "Only {} {} available to pick.",
-                        bilibi_locale::quantity(pickable),
-                        line.unit
+                        "Only {} available to pick.",
+                        quantity_unit(pickable, &line.unit),
                     ),
                 };
                 if left < Decimal::ZERO && -left > over_pick {
                     Some(format!(
-                        "{lead} Reduce picked quantities by {} {} and total quantities by {} {}.",
-                        bilibi_locale::quantity(over_pick),
-                        line.unit,
-                        bilibi_locale::quantity(-left),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {} and total quantities by {}.",
+                        quantity_unit(over_pick, &line.unit),
+                        quantity_unit(-left, &line.unit),
                     ))
                 } else {
                     Some(format!(
-                        "{lead} Reduce picked quantities by {} {}.",
-                        bilibi_locale::quantity(over_pick),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {}.",
+                        quantity_unit(over_pick, &line.unit),
                     ))
                 }
             } else if left < Decimal::ZERO {
                 Some(format!(
-                    "Reduce the quantities by {} {}.",
-                    bilibi_locale::quantity(-left),
-                    line.unit
+                    "Reduce the quantities by {}.",
+                    quantity_unit(-left, &line.unit),
                 ))
             } else {
                 None
+            };
+            let balance_line = if balance_changed && over_pick > Decimal::ZERO {
+                let was = if pickable < group.opened_pickable {
+                    format!(" (was {})", bilibi_locale::quantity(group.opened_pickable))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{} to pick{was}{cap_text} · {} entered before change{short_text}",
+                    quantity_unit(pickable, &line.unit),
+                    bilibi_locale::quantity(assigned),
+                )
+            } else {
+                format!(
+                    "{} to pick{cap_text}{assigned_text}{short_text} · {}",
+                    quantity_unit(pickable, &line.unit),
+                    balance(left)
+                )
             };
             groups.push(GroupView {
                 line,
@@ -373,15 +555,15 @@ impl PickDraft {
                 lots,
                 shortage,
                 reason,
-                balance: format!(
-                    "{} {} to pick{cap_text}{assigned_text}{short_text} · {}",
-                    bilibi_locale::quantity(pickable),
-                    line.unit,
-                    balance(left)
-                ),
+                stale,
+                balance: balance_line,
                 problem,
             });
         }
-        render(&Dialog { flash, groups })
+        render(&Dialog {
+            flash,
+            reset_notice: self.reset_notice.as_deref(),
+            groups,
+        })
     }
 }

@@ -1,11 +1,14 @@
 //! Table renderers for Picking lists (`/supply-chain/picking-lists`) and
 //! Picking list detail (`/supply-chain/picking-lists/{id}`).
 use super::lists::{sort, Grid, TwoLineCell};
-use super::{label, packing_address, packing_badge, picking_address, picking_badge, render};
+use super::{
+    actor_label, label, packing_address, packing_badge, picking_address, picking_badge, render,
+};
 use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
+use crate::picking_records::{pluralize_unit, quantity_unit};
 use crate::{
     PackingEvent, PackingList, PackingPackage, PackingPackageLine, PickingAllocation, PickingEvent,
     PickingList, PickingListLine,
@@ -215,7 +218,7 @@ pub(super) fn render_sales_orders_table(
                         &o.open_qty
                             .iter()
                             .zip(&o.units)
-                            .map(|(&qty, unit)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+                            .map(|(&qty, unit)| quantity_unit(qty, unit))
                             .collect::<Vec<_>>()
                             .join(" · "),
                     ),
@@ -287,20 +290,27 @@ pub(super) fn render_picking_lists_table(
     let rows = lists
         .iter()
         .map(|p| {
-            let mut totals = BTreeMap::<&str, (Decimal, Decimal)>::new();
+            let mut totals = BTreeMap::<&str, (Decimal, Decimal, Decimal)>::new();
             for line in &p.lines {
-                let (picked, requested) = totals.entry(&line.unit).or_default();
+                let (picked, requested, short) = totals.entry(&line.unit).or_default();
                 *picked += line.picked_quantity;
                 *requested += line.requested_quantity;
+                *short += line.short_quantity;
             }
             let progress = totals
                 .into_iter()
-                .map(|(unit, (picked, requested))| {
-                    format!(
-                        "{} / {} {unit}",
+                .map(|(unit, (picked, requested, short))| {
+                    let base = format!(
+                        "{} / {} {}",
                         bilibi_locale::quantity(picked),
-                        bilibi_locale::quantity(requested)
-                    )
+                        bilibi_locale::quantity(requested),
+                        pluralize_unit(requested, unit),
+                    );
+                    if short > Decimal::ZERO {
+                        format!("{base} · {} short", bilibi_locale::quantity(short))
+                    } else {
+                        base
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(" · ");
@@ -362,10 +372,8 @@ pub(super) fn render_detail_tables(
     display: &DisplayContext,
     list: &PickingList,
     packings: &[PackingList],
-    lines_grid: &Grid,
-    allocs_grid: &Grid,
-    packings_grid: &Grid,
-    history_grid: &Grid,
+    users: &HashMap<i64, String>,
+    [lines_grid, allocs_grid, packings_grid, history_grid]: [&Grid; 4],
 ) -> Result<(Html, Html, Html, Html)> {
     let compact_lines = lines_grid.columns.mode() == RowMode::Compact;
     fn item_sort(l: &PickingListLine) -> &str {
@@ -403,7 +411,8 @@ pub(super) fn render_detail_tables(
             {
                 Some(desc) => render(&TwoLineCell {
                     first: Html::text(desc),
-                    second: (!compact_lines).then_some(l.item_ref.as_str()),
+                    second: (!compact_lines && desc != l.item_ref.trim())
+                        .then_some(l.item_ref.as_str()),
                 })?,
                 None => Html::text(&l.item_ref),
             };
@@ -411,32 +420,41 @@ pub(super) fn render_detail_tables(
                 item,
                 bin: l.bin_code.as_deref(),
             })?;
-            let amount = |qty| {
+            let amount = |qty, reason| {
                 render(&PickQuantity {
                     qty: bilibi_locale::quantity(qty),
-                    unit: &l.unit,
+                    unit: pluralize_unit(qty, &l.unit),
+                    reason,
                 })
             };
+            let short_reason = (l.short_quantity > Decimal::ZERO)
+                .then(|| {
+                    l.short_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .flatten();
             Ok(FlexRow::new(l.id.to_string())
                 .slot("seq", Html::text(&l.pick_sequence.to_string()))
                 .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
                 .slot("item", item)
                 .slot("unit", Html::text(&l.unit))
-                .slot("requested", amount(l.requested_quantity)?)
-                .slot("picked", amount(l.picked_quantity)?)
-                .slot("short", amount(l.short_quantity)?)
-                .slot("remaining", amount(l.remaining_quantity())?)
+                .slot("requested", amount(l.requested_quantity, None)?)
+                .slot("picked", amount(l.picked_quantity, None)?)
+                .slot("short", amount(l.short_quantity, short_reason)?)
+                .slot("remaining", amount(l.remaining_quantity(), None)?)
                 .slot(
                     "short_reason",
                     Html::text(l.short_reason.as_deref().unwrap_or("—")),
                 ))
         })
         .collect::<Result<Vec<_>>>()?;
-    let lines_table = lines_grid.table_phone_table(
+    let lines_table = lines_grid.table_phone(
         "Pick lines",
         line_rows,
         EmptyState::missing("No lines", "This picking list has no lines."),
-        &["item", "requested", "remaining"],
+        &["item", "requested", "picked", "short", "remaining"],
     )?;
 
     let mut allocs: Vec<&PickingAllocation> = list.allocations.iter().collect();
@@ -454,7 +472,7 @@ pub(super) fn render_detail_tables(
     let alloc_rows: Vec<FlexRow> = allocs
         .into_iter()
         .map(|a| {
-            let amount = |qty| Html::text(&format!("{} {}", bilibi_locale::quantity(qty), a.unit));
+            let amount = |qty| Html::text(&quantity_unit(qty, &a.unit));
             FlexRow::new(a.id.to_string())
                 .slot("pick", Html::text(&format!("#{}", a.pick_number)))
                 .slot("item", Html::text(&a.item_ref))
@@ -516,6 +534,11 @@ pub(super) fn render_detail_tables(
     sort(&mut events, &history_grid.list, |a, b, col| match col {
         "move" => a.to_status.as_str().cmp(b.to_status.as_str()),
         "reason" => a.reason.cmp(&b.reason),
+        "by" => actor_label(users, a.actor_user_id, a.actor_impersonator_id).cmp(&actor_label(
+            users,
+            b.actor_user_id,
+            b.actor_impersonator_id,
+        )),
         _ => a.occurred_at.cmp(&b.occurred_at).then(a.id.cmp(&b.id)),
     });
     let hist_rows = events
@@ -527,19 +550,22 @@ pub(super) fn render_detail_tables(
                 }
                 None => label(e.to_status.as_str()),
             };
+            let by = actor_label(users, e.actor_user_id, e.actor_impersonator_id);
             Ok(FlexRow::new(e.id.to_string())
                 .slot(
                     "when",
                     instant(display, format!("picking-event-{}", e.id), e.occurred_at)?,
                 )
                 .slot("move", Html::text(&transition))
-                .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
+                .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—")))
+                .slot("by", Html::text(&by)))
         })
         .collect::<Result<Vec<_>>>()?;
-    let history_table = history_grid.table(
+    let history_table = history_grid.table_phone(
         "Status history",
         hist_rows,
         EmptyState::missing("No status changes", "Status changes appear here."),
+        &["move", "when", "reason", "by"],
     )?;
 
     Ok((
@@ -638,8 +664,10 @@ pub(super) fn render_packing_tables(
     let item_rows: Vec<FlexRow> = items
         .into_iter()
         .map(|(pkg, line)| {
-            let item = match line.description.as_deref() {
-                Some(d) if !d.is_empty() => format!("{} — {d}", line.item_ref),
+            let item = match line.description.as_deref().map(str::trim) {
+                Some(d) if !d.is_empty() && d != line.item_ref.trim() => {
+                    format!("{} — {d}", line.item_ref)
+                }
                 _ => line.item_ref.clone(),
             };
             FlexRow::new(line.id.to_string())
@@ -754,5 +782,6 @@ struct PickItem<'a> {
 #[template(path = "pick_quantity.html")]
 struct PickQuantity<'a> {
     qty: String,
-    unit: &'a str,
+    unit: String,
+    reason: Option<&'a str>,
 }

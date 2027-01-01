@@ -1,4 +1,5 @@
 //! Packing list lifecycle: create, edit draft, complete (emitting durable v1 event), and cancel.
+use crate::delivery_drafts::resolve_matched_delivery;
 use crate::events;
 use crate::packing_records::{self, change, header_json};
 use crate::picking_records;
@@ -24,6 +25,7 @@ macro_rules! refuse {
 }
 
 pub(crate) async fn create(
+    service: &Warehouse,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -59,6 +61,19 @@ pub(crate) async fn create(
     let notes = checks.take(validate::text("notes", &input.notes, 1000, false));
     refuse!(checks.finish());
 
+    let (matched_delivery_id, matched_delivery_number) = refuse!(
+        resolve_matched_delivery(
+            service,
+            tx.sql().into(),
+            scope,
+            company,
+            picking.sales_order_id,
+            input.matched_delivery_id,
+            None,
+        )
+        .await?
+    );
+
     let valid_packages: Vec<ValidPackage> = refuse!(picking_validate::packing_packages(
         &picking.allocations,
         &BTreeMap::new(),
@@ -86,8 +101,9 @@ pub(crate) async fn create(
                         "INSERT INTO supply_chain_warehouse_packing_lists \
                          (tenant_id,company_id,picking_list_id,warehouse_location_code,\
                           sales_order_id,sales_order_number,customer_kind,customer_id,customer_code,\
-                          ship_to,reference,notes,created_by_user_id,created_by_impersonator_id) \
-                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+                          ship_to,reference,notes,matched_delivery_id,matched_delivery_number,\
+                          created_by_user_id,created_by_impersonator_id) \
+                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) \
                          RETURNING id,packing_number",
                         &[
                             &tenant,
@@ -102,6 +118,8 @@ pub(crate) async fn create(
                             &ship_to,
                             &reference,
                             &notes,
+                            &matched_delivery_id,
+                            &matched_delivery_number,
                             &scope_copy.user(),
                             &imp,
                         ],
@@ -121,6 +139,8 @@ pub(crate) async fn create(
                         "sales_order_number": picking_copy.sales_order_number,
                         "ship_to": ship_to,
                         "reference": reference,
+                        "matched_delivery_id": matched_delivery_id,
+                        "matched_delivery_number": matched_delivery_number,
                     }),
                 )];
                 insert_packages(sql, tenant, company, id, &valid_packages, &mut changes).await?;
@@ -157,6 +177,7 @@ pub(crate) async fn create(
 }
 
 pub(crate) async fn update(
+    service: &Warehouse,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -190,6 +211,25 @@ pub(crate) async fn update(
         None => current.notes.clone(),
     };
     refuse!(checks.finish());
+
+    let (matched_delivery_id, matched_delivery_number) = match input.matched_delivery_id {
+        None => (
+            current.matched_delivery_id,
+            current.matched_delivery_number.clone(),
+        ),
+        Some(requested) => refuse!(
+            resolve_matched_delivery(
+                service,
+                tx.sql().into(),
+                scope,
+                company,
+                picking.sales_order_id,
+                requested,
+                Some(id),
+            )
+            .await?
+        ),
+    };
 
     let mut released_by_alloc: BTreeMap<i64, Decimal> = BTreeMap::new();
     for pkg in &current.packages {
@@ -227,15 +267,27 @@ pub(crate) async fn update(
             sql.execute(
                 "UPDATE supply_chain_warehouse_packing_lists \
                  SET ship_to=$4,reference=$5,notes=$6,\
+                     matched_delivery_id=$7,matched_delivery_number=$8,\
                      rule_revision = rule_revision + 1, updated_at=now() \
                  WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                &[&tenant, &company, &id, &ship_to, &reference, &notes],
+                &[
+                    &tenant,
+                    &company,
+                    &id,
+                    &ship_to,
+                    &reference,
+                    &notes,
+                    &matched_delivery_id,
+                    &matched_delivery_number,
+                ],
             )
             .await?;
             let mut updated_snapshot = old_snapshot.clone();
             updated_snapshot.ship_to = ship_to;
             updated_snapshot.reference = reference;
             updated_snapshot.notes = notes;
+            updated_snapshot.matched_delivery_id = matched_delivery_id;
+            updated_snapshot.matched_delivery_number = matched_delivery_number;
             updated_snapshot.revision += 1;
             let mut changes = vec![change(
                 "packing_list",
@@ -314,6 +366,20 @@ pub(crate) async fn complete(
     }
     if current.packages.is_empty() || current.packages.iter().all(|p| p.lines.is_empty()) {
         return Ok(Outcome::Refused(Refusal::NoPackages));
+    }
+    if let Some(did) = current.matched_delivery_id {
+        refuse!(
+            resolve_matched_delivery(
+                service,
+                tx.sql().into(),
+                scope,
+                company,
+                current.sales_order_id,
+                Some(did),
+                Some(id),
+            )
+            .await?
+        );
     }
     let picking = picking_records::locked(tx, scope, company, current.picking_list_id)
         .await?

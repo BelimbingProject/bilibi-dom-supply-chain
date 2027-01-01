@@ -290,6 +290,8 @@ pub(crate) async fn publish_packing_completed(
                         "ship_to": packing.ship_to,
                         "reference": packing.reference,
                         "notes": packing.notes,
+                        "matched_delivery_id": packing.matched_delivery_id,
+                        "matched_delivery_number": packing.matched_delivery_number,
                         "packed_at": packed_at,
                         "package_count": package_count,
                         "part_index": part_index,

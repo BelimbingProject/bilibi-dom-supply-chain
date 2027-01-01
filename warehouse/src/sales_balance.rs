@@ -1,6 +1,6 @@
 //! Current dispatches and active picks share one balance, before pagination.
 //! The caller has proved company access and, on writes, locked that company.
-use crate::picking_types::{PickCap, PickLimit};
+use crate::picking_types::{PickCap, PickLimit, ShippedProvenance};
 use crate::{ConfirmedSalesOrder, PickingList, Warehouse};
 use bilibi_database::{Error, Result};
 use bilibi_ports::{on_client, PortClient, PortError};
@@ -18,19 +18,37 @@ struct Shipment {
     line_number: i32,
     packing_list_id: Option<i64>,
     quantity: Decimal,
+    #[serde(default)]
+    delivery_id: Option<i64>,
+    #[serde(default)]
+    delivery_number: Option<String>,
+    #[serde(default)]
+    shipped_at: Option<String>,
+}
+
+pub(crate) type ProvenanceMap = BTreeMap<(i64, i64, i32), Vec<ShippedProvenance>>;
+
+fn shipment_json(company: i64, row: &Shipment) -> Value {
+    json!({
+        "company_id": company,
+        "order_id": row.order_id,
+        "line_number": row.line_number,
+        "packing_list_id": row.packing_list_id,
+        "quantity": row.quantity.to_string(),
+    })
 }
 
 impl Warehouse {
-    pub(crate) async fn shipments_for(
+    async fn fetch_shipments(
         &self,
         client: PortClient<'_>,
         scope: &Scope,
         companies: &[i64],
         order: Option<&[i64]>,
-    ) -> Result<Value> {
-        let mut shipped = Vec::new();
+    ) -> Result<Vec<(i64, Shipment)>> {
+        let mut raw = Vec::new();
         if !self.commerce_mounted && !self.ports.available(SHIPPED) {
-            return Ok(Value::Array(shipped));
+            return Ok(raw);
         }
         // Batch only keys. Never load whole orders or issue one call per row.
         let keys = on_client!(client, |c| c
@@ -70,13 +88,118 @@ impl Warehouse {
                         _ => Error::Internal,
                     })?;
                 for row in rows {
-                    shipped.push(json!({"company_id":company,"order_id":row.order_id,
-                        "line_number":row.line_number,"packing_list_id":row.packing_list_id,
-                        "quantity":row.quantity.to_string()}));
+                    raw.push((company, row));
                 }
             }
         }
-        Ok(Value::Array(shipped))
+        Ok(raw)
+    }
+
+    pub(crate) async fn shipments_for(
+        &self,
+        client: PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        order: Option<&[i64]>,
+    ) -> Result<Value> {
+        let raw = self
+            .fetch_shipments(client, scope, companies, order)
+            .await?;
+        Ok(Value::Array(
+            raw.into_iter()
+                .map(|(company, row)| shipment_json(company, &row))
+                .collect(),
+        ))
+    }
+
+    pub(crate) async fn shipments_with_provenance(
+        &self,
+        client: PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        order: Option<&[i64]>,
+    ) -> Result<(Value, ProvenanceMap)> {
+        let raw = self
+            .fetch_shipments(client, scope, companies, order)
+            .await?;
+        let packing_ids: Vec<i64> = raw
+            .iter()
+            .filter_map(|(_, row)| row.packing_list_id.filter(|id| *id > 0))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let covered = if packing_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            let rows = on_client!(client, |c| {
+                c
+                .query(
+                    "SELECT k.company_id,p.sales_order_id,l.source_order_line_number,k.id,\
+                            coalesce(sum(i.quantity),0) \
+                     FROM supply_chain_warehouse_packing_lists k \
+                     JOIN supply_chain_warehouse_packing_package_lines i ON i.packing_list_id=k.id \
+                     JOIN supply_chain_warehouse_picking_list_lines l ON l.id=i.picking_list_line_id \
+                     JOIN supply_chain_warehouse_picking_lists p ON p.id=l.picking_list_id \
+                     WHERE k.tenant_id=$1 AND k.company_id=ANY($2) AND k.id=ANY($3) \
+                       AND k.status='packed' AND k.picking_list_id=p.id AND p.status<>'cancelled' \
+                       AND ($4::bigint[] IS NULL OR p.sales_order_id=ANY($4)) \
+                       AND p.sales_order_id IS NOT NULL AND l.source_order_line_number IS NOT NULL \
+                     GROUP BY 1,2,3,4",
+                    &[&scope.tenant(), &companies, &packing_ids, &order]
+                )
+                .await
+            })?;
+            let mut map = BTreeMap::new();
+            for row in rows {
+                let key: (i64, i64, i32, i64) = (
+                    row.try_get(0)?,
+                    row.try_get(1)?,
+                    row.try_get(2)?,
+                    row.try_get(3)?,
+                );
+                let qty: Decimal = row.try_get(4)?;
+                map.insert(key, qty);
+            }
+            map
+        };
+        let mut shipped = Vec::with_capacity(raw.len());
+        let mut provenance = ProvenanceMap::new();
+        for (company, row) in raw {
+            shipped.push(shipment_json(company, &row));
+            let covered_qty = row
+                .packing_list_id
+                .and_then(|pid| {
+                    covered
+                        .get(&(company, row.order_id, row.line_number, pid))
+                        .copied()
+                })
+                .unwrap_or(Decimal::ZERO);
+            let extra = row.quantity - covered_qty;
+            if extra <= Decimal::ZERO {
+                continue;
+            }
+            let delivery_id = row.delivery_id.filter(|id| *id > 0);
+            let delivery_number = row
+                .delivery_number
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let shipped_at = row
+                .shipped_at
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            if delivery_id.is_some() || delivery_number.is_some() || shipped_at.is_some() {
+                provenance
+                    .entry((company, row.order_id, row.line_number))
+                    .or_default()
+                    .push(ShippedProvenance {
+                        delivery_id,
+                        delivery_number,
+                        shipped_at,
+                        quantity: extra,
+                    });
+            }
+        }
+        Ok((Value::Array(shipped), provenance))
     }
 }
 
@@ -123,7 +246,7 @@ WITH picks AS (
 /// Give this list back only its unpicked reservations. Already picked stock
 /// stays allocated, even if a packing list has since shipped. Split rows
 /// consume their common source balance in pick sequence.
-fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
+fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder, provenance: &ProvenanceMap) {
     if order.status != "confirmed" {
         let cap = if order.status == "cancelled" {
             PickCap::SalesOrderCancelled
@@ -135,6 +258,7 @@ fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
                 line.pick_limit = Some(PickLimit {
                     pickable: Decimal::ZERO,
                     cap: (line.outstanding() > Decimal::ZERO).then_some(cap),
+                    shipments: Vec::new(),
                 });
             }
         }
@@ -182,7 +306,19 @@ fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder) {
             } else {
                 None
             };
-            line.pick_limit = Some(PickLimit { pickable: qty, cap });
+            let shipments = if matches!(cap, Some(PickCap::AlreadyShipped(_))) {
+                provenance
+                    .get(&(order.company_id, order.sales_order_id, number))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            line.pick_limit = Some(PickLimit {
+                pickable: qty,
+                cap,
+                shipments,
+            });
         }
     }
 }
@@ -205,12 +341,17 @@ impl Warehouse {
         if ids.is_empty() {
             return Ok(());
         }
+        let company_list: Vec<i64> = companies.into_iter().collect();
+        let (shipments, provenance) = self
+            .shipments_with_provenance(client, scope, &company_list, Some(&ids))
+            .await?;
         let orders = self
-            .sales_orders(
+            .sales_orders_with_shipments(
                 client,
                 scope,
-                &companies.into_iter().collect::<Vec<_>>(),
+                &company_list,
                 Some(&ids),
+                &shipments,
                 crate::SalesOrderQuery {
                     open_only: false,
                     limit: i64::MAX,
@@ -224,7 +365,7 @@ impl Warehouse {
         for list in lists.iter_mut().filter(|list| list.status.can_pick()) {
             if let Some(id) = list.sales_order_id {
                 let order = orders.get(&(list.company_id, id)).ok_or(Error::NotFound)?;
-                limit_pick(list, order);
+                limit_pick(list, order, &provenance);
             }
         }
         Ok(())

@@ -93,6 +93,97 @@ pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     }
 }
 
+pub(crate) fn pluralize_unit(qty: rust_decimal::Decimal, unit: &str) -> String {
+    let u = unit.trim();
+    if u.is_empty() || qty == rust_decimal::Decimal::ONE {
+        return u.to_owned();
+    }
+    let is_word = u.len() >= 3
+        && u.bytes().all(|b| b.is_ascii_lowercase())
+        && !u.ends_with('s')
+        && u.bytes()
+            .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'));
+    if !is_word {
+        return u.to_owned();
+    }
+    if u.ends_with("ch") || u.ends_with("sh") || u.ends_with('x') || u.ends_with('z') {
+        format!("{u}es")
+    } else if let Some(stem) = u.strip_suffix('y') {
+        let prev = stem.as_bytes().last().copied().unwrap_or_default();
+        if matches!(prev, b'a' | b'e' | b'i' | b'o' | b'u') {
+            format!("{u}s")
+        } else {
+            format!("{stem}ies")
+        }
+    } else {
+        format!("{u}s")
+    }
+}
+
+pub(crate) fn quantity_unit(qty: rust_decimal::Decimal, unit: &str) -> String {
+    let shown = bilibi_locale::quantity(qty);
+    let u = pluralize_unit(qty, unit);
+    if u.is_empty() {
+        shown
+    } else {
+        format!("{shown} {u}")
+    }
+}
+
+pub(crate) fn pick_event_note(
+    pick_number: i32,
+    lines: &[PickingListLine],
+    allocations: &[crate::validate::ValidLotAllocation],
+    short_picks: &[crate::picking_validate::ValidShortPick],
+) -> String {
+    let mut parts = vec![format!("Pick #{pick_number}")];
+    let mut picked_by_unit = std::collections::BTreeMap::<&str, rust_decimal::Decimal>::new();
+    for alloc in allocations {
+        *picked_by_unit.entry(alloc.unit.as_str()).or_default() += alloc.quantity;
+    }
+    if !picked_by_unit.is_empty() {
+        let picked = picked_by_unit
+            .into_iter()
+            .map(|(unit, qty)| quantity_unit(qty, unit))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!("{picked} picked"));
+    }
+    if !short_picks.is_empty() {
+        let multiple = lines.len() > 1;
+        let shorts = short_picks
+            .iter()
+            .map(|sp| {
+                let line = lines.iter().find(|l| l.id == sp.picking_list_line_id);
+                let unit = line.map(|l| l.unit.as_str()).unwrap_or("");
+                let qty_u = quantity_unit(sp.short_quantity, unit);
+                let label = if multiple {
+                    line.map(|l| format!(" ({})", l.item_ref))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                format!("{qty_u} short{label}: {}", sp.reason)
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        parts.push(shorts);
+    }
+    parts.join(" · ").chars().take(500).collect()
+}
+
+pub(crate) fn event_records_short_pick(reason: Option<&str>) -> bool {
+    let Some(note) = reason else {
+        return false;
+    };
+    if note.contains("(includes short pick)") {
+        return true;
+    }
+    note.split(" · ")
+        .skip(1)
+        .any(|segment| segment.contains(" short: ") || segment.contains(" short ("))
+}
+
 pub(crate) async fn insert_event(
     sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
@@ -380,6 +471,19 @@ impl crate::Warehouse {
         query: SalesOrderQuery,
     ) -> Result<Vec<ConfirmedSalesOrder>> {
         let shipments = self.shipments_for(client, scope, companies, target).await?;
+        self.sales_orders_with_shipments(client, scope, companies, target, &shipments, query)
+            .await
+    }
+
+    pub(crate) async fn sales_orders_with_shipments(
+        &self,
+        client: bilibi_ports::PortClient<'_>,
+        scope: &Scope,
+        companies: &[i64],
+        target: Option<&[i64]>,
+        shipments: &Value,
+        query: SalesOrderQuery,
+    ) -> Result<Vec<ConfirmedSalesOrder>> {
         let sql = format!(
             "{}, selected AS (
                 SELECT o.* FROM supply_chain_warehouse_sales_orders o

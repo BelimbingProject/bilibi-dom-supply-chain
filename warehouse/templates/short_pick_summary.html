@@ -1,0 +1,17 @@
+{% import "feedback.html" as feedback %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning, id="short-pick-summary") %}
+<div class="space-y-1.5">
+<p class="font-semibold">Short pick · {{ totals }}</p>
+{% if let Some(by) = recorded_by %}<p class="text-xs">Recorded by {{ by }}</p>{% endif %}
+<ul class="space-y-0.5 text-xs">
+{% for line in lines %}
+<li class="break-words"><span class="font-medium">{{ line.item }}</span> · {{ line.short_qty }} short — {{ line.reason }}</li>
+{% endfor %}
+</ul>
+<div class="flex flex-wrap items-center gap-2">
+<p class="text-xs">{{ follow_up_text }}</p>
+{{ follow_up_action }}
+</div>
+{% if !activity_hint.is_empty() %}<p class="text-xs">{{ activity_hint }}</p>{% endif %}
+</div>
+{% endcall %}

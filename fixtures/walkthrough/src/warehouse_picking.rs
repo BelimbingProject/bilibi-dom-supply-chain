@@ -529,7 +529,31 @@ pub(crate) async fn exercise_picking_and_packing(
     let alloc_a2 = after_p2.allocations[1].id;
     let alloc_b1 = after_p2.allocations[2].id;
 
-    // 6. Packing list validation: net_weight > gross_weight refused; over-pack refused.
+    // 6. Packing list validation: net_weight > gross_weight refused; over-pack refused;
+    //    matching a delivery draft without the port mounted is refused cleanly.
+    refused(
+        warehouse
+            .create_packing_list(
+                db,
+                manager,
+                COMPANY,
+                &NewPackingList {
+                    picking_list_id: pkl.id,
+                    matched_delivery_id: Some(1),
+                    packages: vec![NewPackingPackage {
+                        package_type: "Carton".into(),
+                        lines: vec![NewPackingPackageLine {
+                            picking_allocation_id: alloc_a1,
+                            quantity: "30".into(),
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await?,
+        "delivery draft match without port mounted refused",
+    )?;
     refused(
         warehouse
             .create_packing_list(
@@ -568,6 +592,7 @@ pub(crate) async fn exercise_picking_and_packing(
                     ship_to: "Unit 12, Industrial Park\nSelangor".into(),
                     reference: "DOCK-2-DISPATCH".into(),
                     notes: "Two cartons for SO-2026-1001".into(),
+                    matched_delivery_id: None,
                     packages: vec![
                         NewPackingPackage {
                             package_type: "Carton".into(),
@@ -820,10 +845,11 @@ pub(crate) async fn exercise_picking_and_packing(
     check(
         resting.html.contains(&expected_customer)
             && !resting.html.contains("CUST-BETA")
-            && resting.html.contains("data-phone-table")
+            && resting.html.contains("picking-lines-table-head-picked")
+            && resting.html.contains("picking-lines-table-head-short")
             && resting.html.contains("cancel-picking-btn")
             && !resting.html.contains("picking-cancel-reason"),
-        "picking detail shows resolved customer name, compact phone table, and hides cancel reason until cancelling",
+        "picking detail shows resolved customer name, picked/short phone columns, and hides cancel reason until cancelling",
     )?;
     let open_cancel = json!({ "type": "open_cancel" });
     let cancel_open = detail

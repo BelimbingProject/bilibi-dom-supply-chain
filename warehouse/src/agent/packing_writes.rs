@@ -1,10 +1,11 @@
 //! Write operations (preview + commit) for packing lists.
-use super::picking_reads::{packing_detail_json, packing_summary_json};
+use super::picking_reads::{packing_detail_json, packing_summary_json, port_client};
 use super::service;
 use super::support::{agent_handler, company_write, db, expected_revision, id, review};
+use crate::delivery_drafts::resolve_matched_delivery;
 use crate::{
-    packing_ops, packing_records, NewPackingList, NewPackingPackage, NewPackingPackageLine,
-    PackingList, PackingListChanges, PACK, PICKING_MANAGE,
+    packing_ops, packing_records, picking_records, NewPackingList, NewPackingPackage,
+    NewPackingPackageLine, PackingList, PackingListChanges, Refusal, PACK, PICKING_MANAGE,
 };
 use bilibi_agent_api::{json::Output, Error as AgentError, OperationClient, Result};
 use bilibi_database::{Error as DbError, MutationTransaction};
@@ -52,23 +53,39 @@ fn parse_packages(input: &Value) -> Vec<NewPackingPackage> {
         .collect()
 }
 
-fn new_packing_list(input: &Value) -> NewPackingList {
-    NewPackingList {
+fn optional_positive_i64(input: &Value, key: &str) -> Result<Option<Option<i64>>> {
+    let Some(val) = input.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(Some(None));
+    }
+    let parsed = val
+        .as_i64()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| bilibi_agent_api::invalid(key, "must be a positive integer"))?;
+    Ok(Some(Some(parsed)))
+}
+
+fn new_packing_list(input: &Value) -> Result<NewPackingList> {
+    Ok(NewPackingList {
         picking_list_id: input["picking_list_id"].as_i64().unwrap_or(0),
         ship_to: bilibi_agent_api::text_field(input, "ship_to"),
         reference: bilibi_agent_api::text_field(input, "reference"),
         notes: bilibi_agent_api::text_field(input, "notes"),
+        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id")?.flatten(),
         packages: parse_packages(input),
-    }
+    })
 }
 
-fn packing_changes(input: &Value) -> PackingListChanges {
-    PackingListChanges {
+fn packing_changes(input: &Value) -> Result<PackingListChanges> {
+    Ok(PackingListChanges {
         ship_to: optional_text(input, "ship_to"),
         reference: optional_text(input, "reference"),
         notes: optional_text(input, "notes"),
+        matched_delivery_id: optional_positive_i64(input, "matched_delivery_id")?,
         packages: input.get("packages").map(|_| parse_packages(input)),
-    }
+    })
 }
 
 async fn load_packing(
@@ -113,6 +130,33 @@ async fn commit_check_revision(
     Ok(())
 }
 
+async fn preview_matched_delivery(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    sales_order_id: Option<i64>,
+    matched_delivery_id: Option<i64>,
+    exclude_packing_id: Option<i64>,
+) -> Result<()> {
+    if matched_delivery_id.is_none() {
+        return Ok(());
+    }
+    let pc = port_client(client).await?;
+    resolve_matched_delivery(
+        service()?,
+        pc,
+        scope,
+        company_id,
+        sales_order_id,
+        matched_delivery_id,
+        exclude_packing_id,
+    )
+    .await
+    .map_err(db)?
+    .map_err(|r| super::support::refusal(scope, r))?;
+    Ok(())
+}
+
 async fn preview_create(
     client: &dyn OperationClient,
     scope: &Scope,
@@ -126,7 +170,37 @@ async fn preview_create(
         "Create a packing list",
     )
     .await?;
-    let data = new_packing_list(input);
+    let company_id = id(input, "company_id")?;
+    let data = new_packing_list(input)?;
+    if let Some(did) = data.matched_delivery_id {
+        let picking = if let Some(tx) = client.transaction() {
+            picking_records::get(tx, scope.tenant(), company_id, data.picking_list_id, false)
+                .await
+                .map_err(db)?
+        } else {
+            let conn = client.sql_client().await.map_err(db)?;
+            picking_records::get(
+                conn,
+                scope.tenant(),
+                company_id,
+                data.picking_list_id,
+                false,
+            )
+            .await
+            .map_err(db)?
+        }
+        .ok_or_else(|| super::support::refusal(scope, Refusal::PickingListNotFound))?;
+        preview_matched_delivery(
+            client,
+            scope,
+            company_id,
+            picking.sales_order_id,
+            Some(did),
+            None,
+        )
+        .await?;
+        reviewed["matched_delivery_id"] = json!(did);
+    }
     reviewed["picking_list_id"] = json!(data.picking_list_id);
     reviewed["package_count"] = json!(data.packages.len());
     Ok(reviewed)
@@ -138,13 +212,14 @@ async fn commit_create(
     input: &Value,
 ) -> Result<Output> {
     let company_id = id(input, "company_id")?;
-    let data = new_packing_list(input);
+    let data = new_packing_list(input)?;
+    let warehouse = service()?;
     company_write!(
         tx,
         scope,
         company_id,
         PICKING_MANAGE,
-        packing_ops::create(tx, scope, company_id, &data),
+        packing_ops::create(warehouse, tx, scope, company_id, &data),
         |saved| packing_detail_json(&saved)
     )
 }
@@ -165,9 +240,22 @@ async fn preview_update(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
+    let changes = packing_changes(input)?;
     let current = load_packing(client, scope, company_id, packing_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
+    }
+    if let Some(requested) = changes.matched_delivery_id {
+        preview_matched_delivery(
+            client,
+            scope,
+            company_id,
+            current.sales_order_id,
+            requested,
+            Some(packing_id),
+        )
+        .await?;
+        reviewed["matched_delivery_id"] = json!(requested);
     }
     reviewed["record"] = packing_summary_json(&current);
     Ok(reviewed)
@@ -181,7 +269,8 @@ async fn commit_update(
     let company_id = id(input, "company_id")?;
     let packing_id = id(input, "id")?;
     let expected = expected_revision(input)?;
-    let changes = packing_changes(input);
+    let changes = packing_changes(input)?;
+    let warehouse = service()?;
     company_write!(
         tx,
         scope,
@@ -189,7 +278,7 @@ async fn commit_update(
         PICKING_MANAGE,
         async {
             commit_check_revision(tx, scope, company_id, packing_id, expected).await?;
-            packing_ops::update(tx, scope, company_id, packing_id, &changes).await
+            packing_ops::update(warehouse, tx, scope, company_id, packing_id, &changes).await
         },
         |saved| packing_detail_json(&saved)
     )
@@ -207,6 +296,17 @@ async fn preview_complete(
     let current = load_packing(client, scope, company_id, packing_id).await?;
     if current.revision != expected {
         return Err(AgentError::Backend(DbError::Conflict));
+    }
+    if let Some(did) = current.matched_delivery_id {
+        preview_matched_delivery(
+            client,
+            scope,
+            company_id,
+            current.sales_order_id,
+            Some(did),
+            Some(packing_id),
+        )
+        .await?;
     }
     reviewed["record"] = packing_summary_json(&current);
     Ok(reviewed)
@@ -304,6 +404,7 @@ pub(super) fn create_schema() -> Value {
             "ship_to": {"type": "string", "maxLength": 500},
             "reference": {"type": "string", "maxLength": 100},
             "notes": {"type": "string", "maxLength": 1000},
+            "matched_delivery_id": {"type": "integer", "nullable": true, "minimum": 1},
             "packages": {
                 "type": "array",
                 "items": {
@@ -348,6 +449,7 @@ pub(super) fn update_schema() -> Value {
             "ship_to": {"type": "string", "maxLength": 500},
             "reference": {"type": "string", "maxLength": 100},
             "notes": {"type": "string", "maxLength": 1000},
+            "matched_delivery_id": {"type": "integer", "nullable": true, "minimum": 1},
             "packages": {
                 "type": "array",
                 "items": {
