@@ -454,14 +454,14 @@ impl Refusal {
                 remaining,
                 shipped: Some(shipped),
             } => format!(
-                "Line {line_number} can only pick {remaining}: {shipped} already shipped elsewhere. Reset stale pick entries and review before confirming."
+                "Line {line_number} can only pick {remaining}: {shipped} already shipped elsewhere. Clear the old pick entries and review before confirming."
             ),
             Self::PickBalanceReduced {
                 line_number,
                 remaining,
                 shipped: None,
             } => format!(
-                "Line {line_number} can only pick {remaining} because the open sales order balance changed. Reset stale pick entries and review before confirming."
+                "Line {line_number} can only pick {remaining} because the open sales order balance changed. Clear the old pick entries and review before confirming."
             ),
             Self::OverPacked { allocation_id, remaining } => format!(
                 "Pick allocation #{allocation_id} cannot pack more than the remaining unpacked quantity ({remaining})."

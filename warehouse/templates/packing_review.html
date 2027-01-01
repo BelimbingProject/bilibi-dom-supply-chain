@@ -8,7 +8,7 @@
 <section>
 <h3 class="font-semibold">Package {{ package.package_number }} · {{ package.package_type }}</h3>
 {% for line in package.lines %}
-<p class="break-words">{{ line.item_ref }} · {% if let Some(lot) = line.lot_code %}Lot {{ lot }}{% else %}No lot code{% endif %} · <strong>{{ line.quantity.normalize() }} {{ line.unit }}</strong></p>
+<p class="break-words">{{ line.item_ref }} · {% if let Some(lot) = line.lot_code %}Lot {{ lot }}{% else %}No lot code{% endif %} · <strong>{{ crate::picking_records::quantity_unit(line.quantity.normalize(), &line.unit) }}</strong></p>
 {% endfor %}
 </section>
 {% endfor %}

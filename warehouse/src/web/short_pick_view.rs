@@ -2,6 +2,7 @@
 //! detail page whenever any line has a recorded shortage.
 use super::{actor_label, render};
 use crate::picking_contributions::PICKING_LISTS_PATH;
+use crate::picking_records::quantity_unit;
 use crate::{ConfirmedSalesOrder, PickingList, PickingStatus};
 use askama::Template;
 use bilibi_database::Result;
@@ -41,7 +42,7 @@ pub(super) fn short_summary_badge(list: &PickingList) -> Result<Option<Html>> {
     }
     let text = if shorts.len() == 1 {
         let (unit, qty) = shorts.into_iter().next().unwrap();
-        format!("{} {unit} short", bilibi_locale::quantity(qty))
+        format!("{} short", quantity_unit(qty, unit))
     } else {
         "Short pick".to_owned()
     };
@@ -76,12 +77,12 @@ pub(super) fn render_short_pick_summary(
         .into_iter()
         .map(|(unit, (picked, short, left))| {
             let mut seg = format!(
-                "{} {unit} picked · {} {unit} short",
-                bilibi_locale::quantity(picked),
-                bilibi_locale::quantity(short)
+                "{} picked · {} short",
+                quantity_unit(picked, unit),
+                quantity_unit(short, unit),
             );
             if left > Decimal::ZERO {
-                seg.push_str(&format!(" · {} {unit} left", bilibi_locale::quantity(left)));
+                seg.push_str(&format!(" · {} left", quantity_unit(left, unit)));
             }
             seg
         })
@@ -111,7 +112,7 @@ pub(super) fn render_short_pick_summary(
             };
             ShortLineView {
                 item,
-                short_qty: format!("{} {}", bilibi_locale::quantity(l.short_quantity), l.unit),
+                short_qty: quantity_unit(l.short_quantity, &l.unit),
                 reason: l
                     .short_reason
                     .clone()
@@ -147,7 +148,7 @@ pub(super) fn render_short_pick_summary(
             } else {
                 let open_summary = open
                     .into_iter()
-                    .map(|(unit, qty)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+                    .map(|(unit, qty)| quantity_unit(qty, unit))
                     .collect::<Vec<_>>()
                     .join(" · ");
                 let href = params::address(

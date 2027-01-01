@@ -1,5 +1,6 @@
 //! The line is fixed when the dialog opens. Only its lot rows can multiply.
 use super::{render, text};
+use crate::picking_records::quantity_unit;
 use crate::picking_types::PickCap;
 use crate::{validate::positive_quantity, PickingList, PickingListLine};
 use askama::Template;
@@ -31,12 +32,14 @@ pub(super) struct PickDraft {
     groups: Vec<Group>,
     next_key: usize,
     focus: String,
+    reset_notice: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "pick_draft.html")]
 struct Dialog<'a> {
     flash: FlashMap<'a>,
+    reset_notice: Option<&'a str>,
     groups: Vec<GroupView<'a>>,
 }
 
@@ -120,6 +123,7 @@ impl PickDraft {
             next_key,
             groups,
             focus: String::new(),
+            reset_notice: None,
         }
     }
 
@@ -167,19 +171,25 @@ impl PickDraft {
         }
         group.opened_pickable = pickable;
         group.opened_outstanding = outstanding;
-        let kept_short = group.shortage.trim();
-        let msg = if !kept_short.is_empty() {
+        let kept_short = positive_quantity("quantity", &group.shortage).ok();
+        let msg = if let Some(qty) = kept_short {
             format!(
-                "Cleared stale pick entries on line {} and kept the {} {} shortage. Review before confirming.",
-                group.line.line_number, kept_short, group.line.unit
+                "Stock changed. Pick entries on line {} were cleared and the shortage of {} was kept. Review before confirming.",
+                group.line.line_number,
+                quantity_unit(qty, &group.line.unit),
             )
         } else {
             format!(
-                "Cleared stale pick entries on line {}. Review before confirming.",
+                "Stock changed. Pick entries on line {} were cleared. Review before confirming.",
                 group.line.line_number
             )
         };
+        self.reset_notice = Some(msg.clone());
         Some(msg)
+    }
+
+    pub fn dismiss_notice(&mut self) {
+        self.reset_notice = None;
     }
 
     pub fn clear_focus(&mut self) {
@@ -189,6 +199,9 @@ impl PickDraft {
     pub fn event(&mut self, payload: &Value) -> Result<()> {
         self.focus.clear();
         let event = text(payload, "type");
+        if event != "dismiss_pick_notice" {
+            self.reset_notice = None;
+        }
         let target = text(payload, "key");
         let fields = params::form_values_checked(payload, "pick", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
@@ -390,18 +403,14 @@ impl PickDraft {
             let stale = if balance_changed {
                 let summary = match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if pickable > Decimal::ZERO => format!(
-                        "Balance changed while this form was open: {} {} already shipped. Only {} {} can still be picked (down from {} {}).",
-                        bilibi_locale::quantity(shipped),
-                        line.unit,
-                        bilibi_locale::quantity(pickable),
-                        line.unit,
-                        bilibi_locale::quantity(group.opened_pickable),
-                        line.unit,
+                        "Balance changed while this form was open: {} already shipped. Only {} can still be picked (down from {}).",
+                        quantity_unit(shipped, &line.unit),
+                        quantity_unit(pickable, &line.unit),
+                        quantity_unit(group.opened_pickable, &line.unit),
                     ),
                     Some(PickCap::AlreadyShipped(shipped)) => format!(
-                        "Balance changed while this form was open: {} {} already shipped. Nothing remains to pick on this line.",
-                        bilibi_locale::quantity(shipped),
-                        line.unit,
+                        "Balance changed while this form was open: {} already shipped. Nothing remains to pick on this line.",
+                        quantity_unit(shipped, &line.unit),
                     ),
                     Some(PickCap::SalesOrderCancelled) => {
                         "Balance changed while this form was open: sales order was cancelled. Nothing remains to pick on this line.".into()
@@ -410,18 +419,14 @@ impl PickDraft {
                         "Balance changed while this form was open: sales order is no longer confirmed. Nothing remains to pick on this line.".into()
                     }
                     _ if pickable < group.opened_pickable => format!(
-                        "Balance changed while this form was open: pickable quantity dropped from {} {} to {} {}.",
-                        bilibi_locale::quantity(group.opened_pickable),
-                        line.unit,
-                        bilibi_locale::quantity(pickable),
-                        line.unit,
+                        "Balance changed while this form was open: pickable quantity dropped from {} to {}.",
+                        quantity_unit(group.opened_pickable, &line.unit),
+                        quantity_unit(pickable, &line.unit),
                     ),
                     _ if outstanding < group.opened_outstanding => format!(
-                        "Balance changed while this form was open: remaining quantity changed from {} {} to {} {}.",
-                        bilibi_locale::quantity(group.opened_outstanding),
-                        line.unit,
-                        bilibi_locale::quantity(outstanding),
-                        line.unit,
+                        "Balance changed while this form was open: remaining quantity changed from {} to {}.",
+                        quantity_unit(group.opened_outstanding, &line.unit),
+                        quantity_unit(outstanding, &line.unit),
                     ),
                     _ => "This picking list changed while this form was open. Review the live balance before confirming.".into(),
                 };
@@ -441,11 +446,7 @@ impl PickDraft {
                             })
                             .or_else(|| prov.delivery_id.map(|id| format!("Delivery #{id}")))
                             .unwrap_or_else(|| "Delivery".into());
-                        let label = format!(
-                            "{num} ({} {})",
-                            bilibi_locale::quantity(prov.quantity),
-                            line.unit
-                        );
+                        let label = format!("{num} ({})", quantity_unit(prov.quantity, &line.unit));
                         let href = can_view_sales
                             .then_some(prov.delivery_id)
                             .flatten()
@@ -467,14 +468,14 @@ impl PickDraft {
                     summary,
                     shipments,
                     reset_hint: if has_short {
-                        "Reset clears stale pick quantities and keeps the entered shortage so you can review before confirming."
+                        "Clear the old pick entries and keep the entered shortage to review before confirming."
                     } else {
-                        "Reset clears stale pick quantities so you can review against the live balance before confirming."
+                        "Clear the old pick entries to review against the current balance before confirming."
                     },
                     reset_label: if has_short {
-                        "Keep shortage and reset pick"
+                        "Keep shortage and clear pick"
                     } else {
-                        "Reset stale pick"
+                        "Clear pick entries"
                     },
                 })
             } else {
@@ -484,9 +485,8 @@ impl PickDraft {
                 let lead = match cap {
                     Some(PickCap::AlreadyShipped(shipped)) if shipped >= unpickable => {
                         format!(
-                            "Only {} {} unshipped to pick.",
-                            bilibi_locale::quantity(pickable),
-                            line.unit
+                            "Only {} unshipped to pick.",
+                            quantity_unit(pickable, &line.unit),
                         )
                     }
                     Some(PickCap::SalesOrderCancelled) => "Sales order is cancelled.".into(),
@@ -494,31 +494,26 @@ impl PickDraft {
                         "Sales order is no longer confirmed.".into()
                     }
                     _ => format!(
-                        "Only {} {} available to pick.",
-                        bilibi_locale::quantity(pickable),
-                        line.unit
+                        "Only {} available to pick.",
+                        quantity_unit(pickable, &line.unit),
                     ),
                 };
                 if left < Decimal::ZERO && -left > over_pick {
                     Some(format!(
-                        "{lead} Reduce picked quantities by {} {} and total quantities by {} {}.",
-                        bilibi_locale::quantity(over_pick),
-                        line.unit,
-                        bilibi_locale::quantity(-left),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {} and total quantities by {}.",
+                        quantity_unit(over_pick, &line.unit),
+                        quantity_unit(-left, &line.unit),
                     ))
                 } else {
                     Some(format!(
-                        "{lead} Reduce picked quantities by {} {}.",
-                        bilibi_locale::quantity(over_pick),
-                        line.unit,
+                        "{lead} Reduce picked quantities by {}.",
+                        quantity_unit(over_pick, &line.unit),
                     ))
                 }
             } else if left < Decimal::ZERO {
                 Some(format!(
-                    "Reduce the quantities by {} {}.",
-                    bilibi_locale::quantity(-left),
-                    line.unit
+                    "Reduce the quantities by {}.",
+                    quantity_unit(-left, &line.unit),
                 ))
             } else {
                 None
@@ -530,16 +525,14 @@ impl PickDraft {
                     String::new()
                 };
                 format!(
-                    "{} {} to pick{was}{cap_text} · {} entered (stale){short_text}",
-                    bilibi_locale::quantity(pickable),
-                    line.unit,
+                    "{} to pick{was}{cap_text} · {} entered before change{short_text}",
+                    quantity_unit(pickable, &line.unit),
                     bilibi_locale::quantity(assigned),
                 )
             } else {
                 format!(
-                    "{} {} to pick{cap_text}{assigned_text}{short_text} · {}",
-                    bilibi_locale::quantity(pickable),
-                    line.unit,
+                    "{} to pick{cap_text}{assigned_text}{short_text} · {}",
+                    quantity_unit(pickable, &line.unit),
                     balance(left)
                 )
             };
@@ -554,6 +547,10 @@ impl PickDraft {
                 problem,
             });
         }
-        render(&Dialog { flash, groups })
+        render(&Dialog {
+            flash,
+            reset_notice: self.reset_notice.as_deref(),
+            groups,
+        })
     }
 }

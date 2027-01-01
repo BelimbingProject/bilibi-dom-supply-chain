@@ -306,9 +306,6 @@ impl Flash {
     fn success(&mut self, message: impl Into<String>) {
         self.0 = Some((StatusKind::Success, message.into()));
     }
-    fn info(&mut self, message: impl Into<String>) {
-        self.0 = Some((StatusKind::Info, message.into()));
-    }
     fn error(&mut self, message: impl Into<String>) {
         self.0 = Some((StatusKind::Error, message.into()));
     }

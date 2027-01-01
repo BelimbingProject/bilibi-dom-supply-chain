@@ -594,9 +594,14 @@ impl PickingListPage {
                 if let (Some(draft), Ok(line_id)) =
                     (&mut self.picking, text(payload, "key").parse::<i64>())
                 {
-                    if let Some(message) = draft.reset_stale(line_id) {
-                        self.flash.info(message);
+                    if draft.reset_stale(line_id).is_some() {
+                        self.flash = Flash::default();
                     }
+                }
+            }
+            "dismiss_pick_notice" => {
+                if let Some(draft) = &mut self.picking {
+                    draft.dismiss_notice();
                 }
             }
             "save_pick" => {

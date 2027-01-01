@@ -1,1 +1,1 @@
-{{ qty }}<span class="sm:hidden"> {{ unit }}</span>
+{{ qty }}<span class="sm:hidden"> {{ unit }}{% if let Some(note) = reason %} — {{ note }}{% endif %}</span>

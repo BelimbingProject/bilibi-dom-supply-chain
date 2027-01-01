@@ -295,8 +295,8 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         .and_then(|e| e.reason.as_deref())
         .unwrap_or("");
     assert!(
-        event_note.contains("62 roll picked")
-            && event_note.contains("2 roll short: Only 62 rolls left on rack A-04"),
+        event_note.contains("62 rolls picked")
+            && event_note.contains("2 rolls short: Only 62 rolls left on rack A-04"),
         "expected detailed pick/short history note, got: {event_note}"
     );
 
@@ -304,7 +304,7 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         mount_page(&ctx, db, &ctx.manager, &login.token, "picking_list", Some(pkl1.id)).await?;
     assert!(
         pkl_html.contains("short-pick-summary")
-            && pkl_html.contains("62 roll picked · 2 roll short")
+            && pkl_html.contains("62 rolls picked · 2 rolls short")
             && pkl_html.contains("Only 62 rolls left on rack A-04")
             && pkl_html.contains("short-pick-open-balance")
             && pkl_html.contains("Pick open balance")
@@ -541,7 +541,7 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         json!({"type": "open_pick"}),
     )
     .await?;
-    assert!(opened_a.contains("64 roll to pick"));
+    assert!(opened_a.contains("64 rolls to pick"));
 
     // Session A types 62 picked + 2 short with a real reason.
     let _ = send_event(
@@ -594,15 +594,15 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
     assert!(
         refused_html.contains("picking-confirm-dialog")
             && refused_html.contains(&format!("pick-stale-{line2}"))
-            && refused_html.contains("Balance changed while this form was open: 62 roll already shipped")
-            && refused_html.contains("Only 2 roll can still be picked (down from 64 roll)")
+            && refused_html.contains("Balance changed while this form was open: 62 rolls already shipped")
+            && refused_html.contains("Only 2 rolls can still be picked (down from 64 rolls)")
             && refused_html.contains(&format!("reset-stale-pick-{line2}"))
-            && refused_html.contains("Keep shortage and reset pick")
+            && refused_html.contains("Keep shortage and clear pick")
             && !refused_html.contains("0 left"),
         "stale pick refusal must explain changed balance and offer reviewed reset without misleading 0 left"
     );
 
-    // Clicking reviewed reset clears stale picked qty, retains real shortage, and does NOT auto-submit.
+    // Clicking reviewed reset clears old picked qty, retains real shortage, and does NOT auto-submit.
     let (reset_html, _) = send_event(
         &mut session_a,
         db,
@@ -613,10 +613,11 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
     .await?;
     assert!(
         reset_html.contains("picking-confirm-dialog")
-            && reset_html.contains("Cleared stale pick entries on line 1 and kept the 2 roll shortage")
+            && reset_html.contains("pick-reset-notice")
+            && reset_html.contains("Stock changed. Pick entries on line 1 were cleared and the shortage of 2 rolls was kept.")
             && reset_html.contains("Two rolls short in bin")
             && !reset_html.contains(&format!("pick-stale-{line2}")),
-        "reviewed reset must clear stale picks, retain real shortage and stay open for review"
+        "reviewed reset must clear old picks, retain real shortage and stay open for review"
     );
 
     // Confirming after review records just the 2 roll shortage cleanly.
@@ -649,7 +650,7 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
             && packings_html.contains(&format!("PKG-{}", pkg1.packing_number))
             && packings_html.contains("BAY-REF-64")
             && packings_html.contains("Bay 4, Harbour Industrial Park, Selangor")
-            && packings_html.contains("62 roll")
+            && packings_html.contains("62 rolls")
             && packings_html.contains("1 package")
             && packings_html.contains(&format!("id=\"packing-{}-picking\" data-related-record", pkg1.id)),
         "packing lists must show explicit phone fields and render picking link as a related-record pill"

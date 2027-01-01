@@ -8,6 +8,7 @@ use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
+use crate::picking_records::{pluralize_unit, quantity_unit};
 use crate::{
     PackingEvent, PackingList, PackingPackage, PackingPackageLine, PickingAllocation, PickingEvent,
     PickingList, PickingListLine,
@@ -217,7 +218,7 @@ pub(super) fn render_sales_orders_table(
                         &o.open_qty
                             .iter()
                             .zip(&o.units)
-                            .map(|(&qty, unit)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+                            .map(|(&qty, unit)| quantity_unit(qty, unit))
                             .collect::<Vec<_>>()
                             .join(" · "),
                     ),
@@ -300,9 +301,10 @@ pub(super) fn render_picking_lists_table(
                 .into_iter()
                 .map(|(unit, (picked, requested, short))| {
                     let base = format!(
-                        "{} / {} {unit}",
+                        "{} / {} {}",
                         bilibi_locale::quantity(picked),
-                        bilibi_locale::quantity(requested)
+                        bilibi_locale::quantity(requested),
+                        pluralize_unit(requested, unit),
                     );
                     if short > Decimal::ZERO {
                         format!("{base} · {} short", bilibi_locale::quantity(short))
@@ -418,35 +420,29 @@ pub(super) fn render_detail_tables(
                 })?,
                 None => Html::text(&l.item_ref),
             };
-            let short_note = (l.short_quantity > Decimal::ZERO).then(|| {
-                let qty = bilibi_locale::quantity(l.short_quantity);
-                match l.short_reason.as_deref().map(str::trim) {
-                    Some(reason) if !reason.is_empty() => {
-                        format!("{qty} {} short — {reason}", l.unit)
-                    }
-                    _ => format!("{qty} {} short", l.unit),
-                }
-            });
             let item = render(&PickItem {
                 item,
                 bin: l.bin_code.as_deref(),
-                short_note,
             })?;
-            let amount = |qty| {
+            let amount = |qty, reason| {
                 render(&PickQuantity {
                     qty: bilibi_locale::quantity(qty),
-                    unit: &l.unit,
+                    unit: pluralize_unit(qty, &l.unit),
+                    reason,
                 })
             };
+            let short_reason = (l.short_quantity > Decimal::ZERO)
+                .then(|| l.short_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .flatten();
             Ok(FlexRow::new(l.id.to_string())
                 .slot("seq", Html::text(&l.pick_sequence.to_string()))
                 .slot("bin", Html::text(l.bin_code.as_deref().unwrap_or("—")))
                 .slot("item", item)
                 .slot("unit", Html::text(&l.unit))
-                .slot("requested", amount(l.requested_quantity)?)
-                .slot("picked", amount(l.picked_quantity)?)
-                .slot("short", amount(l.short_quantity)?)
-                .slot("remaining", amount(l.remaining_quantity())?)
+                .slot("requested", amount(l.requested_quantity, None)?)
+                .slot("picked", amount(l.picked_quantity, None)?)
+                .slot("short", amount(l.short_quantity, short_reason)?)
+                .slot("remaining", amount(l.remaining_quantity(), None)?)
                 .slot(
                     "short_reason",
                     Html::text(l.short_reason.as_deref().unwrap_or("—")),
@@ -475,7 +471,7 @@ pub(super) fn render_detail_tables(
     let alloc_rows: Vec<FlexRow> = allocs
         .into_iter()
         .map(|a| {
-            let amount = |qty| Html::text(&format!("{} {}", bilibi_locale::quantity(qty), a.unit));
+            let amount = |qty| Html::text(&quantity_unit(qty, &a.unit));
             FlexRow::new(a.id.to_string())
                 .slot("pick", Html::text(&format!("#{}", a.pick_number)))
                 .slot("item", Html::text(&a.item_ref))
@@ -776,12 +772,12 @@ pub(super) fn render_picking_facts(
 struct PickItem<'a> {
     item: Html,
     bin: Option<&'a str>,
-    short_note: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "pick_quantity.html")]
 struct PickQuantity<'a> {
     qty: String,
-    unit: &'a str,
+    unit: String,
+    reason: Option<&'a str>,
 }

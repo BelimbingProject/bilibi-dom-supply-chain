@@ -8,6 +8,7 @@ use crate::display_names::{CustomerNames, LocationNames};
 use crate::picking_contributions::{
     PACKING_LIST_RECORD_KIND, PICKING_LISTS_PATH, PICKING_LIST_RECORD_KIND,
 };
+use crate::picking_records::quantity_unit;
 use crate::{PackingList, PackingStatus, VIEW};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -306,7 +307,7 @@ impl PackingLists {
             }
             by_unit
                 .into_iter()
-                .map(|(unit, qty)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+                .map(|(unit, qty)| quantity_unit(qty, unit))
                 .collect::<Vec<_>>()
                 .join(" · ")
         }

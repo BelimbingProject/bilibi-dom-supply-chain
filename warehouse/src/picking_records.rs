@@ -93,6 +93,42 @@ pub(crate) fn change(kind: &str, id: i64, old: Value, new: Value) -> Change {
     }
 }
 
+pub(crate) fn pluralize_unit(qty: rust_decimal::Decimal, unit: &str) -> String {
+    let u = unit.trim();
+    if u.is_empty() || qty == rust_decimal::Decimal::ONE {
+        return u.to_owned();
+    }
+    let is_word = u.len() >= 3
+        && u.bytes().all(|b| b.is_ascii_lowercase())
+        && !u.ends_with('s')
+        && u.bytes().any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'));
+    if !is_word {
+        return u.to_owned();
+    }
+    if u.ends_with("ch") || u.ends_with("sh") || u.ends_with('x') || u.ends_with('z') {
+        format!("{u}es")
+    } else if let Some(stem) = u.strip_suffix('y') {
+        let prev = stem.as_bytes().last().copied().unwrap_or_default();
+        if matches!(prev, b'a' | b'e' | b'i' | b'o' | b'u') {
+            format!("{u}s")
+        } else {
+            format!("{stem}ies")
+        }
+    } else {
+        format!("{u}s")
+    }
+}
+
+pub(crate) fn quantity_unit(qty: rust_decimal::Decimal, unit: &str) -> String {
+    let shown = bilibi_locale::quantity(qty);
+    let u = pluralize_unit(qty, unit);
+    if u.is_empty() {
+        shown
+    } else {
+        format!("{shown} {u}")
+    }
+}
+
 pub(crate) fn pick_event_note(
     pick_number: i32,
     lines: &[PickingListLine],
@@ -107,7 +143,7 @@ pub(crate) fn pick_event_note(
     if !picked_by_unit.is_empty() {
         let picked = picked_by_unit
             .into_iter()
-            .map(|(unit, qty)| format!("{} {unit}", bilibi_locale::quantity(qty)))
+            .map(|(unit, qty)| quantity_unit(qty, unit))
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(format!("{picked} picked"));
@@ -119,14 +155,14 @@ pub(crate) fn pick_event_note(
             .map(|sp| {
                 let line = lines.iter().find(|l| l.id == sp.picking_list_line_id);
                 let unit = line.map(|l| l.unit.as_str()).unwrap_or("");
-                let qty = bilibi_locale::quantity(sp.short_quantity);
+                let qty_u = quantity_unit(sp.short_quantity, unit);
                 let label = if multiple {
                     line.map(|l| format!(" ({})", l.item_ref))
                         .unwrap_or_default()
                 } else {
                     String::new()
                 };
-                format!("{qty} {unit} short{label}: {}", sp.reason)
+                format!("{qty_u} short{label}: {}", sp.reason)
             })
             .collect::<Vec<_>>()
             .join("; ");

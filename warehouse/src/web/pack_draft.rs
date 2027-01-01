@@ -4,6 +4,7 @@ use super::pick_draft::{balance, quantity_error};
 use super::picking_forms::build_packing_header_fields;
 use super::{render, text};
 use crate::delivery_drafts::DeliveryDraft;
+use crate::picking_records::quantity_unit;
 use crate::{validate::positive_quantity, PackingList, PickingAllocation, PickingList};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -454,9 +455,8 @@ impl PackDraft {
                     quantity.errors.push(message);
                 } else if remaining < Decimal::ZERO {
                     quantity.errors.push(format!(
-                        "Reduce the total by {} {}.",
-                        bilibi_locale::quantity(-remaining),
-                        a.unit
+                        "Reduce the total by {}.",
+                        quantity_unit(-remaining, &a.unit)
                     ));
                 }
                 *totals.entry(&a.unit).or_default() +=
@@ -484,9 +484,8 @@ impl PackDraft {
                     quantity,
                     destination,
                     balance: format!(
-                        "{} {} picked · {} assigned · {}",
-                        bilibi_locale::quantity(a.picked_quantity),
-                        a.unit,
+                        "{} picked · {} assigned · {}",
+                        quantity_unit(a.picked_quantity, &a.unit),
                         bilibi_locale::quantity(a.picked_quantity - remaining),
                         balance(remaining)
                     ),
@@ -494,7 +493,7 @@ impl PackDraft {
             }
             let subtotal = totals
                 .iter()
-                .map(|(unit, n)| format!("{} {unit}", bilibi_locale::quantity(*n)))
+                .map(|(unit, n)| quantity_unit(*n, unit))
                 .collect::<Vec<_>>()
                 .join(" · ");
             let field = |(name, title): (&str, &str)| {
@@ -513,10 +512,9 @@ impl PackDraft {
                             .map(|a| {
                                 Choice::new(
                                     format!(
-                                        "{} · {} {} left",
+                                        "{} · {} left",
                                         label(a),
-                                        bilibi_locale::quantity(left[&a.id]),
-                                        a.unit
+                                        quantity_unit(left[&a.id], &a.unit)
                                     ),
                                     a.id.to_string(),
                                 )

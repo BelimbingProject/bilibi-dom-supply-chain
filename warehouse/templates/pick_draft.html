@@ -1,6 +1,10 @@
 {% import "components.html" as ui %}{% import "forms.html" as forms %}{% import "feedback.html" as feedback %}{% import "dialog.html" as dialog %}
-{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide, description="Leave a line blank to pick it later.") %}
+{% call dialog::modal(id="picking-confirm-dialog", title="Confirm pick", cancel_event="close_pick", owns_flash=true, messages=flash, close_icon=true, width=bilibi_ui::ModalWidth::Wide) %}
 <div id="picking-confirm-lines" class="ui-wide-stack">
+<p class="text-xs text-ink-subtle">Leave a line blank to pick it later.</p>
+{% if let Some(reset_msg) = reset_notice %}
+{% call feedback::panel_notice(id="pick-reset-notice", kind=bilibi_ui::NoticeKind::Info, dismiss_event="dismiss_pick_notice") %}{{ reset_msg }}{% endcall %}
+{% endif %}
 {% for group in groups %}
 {% let line = group.line %}
 <section id="pick-line-{{ line.id }}" class="space-y-2">
