@@ -187,7 +187,7 @@ pub(super) fn build_picking_header_fields(
         fields.push(render(
             &Field::in_form(form_name, "sales_order_number")
                 .id(format!("{prefix}-sales-order-number"))
-                .label("Sales order ref")
+                .label("Sales order number")
                 .value(val("sales_order_number")),
         )?);
         fields.push(render(
@@ -273,14 +273,14 @@ pub(super) fn build_pick_line_rows(
         let pick_sequence = render(
             &Field::in_form(form_name, &format!("line_{i}_pick_sequence"))
                 .id(format!("{prefix}-seq-{i}"))
-                .label("Seq")
+                .label("Pick sequence")
                 .value(&line.pick_sequence)
                 .attr("inputmode", "numeric"),
         )?;
         let quantity = render(
             &Field::in_form(form_name, &format!("line_{i}_quantity"))
                 .id(format!("{prefix}-qty-{i}"))
-                .label("Qty")
+                .label("Quantity")
                 .value(&line.quantity)
                 .required()
                 .attr("inputmode", "decimal"),

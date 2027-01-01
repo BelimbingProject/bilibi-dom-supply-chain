@@ -471,7 +471,7 @@ pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> 
         "received_on" => "Receive date",
         "reference" => "Reference",
         "requested_quantity" => "Quantity",
-        "sales_order_number" => "Sales order ref",
+        "sales_order_number" => "Sales order number",
         "shipment_line_id" => "Shipment line",
         "shipped_on" => "Ship date",
         "short_quantity" => "Short quantity",
