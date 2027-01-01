@@ -11,7 +11,8 @@ use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Button, ButtonVariant, Choice, Combobox, ConfirmDialog, Field, Html, InputKind, RecordLink,
+    Button, ButtonVariant, Choice, Cluster, Combobox, ConfirmDialog, Field, FlashMap, Html,
+    IconButton, IconKind, InputKind, RecordLink,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -38,9 +39,23 @@ struct Controls {
     id: i64,
     page: bool,
     submit: Html,
-    order: Vec<Html>,
+    order_form_id: String,
+    order_action: Html,
     links: Vec<Html>,
+    order: Vec<Html>,
+    cancel_form_id: String,
+    cancel_heading_id: String,
+    cancel_action: Html,
     cancel: Vec<Field>,
+}
+
+#[derive(Template)]
+#[template(path = "request_action_dialog.html")]
+struct ActionDialog<'a> {
+    title: String,
+    description: &'a str,
+    flash: FlashMap<'a>,
+    controls: Html,
 }
 
 #[derive(Default)]
@@ -59,7 +74,9 @@ pub(super) struct RequestActions {
     policies: HashMap<i64, i64>,
     orders: HashMap<i64, Vec<crate::orders::LinkedOrder>>,
     order_drafts: HashMap<i64, OrderDraft>,
+    cancel_reasons: HashMap<i64, String>,
     currency: Combobox,
+    open_request_id: Option<i64>,
     pending: Option<Pending>,
 }
 
@@ -110,7 +127,7 @@ impl RequestActions {
                     scope,
                     "order-from-currency",
                     "currency_code",
-                    "",
+                    "Currency",
                 )
                 .await?;
         }
@@ -137,6 +154,7 @@ impl RequestActions {
                 );
             }
         }
+        self.prune_open(requests);
         Ok(())
     }
 
@@ -148,6 +166,73 @@ impl RequestActions {
 
     pub(super) fn dismiss(&mut self) {
         self.pending = None;
+    }
+
+    pub(super) fn close_actions(&mut self) {
+        self.open_request_id = None;
+        self.pending = None;
+    }
+
+    fn can_submit(&self, request: &Request) -> bool {
+        self.holds(request.company_id, MANAGE_REQUESTS)
+            && Self::submittable(request)
+            && self.policies.contains_key(&request.company_id)
+    }
+
+    fn can_order_from(&self, request: &Request) -> bool {
+        request.status == RequestStatus::Approved && self.holds(request.company_id, MANAGE_ORDERS)
+    }
+
+    fn can_cancel(&self, request: &Request) -> bool {
+        let in_workflow =
+            request.status == RequestStatus::Submitted && request.approval_request_id.is_some();
+        self.holds(request.company_id, MANAGE_REQUESTS)
+            && matches!(
+                request.status,
+                RequestStatus::Draft | RequestStatus::Submitted | RequestStatus::Approved
+            )
+            && !in_workflow
+    }
+
+    fn has_action(&self, request: &Request) -> bool {
+        self.can_submit(request) || self.can_order_from(request) || self.can_cancel(request)
+    }
+
+    fn prune_open(&mut self, requests: &[Request]) {
+        if let Some(id) = self.open_request_id {
+            if find(requests, Some(id)).is_none_or(|request| !self.has_action(request)) {
+                self.open_request_id = None;
+                self.pending = None;
+            }
+        }
+    }
+
+    pub(super) async fn open_actions(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        payload: &Value,
+        requests: &[Request],
+        flash: &mut Flash,
+    ) -> Result<()> {
+        let Some(request) = find(requests, id(payload, "request_id")) else {
+            self.close_actions();
+            flash.error(GONE);
+            return Ok(());
+        };
+        let granted = capabilities_in(db, scope, request.company_id).await?;
+        self.grants.insert(request.company_id, granted);
+        let may_open = (self.holds(request.company_id, MANAGE_REQUESTS)
+            && (Self::submittable(request) || self.can_cancel(request)))
+            || self.can_order_from(request);
+        if !may_open {
+            self.close_actions();
+            flash.forbidden("work on purchase requests");
+            return Ok(());
+        }
+        self.pending = None;
+        self.open_request_id = Some(request.id);
+        Ok(())
     }
 
     /// Fills the order currency for approved requests that have no currency of
@@ -315,7 +400,6 @@ impl RequestActions {
             return Ok(None);
         };
         let granted = capabilities_in(db, scope, request.company_id).await?;
-        self.grants.clear();
         self.grants.insert(request.company_id, granted);
         if !self.permitted(kind, request.company_id) {
             flash.forbidden("work on purchase requests");
@@ -377,10 +461,12 @@ impl RequestActions {
                 Ok(None)
             }
             "cancel" => {
+                let reason = text(payload, "reason").to_owned();
+                self.cancel_reasons.insert(request.id, reason.clone());
                 self.pending = Some(Pending {
                     action: Action::Cancel,
                     request_id: request.id,
-                    reason: text(payload, "reason").to_owned(),
+                    reason,
                     expected: None,
                 });
                 Ok(None)
@@ -391,12 +477,16 @@ impl RequestActions {
                     create_order(db, core, scope, credential, payload, request, flash).await?;
                 if redirect.is_some() {
                     self.order_drafts.remove(&request.id);
+                    self.open_request_id = None;
                 }
                 Ok(redirect)
             }
             "confirm" => {
                 if let Some(pending) = self.pending.take() {
-                    run(db, core, scope, credential, pending, request, flash).await?;
+                    if run(db, core, scope, credential, pending, request, flash).await? {
+                        self.open_request_id = None;
+                        self.cancel_reasons.remove(&request.id);
+                    }
                 }
                 Ok(None)
             }
@@ -404,84 +494,20 @@ impl RequestActions {
         }
     }
 
-    /// `page` is the request's own page, which already links its approval.
-    pub(super) fn controls(
-        &self,
-        request: &Request,
-        suppliers: &[Supplier],
-        page: bool,
-    ) -> Result<Html> {
-        use RequestStatus::{Approved, Draft, Submitted};
-        let id = request.id;
-        let status = request.status;
-        let hidden = |form: &str, name: &str, value: String| {
-            Field::named(name)
-                .id(format!("{form}-{id}-{}", name.replace('_', "-")))
-                .kind(InputKind::Hidden)
-                .value(value)
-        };
-        let reason = |form: &str, label: &str, required: bool| {
-            let mut field = Field::named("reason")
-                .id(format!("{form}-{id}-reason"))
-                .aria_label(label)
-                .placeholder("Reason")
-                .attr("maxlength", "500")
-                .wrapper_class("w-40");
-            if required {
-                field = field.required();
-            }
-            field
-        };
-        let in_workflow = status == Submitted && request.approval_request_id.is_some();
-        let can_manage = self.holds(request.company_id, MANAGE_REQUESTS);
-        let can_order = self.holds(request.company_id, MANAGE_ORDERS);
-        let can_submit = can_manage && Self::submittable(request);
-        let submit = if can_submit {
-            if let Some(&policy_id) = self.policies.get(&request.company_id) {
-                let requires_approval = policy_id != 0;
-                let label = if requires_approval {
-                    "Send for approval"
-                } else if page {
-                    "Confirm request"
-                } else {
-                    "Confirm"
-                };
-                let value = id.to_string();
-                render(&Button {
-                    id: &format!("request-submit-{id}"),
-                    variant: if page {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                    button_type: "button",
-                    event: "submit",
-                    name: "request_id",
-                    value: &value,
-                    body: Html::text(label),
-                    ..Button::default()
-                })?
-            } else {
-                Html::EMPTY
-            }
-        } else if let Some(aid) = request
-            .approval_request_id
-            .filter(|_| status == Submitted && !page)
-        {
-            render(&Button {
-                id: &format!("request-approval-{id}"),
-                href: &format!("/workflow/approvals/{aid}"),
-                body: Html::text("Open approval"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let orders = self.orders.get(&id).map(Vec::as_slice).unwrap_or_default();
-        let mut links = Vec::new();
+    /// Read-only linked orders for the list's Orders column.
+    pub(super) fn orders_cell(&self, request: &Request, framed: bool) -> Result<Html> {
+        let orders = self
+            .orders
+            .get(&request.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if orders.is_empty() {
+            return Ok(Html::text("—"));
+        }
+        let mut parts = Vec::with_capacity(orders.len());
         for linked in orders {
-            links.push(render(&RecordLink {
-                workspace: false,
+            parts.push(render(&RecordLink {
+                workspace: framed,
                 kind: crate::MODULE,
                 record_id: &linked.id.to_string(),
                 href: &super::orders::address(linked.id),
@@ -493,7 +519,108 @@ impl RequestActions {
                 )),
             })?);
         }
-        let order = if can_order && status == Approved {
+        render(&Cluster { parts })
+    }
+
+    /// Single list-row trigger: either a direct link to the pending Workflow
+    /// approval or one action button that opens the request's action modal.
+    pub(super) fn row_action(&self, request: &Request) -> Result<Html> {
+        let id = request.id;
+        if let Some(aid) = request
+            .approval_request_id
+            .filter(|_| request.status == RequestStatus::Submitted)
+        {
+            return render(&IconButton {
+                id: &format!("request-approval-{id}"),
+                href: &format!("/workflow/approvals/{aid}"),
+                aria_label: &format!("Open approval for PR #{}", request.request_number),
+                class: "ui-named-action",
+                ..IconButton::new("external", "Open approval")
+            });
+        }
+        let can_submit = self.can_submit(request);
+        let can_order = self.can_order_from(request);
+        let can_cancel = self.can_cancel(request);
+        if !can_submit && !can_order && !can_cancel {
+            return Ok(Html::EMPTY);
+        }
+        let value = id.to_string();
+        let (icon, kind, label) = if !can_submit && can_order && !can_cancel {
+            ("create", IconKind::Neutral, "Create order")
+        } else if !can_submit && !can_order && can_cancel {
+            ("x-circle", IconKind::Danger, "Cancel")
+        } else {
+            ("ellipsis-horizontal", IconKind::Neutral, "Actions")
+        };
+        render(&IconButton {
+            id: &format!("request-open-actions-{id}"),
+            aria_label: &format!("{label} for PR #{}", request.request_number),
+            kind,
+            class: "ui-named-action",
+            event: "open_actions",
+            name: "request_id",
+            value: &value,
+            ..IconButton::new(icon, label)
+        })
+    }
+
+    /// The action controls rendered inside the record page's Actions card or
+    /// the list's action modal.
+    pub(super) fn controls(
+        &self,
+        request: &Request,
+        suppliers: &[Supplier],
+        page: bool,
+        framed: bool,
+    ) -> Result<Html> {
+        use RequestStatus::Approved;
+        let id = request.id;
+        let status = request.status;
+        let hidden = |form: &str, name: &str, value: String| {
+            Field::named(name)
+                .id(format!("{form}-{id}-{}", name.replace('_', "-")))
+                .kind(InputKind::Hidden)
+                .value(value)
+        };
+        let submit = if self.can_submit(request) {
+            let requires_approval =
+                self.policies.get(&request.company_id).copied().unwrap_or(0) != 0;
+            let label = if requires_approval {
+                "Send for approval"
+            } else {
+                "Confirm request"
+            };
+            let value = id.to_string();
+            render(&Button {
+                id: &format!("request-submit-{id}"),
+                variant: ButtonVariant::Primary,
+                button_type: "button",
+                event: "submit",
+                name: "request_id",
+                value: &value,
+                body: Html::text(label),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+        let orders = self.orders.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let mut links = Vec::new();
+        for linked in orders {
+            links.push(render(&RecordLink {
+                workspace: framed,
+                kind: crate::MODULE,
+                record_id: &linked.id.to_string(),
+                href: &super::orders::address(linked.id),
+                class: "text-link hover:underline",
+                body: Html::text(&format!(
+                    "PO #{} ({})",
+                    linked.number,
+                    super::orders::label(linked.status.as_str())
+                )),
+            })?);
+        }
+        let order = if self.can_order_from(request) && status == Approved {
             let draft = self.order_drafts.get(&id);
             let choices: Vec<_> = suppliers
                 .iter()
@@ -501,12 +628,13 @@ impl RequestActions {
                 .map(|s| Choice::new(&s.name, s.id.to_string()).detail(&s.code))
                 .collect();
             let mut supplier = Combobox::new(format!("order-from-{id}-supplier"), "supplier_id")
-                .aria_label("Supplier")
-                .placeholder("Supplier")
-                .wrapper_class("w-40")
+                .label("Supplier")
                 .value(draft.map_or("", |d| d.supplier_id.as_str()))
                 .options(choices);
             supplier.attrs.required = true;
+            if supplier.options.is_empty() {
+                supplier = supplier.hint("Add an active supplier in Suppliers.");
+            }
             let currency_value = draft
                 .map(|d| d.currency_code.clone())
                 .unwrap_or_else(|| request.currency_code.clone().unwrap_or_default());
@@ -514,9 +642,7 @@ impl RequestActions {
                 .currency
                 .clone()
                 .id(format!("order-from-{id}-currency"))
-                .aria_label("Currency")
-                .placeholder("Currency")
-                .wrapper_class("w-72 max-w-full")
+                .label("Currency")
                 .value(currency_value);
             currency.attrs.required = true;
             vec![
@@ -527,11 +653,15 @@ impl RequestActions {
         } else {
             Vec::new()
         };
-        let cancel = if can_manage && matches!(status, Draft | Submitted | Approved) && !in_workflow
-        {
+        let cancel = if self.can_cancel(request) {
             vec![
                 hidden("cancel", "request_id", id.to_string()),
-                reason("cancel", "Cancellation reason", true),
+                Field::named("reason")
+                    .id(format!("cancel-{id}-reason"))
+                    .label("Cancellation reason")
+                    .attr("maxlength", "500")
+                    .value(self.cancel_reasons.get(&id).map_or("", String::as_str))
+                    .required(),
             ]
         } else {
             Vec::new()
@@ -539,21 +669,71 @@ impl RequestActions {
         if links.is_empty() && submit.is_empty() && order.is_empty() && cancel.is_empty() {
             return Ok(Html::EMPTY);
         }
+        let order_action = if order.is_empty() {
+            Html::EMPTY
+        } else {
+            render(&Button {
+                variant: ButtonVariant::Primary,
+                button_type: "submit",
+                body: Html::text(if links.is_empty() {
+                    "Create order"
+                } else {
+                    "Create another order"
+                }),
+                ..Button::default()
+            })?
+        };
+        let cancel_action = if cancel.is_empty() {
+            Html::EMPTY
+        } else {
+            render(&Button {
+                variant: ButtonVariant::Danger,
+                button_type: "submit",
+                body: Html::text("Cancel request"),
+                ..Button::default()
+            })?
+        };
         render(&Controls {
             id,
             page,
             submit,
+            order_form_id: format!("order-from-{id}"),
+            order_action,
             links,
             order,
+            cancel_form_id: format!("cancel-{id}"),
+            cancel_heading_id: format!("cancel-heading-{id}"),
+            cancel_action,
             cancel,
         })
     }
 
-    pub(super) fn dialog(&self, requests: &[Request]) -> Result<Html> {
-        match &self.pending {
-            Some(pending) => confirm_dialog(requests, pending.request_id, pending.action),
-            None => Ok(Html::EMPTY),
+    pub(super) fn dialog(
+        &self,
+        requests: &[Request],
+        suppliers: &[Supplier],
+        flash: &Flash,
+        framed: bool,
+    ) -> Result<Html> {
+        if let Some(pending) = &self.pending {
+            return confirm_dialog(requests, pending.request_id, pending.action);
         }
+        let Some(request) = find(requests, self.open_request_id) else {
+            return Ok(Html::EMPTY);
+        };
+        if !self.has_action(request) {
+            return Ok(Html::EMPTY);
+        }
+        let controls = self.controls(request, suppliers, false, framed)?;
+        if controls.is_empty() {
+            return Ok(Html::EMPTY);
+        }
+        render(&ActionDialog {
+            title: format!("Purchase request #{}", request.request_number),
+            description: &request.title,
+            flash: flash.map(),
+            controls,
+        })
     }
 }
 
@@ -603,7 +783,7 @@ async fn create_order(
 }
 
 /// Runs a confirmed action; the operation authorizes it for the scope's
-/// actor and records who performed it.
+/// actor and records who performed it. Returns `true` when the write ran.
 async fn run(
     db: &mut Db,
     core: &Core,
@@ -612,7 +792,7 @@ async fn run(
     pending: Pending,
     request: &Request,
     flash: &mut Flash,
-) -> Result<()> {
+) -> Result<bool> {
     let (contract, reason, message) = match pending.action {
         Action::Submit {
             requires_approval: false,
@@ -627,10 +807,15 @@ async fn run(
         input["expected"] = json!(expected);
     }
     match super::calls::submit(db, core, scope, credential, "confirm", contract, input).await? {
-        Ok(_) => flash.success(message),
-        Err(refusal) => flash.error(refusal),
+        Ok(_) => {
+            flash.success(message);
+            Ok(true)
+        }
+        Err(refusal) => {
+            flash.error(refusal);
+            Ok(false)
+        }
     }
-    Ok(())
 }
 
 fn confirm_dialog(requests: &[Request], request_id: i64, action: Action) -> Result<Html> {
@@ -665,7 +850,7 @@ fn confirm_dialog(requests: &[Request], request_id: i64, action: Action) -> Resu
             "Cancelling…",
         ),
     };
-    render(&ConfirmDialog {
+    let dialog = ConfirmDialog {
         id: "request-confirm",
         consequence: &consequence,
         detail: &detail,
@@ -673,5 +858,10 @@ fn confirm_dialog(requests: &[Request], request_id: i64, action: Action) -> Resu
         working,
         confirm_event: "confirm",
         cancel_event: "dismiss",
-    })
+    };
+    if matches!(action, Action::Cancel) {
+        render(&dialog.destructive())
+    } else {
+        render(&dialog)
+    }
 }

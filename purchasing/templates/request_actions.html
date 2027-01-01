@@ -1,16 +1,24 @@
-{#- One request's row and detail-page actions: confirm or send a draft, or a
-    submitted request that is not yet in Workflow, open a pending Workflow
-    approval on the list, draft an order from an approved request, or cancel
-    an open request. -#}
+{#- One request's action controls (inside the list's action modal or the
+    request's own detail card): confirm or send a draft, or a submitted request
+    that is not yet in Workflow, draft an order from an approved request, or
+    cancel an open request. -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
-<div id="request-actions-{{ id }}" class="flex flex-wrap items-center gap-2">
-{{- submit -}}
-{% if !links.is_empty() %}<div class="flex flex-wrap items-center gap-2">Orders{% for link in links %}{{ link }}{% endfor %}</div>{% endif %}
+<div id="request-actions-{{ id }}" class="ui-wide-stack">
+{% if !submit.is_empty() %}<div>{{- submit -}}</div>{% endif %}
+{% if !links.is_empty() %}<div class="flex flex-wrap items-center gap-2 text-sm"><span class="text-ink-subtle">Orders</span>{% for link in links %}{{ link }}{% endfor %}</div>{% endif %}
 {%- if !order.is_empty() -%}
-<form id="order-from-{{ id }}" data-event="order_from_form" data-submit-event="create_order" data-change class="flex flex-wrap items-center gap-2">{% for field in order %}{{ field }}{% endfor %}{% if page %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", class="whitespace-nowrap") %}{% if links.is_empty() %}Create order{% else %}Create another order{% endif %}{% endcall %}{% else %}{% call ui::button(button_type="submit", class="whitespace-nowrap") %}{% if links.is_empty() %}Create order{% else %}Create another order{% endif %}{% endcall %}{% endif %}</form>
+{% call forms::form(id=order_form_id, event="order_from_form", submit_event="create_order", change=true, actions=order_action) %}
+{% if page %}{% call forms::field_row(fields=order) %}{% endcall %}{% else %}{% call forms::fields(fields=order) %}{% endcall %}{% endif %}
+{% endcall %}
 {%- endif -%}
 {%- if !cancel.is_empty() -%}
-<form id="cancel-{{ id }}" data-event="cancel" class="flex flex-wrap items-center gap-2">{% for field in cancel %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% if page %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Danger, button_type="submit", class="whitespace-nowrap") %}Cancel request{% endcall %}{% else %}{% call ui::button(button_type="submit", class="whitespace-nowrap") %}Cancel{% endcall %}{% endif %}</form>
+{% if !submit.is_empty() || !order.is_empty() %}
+<section aria-labelledby="{{ cancel_heading_id }}" class="border-t border-line pt-2"><h3 id="{{ cancel_heading_id }}" class="mb-2 text-sm font-semibold text-ink">Cancel request</h3>
+{% call forms::form(id=cancel_form_id, event="cancel", actions=cancel_action) %}{% for field in cancel %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% endcall %}
+</section>
+{% else %}
+{% call forms::form(id=cancel_form_id, event="cancel", actions=cancel_action) %}{% for field in cancel %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% endcall %}
+{% endif %}
 {%- endif -%}
 </div>

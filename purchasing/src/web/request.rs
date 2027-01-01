@@ -323,10 +323,17 @@ impl RequestPage {
             facts,
             lines,
             attachments,
-            actions: self.actions.controls(request, &self.suppliers, true)?,
+            actions: self
+                .actions
+                .controls(request, &self.suppliers, true, false)?,
             dialog: match &self.editing {
                 Some(draft) => draft.render(&self.flash, None)?,
-                None => self.actions.dialog(std::slice::from_ref(request))?,
+                None => self.actions.dialog(
+                    std::slice::from_ref(request),
+                    &self.suppliers,
+                    &self.flash,
+                    false,
+                )?,
             },
             missing,
         }
