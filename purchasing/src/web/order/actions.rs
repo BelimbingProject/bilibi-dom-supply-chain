@@ -444,7 +444,11 @@ impl OrderPage {
                     )
                     .slot(
                         "price",
-                        Html::text(&super::super::format_price(l.unit_price)),
+                        Html::text(&format!(
+                            "{} {}",
+                            o.currency_code,
+                            super::super::format_price(l.unit_price)
+                        )),
                     )
                     .slot(
                         "tax",
@@ -452,7 +456,11 @@ impl OrderPage {
                     )
                     .slot(
                         "total",
-                        Html::text(&bilibi_locale::money(l.line_total, o.minor_units)),
+                        Html::text(&format!(
+                            "{} {}",
+                            o.currency_code,
+                            bilibi_locale::money(l.line_total, o.minor_units)
+                        )),
                     )
                     .slot(
                         "received",

@@ -156,8 +156,8 @@ pub(super) async fn run(
     .await?;
     check(
         approved.lines[0].price_agreement_id.is_some()
-            && html.contains(">55.66<")
-            && html.contains(">0.45<")
+            && html.contains(">MYR 55.66<")
+            && html.contains(">MYR 0.45<")
             && html.contains("MYR 56.11")
             && html.contains("MYR 3.34")
             && html.contains("MYR 59.45"),
