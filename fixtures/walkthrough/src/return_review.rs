@@ -946,6 +946,7 @@ pub(crate) async fn run_proofs(
         returns.len() >= 2 && return_lines_match(db, manager.tenant(), co, &returns).await?,
         "purchase returns list keeps every return's lines in id order",
     )?;
+    println!("return_review OK: purchase returns list keeps every return's lines in id order");
     let page = purchasing
         .browse_returns(
             db,
@@ -965,6 +966,7 @@ pub(crate) async fn run_proofs(
             && return_lines_match(db, manager.tenant(), co, &page.rows).await?,
         "purchase returns page keeps every return's lines in id order",
     )?;
+    println!("return_review OK: purchase returns page keeps every return's lines in id order");
 
     let _ = accounts
         .logout(db, &manager_login.token, &manager_login.csrf)

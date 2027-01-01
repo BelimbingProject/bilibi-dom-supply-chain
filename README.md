@@ -212,6 +212,12 @@ this repository to `apps/domains/supply_chain`, runs `scripts/domain-ci.sh`
 and verifies the gates left this repository unchanged. Bump that revision to
 build against a newer Platform.
 
+The workflow also builds and runs the main Supply Chain walkthrough after the
+gates, on a fresh `supply_chain_walkthrough` database of its own, with
+`BILIBI_ENV=development` and `WALKTHROUGH_CHROMIUM` set to the runner's
+Google Chrome for the picking-list PDF step. The other binaries in
+`fixtures/walkthrough` keep their focused manual commands described above.
+
 ## Naming
 
 Optional Bilibi repositories are named `bilibi-<role>-<id>`: `bilibi-` for

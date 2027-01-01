@@ -34,3 +34,12 @@ jobs:
     with:
       container_id: supply_chain
       beside: domains/commerce
+      build_args: -p bilibi-supply-chain-walkthrough --bin bilibi-supply-chain-walkthrough
+      # The Supply Chain walkthrough, on a database of its own.
+      after: |
+        export BILIBI_ENV=development
+        psql "$DATABASE_URL" -c 'CREATE DATABASE supply_chain_walkthrough'
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        export WALKTHROUGH_CHROMIUM="$(command -v google-chrome)"
+        export BILIBI_MAIL_DIR="$(mktemp -d)"
+        DATABASE_URL="${DATABASE_URL%/*}/supply_chain_walkthrough" "$BILIBI_BUILD_DIR/bilibi-supply-chain-walkthrough"
