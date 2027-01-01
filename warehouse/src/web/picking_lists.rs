@@ -4,7 +4,7 @@ use super::calls;
 use super::lists::columns;
 use super::order_form::company_select;
 use super::picking_choices::{
-    code_control, decode_custom_code, CodeControlSpec, PickingChoiceCatalog,
+    code_control, decode_custom_code, CodeControlSpec, LocationChoiceCatalog,
 };
 use super::picking_forms::{DraftPickLineRow, DraftPickingForm};
 use super::picking_so_modal::{
@@ -80,7 +80,7 @@ pub(super) struct PickingLists {
     configuring: bool,
     settings_company: Option<i64>,
     settings_location: String,
-    settings_choices: PickingChoiceCatalog,
+    settings_choices: LocationChoiceCatalog,
     pending_so_pick: Option<PendingSalesOrderPick>,
     flash: Flash,
     redirect: Option<(String, String)>,
@@ -143,7 +143,7 @@ impl PickingLists {
             configuring: false,
             settings_company: None,
             settings_location: String::new(),
-            settings_choices: PickingChoiceCatalog::default(),
+            settings_choices: LocationChoiceCatalog::default(),
             pending_so_pick: None,
             flash: Flash::default(),
             redirect: None,
@@ -290,7 +290,7 @@ impl PickingLists {
         if let Some(cid) = self.configuring.then_some(self.settings_company).flatten() {
             if self.settings_choices.company_id != cid {
                 self.settings_choices =
-                    PickingChoiceCatalog::load(&self.core, db, scope, cid).await?;
+                    LocationChoiceCatalog::load(&self.core, db, scope, cid).await?;
             }
         }
         Ok(())
@@ -411,6 +411,7 @@ impl PickingLists {
             hint: "Leave blank to clear the default.",
             required: false,
             allow_custom: true,
+            case_insensitive: true,
             custom_label: "Use location",
             options: &self.settings_choices.locations,
             ..Default::default()
@@ -672,7 +673,7 @@ impl PickingLists {
                     self.flash.forbidden("configure warehouse settings");
                 } else {
                     self.configuring = true;
-                    self.settings_choices = PickingChoiceCatalog::default();
+                    self.settings_choices = LocationChoiceCatalog::default();
                     if self
                         .settings_company
                         .is_none_or(|id| !self.companies.iter().any(|c| c.id == id && !c.archived))

@@ -948,8 +948,29 @@ pub(crate) async fn exercise_picking_and_packing(
         })
         .await?;
     check(
-        filled.html.contains("Control Valve 40mm") && filled.html.contains("value=\"EAST-WH\""),
+        filled.html.contains("value=\"Control Valve 40mm\"")
+            && filled.html.contains("value=\"EAST-WH\""),
         "choosing a known item auto-fills description/unit and custom location strips prefix",
+    )?;
+    let switched_custom = lists_live
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({
+                "type": "picking_form",
+                "picking[warehouse_location_code]": "EAST-WH",
+                "picking[line_0_item_ref]": "__custom__:UNCATALOGUED-1",
+                "picking[line_0_description]": "Control Valve 40mm",
+                "picking[line_0_unit]": "pcs",
+            })),
+        })
+        .await?;
+    check(
+        !switched_custom
+            .html
+            .contains("value=\"Control Valve 40mm\""),
+        "switching to a custom scanned item clears stale auto-filled description",
     )?;
     lists_live
         .update(LiveRequest {
@@ -1015,6 +1036,21 @@ pub(crate) async fn exercise_picking_and_packing(
     check(
         pick_open.html.contains("id=\"lot_0-options\"") && pick_open.html.contains("LOT-V40-9"),
         "confirm pick modal renders searchable lot combobox when item lots exist",
+    )?;
+    let custom_lot = detail
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential,
+            input: LiveInput::Event(&json!({
+                "type": "pick_form",
+                "pick[lot_0]": "__custom__:lot-v40-9",
+            })),
+        })
+        .await?;
+    check(
+        custom_lot.html.contains("value=\"lot-v40-9\""),
+        "custom scanned lot code keeps its exact case when a differently cased lot exists",
     )?;
     detail
         .update(LiveRequest {

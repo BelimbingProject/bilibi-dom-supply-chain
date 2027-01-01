@@ -7,7 +7,6 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 pub(super) struct IdentityRow {
-    pub item_id: i64,
     pub code: String,
     pub sku: String,
     pub on_hand: String,
@@ -176,7 +175,6 @@ pub(super) async fn read_factory_identities(
             if code.is_empty() {
                 return None;
             }
-            let item_id = row.get("item_id").and_then(Value::as_i64).unwrap_or(0);
             let sku = row
                 .get("sku")
                 .and_then(Value::as_str)
@@ -198,7 +196,6 @@ pub(super) async fn read_factory_identities(
                 .map(str::trim)
                 .unwrap_or("");
             Some(IdentityRow {
-                item_id,
                 code: code.to_owned(),
                 sku: sku.to_owned(),
                 on_hand: on_hand.to_owned(),

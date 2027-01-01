@@ -281,7 +281,7 @@ impl PickingListPage {
                     .ensure_choices(&self.core, db, scope, cid)
                     .await?;
             }
-            if self.picking.is_some() {
+            if self.picking.is_some() && self.lot_choices.picking_list_id != list.id {
                 self.lot_choices =
                     LotChoiceCatalog::load(&self.core, db, scope, list, &self.locations).await?;
             }

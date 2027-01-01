@@ -77,10 +77,11 @@ impl Warehouse {
         db: &Db,
         scope: &Scope,
         company_id: i64,
+        item_refs: &[String],
     ) -> Result<Vec<picking_records::KnownLotOption>> {
         let c = db.get().await?;
         authorize(&**c, scope, company_id, VIEW).await?;
-        picking_records::list_lot_codes(&**c, scope.tenant(), company_id).await
+        picking_records::list_lot_codes(&**c, scope.tenant(), company_id, item_refs).await
     }
 
     pub(crate) async fn list_packing_choice_options(

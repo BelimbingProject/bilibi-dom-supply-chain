@@ -6,7 +6,7 @@ use crate::picking_types::{
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::{GenericClient, Row};
 
 pub(crate) const HEADER: &str = "\
@@ -703,13 +703,25 @@ pub(crate) async fn list_lot_codes<C: GenericClient + Sync>(
     client: &C,
     tenant: i64,
     company: i64,
+    item_refs: &[String],
 ) -> Result<Vec<KnownLotOption>> {
+    let keys: Vec<String> = item_refs
+        .iter()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = client
         .query(
             "SELECT DISTINCT item_ref, lot_code FROM (\
                SELECT a.item_ref, a.lot_code \
                FROM supply_chain_warehouse_picking_allocations a \
                WHERE a.tenant_id=$1 AND a.company_id=$2 \
+                 AND upper(a.item_ref) = ANY($3::text[]) \
                  AND a.lot_code IS NOT NULL AND btrim(a.lot_code) <> '' \
                UNION \
                SELECT l.item_ref, sl.lot_code \
@@ -717,11 +729,12 @@ pub(crate) async fn list_lot_codes<C: GenericClient + Sync>(
                JOIN supply_chain_warehouse_transfer_order_lines l \
                  ON l.id = sl.transfer_order_line_id AND l.company_id = sl.company_id \
                WHERE sl.tenant_id=$1 AND sl.company_id=$2 \
+                 AND upper(l.item_ref) = ANY($3::text[]) \
                  AND sl.lot_code IS NOT NULL AND btrim(sl.lot_code) <> ''\
              ) AS lots \
              ORDER BY item_ref ASC, lot_code ASC \
              LIMIT 200",
-            &[&tenant, &company],
+            &[&tenant, &company, &keys],
         )
         .await?;
     let mut out = Vec::with_capacity(rows.len());

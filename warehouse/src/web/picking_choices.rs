@@ -37,6 +37,7 @@ pub(super) struct CodeControlSpec<'a> {
     pub hint: &'a str,
     pub required: bool,
     pub allow_custom: bool,
+    pub case_insensitive: bool,
     pub custom_label: &'a str,
     pub wrapper_class: &'a str,
     pub autofocus: bool,
@@ -57,6 +58,7 @@ impl Default for CodeControlSpec<'_> {
             hint: "",
             required: false,
             allow_custom: true,
+            case_insensitive: false,
             custom_label: "Use code",
             wrapper_class: "",
             autofocus: false,
@@ -97,10 +99,15 @@ pub(super) fn code_control(spec: CodeControlSpec<'_>) -> Result<Html> {
     let trimmed = spec.value.trim();
     let current = if trimmed.is_empty() {
         String::new()
-    } else if let Some(found) = options
-        .iter()
-        .find(|opt| opt.value == spec.value || opt.value.eq_ignore_ascii_case(trimmed))
-    {
+    } else if let Some(found) = options.iter().find(|opt| opt.value == trimmed).or_else(|| {
+        spec.case_insensitive
+            .then(|| {
+                options
+                    .iter()
+                    .find(|opt| opt.value.eq_ignore_ascii_case(trimmed))
+            })
+            .flatten()
+    }) {
         found.value.clone()
     } else {
         options.insert(0, Choice::new(trimmed, trimmed));
@@ -131,13 +138,60 @@ pub(super) fn code_control(spec: CodeControlSpec<'_>) -> Result<Html> {
     render(&combo)
 }
 
-pub(super) fn location_choice(code: &str, name: &str) -> Choice {
+fn location_choice(code: &str, name: &str) -> Choice {
     let code = code.trim();
     let name = name.trim();
     if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
         Choice::new(name, code).detail(code)
     } else {
         Choice::new(code, code)
+    }
+}
+
+pub(super) async fn load_location_choices(
+    core: &Core,
+    db: &mut Db,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<Vec<Choice>> {
+    let mut by_loc: BTreeMap<String, String> = BTreeMap::new();
+    let factory_locations = core.resolve_locations(db, scope, &[company_id]).await;
+    for (code, name) in factory_locations.for_company(company_id) {
+        by_loc.insert(code, name);
+    }
+    for code in or_empty(
+        core.warehouse
+            .list_location_codes(db, scope, company_id)
+            .await,
+    )? {
+        let normalized = code.trim().to_uppercase();
+        if !normalized.is_empty() {
+            by_loc.entry(normalized).or_default();
+        }
+    }
+    Ok(by_loc
+        .into_iter()
+        .map(|(code, name)| location_choice(&code, &name))
+        .collect())
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct LocationChoiceCatalog {
+    pub company_id: i64,
+    pub locations: Vec<Choice>,
+}
+
+impl LocationChoiceCatalog {
+    pub(super) async fn load(
+        core: &Core,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Self> {
+        Ok(Self {
+            company_id,
+            locations: load_location_choices(core, db, scope, company_id).await?,
+        })
     }
 }
 
@@ -184,22 +238,7 @@ impl PickingChoiceCatalog {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Self> {
-        let mut by_loc: BTreeMap<String, String> = BTreeMap::new();
-        let factory_locations = core.resolve_locations(db, scope, &[company_id]).await;
-        for (code, name) in factory_locations.for_company(company_id) {
-            by_loc.insert(code, name);
-        }
-        for code in or_empty(
-            core.warehouse
-                .list_location_codes(db, scope, company_id)
-                .await,
-        )? {
-            by_loc.entry(code).or_default();
-        }
-        let locations = by_loc
-            .into_iter()
-            .map(|(code, name)| location_choice(&code, &name))
-            .collect();
+        let locations = load_location_choices(core, db, scope, company_id).await?;
 
         let (known_items, known_units, known_bins) = match core
             .warehouse
@@ -388,7 +427,7 @@ impl PickingChoiceCatalog {
         let mut others = Vec::new();
         for (bin, bin_loc) in &self.bins {
             if !loc.is_empty() && bin_loc.eq_ignore_ascii_case(loc) {
-                if seen.insert(bin.clone()) {
+                if seen.insert(bin.to_uppercase()) {
                     prioritized.push(Choice::new(bin, bin));
                 }
             } else {
@@ -396,7 +435,7 @@ impl PickingChoiceCatalog {
             }
         }
         for bin in others {
-            if seen.insert(bin.clone()) {
+            if seen.insert(bin.to_uppercase()) {
                 prioritized.push(Choice::new(bin, bin));
             }
         }
@@ -406,8 +445,8 @@ impl PickingChoiceCatalog {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct LotChoiceCatalog {
+    pub picking_list_id: i64,
     by_sku: HashMap<String, Vec<Choice>>,
-    by_product_id: HashMap<i64, Vec<Choice>>,
 }
 
 impl LotChoiceCatalog {
@@ -418,7 +457,10 @@ impl LotChoiceCatalog {
         list: &PickingList,
         locations: &LocationNames,
     ) -> Result<Self> {
-        let mut out = Self::default();
+        let mut out = Self {
+            picking_list_id: list.id,
+            by_sku: HashMap::new(),
+        };
         let wh_code = list.warehouse_location_code.trim();
         let wh_name = locations.display(list.company_id, wh_code);
 
@@ -430,7 +472,6 @@ impl LotChoiceCatalog {
         });
 
         let mut seen_sku: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let mut seen_pid: HashMap<i64, BTreeSet<String>> = HashMap::new();
 
         for ident in identities {
             let detail = format_identity_detail(&ident);
@@ -446,24 +487,21 @@ impl LotChoiceCatalog {
                     .or_default()
                     .insert(ident.code.clone())
             {
-                out.by_sku.entry(sku_key).or_default().push(choice.clone());
-            }
-            if ident.item_id > 0
-                && seen_pid
-                    .entry(ident.item_id)
-                    .or_default()
-                    .insert(ident.code.clone())
-            {
-                out.by_product_id
-                    .entry(ident.item_id)
-                    .or_default()
-                    .push(choice);
+                out.by_sku.entry(sku_key).or_default().push(choice);
             }
         }
 
+        let item_refs: Vec<String> = list
+            .lines
+            .iter()
+            .map(|l| l.item_ref.trim().to_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let known_lots = match core
             .warehouse
-            .list_lot_codes(db, scope, list.company_id)
+            .list_lot_codes(db, scope, list.company_id, &item_refs)
             .await
         {
             Ok(v) => v,
@@ -491,25 +529,10 @@ impl LotChoiceCatalog {
     }
 
     pub(super) fn for_line(&self, line: &PickingListLine) -> Vec<Choice> {
-        let mut choices = Vec::new();
-        let mut seen = BTreeSet::new();
-        if let Some(pid) = line.product_id {
-            if let Some(list) = self.by_product_id.get(&pid) {
-                for c in list {
-                    if seen.insert(c.value.clone()) {
-                        choices.push(c.clone());
-                    }
-                }
-            }
-        }
-        if let Some(list) = self.by_sku.get(&line.item_ref.trim().to_uppercase()) {
-            for c in list {
-                if seen.insert(c.value.clone()) {
-                    choices.push(c.clone());
-                }
-            }
-        }
-        choices
+        self.by_sku
+            .get(&line.item_ref.trim().to_uppercase())
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -539,15 +562,20 @@ impl PackingChoiceCatalog {
         };
         let factory_units = read_factory_units(core, db, scope, company_id).await;
 
-        let mut pkg_set = BTreeSet::new();
+        let mut pkg_map: BTreeMap<String, String> = BTreeMap::new();
         if !saved.package_types.is_empty() {
-            pkg_set.insert("Carton".to_owned());
+            pkg_map.insert("carton".to_owned(), "Carton".to_owned());
             for pt in saved.package_types {
-                pkg_set.insert(pt);
+                let trimmed = pt.trim();
+                if !trimmed.is_empty() {
+                    pkg_map
+                        .entry(trimmed.to_lowercase())
+                        .or_insert_with(|| trimmed.to_owned());
+                }
             }
         }
-        let package_types = pkg_set
-            .into_iter()
+        let package_types = pkg_map
+            .into_values()
             .map(|pt| Choice::new(&pt, &pt))
             .collect();
 

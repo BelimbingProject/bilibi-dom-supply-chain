@@ -177,6 +177,7 @@ pub(super) fn build_picking_header_fields(
         value: &val("warehouse_location_code"),
         required: true,
         allow_custom: true,
+        case_insensitive: true,
         custom_label: "Use location",
         options: &choices.locations,
         ..Default::default()
@@ -264,6 +265,7 @@ pub(super) fn build_pick_line_rows(
             value: &line.bin_code,
             required: false,
             allow_custom: true,
+            case_insensitive: true,
             custom_label: "Use bin",
             options: &bin_options,
             ..Default::default()
@@ -341,6 +343,7 @@ pub(super) fn read_picking_draft_form(
     }
     for (i, line) in lines.iter_mut().enumerate() {
         let prev_item = line.item_ref.clone();
+        let prev_unit = line.unit.clone();
         if let Some(v) = values.get(&format!("line_{i}_item_ref")) {
             line.item_ref = decode_custom_code(v);
         }
@@ -359,32 +362,55 @@ pub(super) fn read_picking_draft_form(
         if let Some(v) = values.get(&format!("line_{i}_quantity")) {
             line.quantity = v.clone();
         }
-        if !line.item_ref.eq_ignore_ascii_case(&prev_item) {
-            if let Some(info) = choices.and_then(|c| c.item_info(&line.item_ref, order)) {
-                if !info.name.is_empty()
-                    && (line.description.trim().is_empty()
-                        || (!line.auto_description.is_empty()
-                            && line.description == line.auto_description))
-                {
-                    line.description.clone_from(&info.name);
-                    line.auto_description = info.name;
-                }
-                if !info.unit.is_empty()
-                    && (line.unit.trim().is_empty()
-                        || (!line.auto_unit.is_empty() && line.unit == line.auto_unit))
-                {
-                    line.unit.clone_from(&info.unit);
-                    line.auto_unit = info.unit;
-                }
-            } else if line.item_ref.trim().is_empty() {
-                if !line.auto_description.is_empty() && line.description == line.auto_description {
-                    line.description.clear();
+        let item_changed = !line.item_ref.trim().eq_ignore_ascii_case(prev_item.trim());
+        let unit_changed = !line.unit.trim().eq_ignore_ascii_case(prev_unit.trim());
+        if item_changed {
+            line.source_order_line_number = None;
+            line.product_id = None;
+            let prev_info = choices.and_then(|c| c.item_info(&prev_item, order));
+            let info = choices.and_then(|c| c.item_info(&line.item_ref, order));
+            let was_auto_desc = (!line.auto_description.is_empty()
+                && line.description == line.auto_description)
+                || prev_info
+                    .as_ref()
+                    .is_some_and(|p| !p.name.is_empty() && line.description == p.name);
+            let was_auto_unit = (!line.auto_unit.is_empty()
+                && line.unit.eq_ignore_ascii_case(&line.auto_unit))
+                || prev_info
+                    .as_ref()
+                    .is_some_and(|p| !p.unit.is_empty() && line.unit.eq_ignore_ascii_case(&p.unit));
+            let new_name = info.as_ref().map_or("", |i| i.name.as_str());
+            let new_unit = info.as_ref().map_or("", |i| i.unit.as_str());
+            if line.description.trim().is_empty() || was_auto_desc {
+                if !new_name.is_empty() {
+                    line.description = new_name.to_owned();
+                    line.auto_description = new_name.to_owned();
+                } else {
+                    if was_auto_desc {
+                        line.description.clear();
+                    }
                     line.auto_description.clear();
                 }
-                if !line.auto_unit.is_empty() && line.unit == line.auto_unit {
-                    line.unit.clear();
+            } else {
+                line.auto_description.clear();
+            }
+            if line.unit.trim().is_empty() || was_auto_unit {
+                if !new_unit.is_empty() {
+                    line.unit = new_unit.to_owned();
+                    line.auto_unit = new_unit.to_owned();
+                } else {
+                    if was_auto_unit {
+                        line.unit.clear();
+                    }
                     line.auto_unit.clear();
                 }
+            } else {
+                line.auto_unit.clear();
+            }
+        } else if unit_changed {
+            line.source_order_line_number = None;
+            if order.is_some() {
+                line.product_id = None;
             }
         }
     }
