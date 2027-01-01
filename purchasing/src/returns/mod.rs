@@ -10,6 +10,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row};
 
@@ -167,22 +168,35 @@ fn line_json(return_id: i64, line: &GoodsReturnLine) -> Value {
     })
 }
 
-async fn lines_of(
+async fn attach_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
-    return_id: i64,
-) -> Result<Vec<GoodsReturnLine>> {
-    client
+    goods: &mut [GoodsReturn],
+) -> Result<()> {
+    let ids: Vec<i64> = goods.iter().map(|one| one.id).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let positions: HashMap<i64, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    let rows = client
         .query(
             &format!(
-                "SELECT {LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND return_id=$2 ORDER BY id"
+                "SELECT {LINE_COLUMNS},return_id FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND return_id = ANY($2) ORDER BY id"
             ),
-            &[&tenant, &return_id],
+            &[&tenant, &ids],
         )
-        .await?
-        .iter()
-        .map(line_from_row)
-        .collect()
+        .await?;
+    for row in &rows {
+        let return_id: i64 = row.try_get(5)?;
+        if let Some(index) = positions.get(&return_id) {
+            goods[*index].lines.push(line_from_row(row)?);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn load(
@@ -200,7 +214,7 @@ pub(crate) async fn load(
         return Ok(None);
     };
     let mut goods = from_row(&row)?;
-    goods.lines = lines_of(client, tenant, goods.id).await?;
+    attach_lines(client, tenant, std::slice::from_mut(&mut goods)).await?;
     Ok(Some(goods))
 }
 
@@ -223,12 +237,8 @@ pub(crate) async fn list(
             &[&tenant, &company_id, &status, &query.order_id, &limit],
         )
         .await?;
-    let mut goods = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let mut one = from_row(row)?;
-        one.lines = lines_of(client, tenant, one.id).await?;
-        goods.push(one);
-    }
+    let mut goods = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+    attach_lines(client, tenant, &mut goods).await?;
     Ok(goods)
 }
 
@@ -282,34 +292,8 @@ pub(crate) async fn browse(
             &[&tenant, &companies, &pattern, &limit, &offset],
         )
         .await?;
-    let mut goods = Vec::with_capacity(rows.len());
-    for row in &rows {
-        goods.push(from_row(row)?);
-    }
-    let ids: Vec<i64> = goods.iter().map(|row| row.id).collect();
-    if !ids.is_empty() {
-        let lines = client
-            .query(
-                &format!(
-                    "SELECT return_id,{LINE_COLUMNS} FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND return_id = ANY($2) ORDER BY return_id, id"
-                ),
-                &[&tenant, &ids],
-            )
-            .await?;
-        for row in &lines {
-            let return_id: i64 = row.try_get(0)?;
-            let line = GoodsReturnLine {
-                id: row.try_get(1)?,
-                order_line_id: row.try_get(2)?,
-                description: row.try_get(3)?,
-                quantity: row.try_get(4)?,
-                unit_price: row.try_get(5)?,
-            };
-            if let Some(one) = goods.iter_mut().find(|one| one.id == return_id) {
-                one.lines.push(line);
-            }
-        }
-    }
+    let mut goods = rows.iter().map(from_row).collect::<Result<Vec<_>>>()?;
+    attach_lines(client, tenant, &mut goods).await?;
     Ok(crate::ListPage { rows: goods, total })
 }
 

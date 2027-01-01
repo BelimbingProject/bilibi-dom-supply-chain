@@ -1,10 +1,12 @@
 //! Running-stack S5 walkthrough, not unit tests. Business records use public
 //! facades; SQL inspects evidence and probes refusals in this disposable DB.
-use super::{decimal, order_line, saved, show, supplier, ARCHIVED, COMPANY};
+use super::{decimal, order_line, saved, show, supplier, ARCHIVED, COMPANY, OTHER_COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
-use bilibi_supply_chain_purchasing::{self as buying, NewOrder, Order, OrderStatus, Purchasing};
+use bilibi_supply_chain_purchasing::{
+    self as buying, ListBrowse, NewOrder, Order, OrderStatus, Purchasing,
+};
 use bilibi_supply_chain_receiving::{
     self as receiving, NewReceipt, NewReceiptLine, Outcome, PostingQuery, ReceiptChanges,
     ReceiptQuery, ReceiptStatus, Receiving, Reversal,
@@ -103,6 +105,80 @@ async fn sent(
         "S5 send order",
         p.send_order(db, manager, COMPANY, order.id).await,
     ))
+}
+async fn sent_in_company(
+    db: &mut bilibi_database::Db,
+    p: &Purchasing,
+    manager: &Scope,
+    company: i64,
+    supplier: i64,
+    description: &str,
+) -> Result<Order> {
+    let order = saved(show(
+        "S5 second-company draft order",
+        p.create_order(
+            db,
+            manager,
+            company,
+            &NewOrder {
+                supplier_id: Some(supplier),
+                currency_code: "MYR".into(),
+                lines: vec![order_line(description, "10", "unit", "2.75", None)],
+                ..NewOrder::default()
+            },
+        )
+        .await,
+    ))?;
+    saved(show(
+        "S5 second-company confirm order",
+        p.submit_order(db, manager, company, order.id).await,
+    ))?;
+    saved(show(
+        "S5 second-company send order",
+        p.send_order(db, manager, company, order.id).await,
+    ))
+}
+async fn verify_company_lines(
+    db: &bilibi_database::Db,
+    tenant: i64,
+    receipts: &[receiving::Receipt],
+    other_company: i64,
+    other_description: &str,
+) -> Result<bool> {
+    let client = db.get().await?;
+    let mut saw_first = false;
+    let mut saw_second = false;
+    let mut lines_checked = 0usize;
+    let mut ok = true;
+    for one in receipts {
+        let expected: Vec<i64> = client
+            .query(
+                "SELECT id FROM supply_chain_receiving_receipt_lines WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 ORDER BY line_number",
+                &[&tenant, &one.company_id, &one.id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let actual: Vec<i64> = one.lines.iter().map(|line| line.id).collect();
+        ok &= actual == expected;
+        lines_checked += actual.len();
+        if one.company_id == other_company {
+            saw_second = true;
+            ok &= !one.lines.is_empty()
+                && one
+                    .lines
+                    .iter()
+                    .all(|line| line.description == other_description);
+        } else {
+            saw_first = true;
+            ok &= one
+                .lines
+                .iter()
+                .all(|line| line.description != other_description);
+        }
+    }
+    Ok(ok && saw_first && saw_second && lines_checked >= 2)
 }
 async fn quantity(
     db: &bilibi_database::Db,
@@ -953,5 +1029,92 @@ pub(super) async fn run(
     println!(
         "S5 Receiving walkthrough completed: lifecycle, tolerance, concurrency, permissions, atomic rollback, retention, summaries, cursor and outbox verified."
     );
+    Ok(())
+}
+
+/// A list over two companies keeps every receipt's lines, in line order.
+pub(super) async fn run_two_company_list(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+) -> Result<()> {
+    let r = services.get::<Receiving>(receiving::SERVICE)?;
+    let p = services.get::<Purchasing>(buying::SERVICE)?;
+    let other_supplier = saved(show(
+        "S5 second-company supplier",
+        p.create_supplier(
+            db,
+            manager,
+            OTHER_COMPANY,
+            &supplier("RECEIPTS2", "Second receipt supplier"),
+        )
+        .await,
+    ))?;
+    let other_order = sent_in_company(
+        db,
+        &p,
+        manager,
+        OTHER_COMPANY,
+        other_supplier.id,
+        "Second company item",
+    )
+    .await?;
+    let other_draft = kept(
+        r.create_receipt(db, manager, OTHER_COMPANY, &receipt(&other_order, "2", "0"))
+            .await?,
+    )?;
+    check(
+        other_draft.company_id == OTHER_COMPANY && other_draft.lines.len() == 1,
+        "second company draft keeps its own company and line",
+    )?;
+    let listed = r
+        .list_receipts_in(
+            db,
+            manager,
+            &[COMPANY, OTHER_COMPANY],
+            ReceiptQuery {
+                limit: 100,
+                ..ReceiptQuery::default()
+            },
+        )
+        .await?;
+    check(
+        verify_company_lines(
+            db,
+            manager.tenant(),
+            &listed,
+            OTHER_COMPANY,
+            "Second company item",
+        )
+        .await?,
+        "multi-company receipt list keeps each company's lines separate",
+    )?;
+    let browsed = r
+        .browse_receipts(
+            db,
+            manager,
+            &[COMPANY, OTHER_COMPANY],
+            None,
+            &ListBrowse {
+                search: String::new(),
+                sort: String::new(),
+                descending: false,
+                offset: 0,
+                limit: 100,
+            },
+        )
+        .await?
+        .rows;
+    check(
+        verify_company_lines(
+            db,
+            manager.tenant(),
+            &browsed,
+            OTHER_COMPANY,
+            "Second company item",
+        )
+        .await?,
+        "multi-company receipt page keeps each company's lines separate",
+    )?;
     Ok(())
 }
