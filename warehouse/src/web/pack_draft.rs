@@ -569,6 +569,8 @@ impl PackDraft {
                             "gross_weight" | "net_weight" | "length" | "width" | "height"
                         ) {
                             f = f.attr("inputmode", "decimal");
+                        } else if name == "notes" {
+                            f = f.wrapper_class("sm:col-span-2");
                         }
                         render(&f)
                     }

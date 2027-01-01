@@ -145,7 +145,7 @@ fn item_choice(code: &str, name: &str) -> Choice {
     let code = code.trim();
     let name = name.trim();
     if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
-        Choice::new(name, code).detail(code)
+        Choice::new(format!("{code} — {name}"), code)
     } else {
         Choice::new(code, code)
     }

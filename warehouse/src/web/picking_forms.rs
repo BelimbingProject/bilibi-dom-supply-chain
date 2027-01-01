@@ -175,7 +175,6 @@ pub(super) fn build_picking_header_fields(
         name: "warehouse_location_code",
         label: "Warehouse location",
         value: &val("warehouse_location_code"),
-        placeholder: "MAIN-WH",
         required: true,
         allow_custom: true,
         custom_label: "Use location",
@@ -188,15 +187,13 @@ pub(super) fn build_picking_header_fields(
             &Field::in_form(form_name, "sales_order_number")
                 .id(format!("{prefix}-sales-order-number"))
                 .label("Sales order ref")
-                .value(val("sales_order_number"))
-                .placeholder("SO-1001"),
+                .value(val("sales_order_number")),
         )?);
         fields.push(render(
             &Field::in_form(form_name, "customer_code")
                 .id(format!("{prefix}-customer-code"))
                 .label("Customer code")
-                .value(val("customer_code"))
-                .placeholder("CUST-01"),
+                .value(val("customer_code")),
         )?);
     }
     fields.push(render(
@@ -235,7 +232,6 @@ pub(super) fn build_pick_line_rows(
             name: &format!("line_{i}_item_ref"),
             label: "Item reference",
             value: &line.item_ref,
-            placeholder: "SKU-001",
             required: true,
             allow_custom: allow_custom_catalog,
             custom_label: "Use item",
@@ -254,7 +250,6 @@ pub(super) fn build_pick_line_rows(
             name: &format!("line_{i}_unit"),
             label: "Unit",
             value: &line.unit,
-            placeholder: "pcs",
             required: true,
             allow_custom: allow_custom_catalog,
             custom_label: "Use unit",
@@ -267,7 +262,6 @@ pub(super) fn build_pick_line_rows(
             name: &format!("line_{i}_bin_code"),
             label: "Bin",
             value: &line.bin_code,
-            placeholder: "A-01",
             required: false,
             allow_custom: true,
             custom_label: "Use bin",
@@ -279,7 +273,6 @@ pub(super) fn build_pick_line_rows(
                 .id(format!("{prefix}-seq-{i}"))
                 .label("Seq")
                 .value(&line.pick_sequence)
-                .placeholder("1")
                 .attr("inputmode", "numeric"),
         )?;
         let quantity = render(
@@ -288,7 +281,6 @@ pub(super) fn build_pick_line_rows(
                 .label("Qty")
                 .value(&line.quantity)
                 .required()
-                .placeholder("10")
                 .attr("inputmode", "decimal"),
         )?;
         let remove = if lines.len() > 1 {

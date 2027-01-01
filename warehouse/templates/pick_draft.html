@@ -29,10 +29,23 @@
 {% endif %}
 {% if let Some(message) = group.problem %}<p role="alert" class="text-sm text-danger">{{ message }}</p>{% endif %}
 {% for lot in group.lots %}
-<div id="pick-lot-{{ lot.key }}" class="grid gap-3 {% if group.lots.len() > 1 %}sm:grid-cols-3{% else %}sm:grid-cols-2{% endif %}">
-{{ lot.code }}{{ lot.quantity }}
-{% if group.lots.len() > 1 %}<div class="flex items-center">{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}</div>{% endif %}
+{% if group.lots.len() > 1 %}
+{% call ui::card(id="pick-lot-{}"|format(lot.key)) %}
+<div class="space-y-2">
+<div class="flex items-center justify-between gap-2">
+<p class="text-xs font-medium text-ink-muted">Lot split {{ loop.index }}</p>
+{% call ui::button(id="remove-pick-row-{}"|format(lot.key), button_type="button", event="remove_pick_row", data_key=lot.key.to_string()) %}Remove{% endcall %}
 </div>
+<div class="grid gap-2 sm:grid-cols-2">
+{{ lot.code }}{{ lot.quantity }}
+</div>
+</div>
+{% endcall %}
+{% else %}
+<div id="pick-lot-{{ lot.key }}" class="grid gap-2 sm:grid-cols-2">
+{{ lot.code }}{{ lot.quantity }}
+</div>
+{% endif %}
 {% endfor %}
 {% if group.can_pick %}
 {% call ui::button(id="add-pick-row-{}"|format(line.id), button_type="button", event="add_pick_row", data_key=line.id.to_string()) %}Add lot split{% endcall %}

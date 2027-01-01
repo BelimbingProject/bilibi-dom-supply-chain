@@ -77,7 +77,6 @@ impl PendingSalesOrderPick {
             name: "warehouse_location_code",
             label: "Warehouse location",
             value: &self.location_code,
-            placeholder: "MAIN-WH",
             required: true,
             allow_custom: true,
             custom_label: "Use location",
