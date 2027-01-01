@@ -206,8 +206,8 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
 fn total(o: &Order) -> String {
     format!(
         "{} {}",
-        bilibi_locale::money(o.total, o.minor_units),
-        o.currency_code
+        o.currency_code,
+        bilibi_locale::money(o.total, o.minor_units)
     )
 }
 

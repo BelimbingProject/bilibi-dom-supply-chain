@@ -319,8 +319,8 @@ pub(crate) async fn ask_for_confirmation(
     let detail = format!(
         "{} · {} {}",
         supplier.name,
-        bilibi_locale::money(order.total, order.minor_units),
-        order.currency_code
+        order.currency_code,
+        bilibi_locale::money(order.total, order.minor_units)
     );
     let notice = Document::order(order).notice("needs confirmation", &scope.user_name, &detail);
     services

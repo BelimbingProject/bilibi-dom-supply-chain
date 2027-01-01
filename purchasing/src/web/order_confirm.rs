@@ -15,8 +15,8 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
     let subject = format!("purchase order #{}", order.order_number);
     let total = format!(
         "{} {}",
-        bilibi_locale::money(order.total, order.minor_units),
         order.currency_code,
+        bilibi_locale::money(order.total, order.minor_units),
     );
     let (consequence, detail, confirm, working) = match action {
         Action::Submit {

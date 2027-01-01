@@ -215,7 +215,7 @@ impl ReturnPage {
         if self.currency_code.is_empty() {
             amount
         } else {
-            format!("{amount} {}", self.currency_code)
+            format!("{} {amount}", self.currency_code)
         }
     }
 

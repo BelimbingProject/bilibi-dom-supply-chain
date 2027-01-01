@@ -141,7 +141,6 @@ pub(super) struct OrderPage {
     amendment: Option<super::order_amend::Editor>,
     flash: Flash,
     lines: Grid,
-    history: Grid,
     amendments: Grid,
     display: DisplayContext,
     today: jiff::civil::Date,
@@ -189,20 +188,6 @@ impl OrderPage {
                     ("confirmed_on", "Confirmed"),
                 ],
                 &["quantity", "price", "tax", "total", "received"],
-                query,
-            )?,
-            history: Grid::new(
-                "order-events",
-                "history_grid",
-                "history",
-                &[
-                    ("at", "When"),
-                    ("status", "Status"),
-                    ("from", "From"),
-                    ("actor", "By"),
-                    ("reason", "Reason"),
-                ],
-                &[],
                 query,
             )?,
             amendments: Grid::new(
@@ -339,7 +324,6 @@ impl OrderPage {
                 );
             self.actors = self.core.resolve_users(db, scope, ids).await?;
             self.lines.columns.load(&o.lines, |l| l.id.to_string());
-            self.history.columns.load(&o.events, |e| e.id.to_string());
             self.amendments
                 .columns
                 .load(&o.amendments, |a| a.id.to_string());
@@ -385,7 +369,6 @@ impl OrderPage {
                 return Ok(true);
             }
             "lines_grid" => self.lines.event(payload)?,
-            "history_grid" => self.history.event(payload)?,
             "amendments_grid" => self.amendments.event(payload)?,
             "clear-flash" => {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
@@ -683,7 +666,7 @@ impl OrderPage {
             view.facts = self.facts(o)?;
             view.lines = self.lines_table(o)?;
             view.actions = self.actions(o)?;
-            view.history = self.history_table(o)?;
+            view.history = self.history_timeline(o)?;
             view.amendments = self.amendments_table(o)?;
             view.dialog = match self.pending.as_ref() {
                 Some(Pending {
@@ -703,7 +686,7 @@ impl LiveState<Scope, Error> for OrderPage {
             let changed = match request.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(q) => {
-                    for grid in [&mut self.lines, &mut self.history, &mut self.amendments] {
+                    for grid in [&mut self.lines, &mut self.amendments] {
                         grid.list = ListState::parse(q, Arc::new(grid.list.spec().clone()))
                             .map_err(|_| Error::Internal)?;
                     }
@@ -728,7 +711,6 @@ impl LiveState<Scope, Error> for OrderPage {
             };
             self.load(request.db, request.scope, changed).await?;
             let mut query = self.lines.list.to_params();
-            query.extend(self.history.list.to_params());
             query.extend(self.amendments.list.to_params());
             Ok(LiveBody {
                 html: self.render()?,
