@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) mod lines;
 
-/// Capability holders read at a time.
+/// Capability holders or roles read at a time.
 const PAGE: i64 = 100;
 
 struct Bound {
@@ -130,9 +130,9 @@ pub(crate) async fn refused(
         .await
 }
 
-/// Everyone who may hold `capability` in `company`, unproven. The holder read
-/// sees company roles of the actor's desk only, so the company's desks and
-/// the holders of every staff role that grants it are read beside it.
+/// Candidates for `capability` in `company`. Survey staff roles across all
+/// pages to include people who work there through All desks, even when
+/// the actor is working elsewhere.
 async fn candidates(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -158,24 +158,34 @@ async fn candidates(
         };
         after = next;
     }
-    let roles: Vec<i64> = bilibi_authz::staff_roles(tx.sql(), scope)
-        .await?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
     let owners: Vec<i64> = bilibi_company::list_tenant_company_ids(tx.sql(), scope)
         .await?
         .into_iter()
         .map(|id| id.get())
         .collect();
-    for (role, (grant_all, granted)) in
-        bilibi_authz::roles::grants_of(tx.sql(), scope, &roles).await?
-    {
-        if grant_all || granted.iter().any(|(key, _)| key == capability) {
-            if let Some(details) = bilibi_authz::roles::get(tx.sql(), scope, &owners, role).await? {
-                people.extend(details.principals);
+    let mut after = 0;
+    loop {
+        let page = bilibi_authz::role_page(tx.sql(), scope, after, PAGE).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        let ids: Vec<_> = page.iter().map(|role| role.id).collect();
+        let roles = bilibi_authz::filter_staff_role_ids(tx.sql(), scope, &ids).await?;
+        for (role, (grant_all, granted)) in
+            bilibi_authz::roles::grants_of(tx.sql(), scope, &roles).await?
+        {
+            if grant_all || granted.iter().any(|(key, _)| key == capability) {
+                if let Some(details) =
+                    bilibi_authz::roles::get(tx.sql(), scope, &owners, role).await?
+                {
+                    people.extend(details.principals);
+                }
             }
         }
+        if page.len() < PAGE as usize {
+            break;
+        }
+        after = last.id;
     }
     people.sort_unstable();
     people.dedup();
