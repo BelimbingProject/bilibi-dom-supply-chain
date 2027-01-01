@@ -1,8 +1,8 @@
 //! One purchase request at `/supply-chain/purchase-requests/{id}`. The list
 //! stays the only menu item; this page is where search, the list and a
 //! notification open a request, so it offers the same
-//! actions as the list's row (`request_actions.rs`). The page contract is
-//! `README.md`.
+//! actions as the list's action modal (`request_actions.rs`). The page
+//! contract is `README.md`.
 use super::attachments::{self, uploads, UPLOAD_FILES};
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;
@@ -113,6 +113,8 @@ impl RequestPage {
                 .core
                 .resolve_users(db, scope, people.into_iter().flatten())
                 .await?;
+        } else {
+            self.actions.prune(&[]);
         }
         self.actions
             .fill_currencies(db, scope, self.request.as_slice(), &self.suppliers)
@@ -323,10 +325,17 @@ impl RequestPage {
             facts,
             lines,
             attachments,
-            actions: self.actions.controls(request, &self.suppliers, true)?,
+            actions: self
+                .actions
+                .controls(request, &self.suppliers, true, false)?,
             dialog: match &self.editing {
                 Some(draft) => draft.render(&self.flash, None)?,
-                None => self.actions.dialog(std::slice::from_ref(request))?,
+                None => self.actions.dialog(
+                    std::slice::from_ref(request),
+                    &self.suppliers,
+                    &self.flash,
+                    false,
+                )?,
             },
             missing,
         }

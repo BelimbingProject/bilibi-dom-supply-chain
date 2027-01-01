@@ -1,8 +1,9 @@
 //! `/supply-chain/purchase-requests` (Bilimbi
 //! `Purchasing.Web.RequestsLive`): the company's purchase requests by status
-//! tab in a FlexTable, the draft form with its line editor, and per row the
-//! actions its status allows: confirm or send for approval, cancel, and create
-//! a draft order from an approved request. Viewing needs
+//! tab in a FlexTable, the draft form with its line editor, and per row a
+//! single action (either the pending Workflow approval link or a trigger
+//! opening the request action modal to confirm or send for approval, cancel,
+//! or draft an order from an approved request). Viewing needs
 //! `supply-chain.purchasing.requests.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
 //! shared operation checks it once more. Confirming, sending for approval and
@@ -23,8 +24,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::ParamNames,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, Button, ColumnsOutcome, EmptyState, Filter, FlashMap, FlexRow, Html,
-    ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs, Uploads,
+    params, Badge, BuiltinColumn, Button, ColumnsOutcome, EmptyState, Filter, FlashMap, FlexRow,
+    Html, ListColumns, ListSpec, ListState, RowMode, SortDir, Tab, Tabs, Uploads,
 };
 use serde_json::Value;
 use std::{
@@ -115,21 +116,20 @@ impl Requests {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
-        let columns = ListColumns::mount(
-            "requests-table",
-            columns(
-                &[
-                    ("company", "Company"),
-                    ("number", "Number"),
-                    ("title", "Title"),
-                    ("lines", "Lines"),
-                    ("needed_by", "Needed by"),
-                    ("status", "Status"),
-                ],
-                &[],
-            ),
-        )
-        .map_err(|_| Error::Internal)?;
+        let mut table_columns = columns(
+            &[
+                ("company", "Company"),
+                ("number", "Number"),
+                ("title", "Title"),
+                ("lines", "Lines"),
+                ("needed_by", "Needed by"),
+                ("status", "Status"),
+            ],
+            &[],
+        );
+        table_columns.push(BuiltinColumn::new("orders", "Orders"));
+        let columns =
+            ListColumns::mount("requests-table", table_columns).map_err(|_| Error::Internal)?;
         Ok(Self {
             core,
             framed,
@@ -258,10 +258,12 @@ impl Requests {
                     if !self.list.next_sort(&column) {
                         return Err(Error::Invalid);
                     }
+                    self.actions.close_actions();
                     self.rows_changed = true;
                 }
             }
             "page" => {
+                self.actions.close_actions();
                 self.list
                     .put_page(payload.get("page").and_then(Value::as_str));
             }
@@ -270,6 +272,7 @@ impl Requests {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
             "filters" => {
+                self.actions.close_actions();
                 let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 if let Some(value) = posted.get("company") {
@@ -288,10 +291,24 @@ impl Requests {
                     self.flash.forbidden("work on purchase requests");
                 } else {
                     self.creating = kind == "open_request";
-                    if !self.creating {
+                    if self.creating {
+                        self.actions.close_actions();
+                    } else {
                         let _ = self.uploads.consume(UPLOAD_FILES);
                     }
                 }
+            }
+            "open_actions" => {
+                self.creating = false;
+                self.flash = Flash::default();
+                self.actions
+                    .open_actions(db, scope, payload, &self.requests, &mut self.flash)
+                    .await?;
+            }
+            "close_actions" => {
+                self.rows_changed = false;
+                self.flash = Flash::default();
+                self.actions.close_actions();
             }
             "dismiss" => {
                 self.rows_changed = false;
@@ -465,7 +482,12 @@ impl Requests {
             company_filter,
             tabs: self.tabs()?,
             requests: self.table()?,
-            dialog: self.actions.dialog(&self.requests)?,
+            dialog: self.actions.dialog(
+                &self.requests,
+                &self.suppliers,
+                &self.flash,
+                self.framed,
+            )?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -540,8 +562,9 @@ impl Requests {
                         super::request::status_kind(request.status),
                         &super::request::status_label(request.status.as_str()),
                     ))?,
-                );
-            row.actions = self.actions.controls(request, &self.suppliers, false)?;
+                )
+                .slot("orders", self.actions.orders_cell(request, self.framed)?);
+            row.actions = self.actions.row_action(request)?;
             any_actions |= !row.actions.is_empty();
             rows.push(row);
         }
@@ -568,8 +591,8 @@ impl Requests {
             &self.columns,
             &self.list,
             rows,
-            any_actions || self.can_manage,
-            &["number", "status", "title"],
+            any_actions,
+            &["number", "status", "title", "needed_by", "orders"],
             self.total,
             EmptyState::missing(
                 if searching {
@@ -596,7 +619,7 @@ impl LiveState<Scope, Error> for Requests {
                     // Bilimbi's `handle_params`: another tab drops a held action.
                     self.company_query = values.get("company").cloned();
                     self.list = parse(values)?;
-                    self.actions.dismiss();
+                    self.actions.close_actions();
                 }
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)

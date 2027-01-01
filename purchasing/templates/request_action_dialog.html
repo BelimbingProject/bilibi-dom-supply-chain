@@ -1,0 +1,5 @@
+{#- One purchase request's action modal on the Purchase requests list. -#}
+{%- import "dialog.html" as dialog -%}
+{% call dialog::modal(id="request-action-dialog", title=title, description=description, close_icon=true, cancel_event="close_actions", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Narrow) %}
+{{ controls }}
+{% endcall %}
