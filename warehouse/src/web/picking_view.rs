@@ -368,16 +368,12 @@ pub(super) fn render_picking_lists_table(
     render(&table)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_detail_tables(
     display: &DisplayContext,
     list: &PickingList,
     packings: &[PackingList],
     users: &HashMap<i64, String>,
-    lines_grid: &Grid,
-    allocs_grid: &Grid,
-    packings_grid: &Grid,
-    history_grid: &Grid,
+    [lines_grid, allocs_grid, packings_grid, history_grid]: [&Grid; 4],
 ) -> Result<(Html, Html, Html, Html)> {
     let compact_lines = lines_grid.columns.mode() == RowMode::Compact;
     fn item_sort(l: &PickingListLine) -> &str {

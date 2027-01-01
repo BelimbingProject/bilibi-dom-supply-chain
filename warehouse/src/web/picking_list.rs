@@ -423,16 +423,14 @@ impl PickingListPage {
             "change picking lists",
         )?;
 
-        let (lines_table, allocations_table, packings_table, history_table) = render_detail_tables(
-            &self.display,
-            list,
-            &self.packings,
-            &self.users,
+        let grids = [
             &self.lines_grid,
             &self.allocs_grid,
             &self.packings_grid,
             &self.history_grid,
-        )?;
+        ];
+        let (lines_table, allocations_table, packings_table, history_table) =
+            render_detail_tables(&self.display, list, &self.packings, &self.users, grids)?;
 
         let (edit_fields, edit_notes) =
             build_picking_header_fields("edit", "pick-edit", &self.edit_form, false);
