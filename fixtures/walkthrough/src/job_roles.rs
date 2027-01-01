@@ -792,6 +792,7 @@ async fn ask_to_confirm(db: &mut Db, ctx: &WalkthroughContext, order: &buy::Orde
         })
         .await?
         .ok_or(Error::Internal)?;
+    let approvers = crate::order_approvers::OrderApprovers::add(&**db.get().await?).await?;
     let submit = json!({"type":"transition","action":"submit"});
     let mut counts = Vec::new();
     for event in [
@@ -830,6 +831,11 @@ async fn ask_to_confirm(db: &mut Db, ctx: &WalkthroughContext, order: &buy::Orde
     }
     assert!(counts[1] > counts[0]);
     assert_eq!(counts[1], counts[2]);
+    assert!(
+        approvers
+            .only_here(&**db.get().await?, "needs confirmation")
+            .await?
+    );
     let p = ctx.services.get::<buy::Purchasing>(buy::SERVICE)?;
     let asked = p
         .get_order(db, &buyer, COMPANY, order.id)

@@ -557,6 +557,7 @@ pub async fn run(
     )?;
 
     println!("portal proof: forwarder and freight bill lifecycle");
+    let approvers = crate::order_approvers::OrderApprovers::add(client).await?;
     let forwarder = match purchasing
         .create_forwarder(
             db,
@@ -719,6 +720,10 @@ pub async fn run(
             Outcome::Saved(bill) if bill.notes.as_deref() == Some("Sent with bill")
         ),
         "the forwarder submits its bill",
+    )?;
+    check(
+        approvers.only_here(client, "Freight bill ").await?,
+        "a submitted freight bill goes to order approvers of the buying company",
     )?;
     check(
         matches!(
@@ -957,6 +962,10 @@ pub async fn run(
         line.id,
     )
     .await?;
+    check(
+        approvers.only_here(client, "Delivery notice ").await?,
+        "a submitted delivery notice goes to order approvers of the buying company",
+    )?;
 
     let Outcome::Saved(draft) = purchasing
         .portal_create_notice(

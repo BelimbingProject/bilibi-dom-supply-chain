@@ -182,8 +182,8 @@ async fn candidates(
     Ok(people)
 }
 
-/// The live staff who hold `capability` and [`VIEW`] in `company`, at most
-/// [`MAX_RECIPIENTS`].
+/// The live staff who hold `capability` and [`VIEW`] in `company` and have it
+/// in their reach, at most [`MAX_RECIPIENTS`].
 pub(crate) async fn approvers(
     authentication: &Authentication,
     tx: &MutationTransaction<'_>,
@@ -240,8 +240,7 @@ async fn holders(
                 && (!with_view || effective.allowed.contains(VIEW))
                 && (capability != crate::CONFIRM_DIRECT
                     || effective.allowed.contains(crate::MANAGE_ORDERS))
-                && (capability != crate::RECEIVE_ORDERS
-                    || reaches(authentication, tx, scope, company, account).await?)
+                && reaches(authentication, tx, scope, company, account, capability).await?
             {
                 people.push(account);
                 if people.len() == MAX_RECIPIENTS {
@@ -253,14 +252,15 @@ async fn holders(
     Ok(people)
 }
 
-/// Whether `account` can receive for `company`, proved as the notice page
-/// proves its reader.
+/// Whether `account` can use `capability` for `company`, proved as the
+/// record's page proves its reader.
 async fn reaches(
     authentication: &Authentication,
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
     account: i64,
+    capability: &str,
 ) -> Result<bool> {
     let other = match authentication
         .authenticate(tx.sql(), scope.tenant(), account, String::new())
@@ -270,9 +270,7 @@ async fn reaches(
         Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
-    match bilibi_company::authorize_work_target(tx.sql(), &other, company, crate::RECEIVE_ORDERS)
-        .await
-    {
+    match bilibi_company::authorize_work_target(tx.sql(), &other, company, capability).await {
         Ok(_) => Ok(true),
         Err(Error::Forbidden | Error::NotFound) => Ok(false),
         Err(error) => Err(error),
