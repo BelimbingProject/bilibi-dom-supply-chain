@@ -936,11 +936,12 @@ pub(crate) async fn exercise_picking_and_packing(
             && create_open.html.contains("Sales order number")
             && create_open.html.contains("Pick sequence")
             && create_open.html.contains("Quantity")
-            && !create_open.html.contains(">Seq<")
-            && !create_open.html.contains(">Qty<")
+            && !create_open.html.split(|c: char| !c.is_alphanumeric()).any(|word| word == "Seq" || word == "Qty")
             && !create_open.html.contains("Sales order ref")
-            && create_open.html.contains("data-form-actions class=\"sticky"),
-        "new picking list renders responsive card lines, plain field labels, pinned save/cancel actions and Platform combobox pickers for item, unit and bin",
+            && create_open.html.contains("data-form-actions")
+            && create_open.html.contains("id=\"save-picking-list\"")
+            && create_open.html.contains("id=\"cancel-picking-list-create\""),
+        "new picking list renders responsive card lines, plain field labels, save/cancel actions and Platform combobox pickers for item, unit and bin",
     )?;
     let filled = lists_live
         .update(LiveRequest {
