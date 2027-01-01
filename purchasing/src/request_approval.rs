@@ -453,7 +453,7 @@ fn build_subject(
     summary.push(ApprovalSummary {
         label: "Amount".into(),
         value: format!(
-            "{} {currency}",
+            "{currency} {}",
             bilibi_locale::money(total, request.minor_units)
         ),
     });

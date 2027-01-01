@@ -154,8 +154,9 @@ pub(crate) fn figures_valid(order: &Order) -> bool {
 pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
     use std::fmt::Write;
     let sums = figures(o).ok_or(Refusal::EmailTotals)?;
-    let money = |amount| bilibi_locale::money(amount, o.minor_units);
-    let mut text = format!("Purchase order #{} · {}\n", o.order_number, o.currency_code);
+    let currency = o.currency_code.as_str();
+    let money = |amount| format!("{currency} {}", bilibi_locale::money(amount, o.minor_units));
+    let mut text = format!("Purchase order #{} · {currency}\n", o.order_number);
     if o.amendment_count > 0 {
         let _ = writeln!(text, "Amendment {}", o.amendment_count);
     }
@@ -169,6 +170,10 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
         let _ = writeln!(text, "Expected delivery: {date}");
     }
     for l in &o.lines {
+        let unit_price = format!(
+            "{currency} {}",
+            bilibi_locale::unit_price(l.unit_price, o.minor_units)
+        );
         let _ = writeln!(
             text,
             "\n{}. {}\n{} {} × {} = {}\nTax: {}",
@@ -176,7 +181,7 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
             l.description,
             l.quantity.normalize(),
             l.unit,
-            bilibi_locale::unit_price(l.unit_price, o.minor_units),
+            unit_price,
             money(l.line_total),
             money(l.tax_amount)
         );
@@ -206,8 +211,8 @@ pub(crate) fn details(o: &Order) -> std::result::Result<String, Refusal> {
 fn total(o: &Order) -> String {
     format!(
         "{} {}",
-        bilibi_locale::money(o.total, o.minor_units),
-        o.currency_code
+        o.currency_code,
+        bilibi_locale::money(o.total, o.minor_units)
     )
 }
 

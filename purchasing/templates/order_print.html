@@ -2,11 +2,14 @@
 <div data-shared-ui>
 {% call ui::page(id="order-print-preview",variant=bilibi_ui::PageVariant::Detail) %}
 <div class="mx-auto max-w-3xl ui-wide-stack">
-<div data-print-hide class="flex flex-wrap items-center gap-2">
-<span data-print-button>{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary,button_type="button") %}Print{% endcall %}</span>
-{% call ui::button(event="close_print") %}Close preview{% endcall %}
+<div data-print-hide class="mb-2 flex flex-wrap items-center justify-between gap-2">
+<span class="text-xs text-ink-muted">Print preview</span>
+<div class="flex flex-wrap items-center gap-1.5">
+<button type="button" data-print-button class="ui-touch-target inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-action px-3 text-xs font-medium text-action-ink hover:opacity-90">Print</button>
+{% call ui::button(event="close_print", class="ui-touch-target") %}Close preview{% endcall %}
 </div>
-<article data-print-sheet class="ui-wide-stack rounded-md border border-line bg-white p-2">
+</div>
+<article data-print-sheet class="ui-wide-stack rounded-md border border-line bg-white p-2 shadow-sm">
 <h2 class="text-lg font-semibold">{{ buyer }}</h2>
 <p>Supplier: {{ supplier }}</p>
 <p>Status: {{ status }}</p>

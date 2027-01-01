@@ -156,11 +156,11 @@ pub(super) async fn run(
     .await?;
     check(
         approved.lines[0].price_agreement_id.is_some()
-            && html.contains(">55.66<")
-            && html.contains(">0.45<")
-            && html.contains("56.11 MYR")
-            && html.contains("3.34 MYR")
-            && html.contains("59.45 MYR"),
+            && html.contains(">MYR 55.66<")
+            && html.contains(">MYR 0.45<")
+            && html.contains("MYR 56.11")
+            && html.contains("MYR 3.34")
+            && html.contains("MYR 59.45"),
         "order page shows discounted lines of 55.66 and 0.45, tax of 3.34 and a total of 59.45",
     )?;
     check(

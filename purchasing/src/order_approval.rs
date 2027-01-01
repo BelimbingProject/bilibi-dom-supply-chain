@@ -496,8 +496,8 @@ fn build_subject(
         label: "Amount".into(),
         value: format!(
             "{} {}",
-            bilibi_locale::money(order.total, order.minor_units),
             order.currency_code,
+            bilibi_locale::money(order.total, order.minor_units),
         ),
     });
     for (label, value) in [

@@ -82,14 +82,14 @@ fn comparison(line: &ComparedLine, earlier: Option<&EarlierPrice>) -> String {
         match line.unit_price {
             Some(price) if price == earlier.unit_price => " Same unit price as last time.".into(),
             Some(price) if price < earlier.unit_price => {
-                format!(" Down from {last} {currency}{each}.")
+                format!(" Down from {currency} {last}{each}.")
             }
-            Some(_) => format!(" Up from {last} {currency}{each}."),
-            None => format!(" Last unit price {last} {currency}{each}."),
+            Some(_) => format!(" Up from {currency} {last}{each}."),
+            None => format!(" Last unit price {currency} {last}{each}."),
         }
     } else {
         let each = priced(earlier.unit.trim());
-        format!(" Last time {last} {currency}{each}.")
+        format!(" Last time {currency} {last}{each}.")
     };
     if !earlier.same_supplier {
         let name = plain(earlier.supplier_name.trim());
@@ -120,9 +120,9 @@ fn line_value(line: &ComparedLine, earlier: Option<&HashMap<String, EarlierPrice
         let shown = bilibi_locale::unit_price(price, line.minor_units);
         let currency = line.currency.to_ascii_uppercase();
         if unit.is_empty() {
-            format!("{quantity} at {shown} {currency}")
+            format!("{quantity} at {currency} {shown}")
         } else {
-            format!("{quantity} {unit} at {shown} {currency} per {unit}")
+            format!("{quantity} {unit} at {currency} {shown} per {unit}")
         }
     } else if unit.is_empty() {
         quantity
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(facts[0].label, "Line 1");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 10 kg at 4.00 USD per kg. Down from 5.00 USD per kg."
+            "Hex bolt (BOLT). 10 kg at USD 4.00 per kg. Down from USD 5.00 per kg."
         );
     }
 
@@ -355,13 +355,13 @@ mod tests {
         let facts = line_facts(&same, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 10 kg at 5.00 USD per kg. Same unit price as last time."
+            "Hex bolt (BOLT). 10 kg at USD 5.00 per kg. Same unit price as last time."
         );
         let up = vec![line("Hex bolt", Some("BOLT"), "10", Some("8"))];
         let facts = line_facts(&up, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 10 kg at 8.00 USD per kg. Up from 5.00 USD per kg."
+            "Hex bolt (BOLT). 10 kg at USD 8.00 per kg. Up from USD 5.00 per kg."
         );
     }
 
@@ -376,7 +376,7 @@ mod tests {
         let facts = line_facts(&lines, Some(&earlier_prices), "order");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 2 kg at 4.00 USD per kg. Last time 3.00 EUR per box. Last supplier North Mill."
+            "Hex bolt (BOLT). 2 kg at USD 4.00 per kg. Last time EUR 3.00 per box. Last supplier North Mill."
         );
     }
 
@@ -390,7 +390,7 @@ mod tests {
         let facts = line_facts(&[jpy_line], Some(&earlier_usd), "order");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 10,000 kg at 500 JPY per kg. Last time 5.00 USD per kg."
+            "Hex bolt (BOLT). 10,000 kg at JPY 500 per kg. Last time USD 5.00 per kg."
         );
 
         let usd_line = line("Hex bolt", Some("BOLT"), "10", Some("5"));
@@ -399,7 +399,7 @@ mod tests {
         let facts = line_facts(&[usd_line], Some(&earlier_jpy), "order");
         assert_eq!(
             facts[0].value,
-            "Hex bolt (BOLT). 10 kg at 5.00 USD per kg. Last time 500 JPY per kg."
+            "Hex bolt (BOLT). 10 kg at USD 5.00 per kg. Last time JPY 500 per kg."
         );
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let lines = vec![line("Hex bolt", Some("BOLT"), "10", Some("4"))];
         let facts = line_facts(&lines, None, "request");
         assert_eq!(facts[0].label, "Line 1");
-        assert_eq!(facts[0].value, "Hex bolt (BOLT). 10 kg at 4.00 USD per kg.");
+        assert_eq!(facts[0].value, "Hex bolt (BOLT). 10 kg at USD 4.00 per kg.");
     }
 
     #[test]
@@ -416,7 +416,7 @@ mod tests {
         let lines = vec![line("Tape", None, "1", Some("2"))];
         let facts = line_facts(&lines, Some(&HashMap::new()), "order");
         assert_eq!(facts[0].label, "Line 1");
-        assert_eq!(facts[0].value, "Tape. 1 kg at 2.00 USD per kg.");
+        assert_eq!(facts[0].value, "Tape. 1 kg at USD 2.00 per kg.");
     }
 
     #[test]
@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(facts[0].label, "Line 1");
         assert_eq!(
             facts[0].value,
-            "Amount (AMT). 1 kg at 1.00 USD per kg. No earlier order."
+            "Amount (AMT). 1 kg at USD 1.00 per kg. No earlier order."
         );
     }
 }

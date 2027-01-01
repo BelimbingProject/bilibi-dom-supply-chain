@@ -1,7 +1,7 @@
 //! The detail facts, buttons and forms an order offers its reader.
 use super::super::lists::{sort, TwoLineCell};
 use super::super::order_panels::{ActionForm, Actions};
-use super::super::orders::{badge, label, supplier};
+use super::super::orders::{label, supplier};
 use super::super::render;
 use super::{Action, AmendmentCell, LineDescription, OrderPage};
 use crate::{Order, OrderStatus};
@@ -15,7 +15,7 @@ impl OrderPage {
     pub(super) fn facts(&self, o: &Order) -> Result<Html> {
         let money = |v| {
             let amount = bilibi_locale::money(v, o.minor_units);
-            format!("{amount} {}", o.currency_code)
+            format!("{} {amount}", o.currency_code)
         };
         let charges_line = if o.charges.is_empty() {
             "—".into()
@@ -444,7 +444,11 @@ impl OrderPage {
                     )
                     .slot(
                         "price",
-                        Html::text(&super::super::format_price(l.unit_price)),
+                        Html::text(&format!(
+                            "{} {}",
+                            o.currency_code,
+                            super::super::format_price(l.unit_price)
+                        )),
                     )
                     .slot(
                         "tax",
@@ -452,7 +456,11 @@ impl OrderPage {
                     )
                     .slot(
                         "total",
-                        Html::text(&bilibi_locale::money(l.line_total, o.minor_units)),
+                        Html::text(&format!(
+                            "{} {}",
+                            o.currency_code,
+                            bilibi_locale::money(l.line_total, o.minor_units)
+                        )),
                     )
                     .slot(
                         "received",
@@ -481,45 +489,60 @@ impl OrderPage {
         self.lines.table("Order lines", rows, empty)
     }
 
-    pub(super) fn history_table(&self, o: &Order) -> Result<Html> {
+    pub(super) fn history_timeline(&self, o: &Order) -> Result<Html> {
+        use bilibi_ui::history::{Change, Circle, Details, Event, History, Person};
         let actor = |u, imp| super::super::actor_label(&self.actors, u, imp);
-        let mut events: Vec<_> = o.events.iter().collect();
-        sort(&mut events, &self.history.list, |a, b, c| match c {
-            "status" => a.to_status.as_str().cmp(b.to_status.as_str()),
-            "from" => a
-                .from_status
-                .map(OrderStatus::as_str)
-                .cmp(&b.from_status.map(OrderStatus::as_str)),
-            "actor" => actor(a.actor_user_id, a.actor_impersonator_id)
-                .cmp(&actor(b.actor_user_id, b.actor_impersonator_id)),
-            "reason" => a.reason.cmp(&b.reason),
-            _ => a.occurred_at.cmp(&b.occurred_at),
-        });
-        let rows = events
-            .into_iter()
+        let events = o
+            .events
+            .iter()
             .map(|e| {
-                Ok(FlexRow::new(format!("order-event-{}", e.id))
-                    .slot(
-                        "at",
-                        self.instant(format!("order-event-at-{}", e.id), e.occurred_at)?,
-                    )
-                    .slot("status", badge(e.to_status)?)
-                    .slot(
-                        "from",
-                        Html::text(&e.from_status.map_or("—".into(), |s| label(s.as_str()))),
-                    )
-                    .slot(
-                        "actor",
-                        Html::text(&actor(e.actor_user_id, e.actor_impersonator_id)),
-                    )
-                    .slot("reason", Html::text(e.reason.as_deref().unwrap_or("—"))))
+                let at = jiff::Timestamp::try_from(e.occurred_at).map_err(|_| Error::Internal)?;
+                let status = label(e.to_status.as_str());
+                let mut event = Event::new(format!("order-event-{}", e.id), at, status.clone());
+                event.circle = match (e.from_status, e.to_status) {
+                    (None, _) => Circle::Created,
+                    (_, OrderStatus::Cancelled) => Circle::Rejected,
+                    (
+                        _,
+                        OrderStatus::Approved
+                        | OrderStatus::Sent
+                        | OrderStatus::PartiallyReceived
+                        | OrderStatus::Closed,
+                    ) => Circle::Done,
+                    _ => Circle::Neutral,
+                };
+                event.person = Person::named(actor(e.actor_user_id, e.actor_impersonator_id));
+                if let Some(from) = e.from_status {
+                    if from != e.to_status {
+                        event.changes.push(Change {
+                            field: "Status".into(),
+                            from: label(from.as_str()),
+                            to: status,
+                        });
+                    }
+                }
+                event.comment = e.reason.clone();
+                event.details = Some(Details {
+                    id: e.id.to_string(),
+                    facts: Vec::new(),
+                });
+                Ok(event)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.history.table(
+        let count = events.len();
+        History::new(
+            "order-events",
             "Status history",
-            rows,
-            EmptyState::missing("No status changes", "Status changes appear here."),
+            events,
+            &self.display.timezone,
+            self.display.mode.as_str(),
         )
+        .empty(EmptyState::missing(
+            "No status changes",
+            "Status changes appear here.",
+        ))
+        .expandable_card("order-history", "status change", count)
+        .map_err(|_| Error::Internal)
     }
 
     pub(super) fn amendments_table(&self, o: &Order) -> Result<Html> {

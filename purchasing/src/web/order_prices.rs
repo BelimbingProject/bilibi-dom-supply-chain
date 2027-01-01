@@ -39,11 +39,11 @@ pub(super) fn unit_price_guidance(
     if let Some(matched) = match_agreement(agreements, currency, item_ref, quantity, today) {
         let price = super::format_price(matched.unit_price);
         return (
-            Some(format!("Agreed: {price} {}", matched.currency_code)),
+            Some(format!("Agreed: {} {price}", matched.currency_code)),
             if entered.trim().is_empty() {
                 "Leave blank to use the agreed price.".into()
             } else {
-                format!("Agreed price: {price} {}", matched.currency_code)
+                format!("Agreed price: {} {price}", matched.currency_code)
             },
         );
     }

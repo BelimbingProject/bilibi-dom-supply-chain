@@ -168,8 +168,8 @@ pub(super) fn bill_cards(notice: &DeliveryNotice, can_approve: bool) -> Result<V
                     id: &format!("bill-amount-{}", bill.id),
                     value: Html::text(&format!(
                         "{} {}",
-                        bilibi_locale::money(bill.amount, bill.minor_units),
-                        bill.currency_code
+                        bill.currency_code,
+                        bilibi_locale::money(bill.amount, bill.minor_units)
                     )),
                 },
                 Fact {

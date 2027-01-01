@@ -464,8 +464,8 @@ fn build_subject(
     let total = return_total(goods, order.minor_units);
     let formatted_total = format!(
         "{} {}",
-        bilibi_locale::money(total, order.minor_units),
         order.currency_code,
+        bilibi_locale::money(total, order.minor_units),
     );
     let mut summary = vec![
         ApprovalSummary {

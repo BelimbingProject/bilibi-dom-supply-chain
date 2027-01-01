@@ -289,8 +289,8 @@ impl PortalPage {
                         "amount",
                         t(format!(
                             "{} {}",
-                            bilibi_locale::money(bill.amount, bill.minor_units),
-                            bill.currency_code
+                            bill.currency_code,
+                            bilibi_locale::money(bill.amount, bill.minor_units)
                         )),
                     )
                     .slot("status", freight_badge(bill.status)?))
