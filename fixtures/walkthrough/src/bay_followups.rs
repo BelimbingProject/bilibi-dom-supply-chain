@@ -228,7 +228,8 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
     let runner = tokio::spawn(async move { executor.run(shutdown).await });
 
     // --- 1. Short pick visibility (phone, history, follow-up) & explicit delivery draft matching ---
-    let order1 = create_confirmed_order(&plans, db, &ctx.manager, &browser, &wh, &worker, "64").await?;
+    let order1 =
+        create_confirmed_order(&plans, db, &ctx.manager, &browser, &wh, &worker, "64").await?;
     let draft_delivery_id = write_sales(
         &plans,
         db,
@@ -300,8 +301,15 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         "expected detailed pick/short history note, got: {event_note}"
     );
 
-    let (mut pkl_page, pkl_html) =
-        mount_page(&ctx, db, &ctx.manager, &login.token, "picking_list", Some(pkl1.id)).await?;
+    let (mut pkl_page, pkl_html) = mount_page(
+        &ctx,
+        db,
+        &ctx.manager,
+        &login.token,
+        "picking_list",
+        Some(pkl1.id),
+    )
+    .await?;
     assert!(
         pkl_html.contains("short-pick-summary")
             && pkl_html.contains("62 rolls picked · 2 rolls short")
@@ -436,7 +444,10 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         )
         .await?;
     assert!(
-        matches!(dup_match, Outcome::Refused(Refusal::DeliveryDraftAlreadyMatched { .. })),
+        matches!(
+            dup_match,
+            Outcome::Refused(Refusal::DeliveryDraftAlreadyMatched { .. })
+        ),
         "a second packing list must not match the same delivery draft"
     );
 
@@ -507,7 +518,8 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
     println!("Short pick summary, history and explicit delivery draft matching verified.");
 
     // --- 2. Two-session stale pick refusal + reviewed reset retaining real shortage ---
-    let order2 = create_confirmed_order(&plans, db, &ctx.manager, &browser, &wh, &worker, "64").await?;
+    let order2 =
+        create_confirmed_order(&plans, db, &ctx.manager, &browser, &wh, &worker, "64").await?;
     let pkl2 = saved(
         wh.create_picking_list(
             db,
@@ -531,8 +543,15 @@ pub async fn run_bay_followups(url: &str) -> Result<()> {
         .await?,
     );
     let line2 = pkl2.lines[0].id;
-    let (mut session_a, _) =
-        mount_page(&ctx, db, &ctx.manager, &login.token, "picking_list", Some(pkl2.id)).await?;
+    let (mut session_a, _) = mount_page(
+        &ctx,
+        db,
+        &ctx.manager,
+        &login.token,
+        "picking_list",
+        Some(pkl2.id),
+    )
+    .await?;
     let (opened_a, _) = send_event(
         &mut session_a,
         db,

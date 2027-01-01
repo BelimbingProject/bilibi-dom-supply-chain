@@ -133,89 +133,88 @@ pub(super) fn render_short_pick_summary(
             ]),
         )
     };
-    let (follow_up_text, follow_up_action, activity_hint) = match (
-        list.sales_order_number.as_deref(),
-        order,
-    ) {
-        (Some(so_num), Some(so)) if so.status == "confirmed" => {
-            let so_label = if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit())
-            {
-                so_num.to_owned()
-            } else {
-                format!("#{so_num}")
-            };
-            let mut open = BTreeMap::<&str, Decimal>::new();
-            for line in &so.lines {
-                let qty = line.open_quantity();
-                if qty > Decimal::ZERO {
-                    *open.entry(line.unit.as_str()).or_default() += qty;
+    let (follow_up_text, follow_up_action, activity_hint) =
+        match (list.sales_order_number.as_deref(), order) {
+            (Some(so_num), Some(so)) if so.status == "confirmed" => {
+                let so_label =
+                    if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit()) {
+                        so_num.to_owned()
+                    } else {
+                        format!("#{so_num}")
+                    };
+                let mut open = BTreeMap::<&str, Decimal>::new();
+                for line in &so.lines {
+                    let qty = line.open_quantity();
+                    if qty > Decimal::ZERO {
+                        *open.entry(line.unit.as_str()).or_default() += qty;
+                    }
+                }
+                if open.is_empty() {
+                    (
+                        format!("No open balance remains on sales order {so_label}."),
+                        Html::EMPTY,
+                        "Add a follow-up task in Activities below if a check is still needed."
+                            .into(),
+                    )
+                } else {
+                    let open_summary = open
+                        .into_iter()
+                        .map(|(unit, qty)| quantity_unit(qty, unit))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let href = orders_href(so_num);
+                    let button = render(&Button {
+                        id: "short-pick-open-balance",
+                        href: &href,
+                        body: Html::text("Pick open balance"),
+                        ..Button::default()
+                    })?;
+                    (
+                        format!("Open balance on sales order {so_label}: {open_summary}."),
+                        button,
+                        "Assign a follow-up task in Activities below if restock is needed.".into(),
+                    )
                 }
             }
-            if open.is_empty() {
+            (Some(so_num), Some(so)) if so.status == "cancelled" => {
+                let so_label =
+                    if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit()) {
+                        so_num.to_owned()
+                    } else {
+                        format!("#{so_num}")
+                    };
                 (
-                    format!("No open balance remains on sales order {so_label}."),
+                    format!("Sales order {so_label} is cancelled."),
                     Html::EMPTY,
-                    "Add a follow-up task in Activities below if a check is still needed.".into(),
+                    String::new(),
                 )
-            } else {
-                let open_summary = open
-                    .into_iter()
-                    .map(|(unit, qty)| quantity_unit(qty, unit))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+            }
+            (Some(so_num), _) => {
+                let so_label =
+                    if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit()) {
+                        so_num.to_owned()
+                    } else {
+                        format!("#{so_num}")
+                    };
                 let href = orders_href(so_num);
                 let button = render(&Button {
                     id: "short-pick-open-balance",
                     href: &href,
-                    body: Html::text("Pick open balance"),
+                    body: Html::text("Check sales order"),
                     ..Button::default()
                 })?;
                 (
-                    format!("Open balance on sales order {so_label}: {open_summary}."),
+                    format!("Short pick recorded against sales order {so_label}."),
                     button,
                     "Assign a follow-up task in Activities below if restock is needed.".into(),
                 )
             }
-        }
-        (Some(so_num), Some(so)) if so.status == "cancelled" => {
-            let so_label = if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit())
-            {
-                so_num.to_owned()
-            } else {
-                format!("#{so_num}")
-            };
-            (
-                format!("Sales order {so_label} is cancelled."),
+            (None, _) => (
+                "Short quantity closed on this picking list.".into(),
                 Html::EMPTY,
-                String::new(),
-            )
-        }
-        (Some(so_num), _) => {
-            let so_label = if so_num.starts_with('#') || !so_num.chars().all(|c| c.is_ascii_digit())
-            {
-                so_num.to_owned()
-            } else {
-                format!("#{so_num}")
-            };
-            let href = orders_href(so_num);
-            let button = render(&Button {
-                id: "short-pick-open-balance",
-                href: &href,
-                body: Html::text("Check sales order"),
-                ..Button::default()
-            })?;
-            (
-                format!("Short pick recorded against sales order {so_label}."),
-                button,
-                "Assign a follow-up task in Activities below if restock is needed.".into(),
-            )
-        }
-        (None, _) => (
-            "Short quantity closed on this picking list.".into(),
-            Html::EMPTY,
-            "Assign a follow-up task in Activities below to track restock.".into(),
-        ),
-    };
+                "Assign a follow-up task in Activities below to track restock.".into(),
+            ),
+        };
 
     render(&ShortPickSummary {
         totals,

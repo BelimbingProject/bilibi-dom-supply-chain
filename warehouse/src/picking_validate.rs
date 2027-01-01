@@ -245,30 +245,28 @@ pub(crate) fn confirm_pick(
             &alloc_inputs,
             "picking_list_line_id",
             "is not a line on this picking list",
-            |line_number, remaining| {
-                match list
-                    .lines
-                    .iter()
-                    .find(|l| l.line_number == line_number)
-                    .and_then(|l| l.pick_cap())
-                {
-                    Some(crate::picking_types::PickCap::AlreadyShipped(shipped)) => {
-                        Refusal::PickBalanceReduced {
-                            line_number,
-                            remaining,
-                            shipped: Some(shipped),
-                        }
+            |line_number, remaining| match list
+                .lines
+                .iter()
+                .find(|l| l.line_number == line_number)
+                .and_then(|l| l.pick_cap())
+            {
+                Some(crate::picking_types::PickCap::AlreadyShipped(shipped)) => {
+                    Refusal::PickBalanceReduced {
+                        line_number,
+                        remaining,
+                        shipped: Some(shipped),
                     }
-                    Some(_) => Refusal::PickBalanceReduced {
-                        line_number,
-                        remaining,
-                        shipped: None,
-                    },
-                    None => Refusal::OverPicked {
-                        line_number,
-                        remaining,
-                    },
                 }
+                Some(_) => Refusal::PickBalanceReduced {
+                    line_number,
+                    remaining,
+                    shipped: None,
+                },
+                None => Refusal::OverPicked {
+                    line_number,
+                    remaining,
+                },
             },
         )?
     };

@@ -367,7 +367,10 @@ impl PackingLists {
                                 .unwrap_or("—"),
                         ),
                     )
-                    .slot("ship_to", Html::text(&one_line_destination(pk.ship_to.as_deref())))
+                    .slot(
+                        "ship_to",
+                        Html::text(&one_line_destination(pk.ship_to.as_deref())),
+                    )
                     .slot("quantity", qty_cell)
                     .slot("packages", Html::text(&pk.packages.len().to_string()))
                     .slot(

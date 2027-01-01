@@ -101,7 +101,8 @@ pub(crate) fn pluralize_unit(qty: rust_decimal::Decimal, unit: &str) -> String {
     let is_word = u.len() >= 3
         && u.bytes().all(|b| b.is_ascii_lowercase())
         && !u.ends_with('s')
-        && u.bytes().any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'));
+        && u.bytes()
+            .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'));
     if !is_word {
         return u.to_owned();
     }

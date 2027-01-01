@@ -103,8 +103,8 @@ impl Warehouse {
         if rows.is_empty() {
             return Ok(DeliveryDraftLookup::Available(Vec::new()));
         }
-        let claimed = claimed_delivery_ids(client, scope.tenant(), company_id, exclude_packing_id)
-            .await?;
+        let claimed =
+            claimed_delivery_ids(client, scope.tenant(), company_id, exclude_packing_id).await?;
         let mut eligible: Vec<DeliveryDraft> = rows
             .into_iter()
             .filter(|draft| {

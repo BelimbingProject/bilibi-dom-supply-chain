@@ -131,7 +131,8 @@ impl Warehouse {
         let covered = if packing_ids.is_empty() {
             BTreeMap::new()
         } else {
-            let rows = on_client!(client, |c| c
+            let rows = on_client!(client, |c| {
+                c
                 .query(
                     "SELECT k.company_id,p.sales_order_id,l.source_order_line_number,k.id,\
                             coalesce(sum(i.quantity),0) \
@@ -146,7 +147,8 @@ impl Warehouse {
                      GROUP BY 1,2,3,4",
                     &[&scope.tenant(), &companies, &packing_ids, &order]
                 )
-                .await)?;
+                .await
+            })?;
             let mut map = BTreeMap::new();
             for row in rows {
                 let key: (i64, i64, i32, i64) = (
@@ -244,11 +246,7 @@ WITH picks AS (
 /// Give this list back only its unpicked reservations. Already picked stock
 /// stays allocated, even if a packing list has since shipped. Split rows
 /// consume their common source balance in pick sequence.
-fn limit_pick(
-    list: &mut PickingList,
-    order: &ConfirmedSalesOrder,
-    provenance: &ProvenanceMap,
-) {
+fn limit_pick(list: &mut PickingList, order: &ConfirmedSalesOrder, provenance: &ProvenanceMap) {
     if order.status != "confirmed" {
         let cap = if order.status == "cancelled" {
             PickCap::SalesOrderCancelled

@@ -472,11 +472,7 @@ impl PickDraft {
                             .shipped_at
                             .as_deref()
                             .and_then(|raw| raw.parse::<jiff::Timestamp>().ok())
-                            .map(|ts| {
-                                display
-                                    .render(ts, Format::DateTime, Precision::Minute)
-                                    .text
-                            });
+                            .map(|ts| display.render(ts, Format::DateTime, Precision::Minute).text);
                         ShipmentLink { label, href, when }
                     })
                     .collect();

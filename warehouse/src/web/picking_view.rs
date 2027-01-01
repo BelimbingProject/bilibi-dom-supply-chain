@@ -432,7 +432,12 @@ pub(super) fn render_detail_tables(
                 })
             };
             let short_reason = (l.short_quantity > Decimal::ZERO)
-                .then(|| l.short_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .then(|| {
+                    l.short_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .flatten();
             Ok(FlexRow::new(l.id.to_string())
                 .slot("seq", Html::text(&l.pick_sequence.to_string()))
@@ -533,8 +538,11 @@ pub(super) fn render_detail_tables(
     sort(&mut events, &history_grid.list, |a, b, col| match col {
         "move" => a.to_status.as_str().cmp(b.to_status.as_str()),
         "reason" => a.reason.cmp(&b.reason),
-        "by" => actor_label(users, a.actor_user_id, a.actor_impersonator_id)
-            .cmp(&actor_label(users, b.actor_user_id, b.actor_impersonator_id)),
+        "by" => actor_label(users, a.actor_user_id, a.actor_impersonator_id).cmp(&actor_label(
+            users,
+            b.actor_user_id,
+            b.actor_impersonator_id,
+        )),
         _ => a.occurred_at.cmp(&b.occurred_at).then(a.id.cmp(&b.id)),
     });
     let hist_rows = events

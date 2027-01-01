@@ -83,19 +83,35 @@ pub(super) struct PackDraft {
 
 pub(super) fn delivery_draft_choice_label(draft: &DeliveryDraft) -> String {
     let mut parts = vec![format!("Delivery {}", draft.display_number())];
-    if let Some(reference) = draft.reference.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(reference) = draft
+        .reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(reference.to_owned());
     }
     if !draft.lines.is_empty() {
         let lines = draft
             .lines
             .iter()
-            .map(|l| format!("L{} {}", l.order_line_number, bilibi_locale::quantity(l.quantity)))
+            .map(|l| {
+                format!(
+                    "L{} {}",
+                    l.order_line_number,
+                    bilibi_locale::quantity(l.quantity)
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(lines);
     }
-    if let Some(ship_to) = draft.ship_to.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ship_to) = draft
+        .ship_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let first_line = ship_to
             .lines()
             .map(str::trim)

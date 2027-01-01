@@ -179,9 +179,15 @@ async fn preview_create(
                 .map_err(db)?
         } else {
             let conn = client.sql_client().await.map_err(db)?;
-            picking_records::get(conn, scope.tenant(), company_id, data.picking_list_id, false)
-                .await
-                .map_err(db)?
+            picking_records::get(
+                conn,
+                scope.tenant(),
+                company_id,
+                data.picking_list_id,
+                false,
+            )
+            .await
+            .map_err(db)?
         }
         .ok_or_else(|| super::support::refusal(scope, Refusal::PickingListNotFound))?;
         preview_matched_delivery(
