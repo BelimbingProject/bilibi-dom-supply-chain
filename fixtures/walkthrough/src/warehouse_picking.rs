@@ -925,23 +925,34 @@ pub(crate) async fn exercise_picking_and_packing(
             input: LiveInput::Event(&json!({"type": "open_picking"})),
         })
         .await?;
+    let form = create_open
+        .html
+        .split_once("id=\"picking-list-form\"")
+        .and_then(|(_, rest)| rest.split_once("</form>"))
+        .map(|(form, _)| form)
+        .ok_or(Error::Internal)?;
+    let actions = form
+        .split_once("data-form-actions")
+        .map(|(_, actions)| actions)
+        .ok_or(Error::Internal)?;
     check(
-        create_open.html.contains("id=\"pick-create-line-0\"")
-            && !create_open.html.contains("<table id=\"picking-list-form-lines\"")
-            && create_open.html.contains("id=\"pick-create-item-0-options\"")
-            && create_open.html.contains("id=\"pick-create-unit-0-options\"")
-            && create_open.html.contains("id=\"pick-create-bin-0-options\"")
-            && create_open.html.contains("VALVE-40")
-            && create_open.html.contains("C-04-02")
-            && create_open.html.contains("Sales order number")
-            && create_open.html.contains("Pick sequence")
-            && create_open.html.contains("Quantity")
-            && !create_open.html.split(|c: char| !c.is_alphanumeric()).any(|word| word == "Seq" || word == "Qty")
-            && !create_open.html.contains("Sales order ref")
-            && create_open.html.contains("data-form-actions")
-            && create_open.html.contains("id=\"save-picking-list\"")
-            && create_open.html.contains("id=\"cancel-picking-list-create\""),
-        "new picking list renders responsive card lines, plain field labels, save/cancel actions and Platform combobox pickers for item, unit and bin",
+        form.contains("id=\"pick-create-line-0\"")
+            && !form.contains("<table id=\"picking-list-form-lines\"")
+            && form.contains("id=\"pick-create-item-0-options\"")
+            && form.contains("id=\"pick-create-unit-0-options\"")
+            && form.contains("id=\"pick-create-bin-0-options\"")
+            && form.contains("VALVE-40")
+            && form.contains("C-04-02")
+            && form.contains("Sales order number")
+            && form.contains("Pick sequence")
+            && form.contains("Quantity")
+            && !form.split(|c: char| !c.is_alphanumeric()).any(|word| word == "Seq" || word == "Qty")
+            && !form.contains("Sales order ref")
+            && actions.contains("sticky")
+            && actions.contains("bottom-0")
+            && actions.contains("id=\"save-picking-list\"")
+            && actions.contains("id=\"cancel-picking-list-create\""),
+        "new picking list renders responsive card lines, plain field labels, pinned save/cancel actions and Platform combobox pickers for item, unit and bin",
     )?;
     let filled = lists_live
         .update(LiveRequest {
