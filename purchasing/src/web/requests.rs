@@ -591,7 +591,7 @@ impl Requests {
             &self.list,
             rows,
             any_actions,
-            &["number", "status", "title"],
+            &["number", "status", "title", "needed_by", "orders"],
             self.total,
             EmptyState::missing(
                 if searching {

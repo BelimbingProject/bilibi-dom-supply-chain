@@ -44,7 +44,6 @@ struct Controls {
     links: Vec<Html>,
     order: Vec<Html>,
     cancel_form_id: String,
-    cancel_heading_id: String,
     cancel_action: Html,
     cancel: Vec<Field>,
 }
@@ -702,7 +701,6 @@ impl RequestActions {
             links,
             order,
             cancel_form_id: format!("cancel-{id}"),
-            cancel_heading_id: format!("cancel-heading-{id}"),
             cancel_action,
             cancel,
         })

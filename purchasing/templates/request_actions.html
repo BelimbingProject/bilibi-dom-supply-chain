@@ -14,7 +14,7 @@
 {%- endif -%}
 {%- if !cancel.is_empty() -%}
 {% if !submit.is_empty() || !order.is_empty() %}
-<section aria-labelledby="{{ cancel_heading_id }}" class="border-t border-line pt-2"><h3 id="{{ cancel_heading_id }}" class="mb-2 text-sm font-semibold text-ink">Cancel request</h3>
+<section aria-label="Cancel request" class="border-t border-line pt-2">
 {% call forms::form(id=cancel_form_id, event="cancel", actions=cancel_action) %}{% for field in cancel %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% endcall %}
 </section>
 {% else %}
