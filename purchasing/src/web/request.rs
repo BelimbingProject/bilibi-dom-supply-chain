@@ -1,8 +1,8 @@
 //! One purchase request at `/supply-chain/purchase-requests/{id}`. The list
 //! stays the only menu item; this page is where search, the list and a
 //! notification open a request, so it offers the same
-//! actions as the list's row (`request_actions.rs`). The page contract is
-//! `README.md`.
+//! actions as the list's action modal (`request_actions.rs`). The page
+//! contract is `README.md`.
 use super::attachments::{self, uploads, UPLOAD_FILES};
 use super::lists::{columns, table};
 use super::request_actions::RequestActions;

@@ -1,8 +1,9 @@
 //! `/supply-chain/purchase-requests` (Bilimbi
 //! `Purchasing.Web.RequestsLive`): the company's purchase requests by status
-//! tab in a FlexTable, the draft form with its line editor, and per row the
-//! actions its status allows: confirm or send for approval, cancel, and create
-//! a draft order from an approved request. Viewing needs
+//! tab in a FlexTable, the draft form with its line editor, and per row a
+//! single action (either the pending Workflow approval link or a trigger
+//! opening the request action modal to confirm or send for approval, cancel,
+//! or draft an order from an approved request). Viewing needs
 //! `supply-chain.purchasing.requests.view`; each write needs its own capability,
 //! read again on every write event (and again on confirmation), and the
 //! shared operation checks it once more. Confirming, sending for approval and

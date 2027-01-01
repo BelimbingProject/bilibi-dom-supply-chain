@@ -1,7 +1,7 @@
-//! What a reader may do to a purchase request, on the list's rows and on the
-//! request's own page: confirm or send a draft, or a submitted request that
-//! is not yet in Workflow, cancel an open request, and draft an order from an
-//! approved one. Every transition other than order creation waits for the
+//! What a reader may do to a purchase request, from the list's row trigger and
+//! action modal or on the request's own page: confirm or send a draft or
+//! unlinked submitted request, cancel an open request, and draft an order from
+//! an approved one. Every transition other than order creation waits for the
 //! shared confirmation dialog.
 use super::order_currency::{self, CurrencyFill};
 use super::{capabilities_in, id, render, text, Core, Flash};

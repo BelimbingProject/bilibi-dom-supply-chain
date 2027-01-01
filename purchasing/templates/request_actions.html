@@ -2,7 +2,6 @@
     request's own detail card): confirm or send a draft, or a submitted request
     that is not yet in Workflow, draft an order from an approved request, or
     cancel an open request. -#}
-{%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
 <div id="request-actions-{{ id }}" class="ui-wide-stack">
 {% if !submit.is_empty() %}<div>{{- submit -}}</div>{% endif %}
