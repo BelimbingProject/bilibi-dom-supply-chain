@@ -214,16 +214,16 @@ impl PickingListPage {
             None
         };
         if let Some(list) = &self.list {
-            if let Some(err) = match &mut self.picking {
+            let close_picking = match &mut self.picking {
+                None => None,
                 Some(_) if !self.can_pick => Some(None),
                 Some(_) if !list.status.can_pick() => {
                     Some(Some("This picking list can no longer be picked."))
                 }
-                Some(draft) if !draft.refresh(list) => {
-                    Some(Some("This picking list changed. Open Confirm pick again."))
-                }
-                _ => None,
-            } {
+                Some(draft) => (!draft.refresh(list))
+                    .then_some(Some("This picking list changed. Open Confirm pick again.")),
+            };
+            if let Some(err) = close_picking {
                 self.picking = None;
                 match err {
                     Some(msg) => self.flash.error(msg),
