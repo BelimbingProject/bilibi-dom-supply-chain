@@ -102,7 +102,7 @@ pub(crate) async fn update_notice(
     let reference = changes
         .reference
         .as_deref()
-        .map(|value| checks.take(optional_text("reference", value, 100)));
+        .map(|value| checks.take(optional_text("delivery_order_number", value, 100)));
     let expected_on = changes
         .expected_on
         .as_deref()
@@ -115,6 +115,28 @@ pub(crate) async fn update_notice(
         return Ok(Outcome::Refused(Refusal::Invalid(errors)));
     }
     let company_id = locked.company_id;
+    // The receiving team matches the goods to the supplier's delivery order,
+    // so a notice is not submitted without its number.
+    if submitter.is_some() {
+        let numbered = match &reference {
+            Some(typed) => typed.is_some(),
+            None => tx
+                .sql()
+                .query_one(
+                    "SELECT reference IS NOT NULL FROM supply_chain_purchasing_delivery_notices \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company_id, &notice_id],
+                )
+                .await?
+                .get(0),
+        };
+        if !numbered {
+            return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
+                "delivery_order_number",
+                "is required",
+            )])));
+        }
+    }
     tx.mutate(move |sql| {
         Box::pin(async move {
             let before = sql
@@ -306,6 +328,19 @@ pub(crate) async fn decide_notice(
             "reason",
             "is required",
         )])));
+    }
+    if !accept
+        && tx
+            .sql()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM supply_chain_purchasing_delivery_notice_lines \
+                 WHERE tenant_id=$1 AND notice_id=$2 AND received_quantity>0)",
+                &[&tenant, &notice_id],
+            )
+            .await?
+            .get(0)
+    {
+        return Ok(Outcome::Refused(Refusal::NoticeGoodsReceived));
     }
     if reason.is_some_and(|reason| reason.chars().count() > 1000) {
         return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(

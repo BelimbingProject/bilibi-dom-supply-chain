@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{Row, Transaction};
 
-pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,r.currency_code,r.opening,r.opening_reference";
+pub(crate) const HEADER: &str = "r.id,r.company_id,r.receipt_number,r.kind,r.status,r.order_id,r.order_number,r.supplier_id,r.reverses_receipt_id,r.reason,to_char(r.received_on,'YYYY-MM-DD'),r.supplier_reference,r.notes,r.created_by_user_id,r.created_by_impersonator_id,r.posted_by_user_id,r.posted_by_impersonator_id,r.posted_at,r.cancelled_at,r.inserted_at,r.updated_at,r.currency_code,r.opening,r.opening_reference,r.delivery_notice_id";
 const LINE: &str = "l.id,l.line_number,l.order_line_id,l.order_line_number,l.description,l.unit,l.ordered_quantity,l.received_quantity,l.rejected_quantity,l.rejection_reason,l.unit_price,l.unit_weight";
 
 fn status(value: &str) -> Result<ReceiptStatus> {
@@ -35,6 +35,7 @@ pub(crate) fn header(row: &Row) -> Result<Receipt> {
         order_id: row.try_get(5)?,
         order_number: row.try_get(6)?,
         supplier_id: row.try_get(7)?,
+        delivery_notice_id: row.try_get(24)?,
         currency_code: row.try_get(21)?,
         reverses_receipt_id: row.try_get(8)?,
         reason: row.try_get(9)?,
@@ -204,10 +205,14 @@ pub(crate) async fn list_in(
 fn receipt_sort(sort: &str, descending: bool) -> String {
     let expr = match sort {
         "company" => "c.name",
-        "kind" => "CASE WHEN r.opening THEN CASE WHEN r.kind='reversal' THEN 'Opening receipt reversal' ELSE 'Opening receipt' END WHEN r.kind='reversal' THEN 'Reversal' ELSE 'Receipt' END",
+        "kind" => {
+            "CASE WHEN r.opening THEN CASE WHEN r.kind='reversal' THEN 'Opening receipt reversal' ELSE 'Opening receipt' END WHEN r.kind='reversal' THEN 'Reversal' ELSE 'Receipt' END"
+        }
         "order" => "r.order_number",
         "received" => "r.received_on",
-        "lines" => "(SELECT count(*) FROM supply_chain_receiving_receipt_lines l WHERE l.tenant_id=r.tenant_id AND l.company_id=r.company_id AND l.receipt_id=r.id)",
+        "lines" => {
+            "(SELECT count(*) FROM supply_chain_receiving_receipt_lines l WHERE l.tenant_id=r.tenant_id AND l.company_id=r.company_id AND l.receipt_id=r.id)"
+        }
         "status" => "r.status",
         "note" => "COALESCE(NULLIF(r.supplier_reference, ''), NULLIF(r.opening_reference, ''))",
         _ => "r.receipt_number",
@@ -411,7 +416,7 @@ pub(crate) async fn summaries(
 }
 
 pub(crate) fn header_json(r: &Receipt) -> Value {
-    json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"opening":r.opening,"opening_reference":r.opening_reference,"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
+    json!({"id":r.id,"receipt_number":r.receipt_number,"kind":r.kind.as_str(),"opening":r.opening,"opening_reference":r.opening_reference,"status":r.status.as_str(),"order_id":r.order_id,"order_number":r.order_number,"supplier_id":r.supplier_id,"delivery_notice_id":r.delivery_notice_id,"reverses_receipt_id":r.reverses_receipt_id,"reason":r.reason,"received_on":r.received_on,"supplier_reference":r.supplier_reference,"notes":r.notes,"created_by_user_id":r.created_by_user_id,"created_by_impersonator_id":r.created_by_impersonator_id,"posted_by_user_id":r.posted_by_user_id,"posted_by_impersonator_id":r.posted_by_impersonator_id,"posted_at":r.posted_at,"cancelled_at":r.cancelled_at})
 }
 // Only physical facts go to receipt operations. Audit snapshots add cost.
 pub(crate) fn physical_line_json(l: &ReceiptLine) -> Value {

@@ -230,7 +230,7 @@ pub(crate) async fn create(
             return Ok(Outcome::Refused(Refusal::Invalid(vec![FieldError::new(
                 "currency_code",
                 "is not valid",
-            )])))
+            )])));
         }
     }
     let notice_id = input.notice_id;
@@ -246,7 +246,10 @@ pub(crate) async fn create(
         return Ok(Outcome::Refused(Refusal::DeliveryNotFound));
     };
     let notice_status: String = notice.get(0);
-    if !matches!(notice_status.as_str(), "submitted" | "accepted") {
+    if !matches!(
+        notice_status.as_str(),
+        "submitted" | "accepted" | "received"
+    ) {
         return Ok(Outcome::Refused(Refusal::InvalidTransition {
             status: match notice_status.as_str() {
                 "draft" => "draft",

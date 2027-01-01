@@ -144,6 +144,9 @@ pub(crate) fn receipt(company: i64, input: &NewReceipt) -> Value {
     if let Some(received_on) = &input.received_on {
         value["received_on"] = json!(received_on);
     }
+    if let Some(notice) = input.delivery_notice_id {
+        value["delivery_notice_id"] = json!(notice);
+    }
     value
 }
 

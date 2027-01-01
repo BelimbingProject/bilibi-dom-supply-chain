@@ -168,21 +168,24 @@ pub(super) async fn run(
         .contains(&deleted_approver),
         "the deleted approver still appears among capability holders",
     )?;
-    // Withhold approval from the live staff for this submission. The stale
-    // grant remains so the notice must commit with an empty recipient list.
-    let approval = bilibi_supply_chain_purchasing::APPROVE_ORDERS;
-    let denied: Vec<i64> = client
+    // Withhold approval and receiving from the live staff for this
+    // submission. The stale grant remains so the notice must commit with an
+    // empty recipient list.
+    let told = vec![
+        bilibi_supply_chain_purchasing::APPROVE_ORDERS.to_owned(),
+        bilibi_supply_chain_purchasing::RECEIVE_ORDERS.to_owned(),
+    ];
+    let denied = client
         .query(
             "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
-         SELECT tenant_id,id,$2,false FROM users
-         WHERE tenant_id=$1 AND kind='staff' AND deleted_at IS NULL
-         ON CONFLICT DO NOTHING RETURNING user_id",
-            &[&TENANT, &approval],
+         SELECT u.tenant_id,u.id,c,false FROM users u CROSS JOIN unnest($2::text[]) c
+         WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL
+         ON CONFLICT DO NOTHING RETURNING user_id,capability",
+            &[&TENANT, &told],
         )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
+        .await?;
+    let denied_users: Vec<i64> = denied.iter().map(|row| row.get(0)).collect();
+    let denied_keys: Vec<String> = denied.iter().map(|row| row.get(1)).collect();
     let Outcome::Saved(submitted) = purchasing
         .portal_submit_notice(db, portal_a, notice.id, &edits)
         .await?
@@ -202,13 +205,14 @@ pub(super) async fn run(
                 )
                 .await?
                 .is_none(),
-        "the delivery notice commits when the deleted approver is the only holder",
+        "the delivery notice commits when nobody live may approve or receive",
     )?;
     client
         .execute(
-            "DELETE FROM principal_capabilities
-         WHERE tenant_id=$1 AND capability=$2 AND user_id=ANY($3) AND NOT is_allowed",
-            &[&TENANT, &approval, &denied],
+            "DELETE FROM principal_capabilities p USING unnest($2::bigint[],$3::text[]) d(user_id,capability)
+         WHERE p.tenant_id=$1 AND p.user_id=d.user_id AND p.capability=d.capability
+           AND NOT p.is_allowed",
+            &[&TENANT, &denied_users, &denied_keys],
         )
         .await?;
     let submitted_pdfs: i64 = client
@@ -330,7 +334,7 @@ pub(super) async fn run(
     Ok(())
 }
 
-fn pdf(name: &str) -> bilibi_media::Upload {
+pub(super) fn pdf(name: &str) -> bilibi_media::Upload {
     bilibi_media::Upload {
         filename: format!("{name}.pdf"),
         bytes: format!("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n% {name}\n%%EOF\n").into_bytes(),

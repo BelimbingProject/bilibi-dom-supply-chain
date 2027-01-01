@@ -1,4 +1,4 @@
-{#- The company's forwarders, delivery notices and freight bills. Tables come
+{#- The company's forwarders and delivery notices. Tables come
     from src/web/deliveries.rs through the shared FlexTable. -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
@@ -29,9 +29,5 @@
 {% call ui::card(id="forwarders", inner_class="p-0", class="mt-5") %}{{ forwarders }}{% endcall %}
 <div class="mt-5">{{ notice_toolbar }}</div>
 {% call ui::card(id="delivery-notices", inner_class="p-0", class="mt-5") %}{{ notices }}{% endcall %}
-{%- if !selected.is_empty() %}
-<div class="mt-5">{{ selected }}</div>
-{%- endif %}
-{{ dialog }}
 {% endcall %}
 </div>

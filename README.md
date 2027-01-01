@@ -47,7 +47,7 @@ Landed costs and Warehouse pages have separate read grants. Tenant Owner
 holds every staff Purchasing, Receiving and Warehouse capability. The
 portal roles hold the portal-audience ones.
 
-Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal).
+Suppliers and freight forwarders sign in to the [delivery portal](purchasing/README.md#delivery-portal). A submitted delivery notice publishes v1 `supply_chain/purchasing.delivery_notice_submitted` on subject `delivery_notice:<id>` and tells the receiving team ([contract](purchasing/README.md#delivery-notice-submitted-v1)); receipts against the order [close it or show what is still to come](purchasing/README.md#goods-received-against-a-notice).
 
 Browser writes and AI Connect use the same operations through Bilibi's plan service. Each write requires permission to view the page and to perform the action. The operations declare no additional action-specific 2FA requirement. The audit trail records the operation keys, including when one plan writes to both modules. AI Connect can discover the available operations and their input schemas through `/api/v1` or `/mcp`. See [Purchasing](purchasing/README.md#pages-and-menu), [Receiving](receiving/README.md#pages-and-menu) and [Warehouse](warehouse/README.md#pages-menu-and-ai-connect) for their review steps.
 
@@ -62,7 +62,8 @@ Browser writes and AI Connect use the same operations through Bilibi's plan serv
 | Purchase order | `/supply-chain/purchase-orders/{id}` | current lines, totals, status history, amendments, custom field values, reviewed amendment form, confirm or send for approval, open the Workflow approval, email supplier, mark sent, receive goods when the order is sent or partially received, close and cancel, and Return goods when the order is partially received or closed |
 | Price agreements | `/supply-chain/price-agreements` | effective-dated unit prices and the active switch |
 | Purchase returns | `/supply-chain/purchase-returns` | [return received goods](purchasing/README.md#pages-and-menu) |
-| Delivery notices | `/supply-chain/delivery-notices` | forwarders, suppliers' advance shipping notices and freight bills; assign a forwarder, accept or reject |
+| Delivery notices | `/supply-chain/delivery-notices` | forwarders and suppliers' advance shipping notices, each linked to its own page |
+| Delivery notice | `/supply-chain/delivery-notices/{id}` | one notice: supplier, order, delivery order number, note, each item's progress ("300 of 500 kg") and what is still to come, delivery documents, freight bills; accept or reject, assign a forwarder, and **Receive** to start a goods receipt against it |
 | Transfer orders | `/supply-chain/transfer-orders` | Transfer orders and In transit tabs, create draft modal and default in-transit location modal |
 | Transfer order | `/supply-chain/transfer-orders/{id}` | order facts, edit draft, partial shipments with lot splits, partial receipts, cancel, short-close and status history |
 | Picking lists | `/supply-chain/picking-lists` | Picking lists and Confirmed sales orders tabs, create draft modal and default picking location modal |
@@ -123,7 +124,12 @@ each after submission as supplier and staff) while the other is refused on
 every one of them; an over-ship, non-PDF upload, quarantined PDF on submission,
 post-submit replacement and a deactivated supplier's stale scope are refused,
 submission keeps the four PDFs as submitted evidence and still commits when
-only a deleted approver holds the grant. A forwarder then drafts, edits
+nobody live may approve or receive. A further notice is refused submission
+without its delivery order number, submitted without its delivery note,
+publishes exactly one `delivery_notice_submitted` event and tells staff with a
+link to its own address; a part receipt shows 4 of 10 arrived, the late
+delivery note is taken once, the rest closes the notice as received, and a
+reversal reopens it with no second event. A forwarder then drafts, edits
 and submits a freight bill, staff reject it without a reason (refused) and with
 one, the decided bill is no longer editable, and a second bill and an extra
 notice are accepted even with inactive creator accounts. It uses only

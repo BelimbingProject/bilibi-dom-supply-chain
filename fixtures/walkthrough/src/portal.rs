@@ -8,6 +8,7 @@
 //! when only this Domain's modules are mounted (it uses Purchasing and Core
 //! services, nothing from another Domain).
 mod documents;
+mod notice_flow;
 
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -944,6 +945,18 @@ pub async fn run(
             }),
         "a draft for the second shipment retains all five entries",
     )?;
+
+    notice_flow::run(
+        &purchasing,
+        services,
+        db,
+        client,
+        &portal_a,
+        admin,
+        order.id,
+        line.id,
+    )
+    .await?;
 
     let Outcome::Saved(draft) = purchasing
         .portal_create_notice(

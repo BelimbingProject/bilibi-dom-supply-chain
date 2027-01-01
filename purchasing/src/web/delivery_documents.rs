@@ -80,9 +80,11 @@ pub(super) fn portal_card(notice: &DeliveryNotice, uploads: Option<&Uploads>) ->
         id: "portal-notice-documents",
         items: Vec::new(),
     };
+    let late = uploads.is_some() && notice.status.awaits_goods();
     for kind in DeliveryDocumentKind::ALL {
         let key = kind.as_str();
         let has_document = notice.has_document(kind);
+        let uploads = uploads.filter(|_| notice.takes_document(kind));
         let mut value = if has_document {
             download_link(
                 kind,
@@ -119,10 +121,20 @@ pub(super) fn portal_card(notice: &DeliveryNotice, uploads: Option<&Uploads>) ->
             value,
         });
     }
+    let mut body = Html::EMPTY;
+    if late {
+        body.push(&render(&bilibi_ui::Alert {
+            kind: bilibi_ui::StatusKind::Info,
+            id: "portal-notice-late-documents",
+            body: Html::text("A paper that was not ready can still be added until every item on this notice has arrived. An attached paper is kept as sent."),
+            ..bilibi_ui::Alert::default()
+        })?);
+    }
+    body.push(&render(&facts)?);
     render(&Card {
         id: "portal-notice-attachments",
         title: "Delivery documents",
-        body: render(&facts)?,
+        body,
         ..Card::default()
     })
 }

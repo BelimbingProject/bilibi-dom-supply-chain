@@ -25,11 +25,42 @@ for receipt viewing, drafting, posting and reversal. It includes Purchasing
 replacement and posting use that lookup or purchasing `view`. Accepted quantities
 require `supply-chain.purchasing.orders.receive`. Reversal requires Purchasing `receive` only when accepted quantities are nonzero. Header-only updates, cancellation and rejected-only reversals do not read Purchasing. Actor and impersonator come from the scope, never input.
 
-`NewReceipt` takes order ID, optional ISO `received_on` (omitted = today where the company is), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
+`NewReceipt` takes order ID, optional `delivery_notice_id` (see [Receiving against a delivery notice](#receiving-against-a-delivery-notice)), optional ISO `received_on` (omitted = today where the company is), supplier reference, notes and at least one `NewReceiptLine`. Each line names one current order line, once, and carries accepted (`received_quantity`) and rejected quantities as decimal text. Quantities default to zero, are nonnegative, below 10^16 and have at most four decimal places; their sum is positive. Rejected quantities require a rejection reason and do not consume the order's remaining quantity. Header/line texts are trimmed, blanks become absent, and codepoint limits match Bilimbi. `ReceiptChanges` changes only supplied header fields and optionally replaces all lines. `Reversal` takes a required reason, optional date and notes, but no supplier reference override.
 
 Statuses are `draft`, `posted`, `cancelled`; kinds are `receipt`, `reversal`. A draft posts or cancels. Posting refreshes snapshots against the current order and requires `sent`/`partially_received`. A reversal is a separate numbered posted receipt with positive-direction quantities copied from the original, not a negative edit; the original stays posted. An original is reversed once; a reversal cannot be reversed. Correct it with a new receipt. Cancelling and reversing require a reason of at most 500 codepoints.
 
 `configure` appends a tolerance version (0–100 percent, four places); unset means zero with absent setter/time. Draft accepted quantities plus quantities already received must fit ordered quantity × (100 + tolerance) / 100. Posting rechecks the current tolerance through Purchasing. Rejected-only postings leave the order unchanged. Purchasing closes an order received in full and reopens a closed order to `partially_received` only if a reversal leaves a current line below its ordered quantity.
+
+## Receiving against a delivery notice
+
+A receipt may name one delivery notice of its order: `NewReceipt::delivery_notice_id`,
+or `delivery_notice_id` on `supply_chain.receiving.receipt.create`. Purchasing
+owns the notice. Receiving asks its facade (`notice_for_receipt_on`) when the
+draft is saved, and refuses a notice that is not this order's or no longer
+awaits goods (Purchasing's sentence, `Refusal::Purchasing`). The receipt keeps
+the notice's id (`Receipt::delivery_notice_id`) for good, and a reversal
+carries that of the receipt it reverses. An opening receipt names no notice.
+
+Posting a receipt with accepted quantity calls Purchasing's
+`record_notice_receipt_in` after `record_receipt_in`, and reversing calls
+`reverse_notice_receipt_in`, both on Receiving's own mutation transaction: the
+notice shows what has arrived. Every posting and reversal, with or without a
+notice, also lets Purchasing [settle the order's
+notices](../purchasing/README.md#goods-received-against-a-notice). A refusal
+rolls the whole posting back. Reversing is never refused because the notice was
+rejected. If the notice was rejected after the draft was saved, posting is
+refused: cancel the draft and receive against the order without the notice.
+
+**Receive** on a notice's page opens `/supply-chain/receive?order=<id>&notice=<id>`.
+The form then names the notice, starts **Accepted** with what the notice still
+has to come on each line (not the order's whole outstanding quantity, and never
+more than the order line can still take) and
+**Delivery order number** with the notice's own. A notice in the
+address that is not this order's, or no longer awaits goods, is left out and
+the form says so.
+
+Migration `supply-chain-receiving-005-receipt-delivery-notice` adds the
+nullable column; existing receipts name no notice.
 
 ## Opening receipts
 
@@ -50,13 +81,13 @@ Migration `supply-chain-receiving-003-opening-receipts` adds `opening` and `open
 
 ## Transactions and retention
 
-Receiving holds Core Company's writable lock before reading settings/receipt/order state. It owns one `MutationTransaction`; Purchasing's `receipt_source_on`, `order_receipt_state_on`, `record_receipt_in` and `reverse_receipt_in` participate on that transaction, reauthorize and verify attribution. Receipt rows, order quantities/status/history, audit and outbox events commit together. A refusal or error rolls everything back, including a provisional reversal number. No sibling's private table is read or written.
+Receiving holds Core Company's writable lock before reading settings/receipt/order state. It owns one `MutationTransaction`; Purchasing's `receipt_source_on`, `order_receipt_state_on`, `record_receipt_in`, `reverse_receipt_in`, `notice_for_receipt_on`, `record_notice_receipt_in` and `reverse_notice_receipt_in` participate on that transaction, reauthorize and verify attribution. Receipt rows, order quantities/status/history, audit and outbox events commit together. A refusal or error rolls everything back, including a provisional reversal number. No sibling's private table is read or written.
 
 Migration `supply-chain-receiving-001-receipts` creates receipts, receipt lines, receipt events and append-only settings. Receiving owns all six trigger functions. Company receipt numbers are gapless under the company lock. PostgreSQL freezes posted/cancelled receipts and their lines, keeps all receipt headers, prevents history/settings rewrites and truncation, allows only draft→posted/cancelled, and defers creation/transition-history enforcement until commit. Composite foreign keys reference only Receiving tables; order and supplier references are data, not schema dependencies. Tolerance and current Purchasing line membership are facade rules, not SQL constraints.
 
 ## Reads
 
-- `list_receipts` sorts by number descending, with optional status/order filter and 1–500 limit (default 100). It includes lines in receipt-line order and empty history. `browse_receipts` searches number, order number, delivery note, opening reference or (where the caller also holds Purchasing `view`) supplier name or code, and returns one page (limit 1 to 100, offset 0 to 100,000,000) plus the count of every match. Single reads/writes also include history in event-ID order and derived original/reversal links.
+- `list_receipts` sorts by number descending, with optional status/order filter and 1–500 limit (default 100). It includes lines in receipt-line order and empty history. `browse_receipts` searches number, order number, delivery order number (`supplier_reference`), opening reference or (where the caller also holds Purchasing `view`) supplier name or code, and returns one page (limit 1 to 100, offset 0 to 100,000,000) plus the count of every match. Single reads/writes also include history in event-ID order and derived original/reversal links.
 - `list_postings(PostingQuery)` leaves out opening receipts and returns `{posting_id, posted_at, receipt}` ascending by posting-history ID, strictly after the cursor. The timestamp is that history row's database timestamp; nested history is empty. Omitted cursor starts at zero; explicitly supplied cursors must be positive. Receipt/outbox IDs are not cursors. Reversal links in old posting views can become populated later.
 - `order_receipts`/`order_line_receipts` aggregate posted lines, including superseded order lines, adding normal and subtracting reversal accepted **and rejected** quantities. Contributions keep positive-direction quantities and sort by header posting timestamp then receipt ID. Latest contributing snapshots supply order facts. No matching line returns its supplied ID, null facts, zero quantities and no receipts; no matching order returns an empty list. These historical summaries intentionally return all contributions for the requested order/line, matching Bilimbi.
 
@@ -106,7 +137,7 @@ open the draft again and review the current revision. See the
 
 | Page | Path | Bilimbi | Does |
 | --- | --- | --- | --- |
-| Goods receipts | `/supply-chain/receipts` | `ReceiptsLive` | status tabs (`?status=`, `all` by default), the receipts FlexTable searched and paged in SQL (number, order, supplier or delivery note; 25, 50 or 100; newest number first; supplier and delivery note columns), Receive goods for `receipts.manage`, and the Over-receipt tolerance form for `configuration.manage` |
+| Goods receipts | `/supply-chain/receipts` | `ReceiptsLive` | status tabs (`?status=`, `all` by default), the receipts FlexTable searched and paged in SQL (number, order, supplier or delivery order number; 25, 50 or 100; newest number first; supplier and delivery order number columns), Receive goods for `receipts.manage`, and the Over-receipt tolerance form for `configuration.manage` |
 | Receive goods | `/supply-chain/receive` | `ReceiveLive` | lists sent and partially received orders newest first across companies. Search by number, reference, supplier name or code. The address keeps search, sort and page. Tap an order to open the receipt form (`?order=<id>`, a read). The form shows each current line's ordered, received-so-far and outstanding quantities, and saves a draft from the accepted and rejected quantities and rejection reasons; rows with neither quantity are left out. Selecting a new order starts a fresh form with each positive outstanding quantity in **Accepted**. With nothing to choose it says "No orders to receive" and, only where the reader also holds Purchasing `view` in the active company, offers **View purchase orders** (the unfiltered list for the active company); otherwise it suggests asking Purchasing to check sending or release. A search with no match offers **Clear search** first. No company to receive for and an order list that could not be read each get their own sentence, and none confirms that a restricted order exists |
 | Goods receipt | `/supply-chain/receipts/{id}` | `ReceiptLive` | header, facts (order, original and reversal links, actors, posted time), the lines and history FlexTables (`lines_`/`history_` sort names), **Edit** (draft, `manage` with Purchasing `view` or `orders.receive`, starting with saved quantities), Post (draft, `post-receipt`; accepted quantity also needs `orders.receive`), Cancel with a reason (draft, `manage`) and Reverse with a reason (unreversed posted original, `post-receipt`; accepted quantity also needs `orders.receive`), plus any registered `EMBEDS` contributions for `EmbedContext::Record { kind: "supply_chain/receiving.receipt" }` admitted for the viewer (`Access`): `slot: "record.receiving_receipt.actions"` mounts inside the header actions via `LivePanelAnchor`, and other slots mount below the history section via `LivePanelStack` (receiving `id`, `company_id`, `kind`, `status`, and `panel` in `request.path`) |
 

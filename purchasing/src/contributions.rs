@@ -131,6 +131,7 @@ inventory::submit! {
         ("supply-chain-purchasing-022-order-delivery",include_str!("../migrations/022-order-delivery.sql")),
         ("supply-chain-purchasing-023-reduce-excess-receipts",include_str!("../migrations/023-reduce-excess-receipts.sql")),
         ("supply-chain-purchasing-024-item-ref-lookup",include_str!("../migrations/024-item-ref-lookup.sql")),
+        ("supply-chain-purchasing-025-delivery-notice-receipts",include_str!("../migrations/025-delivery-notice-receipts.sql")),
 ],
         services: &[
             Service {
@@ -330,6 +331,9 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(EVENTS, crate::supplier_events::REACTIVATED, provenance!(), &EventType { version: 1 })
 }
+inventory::submit! {
+    Contribution::new(EVENTS, crate::delivery_events::SUBMITTED, provenance!(), &EventType { version: 1 })
+}
 
 /// The registry service ID of the module's pages.
 pub(crate) const PAGES: &str = "supply_chain/purchasing.pages";
@@ -401,7 +405,7 @@ inventory::submit! {
         contracts: &[],
         pending: Pending::Temporary {
             events: &[
-                "create_notice", "save_notice", "cancel_notice",
+                "create_notice", "save_notice", "confirm_submit", "cancel_notice",
                 "upload_document", "create_bill", "update_bill",
             ],
             reason: "The delivery portal's writes have no AI Connect contract yet",
@@ -531,6 +535,15 @@ inventory::submit! {
     Contribution::new(ROUTES, "supply_chain/purchasing.deliveries", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
         method: Method::Get, path: DELIVERIES_PATH, service: PAGES, operation: "deliveries",
         access: Access::Capability(VIEW), framed: true,
+    })
+}
+// One notice at its own address, which a notification or another module's
+// card links to. The receiving team opens it without the purchasing view;
+// every section and write on the page still asks for its own capability.
+inventory::submit! {
+    Contribution::new(ROUTES, "supply_chain/purchasing.delivery", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: "/supply-chain/delivery-notices/{id}", service: PAGES, operation: "delivery",
+        access: Access::AnyOf(&[VIEW, RECEIVE_ORDERS]), framed: true,
     })
 }
 // The supplier's and forwarder's own portal pages. Each route asks for a

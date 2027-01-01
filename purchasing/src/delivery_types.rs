@@ -75,7 +75,8 @@ pub struct ForwarderChanges {
 }
 
 /// The statuses a delivery notice moves through. The supplier owns it until
-/// it submits; staff then accept or reject it.
+/// it submits; staff then accept or reject it, and it becomes received when
+/// a receipt that names it leaves nothing still to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryStatus {
     Draft,
@@ -83,14 +84,16 @@ pub enum DeliveryStatus {
     Accepted,
     Rejected,
     Cancelled,
+    Received,
 }
 impl DeliveryStatus {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Draft,
         Self::Submitted,
         Self::Accepted,
         Self::Rejected,
         Self::Cancelled,
+        Self::Received,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -99,12 +102,17 @@ impl DeliveryStatus {
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Cancelled => "cancelled",
+            Self::Received => "received",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|status| status.as_str() == value)
+    }
+    /// Goods may be received against the notice: it is submitted or accepted.
+    pub fn awaits_goods(self) -> bool {
+        matches!(self, Self::Submitted | Self::Accepted)
     }
 }
 
@@ -138,10 +146,14 @@ impl FreightStatus {
 #[derive(Clone, Debug)]
 pub struct DeliveryLine {
     pub(crate) form_line_id: i64,
+    /// The order's current line this one follows, when the order still has it.
+    pub(crate) current_line_id: Option<i64>,
     pub id: i64,
     pub order_line_id: i64,
     pub line_number: i32,
     pub description: String,
+    /// The company's own reference of the item, when the order line has one.
+    pub item_ref: Option<String>,
     pub unit: String,
     /// Forwarder portal reads mask `ordered`, `received`, `noticed_elsewhere`
     /// and `open` with zero.
@@ -150,6 +162,19 @@ pub struct DeliveryLine {
     pub noticed_elsewhere: Decimal,
     pub open: Decimal,
     pub quantity: Decimal,
+    /// Received on receipts that name this notice.
+    pub arrived: Decimal,
+    pub(crate) room: Decimal,
+}
+impl DeliveryLine {
+    /// What the notice announced and has not arrived yet, never below zero.
+    /// Capped at what the order line can still take, except on forwarder
+    /// reads and, for the supplier, while the order is not sent. Zero on a
+    /// received, rejected or cancelled notice and on a closed or cancelled
+    /// order.
+    pub fn to_come(&self) -> Decimal {
+        to_come(self.quantity, self.arrived, self.room)
+    }
 }
 
 /// One append-only history row of a delivery notice.
@@ -175,10 +200,12 @@ pub struct DeliveryNotice {
     pub order_number: i64,
     pub supplier_id: i64,
     pub supplier_code: String,
+    pub supplier_name: String,
     pub forwarder_id: Option<i64>,
     pub forwarder_code: Option<String>,
     pub forwarder_name: Option<String>,
     pub status: DeliveryStatus,
+    /// The supplier's delivery order number, required to submit.
     pub reference: Option<String>,
     /// An ISO date (`YYYY-MM-DD`).
     pub expected_on: Option<String>,
@@ -337,7 +364,51 @@ impl DeliveryDocumentKind {
 }
 
 impl DeliveryNotice {
+    /// The receiving team may open this notice's papers: while it awaits
+    /// goods or is received, never a draft, rejected or cancelled notice.
+    pub fn papers_for_receiving(&self) -> bool {
+        self.status.awaits_goods() || self.status == DeliveryStatus::Received
+    }
     pub fn has_document(&self, kind: DeliveryDocumentKind) -> bool {
         self.documents.contains_key(&kind)
     }
+    /// A document may still be added: any slot on a draft, and an empty slot
+    /// until every item on the notice has arrived (a part arrival does not
+    /// close it).
+    pub fn takes_document(&self, kind: DeliveryDocumentKind) -> bool {
+        self.status == DeliveryStatus::Draft
+            || (self.status.awaits_goods() && !self.has_document(kind))
+    }
+}
+
+/// A notice as Receiving reads it before saving or posting a receipt that
+/// names it: enough to check the order and to start the form.
+#[derive(Clone, Debug)]
+pub struct NoticeForReceipt {
+    pub id: i64,
+    pub notice_number: i64,
+    pub order_id: i64,
+    pub status: DeliveryStatus,
+    /// The supplier's delivery order number.
+    pub reference: Option<String>,
+    pub lines: Vec<NoticeLineForReceipt>,
+}
+
+/// One notice line by the order's current line, with what is still to come.
+#[derive(Clone, Debug)]
+pub struct NoticeLineForReceipt {
+    /// The order's current line this notice line follows.
+    pub order_line_id: i64,
+    pub quantity: Decimal,
+    pub arrived: Decimal,
+    pub(crate) room: Decimal,
+}
+impl NoticeLineForReceipt {
+    pub fn to_come(&self) -> Decimal {
+        to_come(self.quantity, self.arrived, self.room)
+    }
+}
+
+pub(crate) fn to_come(quantity: Decimal, arrived: Decimal, room: Decimal) -> Decimal {
+    (quantity - arrived).max(Decimal::ZERO).min(room)
 }

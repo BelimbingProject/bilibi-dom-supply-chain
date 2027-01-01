@@ -146,7 +146,7 @@ impl PortalPage {
             .filter(|n| {
                 matches!(
                     n.status,
-                    DeliveryStatus::Submitted | DeliveryStatus::Accepted
+                    DeliveryStatus::Submitted | DeliveryStatus::Accepted | DeliveryStatus::Received
                 )
             })
             .map(|n| {

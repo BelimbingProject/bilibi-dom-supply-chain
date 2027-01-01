@@ -546,7 +546,7 @@ impl ReceiptPage {
                 ..Fact::default()
             },
             Fact {
-                title: "Delivery note",
+                title: "Delivery order number",
                 value: Html::text(r.supplier_reference.as_deref().unwrap_or("—")),
                 ..Fact::default()
             },

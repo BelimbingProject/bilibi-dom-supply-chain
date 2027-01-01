@@ -1,13 +1,15 @@
-//! Selected delivery notice detail card, rejection form and confirmation
-//! dialog for `/supply-chain/delivery-notices`.
+//! The parts of one delivery notice's page (`delivery_notice`): the progress
+//! of a line, the decision and forwarder forms, the freight bill cards and
+//! the rejection dialog.
 use super::render;
-use crate::{DeliveryDocumentKind, DeliveryNotice, DeliveryStatus, Forwarder, FreightStatus};
+use crate::{DeliveryLine, DeliveryNotice, Forwarder, FreightStatus};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
     Attrs, Button, ButtonVariant, Choice, Combobox, ConfirmDialog, Fact, Facts, Field, Form, Html,
-    InputKind,
+    InputKind, ProgressBar, StatusKind,
 };
+use rust_decimal::{prelude::ToPrimitive, Decimal};
 
 #[derive(Template)]
 #[template(path = "delivery_detail.html")]
@@ -30,182 +32,137 @@ pub(super) struct PendingRejection {
     pub(super) reason: String,
 }
 
-pub(super) fn selected_card(
-    notice: Option<&DeliveryNotice>,
-    forwarders: &[Forwarder],
-    can_approve: bool,
-    can_manage: bool,
-    assign_error: Option<&str>,
-) -> Result<Html> {
-    let Some(notice) = notice else {
-        return Ok(Html::EMPTY);
+/// "300 of 500 kg": what has arrived of what one line announced.
+pub(super) fn progress_text(line: &DeliveryLine) -> String {
+    format!(
+        "{} of {} {}",
+        bilibi_locale::quantity(line.arrived.normalize()),
+        bilibi_locale::quantity(line.quantity.normalize()),
+        line.unit
+    )
+}
+
+/// The same as a bar, with what is still to come under it.
+pub(super) fn progress(line: &DeliveryLine, id: &str) -> Result<Html> {
+    // A bar counts whole steps, so both sides are scaled by the four decimals
+    // a quantity holds.
+    let steps = |value: Decimal| {
+        (value * Decimal::from(10_000))
+            // money-rounding: a quantity scaled to whole bar steps, never money
+            .trunc()
+            .to_i64()
+            .unwrap_or(i64::MAX)
     };
-    let display = bilibi_datetime::DisplayContext::anonymous();
-    let mut facts = Facts {
-        id: "notice-facts",
-        items: vec![
-            Fact {
-                title: "Order",
-                id: "notice-order",
-                value: Html::text(&format!("PO #{}", notice.order_number)),
-            },
-            Fact {
-                title: "Supplier",
-                id: "notice-supplier",
-                value: Html::text(&notice.supplier_code),
-            },
-            Fact {
-                title: "Status",
-                id: "notice-status",
-                value: super::portal::delivery_badge(notice.status)?,
-            },
-            Fact {
-                title: "Forwarder",
-                id: "notice-forwarder",
-                value: Html::text(
-                    notice
-                        .forwarder_name
-                        .as_deref()
-                        .or(notice.forwarder_code.as_deref())
-                        .unwrap_or("Not assigned"),
-                ),
-            },
-            Fact {
-                title: "Expected",
-                id: "notice-expected",
-                value: Html::text(
-                    &notice
-                        .expected_on
-                        .as_deref()
-                        .map_or("—".into(), |d| super::format_date(&display, d)),
-                ),
-            },
-        ],
+    let to_come = line.to_come();
+    let caption = if line.arrived >= line.quantity {
+        "All arrived".to_owned()
+    } else if to_come.is_zero() {
+        "Nothing more to come".to_owned()
+    } else {
+        format!(
+            "{} {} to come",
+            bilibi_locale::quantity(to_come.normalize()),
+            line.unit
+        )
     };
-    for kind in DeliveryDocumentKind::ALL {
-        let value = match notice.documents.get(&kind) {
-            Some(id) => {
-                super::delivery_documents::download_link(kind, &format!("/media/attachments/{id}"))?
-            }
-            None => Html::text("None"),
-        };
-        facts.items.push(Fact {
-            title: kind.label(),
-            id: kind.as_str(),
-            value,
-        });
-    }
-    let lines = notice
-        .lines
-        .iter()
-        .map(|line| {
-            format!(
-                "{} {} of {} {} (open {})",
-                line.line_number,
-                bilibi_locale::quantity(line.quantity),
-                bilibi_locale::quantity(line.ordered),
-                line.unit,
-                bilibi_locale::quantity(line.open)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    if !lines.is_empty() {
-        facts.items.push(Fact {
-            title: "Lines",
-            id: "notice-lines",
-            value: Html::text(&lines),
-        });
-    }
-    let mut parts = vec![render(&facts)?];
-    let mut card_actions = Html::EMPTY;
-    if notice.status == DeliveryStatus::Submitted && can_approve {
-        card_actions.push(&render(&Button {
+    render(&ProgressBar {
+        id,
+        label: &progress_text(line),
+        value: steps(line.arrived.min(line.quantity)),
+        max: steps(line.quantity),
+        caption: &caption,
+        kind: if line.arrived >= line.quantity {
+            StatusKind::Success
+        } else {
+            StatusKind::Info
+        },
+    })
+}
+
+/// Accept, and the form that rejects with a reason.
+pub(super) fn decision(notice: &DeliveryNotice) -> Result<(Html, Html)> {
+    Ok((
+        render(&Button {
             id: "notice-accept",
             button_type: "button",
             variant: ButtonVariant::Primary,
             event: "accept_notice",
-            name: "notice_id",
-            value: &notice.id.to_string(),
             body: Html::text("Accept"),
             ..Button::default()
-        })?);
-        parts.push(rejection_form(
-            "reject_notice",
-            "notice_id",
-            notice.id,
-            "notice",
-        )?);
+        })?,
+        rejection_form("reject_notice", "notice_id", notice.id, "notice")?,
+    ))
+}
+
+/// The form that assigns one of the company's active forwarders, or nothing
+/// when it has none.
+pub(super) fn assign_form(
+    notice: &DeliveryNotice,
+    forwarders: &[Forwarder],
+    assign_error: Option<&str>,
+) -> Result<Html> {
+    let choices: Vec<Choice> = forwarders
+        .iter()
+        .filter(|forwarder| forwarder.active)
+        .map(|forwarder| {
+            Choice::new(&forwarder.name, forwarder.id.to_string()).detail(&forwarder.code)
+        })
+        .collect();
+    if choices.is_empty() {
+        return Ok(Html::EMPTY);
     }
-    if can_manage
-        && !matches!(
-            notice.status,
-            DeliveryStatus::Cancelled | DeliveryStatus::Rejected
-        )
-        && !forwarders.is_empty()
-    {
-        let choices: Vec<Choice> = forwarders
-            .iter()
-            .filter(|forwarder| forwarder.active)
-            .map(|forwarder| {
-                Choice::new(&forwarder.name, forwarder.id.to_string()).detail(&forwarder.code)
-            })
-            .collect();
-        if !choices.is_empty() {
-            let selected = notice
-                .forwarder_id
-                .filter(|id| {
-                    forwarders
-                        .iter()
-                        .any(|forwarder| forwarder.active && forwarder.id == *id)
-                })
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| {
-                    if choices.len() == 1 {
-                        choices[0].value.clone()
-                    } else {
-                        String::new()
-                    }
-                });
-            let mut form_body = render(
-                &Field::named("notice_id")
-                    .id(format!("notice-assign-id-{}", notice.id))
-                    .kind(InputKind::Hidden)
-                    .value(notice.id.to_string()),
-            )?;
-            let mut choice = Combobox::new(
-                format!("notice-forwarder-choice-{}", notice.id),
-                "forwarder_id",
-            )
-            .label("Forwarder")
-            .value(selected)
-            .options(choices)
-            .attrs(Attrs {
-                required: true,
-                ..Attrs::default()
-            });
-            if let Some(message) = assign_error {
-                choice = choice.errors(vec![message.to_owned()]);
+    let selected = notice
+        .forwarder_id
+        .filter(|id| {
+            forwarders
+                .iter()
+                .any(|forwarder| forwarder.active && forwarder.id == *id)
+        })
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| {
+            if choices.len() == 1 {
+                choices[0].value.clone()
+            } else {
+                String::new()
             }
-            form_body.push(&render(&choice)?);
-            parts.push(render(&Form {
-                id: &format!("notice-assign-form-{}", notice.id),
-                event: "assign_forwarder",
-                body: form_body,
-                actions: render(&Button {
-                    id: "notice-assign",
-                    button_type: "submit",
-                    body: Html::text("Assign"),
-                    ..Button::default()
-                })?,
-                ..Form::default()
-            })?);
-        }
+        });
+    let mut choice = Combobox::new("notice-forwarder-choice", "forwarder_id")
+        .label("Forwarder")
+        .value(selected)
+        .options(choices)
+        .attrs(Attrs {
+            required: true,
+            ..Attrs::default()
+        });
+    if let Some(message) = assign_error {
+        choice = choice.errors(vec![message.to_owned()]);
     }
+    render(&Form {
+        id: "notice-assign-form",
+        event: "assign_forwarder",
+        body: render(&choice)?,
+        actions: render(&Button {
+            id: "notice-assign",
+            button_type: "submit",
+            body: Html::text("Assign"),
+            ..Button::default()
+        })?,
+        ..Form::default()
+    })
+}
+
+/// One card per freight bill raised against the notice.
+pub(super) fn bill_cards(notice: &DeliveryNotice, can_approve: bool) -> Result<Vec<Html>> {
+    let mut cards = Vec::new();
     for bill in &notice.bills {
         let mut bill_parts = vec![render(&Facts {
             id: &format!("bill-facts-{}", bill.id),
             items: vec![
+                Fact {
+                    title: "Forwarder",
+                    id: &format!("bill-forwarder-{}", bill.id),
+                    value: Html::text(&bill.forwarder_code),
+                },
                 Fact {
                     title: "Amount",
                     id: &format!("bill-amount-{}", bill.id),
@@ -242,22 +199,15 @@ pub(super) fn selected_card(
             )?);
         }
         let bill_title = format!("Freight bill #{}", bill.bill_number);
-        parts.push(render(&DetailCard {
+        cards.push(render(&DetailCard {
             id: &format!("bill-detail-{}", bill.id),
             title: &bill_title,
             actions: bill_actions,
-            in_section: true,
+            in_section: false,
             parts: bill_parts,
         })?);
     }
-    let title = format!("Delivery notice #{}", notice.notice_number);
-    render(&DetailCard {
-        id: "notice-detail",
-        title: &title,
-        actions: card_actions,
-        in_section: false,
-        parts,
-    })
+    Ok(cards)
 }
 
 fn rejection_form(event: &'static str, id_name: &str, id: i64, prefix: &str) -> Result<Html> {

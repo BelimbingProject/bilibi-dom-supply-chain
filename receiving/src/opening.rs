@@ -96,6 +96,7 @@ pub(crate) async fn prepare(
             order_id: order.id,
             order_number: order.order_number,
             supplier_id: order.supplier_id,
+            notice: None,
             currency_code: Some(order.currency_code),
             reverses: None,
             reason: None,
@@ -151,7 +152,7 @@ pub(crate) async fn record(
             return Ok(Outcome::Saved(OpeningReceipt {
                 receipt: *receipt,
                 already_recorded: true,
-            }))
+            }));
         }
     };
     let receipt = insert(tx, scope, company, draft).await?;

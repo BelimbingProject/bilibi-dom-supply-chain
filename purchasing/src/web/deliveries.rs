@@ -1,24 +1,21 @@
-//! `/supply-chain/delivery-notices`: the company's forwarders, delivery
-//! notices and freight bills. A notice or bill is decided here by staff;
-//! the supplier and forwarder that own them write from the portal.
+//! `/supply-chain/delivery-notices`: the company's forwarders and its
+//! delivery notices. Each notice opens at its own address
+//! (`delivery_notice`), where staff decide it and its freight bills; the
+//! supplier and forwarder that own them write from the portal.
 //!
 //! Every write-shaped event checks its capability again, and the facade's
 //! operation checks it once more inside the write. A refusal is a flash.
-use super::delivery_detail::{dialog, selected_card, PendingRejection, Rejection};
 use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
 use super::{can, company_id, render, text, Core, Flash};
 use crate::vendor_rights::Adding;
-use crate::{
-    DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, APPROVE_ORDERS, CONFIGURE,
-    MANAGE_ORDERS,
-};
+use crate::{DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, CONFIGURE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, Html, InputKind,
-    ListColumns, ListSpec, ListState, SortDir, Toggle, ToolbarControl,
+    ColumnsOutcome, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, Html, InputKind,
+    ListColumns, ListSpec, ListState, RecordLink, SortDir, Toggle, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -32,6 +29,7 @@ static NOTICE_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             "number",
             "order",
             "supplier",
+            "reference",
             "status",
             "forwarder",
             "expected",
@@ -68,8 +66,6 @@ struct View<'a> {
     forwarders: Html,
     notice_toolbar: Html,
     notices: Html,
-    selected: Html,
-    dialog: Html,
 }
 
 pub(super) struct Deliveries {
@@ -77,19 +73,14 @@ pub(super) struct Deliveries {
     forwarders: Vec<Forwarder>,
     notices: Vec<DeliveryNotice>,
     notice_total: i64,
-    selected: Option<DeliveryNotice>,
     forwarder_form: HashMap<String, String>,
     forwarder_errors: BTreeMap<String, Vec<String>>,
     forwarder_open: bool,
     can_configure: bool,
-    can_approve: bool,
-    can_manage: bool,
-    assign_error: Option<String>,
     rows_changed: bool,
     forwarder_columns: ListColumns,
     notice_columns: ListColumns,
     notice_list: ListState,
-    pending: Option<PendingRejection>,
     flash: Flash,
 }
 
@@ -113,6 +104,7 @@ impl Deliveries {
                 ("number", "Notice"),
                 ("order", "Order"),
                 ("supplier", "Supplier"),
+                ("reference", "Delivery order"),
                 ("status", "Status"),
                 ("forwarder", "Forwarder"),
                 ("expected", "Expected"),
@@ -126,20 +118,15 @@ impl Deliveries {
             forwarders: Vec::new(),
             notices: Vec::new(),
             notice_total: 0,
-            selected: None,
             forwarder_form: HashMap::new(),
             forwarder_errors: BTreeMap::new(),
             forwarder_open: false,
             can_configure: false,
-            can_approve: false,
-            can_manage: false,
-            assign_error: None,
             rows_changed: true,
             forwarder_columns,
             notice_columns,
             notice_list: ListState::parse(query, NOTICE_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
-            pending: None,
             flash: Flash::default(),
         })
     }
@@ -147,8 +134,6 @@ impl Deliveries {
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let grants = super::capabilities(db, &self.core, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
-        self.can_approve = grants.contains(APPROVE_ORDERS);
-        self.can_manage = grants.contains(MANAGE_ORDERS);
         self.forwarder_open &= self.can_configure && Adding::Forwarder.allowed(&grants);
         if !self.rows_changed {
             return Ok(());
@@ -186,18 +171,6 @@ impl Deliveries {
         }
         self.notice_total = page.total;
         self.notices = page.rows;
-        let kept = self.selected.clone();
-        self.selected = match kept.as_ref().map(|notice| notice.id) {
-            Some(id) => match self.notices.iter().find(|notice| notice.id == id).cloned() {
-                Some(notice) => Some(notice),
-                None => match purchasing.get_delivery_notice(db, scope, company, id).await {
-                    Ok(notice) => notice,
-                    Err(Error::Forbidden | Error::NotFound) => None,
-                    Err(error) => return Err(error),
-                },
-            },
-            None => None,
-        };
         self.forwarder_columns
             .load(&self.forwarders, |forwarder| forwarder.id.to_string());
         self.notice_columns
@@ -269,12 +242,6 @@ impl Deliveries {
                     self.forwarder_open = opening;
                 }
             }
-            "open_notice" => {
-                self.rows_changed = false;
-                self.assign_error = None;
-                let id: Option<i64> = text(payload, "id").parse().ok();
-                self.selected = id.and_then(|id| self.notices.iter().find(|n| n.id == id).cloned());
-            }
             "save_forwarder" | "toggle_forwarder" => {
                 self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
                 if self.can_configure {
@@ -283,49 +250,6 @@ impl Deliveries {
                     self.flash.forbidden("change delivery notices");
                 }
             }
-            "assign_forwarder" | "accept_notice" | "accept_bill" => {
-                let capability = if text(payload, "type") == "assign_forwarder" {
-                    MANAGE_ORDERS
-                } else {
-                    APPROVE_ORDERS
-                };
-                if !can(db, &self.core, scope, capability).await? {
-                    self.flash.forbidden("change delivery notices");
-                    return Ok(());
-                }
-                self.write_notice(db, scope, payload).await?;
-            }
-            "reject_notice" | "reject_bill" => {
-                if !can(db, &self.core, scope, APPROVE_ORDERS).await? {
-                    self.flash.forbidden("change delivery notices");
-                    return Ok(());
-                }
-                let reason = text(payload, "reason").trim().to_owned();
-                if reason.is_empty() {
-                    self.flash.error("Enter a reason before rejecting.");
-                    return Ok(());
-                }
-                let target = if text(payload, "type") == "reject_notice" {
-                    text(payload, "notice_id")
-                        .parse()
-                        .ok()
-                        .map(Rejection::Notice)
-                } else {
-                    text(payload, "bill_id").parse().ok().map(Rejection::Bill)
-                };
-                let Some(target) = target else {
-                    self.flash
-                        .error("That delivery record is no longer available.");
-                    return Ok(());
-                };
-                self.pending = Some(PendingRejection { target, reason });
-            }
-            "confirm_decision" => {
-                if let Some(pending) = self.pending.take() {
-                    self.reject(db, scope, pending).await?;
-                }
-            }
-            "dismiss_decision" => self.pending = None,
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -407,101 +331,6 @@ impl Deliveries {
         Ok(())
     }
 
-    async fn write_notice(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
-        let company = company_id(scope)?;
-        let outcome = match text(payload, "type") {
-            "assign_forwarder" => {
-                self.assign_error = None;
-                let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
-                    self.flash
-                        .error("That delivery notice is no longer available.");
-                    return Ok(());
-                };
-                let Some(forwarder_id) = text(payload, "forwarder_id").parse::<i64>().ok() else {
-                    self.assign_error = Some("Choose a forwarder.".into());
-                    self.flash.error("Choose a forwarder first.");
-                    return Ok(());
-                };
-                self.core
-                    .purchasing
-                    .assign_forwarder(db, scope, company, notice_id, forwarder_id)
-                    .await?
-            }
-            "accept_notice" => {
-                let Some(notice_id) = text(payload, "notice_id").parse::<i64>().ok() else {
-                    self.flash
-                        .error("That delivery notice is no longer available.");
-                    return Ok(());
-                };
-                self.core
-                    .purchasing
-                    .decide_delivery_notice(db, scope, company, notice_id, true, None)
-                    .await?
-            }
-            "accept_bill" => {
-                let Some(bill_id) = text(payload, "bill_id").parse::<i64>().ok() else {
-                    self.flash
-                        .error("That freight bill is no longer available.");
-                    return Ok(());
-                };
-                let outcome = self
-                    .core
-                    .purchasing
-                    .decide_freight_bill(db, scope, company, bill_id, true, None)
-                    .await?;
-                self.report(outcome, "Freight bill accepted.");
-                return Ok(());
-            }
-            _ => return Err(Error::Invalid),
-        };
-        let saved = match text(payload, "type") {
-            "assign_forwarder" => "Forwarder assigned.",
-            "accept_notice" => "Delivery notice accepted.",
-            _ => "Saved.",
-        };
-        self.report(outcome, saved);
-        Ok(())
-    }
-
-    fn report<T>(&mut self, outcome: Outcome<T>, saved: &str) {
-        match outcome {
-            Outcome::Saved(_) => {
-                self.rows_changed = true;
-                self.flash.success(saved);
-            }
-            Outcome::Refused(refusal) => self.flash.error(refusal.text()),
-            Outcome::CompanyArchived => self.flash.error("This company is archived and read-only."),
-        }
-    }
-
-    async fn reject(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        pending: PendingRejection,
-    ) -> Result<()> {
-        let company = company_id(scope)?;
-        match pending.target {
-            Rejection::Notice(id) => {
-                let outcome = self
-                    .core
-                    .purchasing
-                    .decide_delivery_notice(db, scope, company, id, false, Some(&pending.reason))
-                    .await?;
-                self.report(outcome, "Delivery notice rejected.");
-            }
-            Rejection::Bill(id) => {
-                let outcome = self
-                    .core
-                    .purchasing
-                    .decide_freight_bill(db, scope, company, id, false, Some(&pending.reason))
-                    .await?;
-                self.report(outcome, "Freight bill rejected.");
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn render(&self) -> Result<String> {
         let forwarder_fields = FORWARDER_FIELDS
             .iter()
@@ -529,14 +358,6 @@ impl Deliveries {
             forwarders: self.forwarders_table()?,
             notice_toolbar: self.notice_toolbar()?,
             notices: self.notices_table()?,
-            selected: selected_card(
-                self.selected.as_ref(),
-                &self.forwarders,
-                self.can_approve,
-                self.can_manage,
-                self.assign_error.as_deref(),
-            )?,
-            dialog: dialog(self.pending.as_ref())?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -582,7 +403,14 @@ impl Deliveries {
             .map_err(|_| Error::Internal)?,
             rows,
             true,
-            EmptyState::missing("No forwarders yet.", "Add one above to ship through it."),
+            EmptyState::missing(
+                "No forwarders yet.",
+                if self.can_configure {
+                    "Add a forwarder to ship through it."
+                } else {
+                    ""
+                },
+            ),
         )
     }
 
@@ -592,10 +420,24 @@ impl Deliveries {
             .notices
             .iter()
             .map(|notice| {
-                let mut row = FlexRow::new(notice.id.to_string())
-                    .slot("number", Html::text(&format!("#{}", notice.notice_number)))
+                let row = FlexRow::new(notice.id.to_string())
+                    .slot(
+                        "number",
+                        render(&RecordLink {
+                            workspace: false,
+                            kind: crate::MODULE,
+                            record_id: &notice.id.to_string(),
+                            href: &crate::delivery_events::notice_path(notice.id),
+                            class: "text-link hover:underline",
+                            body: Html::text(&format!("Notice #{}", notice.notice_number)),
+                        })?,
+                    )
                     .slot("order", Html::text(&format!("PO #{}", notice.order_number)))
-                    .slot("supplier", Html::text(&notice.supplier_code))
+                    .slot("supplier", Html::text(&notice.supplier_name))
+                    .slot(
+                        "reference",
+                        Html::text(notice.reference.as_deref().unwrap_or("—")),
+                    )
                     .slot("status", super::portal::delivery_badge(notice.status)?)
                     .slot(
                         "forwarder",
@@ -604,22 +446,13 @@ impl Deliveries {
                                 .forwarder_name
                                 .as_deref()
                                 .or(notice.forwarder_code.as_deref())
-                                .unwrap_or(""),
+                                .unwrap_or("—"),
                         ),
                     )
                     .cell(
                         "expected",
                         super::date_cell(&display, notice.expected_on.as_deref()),
                     );
-                row.actions = render(&Button {
-                    id: &format!("notice-open-{}", notice.id),
-                    button_type: "button",
-                    event: "open_notice",
-                    name: "id",
-                    value: &notice.id.to_string(),
-                    body: Html::text("Open"),
-                    ..Button::default()
-                })?;
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -631,8 +464,8 @@ impl Deliveries {
             &self.notice_columns,
             &self.notice_list,
             rows,
-            true,
-            &["number", "status", "order", "supplier"],
+            false,
+            &["number", "status", "supplier", "reference", "expected"],
             self.notice_total,
             EmptyState::missing(
                 if searching {
@@ -658,7 +491,7 @@ impl Deliveries {
                 "search",
                 "Search delivery notices",
                 form.get("search").map_or("", String::as_str),
-                "Notice, order, supplier or forwarder",
+                "Notice, order, supplier, delivery order or forwarder",
             )],
         ))
     }

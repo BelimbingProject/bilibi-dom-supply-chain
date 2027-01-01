@@ -1,0 +1,23 @@
+{#- One delivery notice: what is coming, how much has arrived, and the
+    actions on it. Parts come from src/web/delivery_notice.rs. -#}
+{%- import "components.html" as ui -%}
+{%- import "feedback.html" as feedback -%}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="purchasing-delivery-notice", variant=bilibi_ui::PageVariant::Detail) %}
+{% if let Some(notice) = notice %}
+<div class="ui-wide-stack">
+{% call ui::header(actions=header_actions) %}Delivery notice #{{ notice.notice_number }}{% endcall %}
+{% call ui::card(id="notice-details") %}{% call ui::section_heading(id="notice-details-heading", title="Details") %}{% endcall %}{{ facts }}{% endcall %}
+{% call ui::card(id="notice-lines", inner_class="p-0") %}{{ lines }}{% endcall %}
+{% call ui::card(id="notice-documents") %}{% call ui::section_heading(id="notice-documents-heading", title="Delivery documents") %}{% endcall %}{{ documents }}{% endcall %}
+{% if !decision.is_empty() %}{% call ui::card(id="notice-decision") %}{% call ui::section_heading(id="notice-decision-heading", title="Decision") %}{% endcall %}{{ decision }}{% endcall %}{% endif %}
+{% if !assign.is_empty() %}{% call ui::card(id="notice-forwarder-card") %}{% call ui::section_heading(id="notice-forwarder-card-heading", title="Forwarder") %}{% endcall %}{{ assign }}{% endcall %}{% endif %}
+{% for bill in bills %}{{ bill }}{% endfor %}
+</div>
+{{ dialog }}
+{% else %}
+{{ missing }}
+{% endif %}
+{% endcall %}
+</div>

@@ -35,12 +35,37 @@ impl SubjectOwner for NoticeMedia {
                     return Err(Error::Forbidden);
                 }
                 let row = client.query_opt(
-                    "SELECT company_id FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND id=$2",
+                    "SELECT company_id,status FROM supply_chain_purchasing_delivery_notices WHERE tenant_id=$1 AND id=$2",
                     &[&scope.tenant(), &id],
                 ).await?.ok_or(Error::NotFound)?;
-                bilibi_company::authorize_work_target(client, scope, row.get(0), crate::VIEW)
-                    .await?;
-                return Ok(());
+                let company: i64 = row.get(0);
+                let status: String = row.get(1);
+                // Purchasing view reads every notice's papers. The receive
+                // capability reads them only to check goods against them:
+                // while the notice awaits goods or is received, never a
+                // draft, rejected or cancelled one.
+                return match bilibi_company::authorize_work_target(
+                    client,
+                    scope,
+                    company,
+                    crate::VIEW,
+                )
+                .await
+                {
+                    Err(Error::Forbidden)
+                        if matches!(status.as_str(), "submitted" | "accepted" | "received") =>
+                    {
+                        bilibi_company::authorize_work_target(
+                            client,
+                            scope,
+                            company,
+                            crate::RECEIVE_ORDERS,
+                        )
+                        .await
+                        .map(|_| ())
+                    }
+                    other => other.map(|_| ()),
+                };
             }
             let portal = PortalScope::seal(scope.clone())?;
             let cap = if read {
@@ -52,12 +77,13 @@ impl SubjectOwner for NoticeMedia {
             let (_, _, status) = supplier_binding(client, &portal, id).await?;
             match action {
                 SubjectAction::Download | SubjectAction::Inspect => Ok(()),
+                // A paper may follow until every item on the notice has arrived.
                 SubjectAction::Upload | SubjectAction::Retain
-                    if status == DeliveryStatus::Draft =>
+                    if status == DeliveryStatus::Draft || status.awaits_goods() =>
                 {
                     Ok(())
                 }
-                SubjectAction::Submit if status == DeliveryStatus::Submitted => Ok(()),
+                SubjectAction::Submit if status.awaits_goods() => Ok(()),
                 _ => Err(Error::Forbidden),
             }
         })
@@ -118,7 +144,9 @@ fn media_error(error: bilibi_media::Error) -> Error {
 }
 
 impl Purchasing {
-    /// Upload one PDF to a slot on a draft notice for the signed-in supplier.
+    /// Upload one PDF for the signed-in supplier: to any slot of a draft
+    /// notice, or to an empty slot of a submitted or accepted one, where it
+    /// is kept as submitted evidence at once.
     pub async fn portal_upload_notice_document(
         &self,
         db: &mut Db,
@@ -137,7 +165,22 @@ impl Purchasing {
             )
             .await?;
             let (_, _, status) = supplier_binding(&**client, &live, notice_id).await?;
-            if status != DeliveryStatus::Draft {
+            if status != DeliveryStatus::Draft && !status.awaits_goods() {
+                return Ok(Outcome::Refused(transition_refusal(status, "edited")));
+            }
+            // Once submitted, only an empty slot takes a paper: decide that
+            // before Media stores the bytes.
+            if status.awaits_goods()
+                && client
+                    .query_one(
+                        "SELECT jsonb_exists(documents,$3) \
+                         FROM supply_chain_purchasing_delivery_notices \
+                         WHERE tenant_id=$1 AND id=$2",
+                        &[&live.scope().tenant(), &notice_id, &kind.as_str()],
+                    )
+                    .await?
+                    .get(0)
+            {
                 return Ok(Outcome::Refused(transition_refusal(status, "edited")));
             }
             live
@@ -170,7 +213,9 @@ impl Purchasing {
         .await
     }
 
-    /// Opens a notice document for staff with view access to the buying company.
+    /// Opens a notice document for staff with view access to the buying
+    /// company, or with [`crate::RECEIVE_ORDERS`] there while the notice
+    /// awaits goods or is received.
     pub async fn open_notice_document(
         &self,
         db: &mut Db,
@@ -179,10 +224,17 @@ impl Purchasing {
         notice_id: i64,
         kind: DeliveryDocumentKind,
     ) -> Result<FileStream> {
-        let notice = self
+        let notice = match self
             .get_delivery_notice(db, scope, company, notice_id)
-            .await?
-            .ok_or(Error::NotFound)?;
+            .await
+        {
+            Err(Error::Forbidden) => self
+                .delivery_notice_in_tenant(db, scope, notice_id)
+                .await?
+                .filter(|notice| notice.company_id == company && notice.papers_for_receiving()),
+            other => other?,
+        }
+        .ok_or(Error::NotFound)?;
         self.open_document(db, scope, &notice, kind).await
     }
 
@@ -262,12 +314,6 @@ pub(crate) async fn set_document(
     kind: DeliveryDocumentKind,
     attachment: &str,
 ) -> Result<Outcome<DeliveryNotice>> {
-    if locked.status != DeliveryStatus::Draft {
-        return Ok(Outcome::Refused(transition_refusal(
-            locked.status,
-            "edited",
-        )));
-    }
     let company = locked.company_id;
     let tenant = scope.tenant();
     let id = notice_id.to_string();
@@ -279,17 +325,41 @@ pub(crate) async fn set_document(
         )
         .await?;
     let before = notice_from_row(&before)?;
-    facade
-        .media
-        .retain_drafts(tx, scope, subject(&id), &[attachment])
-        .await
-        .map_err(media_error)?;
-    if let Some(previous) = before.documents.get(&kind) {
+    if !before.takes_document(kind) {
+        return Ok(Outcome::Refused(transition_refusal(
+            locked.status,
+            "edited",
+        )));
+    }
+    if locked.status == DeliveryStatus::Draft {
         facade
             .media
-            .release_drafts(tx, scope, subject(&id), &[previous])
+            .retain_drafts(tx, scope, subject(&id), &[attachment])
             .await
             .map_err(media_error)?;
+        if let Some(previous) = before.documents.get(&kind) {
+            facade
+                .media
+                .release_drafts(tx, scope, subject(&id), &[previous])
+                .await
+                .map_err(media_error)?;
+        }
+    } else {
+        // The notice is already submitted, so the paper that follows it is
+        // submitted evidence from the start and is not replaced afterwards.
+        match facade
+            .media
+            .submit_attachments(tx, scope, subject(&id), &[attachment])
+            .await
+        {
+            Ok(_) => {}
+            Err(bilibi_media::Error::Quarantined) => {
+                return Ok(Outcome::Refused(
+                    crate::Refusal::DeliveryDocumentQuarantined,
+                ));
+            }
+            Err(error) => return Err(media_error(error)),
+        }
     }
 
     let key = kind.as_str();
@@ -300,7 +370,8 @@ pub(crate) async fn set_document(
                 "UPDATE supply_chain_purchasing_delivery_notices
              SET documents=jsonb_set(documents,ARRAY[$4::text],to_jsonb($5::text)),
                  version=version+1,updated_at=now() AT TIME ZONE 'UTC'
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND status='draft'",
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3
+               AND status IN ('draft','submitted','accepted')",
                 &[&tenant, &company, &notice_id, &key, &attachment],
             )
             .await?;

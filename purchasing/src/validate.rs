@@ -279,6 +279,7 @@ pub(crate) fn field_message(field: &str, line: Option<usize>, message: &str) -> 
         "currency_code" => "Currency",
         "custom_fields" => return message.to_owned(),
         "deliver_to" => "Deliver to",
+        "delivery_order_number" => "Delivery order number",
         "description" => "Description",
         "effective_on" => "Effective from",
         "effective_until" => "Effective until",

@@ -63,6 +63,9 @@ pub struct Receipt {
     pub order_id: i64,
     pub order_number: i64,
     pub supplier_id: i64,
+    /// The delivery notice of the order this receipt answers, when it names
+    /// one. A reversal carries the notice of the receipt it reverses.
+    pub delivery_notice_id: Option<i64>,
     pub currency_code: Option<String>,
     pub reverses_receipt_id: Option<i64>,
     pub reason: Option<String>,
@@ -156,6 +159,9 @@ pub struct NewReceiptLine {
 #[derive(Clone, Debug, Default)]
 pub struct NewReceipt {
     pub order_id: i64,
+    /// A submitted or accepted delivery notice of the same order that the
+    /// goods answer. Posting adds the accepted quantities to it.
+    pub delivery_notice_id: Option<i64>,
     pub received_on: Option<String>,
     pub supplier_reference: String,
     pub notes: String,
@@ -364,7 +370,9 @@ impl Refusal {
             Self::OpeningReferenceUsed(number) => format!(
                 "Goods receipt #{number} already uses this reference with different details."
             ),
-            Self::OpeningOrder => "This is an opening order. The opening balance already includes its goods.".into(),
+            Self::OpeningOrder => {
+                "This is an opening order. The opening balance already includes its goods.".into()
+            }
             Self::OpeningReceiptLandedCost(number) => format!(
                 "Goods receipt #{number} is an opening receipt and takes no landed cost. The opening balance already includes it."
             ),

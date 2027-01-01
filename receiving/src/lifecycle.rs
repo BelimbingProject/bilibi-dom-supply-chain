@@ -5,8 +5,8 @@ use crate::validate::{self, Checks};
 use crate::*;
 use bilibi_events::NewEvent;
 use bilibi_supply_chain_purchasing::{
-    FieldError as PurchaseFieldError, Order, OrderStatus, Outcome as PurchaseOutcome,
-    ReceiptSource, Refusal as PurchaseRefusal,
+    DeliveryStatus, FieldError as PurchaseFieldError, Order, OrderStatus,
+    Outcome as PurchaseOutcome, ReceiptSource, Refusal as PurchaseRefusal,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -128,6 +128,8 @@ pub(crate) struct Draft {
     pub(crate) order_id: i64,
     pub(crate) order_number: i64,
     pub(crate) supplier_id: i64,
+    /// The id of the delivery notice answered.
+    pub(crate) notice: Option<i64>,
     pub(crate) currency_code: Option<String>,
     pub(crate) reverses: Option<i64>,
     pub(crate) reason: Option<String>,
@@ -146,7 +148,7 @@ pub(crate) async fn insert(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let kind = if draft.reverses.is_some() { "reversal" } else { "receipt" };
         let h = &draft.header;
-        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,opening,opening_reference,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,base_company_today($1,$2)),$11,$12,$13,$14,$15,$16,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user()), &draft.opening, &draft.opening_reference]).await?;
+        let row = sql.query_one(&format!("INSERT INTO supply_chain_receiving_receipts AS r(tenant_id,company_id,kind,order_id,order_number,supplier_id,currency_code,reverses_receipt_id,reason,received_on,supplier_reference,notes,created_by_user_id,created_by_impersonator_id,opening,opening_reference,delivery_notice_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::text::date,base_company_today($1,$2)),$11,$12,$13,$14,$15,$16,$17,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING {HEADER}"), &[&scope.tenant(), &company, &kind, &draft.order_id, &draft.order_number, &draft.supplier_id, &draft.currency_code, &draft.reverses, &draft.reason, &h.received_on, &h.supplier_reference, &h.notes, &scope.user(), &scope.impersonator().map(|i| i.user()), &draft.opening, &draft.opening_reference, &draft.notice]).await?;
         let receipt = records::header(&row)?;
         let mut changes = vec![change("receipt", receipt.id, json!({}), header_json(&receipt))];
         records::insert_lines(sql, &scope, company, receipt.id, &draft.lines, &mut changes).await?;
@@ -156,6 +158,39 @@ pub(crate) async fn insert(
     records::get(tx.sql(), tx.context().tenant, company, id, true)
         .await?
         .ok_or(Error::Internal)
+}
+
+/// The delivery notice a new receipt names: one of this order's that still
+/// awaits goods. Purchasing owns the notice and checks the reader.
+async fn notice(
+    service: &Receiving,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    input: &NewReceipt,
+) -> Result<std::result::Result<Option<i64>, Refusal>> {
+    let Some(id) = input.delivery_notice_id else {
+        return Ok(Ok(None));
+    };
+    let found = match service
+        .purchasing
+        .notice_for_receipt_on(client, scope, company, id)
+        .await
+    {
+        Ok(found) => found.filter(|notice| notice.order_id == input.order_id),
+        Err(Error::NotFound | Error::Forbidden) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(match found {
+        None => Err(Refusal::Purchasing(PurchaseRefusal::DeliveryNotFound)),
+        Some(notice) if !notice.status.awaits_goods() => {
+            Err(Refusal::Purchasing(PurchaseRefusal::InvalidTransition {
+                status: notice.status.as_str(),
+                target: "received",
+            }))
+        }
+        Some(notice) => Ok(Some(notice.id)),
+    })
 }
 
 pub(crate) async fn prepare_create(
@@ -180,6 +215,9 @@ pub(crate) async fn prepare_create(
         &input.supplier_reference,
         &input.notes,
     ) {
+        return Ok(Err(refusal));
+    }
+    if let Err(refusal) = notice(service, client, scope, company, input).await? {
         return Ok(Err(refusal));
     }
     Ok(Ok(()))
@@ -207,6 +245,7 @@ pub(crate) async fn create(
         &input.supplier_reference,
         &input.notes
     ));
+    let notice = refuse!(notice(service, tx.sql(), scope, company, input).await?);
     Ok(Outcome::Saved(
         insert(
             tx,
@@ -216,6 +255,7 @@ pub(crate) async fn create(
                 order_id: order.id,
                 order_number: order.order_number,
                 supplier_id: order.supplier_id,
+                notice,
                 currency_code: Some(order.currency_code),
                 reverses: None,
                 reason: None,
@@ -360,6 +400,13 @@ pub(crate) fn accepted(
             quantity: l.received_quantity,
         })
 }
+fn notice_outcome<T>(result: PurchaseOutcome<T>) -> std::result::Result<(), Refusal> {
+    match result {
+        PurchaseOutcome::Saved(_) => Ok(()),
+        PurchaseOutcome::Refused(reason) => Err(Refusal::Purchasing(reason)),
+        PurchaseOutcome::CompanyArchived => unreachable!("company lock held"),
+    }
+}
 pub(crate) fn purchasing(result: PurchaseOutcome<Order>) -> std::result::Result<(), Refusal> {
     match result {
         PurchaseOutcome::Saved(_) => Ok(()),
@@ -449,6 +496,23 @@ pub(crate) async fn prepare_post(
         if let Err(reason) = check_post_quantities(&current, &order, tolerance) {
             return Ok(Err(reason));
         }
+        if let Some(id) = current.delivery_notice_id {
+            let Some(notice) = service
+                .purchasing
+                .notice_for_receipt_on(client, scope, company, id)
+                .await?
+            else {
+                return Ok(Err(Refusal::Purchasing(PurchaseRefusal::DeliveryNotFound)));
+            };
+            if !notice.status.awaits_goods() && notice.status != DeliveryStatus::Received {
+                return Ok(Err(Refusal::Purchasing(
+                    PurchaseRefusal::InvalidTransition {
+                        status: notice.status.as_str(),
+                        target: "received",
+                    },
+                )));
+            }
+        }
     }
     Ok(Ok(()))
 }
@@ -506,6 +570,14 @@ pub(crate) async fn post(
             refuse!(check_post_quantities(&current, &order, tolerance));
         }
         refuse!(purchasing(result));
+        if let Some(notice) = current.delivery_notice_id {
+            refuse!(notice_outcome(
+                service
+                    .purchasing
+                    .record_notice_receipt_in(tx, scope, company, notice, &accepted)
+                    .await?
+            ));
+        }
     }
     let scope_copy = scope.clone();
     let copy = current.clone();
@@ -653,6 +725,7 @@ pub(crate) async fn reverse(
             order_id: original.order_id,
             order_number: original.order_number,
             supplier_id: original.supplier_id,
+            notice: original.delivery_notice_id,
             currency_code: original.currency_code.clone(),
             reverses: Some(id),
             reason: reason.clone(),
@@ -678,6 +751,14 @@ pub(crate) async fn reverse(
                 )
                 .await?
         ));
+        if let Some(notice) = original.delivery_notice_id {
+            refuse!(notice_outcome(
+                service
+                    .purchasing
+                    .reverse_notice_receipt_in(tx, scope, company, notice, &accepted)
+                    .await?
+            ));
+        }
     }
     let posted =
         records::transition(tx, scope, company, reversal, ReceiptStatus::Posted, reason).await?;

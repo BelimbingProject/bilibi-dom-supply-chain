@@ -80,7 +80,7 @@ impl Draft {
 
     pub fn changes(&self) -> DeliveryChanges {
         DeliveryChanges {
-            reference: Some(posted(&self.values, "reference")),
+            reference: Some(posted(&self.values, "delivery_order_number")),
             expected_on: Some(posted(&self.values, "expected_on")),
             notes: Some(posted(&self.values, "notes")),
             lines: Some(self.lines()),
@@ -93,6 +93,7 @@ impl Draft {
         id: i64,
         number: impl std::fmt::Display,
         description: &str,
+        unit: &str,
         open: Decimal,
         value: &str,
     ) -> Result<Html> {
@@ -100,8 +101,11 @@ impl Draft {
         render(
             &Field::named(&key)
                 .id(format!("notice-line-{id}"))
-                .label(format!("Line {number} · {description}"))
-                .hint(format!("Open quantity {}", bilibi_locale::quantity(open)))
+                .label(format!("Quantity to deliver ({unit}) · {description}"))
+                .hint(format!(
+                    "Line {number}. Open quantity {} {unit}",
+                    bilibi_locale::quantity(open)
+                ))
                 .value(self.value(&key, value))
                 .errors(self.errors(&key)),
         )
@@ -109,11 +113,12 @@ impl Draft {
 
     pub fn header(&self, notice: Option<&crate::DeliveryNotice>) -> Result<Html> {
         let mut fields = Html::EMPTY;
-        for (key, id, label, value, kind) in [
+        for (key, id, label, hint, value, kind) in [
             (
-                "reference",
+                "delivery_order_number",
                 "notice-reference",
-                "Reference",
+                "Delivery order number",
+                "The number on your delivery order. Needed to submit.",
                 notice.and_then(|n| n.reference.as_deref()),
                 InputKind::Text,
             ),
@@ -121,6 +126,7 @@ impl Draft {
                 "expected_on",
                 "notice-expected",
                 "Expected on",
+                "",
                 notice.and_then(|n| n.expected_on.as_deref()),
                 InputKind::Date,
             ),
@@ -128,18 +134,21 @@ impl Draft {
                 "notes",
                 "notice-notes",
                 "Notes",
+                "",
                 notice.and_then(|n| n.notes.as_deref()),
                 InputKind::Text,
             ),
         ] {
-            fields.push(&render(
-                &Field::named(key)
-                    .id(id)
-                    .label(label)
-                    .kind(kind)
-                    .value(self.value(key, value.unwrap_or_default()))
-                    .errors(self.errors(key)),
-            )?);
+            let mut field = Field::named(key)
+                .id(id)
+                .label(label)
+                .kind(kind)
+                .value(self.value(key, value.unwrap_or_default()))
+                .errors(self.errors(key));
+            if !hint.is_empty() {
+                field = field.hint(hint);
+            }
+            fields.push(&render(&field)?);
         }
         Ok(fields)
     }

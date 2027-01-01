@@ -57,6 +57,7 @@ inventory::submit! {
             ("supply-chain-receiving-002-landed-cost", include_str!("../migrations/002-landed-cost.sql")),
             ("supply-chain-receiving-003-opening-receipts", include_str!("../migrations/003-opening-receipts.sql")),
             ("supply-chain-receiving-004-receipt-attachments", include_str!("../migrations/004-receipt-attachments.sql")),
+            ("supply-chain-receiving-005-receipt-delivery-notice", include_str!("../migrations/005-receipt-delivery-notice.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |s| {
             let receiving = Arc::new(Receiving {
