@@ -1775,6 +1775,7 @@ pub async fn run(url: &str) -> Result<()> {
     order_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     return_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
+    receiving::run_two_company_list(db, &services, &manager).await?;
     Ok(())
 }
 

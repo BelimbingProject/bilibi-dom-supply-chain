@@ -14,8 +14,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_session::Sessions;
 use bilibi_supply_chain_purchasing::{
-    NewGoodsReturn, NewOrder, NewOrderLine, NewSupplier, OrderStatus, Outcome, Purchasing,
-    ReceiptLine, Refusal, ReturnLineInput, ReturnStatus, SERVICE,
+    GoodsReturn, ListBrowse, NewGoodsReturn, NewOrder, NewOrderLine, NewSupplier, OrderStatus,
+    Outcome, Purchasing, ReceiptLine, Refusal, ReturnLineInput, ReturnQuery, ReturnStatus, SERVICE,
 };
 use bilibi_tenancy::Scope;
 use bilibi_user::UserService;
@@ -32,6 +32,30 @@ fn check(ok: bool, what: &str) -> Result<()> {
         eprintln!("return_review proof failed: {what}");
         Err(Error::Internal)
     }
+}
+
+async fn return_lines_match(
+    db: &Db,
+    tenant: i64,
+    company: i64,
+    returns: &[GoodsReturn],
+) -> Result<bool> {
+    let client = db.get().await?;
+    let mut ok = !returns.is_empty();
+    for one in returns {
+        let expected: Vec<i64> = client
+            .query(
+                "SELECT id FROM supply_chain_purchasing_return_lines WHERE tenant_id=$1 AND company_id=$2 AND return_id=$3 ORDER BY id",
+                &[&tenant, &company, &one.id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let actual: Vec<i64> = one.lines.iter().map(|line| line.id).collect();
+        ok &= actual == expected && !actual.is_empty();
+    }
+    Ok(ok)
 }
 
 fn saved<T: Debug>(outcome: Outcome<T>, what: &str) -> Result<T> {
@@ -905,6 +929,42 @@ pub(crate) async fn run_proofs(
     let _ = workflow.maintain_workflows(db, admin, 50, 30).await?;
     let _ = vote(db, services, admin, co, jpy_ret.id, true, "Approved JPY").await?;
     withdraw_rule(db, services, admin, co).await?;
+
+    // The capped list attaches every return's lines in line order.
+    let returns = purchasing
+        .list_returns(
+            db,
+            manager,
+            co,
+            ReturnQuery {
+                limit: 100,
+                ..ReturnQuery::default()
+            },
+        )
+        .await?;
+    check(
+        returns.len() >= 2 && return_lines_match(db, manager.tenant(), co, &returns).await?,
+        "purchase returns list keeps every return's lines in id order",
+    )?;
+    let page = purchasing
+        .browse_returns(
+            db,
+            manager,
+            &[co],
+            &ListBrowse {
+                search: String::new(),
+                sort: String::new(),
+                descending: false,
+                offset: 0,
+                limit: 100,
+            },
+        )
+        .await?;
+    check(
+        page.rows.len() == returns.len()
+            && return_lines_match(db, manager.tenant(), co, &page.rows).await?,
+        "purchase returns page keeps every return's lines in id order",
+    )?;
 
     let _ = accounts
         .logout(db, &manager_login.token, &manager_login.csrf)
