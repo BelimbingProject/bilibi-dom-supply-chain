@@ -113,6 +113,8 @@ impl RequestPage {
                 .core
                 .resolve_users(db, scope, people.into_iter().flatten())
                 .await?;
+        } else {
+            self.actions.prune(&[]);
         }
         self.actions
             .fill_currencies(db, scope, self.request.as_slice(), &self.suppliers)

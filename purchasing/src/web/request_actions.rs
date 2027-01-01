@@ -153,14 +153,12 @@ impl RequestActions {
                 );
             }
         }
-        self.prune_open(requests);
+        self.prune(requests);
         Ok(())
     }
 
     pub(super) fn holds(&self, company: i64, capability: &str) -> bool {
-        self.grants
-            .get(&company)
-            .is_some_and(|granted| granted.contains(capability))
+        holds_in(&self.grants, company, capability)
     }
 
     pub(super) fn dismiss(&mut self) {
@@ -168,7 +166,9 @@ impl RequestActions {
     }
 
     pub(super) fn close_actions(&mut self) {
-        self.open_request_id = None;
+        if let Some(id) = self.open_request_id.take() {
+            self.cancel_reasons.remove(&id);
+        }
         self.pending = None;
     }
 
@@ -183,27 +183,33 @@ impl RequestActions {
     }
 
     fn can_cancel(&self, request: &Request) -> bool {
-        let in_workflow =
-            request.status == RequestStatus::Submitted && request.approval_request_id.is_some();
-        self.holds(request.company_id, MANAGE_REQUESTS)
-            && matches!(
-                request.status,
-                RequestStatus::Draft | RequestStatus::Submitted | RequestStatus::Approved
-            )
-            && !in_workflow
+        cancellable(&self.grants, request)
     }
 
     fn has_action(&self, request: &Request) -> bool {
         self.can_submit(request) || self.can_order_from(request) || self.can_cancel(request)
     }
 
-    fn prune_open(&mut self, requests: &[Request]) {
+    pub(super) fn prune(&mut self, requests: &[Request]) {
         if let Some(id) = self.open_request_id {
             if find(requests, Some(id)).is_none_or(|request| !self.has_action(request)) {
                 self.open_request_id = None;
+            }
+        }
+        if let Some((request_id, action)) = self.pending.as_ref().map(|p| (p.request_id, p.action))
+        {
+            let allowed = find(requests, Some(request_id)).is_some_and(|request| match action {
+                Action::Submit { .. } => self.can_submit(request),
+                Action::Cancel => self.can_cancel(request),
+            });
+            if !allowed {
                 self.pending = None;
             }
         }
+        let grants = &self.grants;
+        self.cancel_reasons.retain(|id, _| {
+            find(requests, Some(*id)).is_some_and(|request| cancellable(grants, request))
+        });
     }
 
     pub(super) async fn open_actions(
@@ -229,7 +235,8 @@ impl RequestActions {
             flash.forbidden("work on purchase requests");
             return Ok(());
         }
-        self.pending = None;
+        self.close_actions();
+        self.cancel_reasons.remove(&request.id);
         self.open_request_id = Some(request.id);
         Ok(())
     }
@@ -248,9 +255,7 @@ impl RequestActions {
             requests.iter().any(|r| {
                 r.id == *id
                     && r.status == RequestStatus::Approved
-                    && grants
-                        .get(&r.company_id)
-                        .is_some_and(|granted| granted.contains(MANAGE_ORDERS))
+                    && holds_in(grants, r.company_id, MANAGE_ORDERS)
             })
         });
         let mut suggested = HashMap::new();
@@ -401,9 +406,13 @@ impl RequestActions {
         let granted = capabilities_in(db, scope, request.company_id).await?;
         self.grants.insert(request.company_id, granted);
         if !self.permitted(kind, request.company_id) {
+            if kind == "confirm" {
+                self.pending = None;
+            }
             flash.forbidden("work on purchase requests");
             return Ok(None);
         }
+        *flash = Flash::default();
         match kind {
             "submit" => {
                 if request.lines.is_empty() {
@@ -476,6 +485,7 @@ impl RequestActions {
                     create_order(db, core, scope, credential, payload, request, flash).await?;
                 if redirect.is_some() {
                     self.order_drafts.remove(&request.id);
+                    self.cancel_reasons.remove(&request.id);
                     self.open_request_id = None;
                 }
                 Ok(redirect)
@@ -733,6 +743,23 @@ impl RequestActions {
             controls,
         })
     }
+}
+
+fn holds_in(grants: &HashMap<i64, BTreeSet<&'static str>>, company: i64, capability: &str) -> bool {
+    grants
+        .get(&company)
+        .is_some_and(|granted| granted.contains(capability))
+}
+
+fn cancellable(grants: &HashMap<i64, BTreeSet<&'static str>>, request: &Request) -> bool {
+    let in_workflow =
+        request.status == RequestStatus::Submitted && request.approval_request_id.is_some();
+    holds_in(grants, request.company_id, MANAGE_REQUESTS)
+        && matches!(
+            request.status,
+            RequestStatus::Draft | RequestStatus::Submitted | RequestStatus::Approved
+        )
+        && !in_workflow
 }
 
 fn find(requests: &[Request], id: Option<i64>) -> Option<&Request> {
