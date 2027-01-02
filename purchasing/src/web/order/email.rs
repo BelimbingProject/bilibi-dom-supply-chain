@@ -71,6 +71,7 @@ impl OrderPage {
                 let preview = &response["results"][0]["preview"]["result"];
                 self.pending = Some(Pending {
                     action: Action::Email,
+                    requires_approval: false,
                     revision: Some(revision),
                     expected: Some(preview["expected"].as_str().ok_or(Error::Internal)?.into()),
                     email: Some(question(preview).ok_or(Error::Internal)?),

@@ -84,38 +84,15 @@ pub(crate) fn tolerance(value: &str) -> Check<Decimal> {
     }
 }
 
-/// Validate bytes before slicing: non-ASCII input must refuse, not panic.
 pub(crate) fn date(field: &'static str, value: &str) -> Check<String> {
     let value = value.trim();
-    let invalid = || FieldError::new(field, "is not valid");
     if value.is_empty() {
         return Err(FieldError::new(field, "is required"));
     }
-    let b = value.as_bytes();
-    if b.len() != 10
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b.iter()
-            .enumerate()
-            .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
-    {
-        return Err(invalid());
-    }
-    let y: u32 = value[..4].parse().map_err(|_| invalid())?;
-    let m: u32 = value[5..7].parse().map_err(|_| invalid())?;
-    let d: u32 = value[8..].parse().map_err(|_| invalid())?;
-    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-    let days = match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => 0,
-    };
-    if y == 0 || d == 0 || d > days {
-        Err(invalid())
-    } else {
+    if bilibi_custom_fields::valid_date(value) {
         Ok(value.into())
+    } else {
+        Err(FieldError::new(field, "is not valid"))
     }
 }
 

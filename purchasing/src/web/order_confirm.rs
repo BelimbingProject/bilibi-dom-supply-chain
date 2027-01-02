@@ -11,17 +11,15 @@ pub(super) fn email(question: &str, detail: &str) -> Result<Html> {
     confirmation(question, detail, "Send email", "Sending…")
 }
 
-pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
+pub(super) fn dialog(order: &Order, action: Action, requires_approval: bool) -> Result<Html> {
     let subject = format!("purchase order #{}", order.order_number);
     let total = format!(
         "{} {}",
         order.currency_code,
         bilibi_locale::money(order.total, order.minor_units),
     );
-    let (consequence, detail, confirm, working) = match action {
-        Action::Submit {
-            requires_approval: false,
-        } => (
+    let (consequence, detail, confirm, working) = match (action, requires_approval) {
+        (Action::Submit, false) => (
             format!(
                 "Confirm purchase order #{} for {total}?",
                 order.order_number
@@ -30,9 +28,7 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
             "Confirm order",
             "Confirming…",
         ),
-        Action::Submit {
-            requires_approval: true,
-        } => (
+        (Action::Submit, true) => (
             format!(
                 "Send purchase order #{} for {total} for approval?",
                 order.order_number
@@ -42,20 +38,20 @@ pub(super) fn dialog(order: &Order, action: Action) -> Result<Html> {
             "Sending…",
         ),
         // Only a preview can word it; see `email`.
-        Action::Email => return Ok(Html::EMPTY),
-        Action::Send => (
+        (Action::Email, _) => return Ok(Html::EMPTY),
+        (Action::Send, _) => (
             format!("Mark {subject} as sent to {}?", supplier(order)),
             "Use this for an order you already sent outside Bilibi.".into(),
             "Mark sent",
             "Marking…",
         ),
-        Action::Close => (
+        (Action::Close, _) => (
             format!("Close {subject}?"),
             "You can’t receive more goods and the supplier won’t be notified.".into(),
             "Close",
             "Closing…",
         ),
-        Action::Cancel => (
+        (Action::Cancel, _) => (
             format!("Cancel {subject}?"),
             if order.sent_at.is_some() || order.status.is_open_delivery() {
                 "Tell the supplier directly because Bilibi won’t send a cancellation.".into()
