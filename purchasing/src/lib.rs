@@ -721,6 +721,19 @@ impl Purchasing {
         tax_codes::list_in(&**client, scope.tenant(), companies, active_only).await
     }
 
+    /// One tax code of the company. Capability [`VIEW`].
+    pub async fn get_tax_code(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        tax_code_id: i64,
+    ) -> Result<Option<TaxCode>> {
+        let client = db.get().await?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        tax_codes::get(&**client, scope.tenant(), company_id, tax_code_id).await
+    }
+
     /// Adds a tax code: `code` (unique in the company, fixed for good), `name`
     /// and `rate`, a percentage from 0 to 100 with up to four decimal places.
     /// Capability [`CONFIGURE`].

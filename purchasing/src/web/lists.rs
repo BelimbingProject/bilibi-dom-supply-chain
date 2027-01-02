@@ -225,6 +225,27 @@ pub(super) fn paged_table(
     total: i64,
     empty: EmptyState,
 ) -> Result<Html> {
+    paged_table_events(
+        id, caption, event, columns, list, rows, actions, phone, total, empty, "page", "filters",
+    )
+}
+
+/// The same paged table with its own pager and page-size event names, for a
+/// page that shows more than one list.
+pub(super) fn paged_table_events(
+    id: &str,
+    caption: &str,
+    event: &str,
+    columns: &ListColumns,
+    list: &ListState,
+    rows: Vec<FlexRow>,
+    actions: bool,
+    phone: &[&str],
+    total: i64,
+    empty: EmptyState,
+    page_event: &str,
+    filters_event: &str,
+) -> Result<Html> {
     let none = rows.is_empty();
     let pager = format!("{id}-pager");
     let counts = PageCounts::new(
@@ -232,10 +253,13 @@ pub(super) fn paged_table(
         list.page_size,
         u64::try_from(total.max(0)).unwrap_or(0),
     );
+    let mut pagination = Pagination::new(&pager, counts, &PAGE_SIZES);
+    pagination.page_event = page_event;
+    pagination.filters_event = filters_event;
     let mut table = FlexTable::new(id, columns.flex_columns(), rows)
         .sorted(list.sort_by.as_deref(), list.sort_dir)
         .phone_columns(phone)
-        .pagination(Pagination::new(&pager, counts, &PAGE_SIZES));
+        .pagination(pagination);
     table.event = event;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();

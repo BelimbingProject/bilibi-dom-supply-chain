@@ -7,6 +7,7 @@ use crate::{FieldError, NewTaxCode, Outcome, Refusal, TaxCode, TaxCodeChanges};
 use bilibi_database::{Change, MutationTransaction, Result};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
 const COLUMNS: &str = "id,code,name,rate,active,company_id";
@@ -27,6 +28,57 @@ pub(crate) fn to_json(tax_code: &TaxCode) -> Value {
         "id": tax_code.id, "code": tax_code.code, "name": tax_code.name,
         "rate": tax_code.rate.to_string(), "active": tax_code.active,
     })
+}
+
+fn browse_sort(browse: &crate::ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "company" => "c.name",
+        "name" => "t.name",
+        "rate" => "t.rate",
+        "state" => "CASE WHEN t.active THEN 0 ELSE 1 END",
+        _ => "t.code",
+    };
+    crate::browse::order_sql(expr, browse.descending, "t.code, t.id")
+}
+
+/// One page of tax codes matching code or name, plus the count of every
+/// match. Inactive tax codes are included.
+pub(crate) async fn browse(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<TaxCode>> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let from = r#"FROM supply_chain_purchasing_tax_codes t
+        LEFT JOIN companies c ON c.tenant_id=t.tenant_id AND c.id=t.company_id
+        WHERE t.tenant_id=$1 AND t.company_id = ANY($2) AND t.company_id > 0
+          AND ($3::text IS NULL OR t.name ILIKE $3 ESCAPE '\'
+               OR t.code ILIKE $3 ESCAPE '\')"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &companies, &pattern],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {} {from} ORDER BY {} LIMIT $4 OFFSET $5",
+                crate::browse::qualify(COLUMNS, "t"),
+                browse_sort(browse)
+            ),
+            &[&tenant, &companies, &pattern, &limit, &offset],
+        )
+        .await?
+        .iter()
+        .map(from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::ListPage { rows, total })
 }
 
 pub(crate) async fn list(
@@ -71,6 +123,30 @@ pub(crate) async fn list_in(
         .await?
         .iter()
         .map(from_row)
+        .collect()
+}
+
+/// The current rates of the active tax codes named by `ids` in one company.
+/// Ids that do not exist or are inactive are absent. An empty slice reads
+/// nothing.
+pub(crate) async fn active_rates(
+    client: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<HashMap<i64, Decimal>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = client
+        .query(
+            "SELECT id, rate FROM supply_chain_purchasing_tax_codes \
+             WHERE tenant_id=$1 AND company_id=$2 AND active AND id = ANY($3)",
+            &[&tenant, &company_id, &ids],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
         .collect()
 }
 
@@ -177,7 +253,7 @@ pub(crate) async fn create(
     Ok(Outcome::Saved(created))
 }
 
-async fn get(
+pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
