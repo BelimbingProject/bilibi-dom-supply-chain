@@ -4,7 +4,7 @@ use crate::{Outcome, Refusal};
 use bilibi_agent_api::{json::Output, Error as AgentError, OperationClient, Result as AgentResult};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 #[macro_export]
 macro_rules! agent_handler {
@@ -80,6 +80,14 @@ pub(crate) fn decision_schema(mut schema: Value) -> Value {
 
 pub(crate) fn record_output() -> Value {
     json!({"type":"object","description":"Saved record."})
+}
+
+/// The optional custom-field patch of a create or update input.
+pub(crate) fn custom_fields(input: &Value) -> Map<String, Value> {
+    match &input["custom_fields"] {
+        Value::Object(fields) => fields.clone(),
+        _ => Map::new(),
+    }
 }
 
 pub(crate) fn id(input: &Value, field: &str) -> AgentResult<i64> {

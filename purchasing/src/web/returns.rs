@@ -128,7 +128,7 @@ impl Returns {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let capabilities = super::capabilities(db, &self.core, scope).await?;
+        let capabilities = super::capabilities(db, scope).await?;
         self.can_manage = capabilities.contains(MANAGE_ORDERS);
         self.can_manage_rules = can_open_approval_rules(&capabilities);
         self.creating &= self.can_manage;
@@ -277,7 +277,7 @@ impl Returns {
                 }
             }
             "open_return" | "close_return" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, scope, MANAGE_ORDERS).await?;
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
@@ -287,7 +287,7 @@ impl Returns {
                 }
             }
             "save_return" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
                     self.flash.forbidden("change purchase orders");
                     return Ok(());

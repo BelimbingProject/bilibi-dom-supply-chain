@@ -226,10 +226,7 @@ inventory::submit! {
                         services.get(bilibi_media::SERVICE)?,
                     );
                     Ok(Arc::new(PageService::<bilibi_tenancy::PortalScope, bilibi_database::Error>(Arc::new(
-                        crate::web::portal::PortalPages::new(
-                            purchasing,
-                            services.get::<bilibi_datetime::DisplayPolicy>("base/datetime.display")?,
-                        ),
+                        crate::web::portal::PortalPages::new(purchasing),
                     ))))
                 },
             },

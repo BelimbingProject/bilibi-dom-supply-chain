@@ -42,6 +42,20 @@ pub(crate) fn record_output() -> Value {
     json!({"type":"object","description":"Saved record."})
 }
 
+/// Input of a picking or packing list cancellation.
+pub(crate) fn cancel_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "id", "expected_revision", "reason"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "id": {"type": "integer", "minimum": 1},
+            "expected_revision": {"type": "integer", "minimum": 1},
+            "reason": {"type": "string", "maxLength": 500}
+        }
+    })
+}
+
 pub(crate) fn id(input: &Value, field: &str) -> AgentResult<i64> {
     input[field]
         .as_i64()

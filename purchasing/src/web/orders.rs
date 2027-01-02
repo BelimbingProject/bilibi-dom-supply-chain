@@ -216,7 +216,7 @@ impl Orders {
             .is_some_and(|value| value == "overdue")
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let granted = capabilities(db, &self.core, scope).await?;
+        let granted = capabilities(db, scope).await?;
         self.can_manage = granted.contains(MANAGE_ORDERS);
         self.can_manage_rules = can_open_approval_rules(&granted);
         if self.rows_changed || !self.display_loaded {
@@ -308,7 +308,7 @@ impl Orders {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
             }
             "open_order" | "close_order" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, scope, MANAGE_ORDERS).await?;
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
@@ -339,7 +339,7 @@ impl Orders {
             }
             "add_order_line" | "remove_order_line" | "paste_order_lines" => {
                 self.rows_changed = false;
-                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
                     self.creating = false;
                     self.flash.forbidden("draft purchase orders");
@@ -364,7 +364,7 @@ impl Orders {
                 }
             }
             "save_order" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_ORDERS).await?;
+                self.can_manage = can(db, scope, MANAGE_ORDERS).await?;
                 if !self.can_manage {
                     self.flash.forbidden("draft purchase orders");
                     return Ok(());

@@ -32,18 +32,11 @@ const LIMIT: i64 = 200;
 
 pub(crate) struct PortalPages {
     purchasing: Purchasing,
-    _display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
 }
 
 impl PortalPages {
-    pub(crate) fn new(
-        purchasing: Purchasing,
-        display: std::sync::Arc<bilibi_datetime::DisplayPolicy>,
-    ) -> Self {
-        Self {
-            purchasing,
-            _display: display,
-        }
+    pub(crate) fn new(purchasing: Purchasing) -> Self {
+        Self { purchasing }
     }
 }
 

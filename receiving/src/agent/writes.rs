@@ -562,9 +562,5 @@ pub(crate) fn cancel_schema() -> Value {
 }
 
 pub(crate) fn reverse_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["company_id","receipt_id"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
-        "receipt_id":{"type":"integer","minimum":1},
-        "reason": text_prop()
-    }})
+    cancel_schema()
 }

@@ -114,7 +114,7 @@ impl Prices {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+        self.can_configure = can(db, scope, CONFIGURE).await?;
         self.display = self.core.display_context(db, scope).await?;
         let purchasing = &self.core.purchasing;
         let reached = super::reach(
@@ -240,7 +240,7 @@ impl Prices {
                 }
             }
             "open_agreement" | "close_agreement" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                self.can_configure = can(db, scope, CONFIGURE).await?;
                 self.rows_changed = false;
                 if !self.can_configure {
                     self.creating = false;
@@ -250,7 +250,7 @@ impl Prices {
                 }
             }
             "save_agreement" | "toggle_agreement" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                self.can_configure = can(db, scope, CONFIGURE).await?;
                 if !self.can_configure {
                     self.flash.forbidden("configure purchasing");
                     return Ok(());

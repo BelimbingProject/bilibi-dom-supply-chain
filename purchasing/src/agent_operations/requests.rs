@@ -1,7 +1,7 @@
 //! Reviewed purchase-request operations. Pages and AI Connect commit through
 //! these handlers on the plan's transaction; request history stays inside
 //! the private request writes.
-use super::support::{company_write, db, id, review, review_record, sql_refusal};
+use super::support::{company_write, custom_fields, db, id, review, review_record, sql_refusal};
 use crate::agent_handler;
 use crate::request_files::{self, StagedBatch, MAX_FILES};
 use crate::requests;
@@ -16,7 +16,7 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_media::UploadRef;
 use bilibi_tenancy::{Channel, Scope};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) const UPDATE: &str = "supply_chain.purchasing.request.update";
@@ -109,13 +109,6 @@ fn lines(input: &Value) -> Vec<NewRequestLine> {
             estimated_unit_price: bilibi_agent_api::text_field(line, "estimated_unit_price"),
         })
         .collect()
-}
-
-fn custom_fields(input: &Value) -> Map<String, Value> {
-    match &input["custom_fields"] {
-        Value::Object(fields) => fields.clone(),
-        _ => Map::new(),
-    }
 }
 
 fn new_request(input: &Value) -> NewRequest {

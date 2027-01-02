@@ -6,7 +6,7 @@
 //! Every write-shaped event checks its capability again, and the facade's
 //! operation checks it once more inside the write. A refusal is a flash.
 use super::lists::{browse_of, columns, paged_table, realign, table, with_pages};
-use super::{can, company_id, render, text, Core, Flash};
+use super::{can, company_id, form_values, render, text, Core, Flash};
 use crate::vendor_rights::Adding;
 use crate::{DeliveryNotice, FieldError, Forwarder, Outcome, Refusal, CONFIGURE};
 use askama::Template;
@@ -132,7 +132,7 @@ impl Deliveries {
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        let grants = super::capabilities(db, &self.core, scope).await?;
+        let grants = super::capabilities(db, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
         self.forwarder_open &= self.can_configure && Adding::Forwarder.allowed(&grants);
         if !self.rows_changed {
@@ -226,7 +226,7 @@ impl Deliveries {
                 self.rows_changed = false;
             }
             "open_forwarder" | "close_forwarder" => {
-                let granted = super::capabilities(db, &self.core, scope).await?;
+                let granted = super::capabilities(db, scope).await?;
                 self.can_configure = granted.contains(CONFIGURE);
                 self.rows_changed = false;
                 let opening = text(payload, "type") == "open_forwarder";
@@ -243,7 +243,7 @@ impl Deliveries {
                 }
             }
             "save_forwarder" | "toggle_forwarder" => {
-                self.can_configure = can(db, &self.core, scope, CONFIGURE).await?;
+                self.can_configure = can(db, scope, CONFIGURE).await?;
                 if self.can_configure {
                     self.write_forwarder(db, scope, payload).await?;
                 } else {
@@ -534,14 +534,4 @@ fn field_errors(errors: &[FieldError]) -> BTreeMap<String, Vec<String>> {
             ));
     }
     map
-}
-
-fn form_values(payload: &Value, namespace: &str, fields: &[&str]) -> HashMap<String, String> {
-    fields
-        .iter()
-        .filter_map(|field| {
-            let value = payload.get(format!("{namespace}[{field}]"))?.as_str()?;
-            Some(((*field).to_owned(), value.to_owned()))
-        })
-        .collect()
 }
