@@ -10,7 +10,7 @@
 //! `expected_active`, so a page drawn before someone else's change cannot
 //! undo it: the write is refused as already done.
 use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, capabilities, id, or_empty, render, Core, Flash};
+use super::{can, capabilities, form_values, id, or_empty, render, Core, Flash};
 use crate::suppliers::SharedParty;
 use crate::vendor_rights::Adding;
 use crate::{validate::field_message, Supplier, TaxCode, CONFIGURE};
@@ -196,7 +196,7 @@ impl Suppliers {
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let grants = super::capabilities(db, &self.core, scope).await?;
+        let grants = super::capabilities(db, scope).await?;
         self.can_configure = grants.contains(CONFIGURE);
         self.can_manage_suppliers = grants.contains(crate::MANAGE_SUPPLIERS);
         self.supplier_open &= self.can_manage_suppliers && Adding::Supplier.allowed(&grants);
@@ -326,7 +326,7 @@ impl Suppliers {
                 self.rows_changed = false;
                 self.supplier_open = false;
                 self.tax_open = false;
-                let granted = capabilities(db, &self.core, scope).await?;
+                let granted = capabilities(db, scope).await?;
                 if !granted.contains(key) {
                     self.linking = None;
                     self.flash.forbidden("configure purchasing");
@@ -343,7 +343,7 @@ impl Suppliers {
             }
             "save_supplier" | "toggle_supplier" | "save_link" | "save_tax_code"
             | "toggle_tax_code" => {
-                if can(db, &self.core, scope, key).await? {
+                if can(db, scope, key).await? {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {
                     self.flash.forbidden("configure purchasing");
@@ -892,19 +892,6 @@ fn tax_code_fields(form: &HashMap<String, String>) -> Vec<Field> {
                     .attr("inputmode", "decimal")
                     .hint("A line keeps the rate it was priced with."),
             }
-        })
-        .collect()
-}
-
-/// Keep each submitted field intact for codepoint validation.
-/// The shared query-form coercion drops values over 1 KiB; optional address
-/// fields must instead be refused when too long, never silently discarded.
-fn form_values(payload: &Value, namespace: &str, fields: &[&str]) -> HashMap<String, String> {
-    fields
-        .iter()
-        .filter_map(|field| {
-            let value = payload.get(format!("{namespace}[{field}]"))?.as_str()?;
-            Some(((*field).to_owned(), value.to_owned()))
         })
         .collect()
 }

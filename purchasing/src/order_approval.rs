@@ -7,6 +7,10 @@
 //! Workflow's own mutation transaction.
 mod preparers;
 
+use crate::approvals::adapters::{
+    authorize_subject, candidate_reachable, default_policy, reachable, subject_company,
+    ORDER_APPROVER,
+};
 use crate::{
     money, order_events, order_lifecycle, orders, Order, OrderStatus, APPROVE_ORDERS, CONFIGURE,
     MANAGE_ORDERS, MODULE, VIEW,
@@ -20,10 +24,9 @@ use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
-    ApprovalFactKind, ApprovalIdentities, ApprovalMode, ApprovalOutcome, ApprovalPolicy,
-    ApprovalSeat, ApprovalSelector, ApprovalStage, ApprovalSubject, ApprovalSummary,
-    Contribution as WorkflowContribution, Engine, Load, Operation, OwnerFuture, Request as Move,
-    Subject, SubjectAdapter, CONTRIBUTIONS,
+    ApprovalFactKind, ApprovalIdentities, ApprovalOutcome, ApprovalPolicy, ApprovalSubject,
+    ApprovalSummary, Contribution as WorkflowContribution, Engine, Load, Operation, OwnerFuture,
+    Request as Move, Subject, SubjectAdapter, CONTRIBUTIONS,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -108,30 +111,6 @@ bilibi_workflow::declare_approval_case!(
 /// publishes it only when a user explicitly saves the rules.
 pub fn default_order_approval_rules() -> ApprovalPolicy {
     default_policy(&PURCHASE_ORDER_CASE)
-}
-
-fn default_policy(case: &ApprovalCase) -> ApprovalPolicy {
-    ApprovalPolicy {
-        stages: vec![ApprovalStage {
-            key: "approval".into(),
-            label: "Approval".into(),
-            mode: ApprovalMode::All,
-            seats: vec![ApprovalSeat {
-                key: "approver".into(),
-                label: "Approver".into(),
-                capability: case.decisions[0].capability.into(),
-                selector: ApprovalSelector::Capability,
-                delegation: case.delegation,
-                reminder_hours: Some(24),
-                escalation_hours: None,
-                escalation: None,
-            }],
-        }],
-        rules: vec![],
-        distinct_stages: case.distinct_stages,
-        approval_reason: case.approval_reason,
-        allow_preparer: false,
-    }
 }
 
 /// Returns the published policy ID for `company_id`, or `0` when no rule is
@@ -372,14 +351,6 @@ async fn load_subject(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -
     })
 }
 
-fn subject_company(subject: &Subject) -> Result<i64> {
-    subject
-        .facts
-        .get("company_id")
-        .and_then(Value::as_i64)
-        .ok_or(Error::Invalid)
-}
-
 impl SubjectAdapter for OrderSubject {
     fn maintenance_load<'a>(
         &'a self,
@@ -408,22 +379,8 @@ impl SubjectAdapter for OrderSubject {
         operation: Operation,
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
-            if scope.principal().is_some() {
-                return Err(Error::Forbidden);
-            }
-            let company_id = subject_company(subject)?;
-            match operation {
-                Operation::Read
-                | Operation::ExecuteAction
-                | Operation::StartRun
-                | Operation::ReadRun
-                | Operation::ReconcileRun
-                | Operation::CompleteWork => {
-                    bilibi_company::authorize_work_target(tx, scope, company_id, VIEW).await?;
-                    Ok(())
-                }
-                _ => Err(Error::Forbidden),
-            }
+            authorize_subject(tx, scope, subject, operation, VIEW).await?;
+            Ok(())
         })
     }
 
@@ -536,34 +493,6 @@ fn build_subject(
     }
 }
 
-impl OrderReviews {
-    async fn reaches(
-        &self,
-        sql: &Transaction<'_>,
-        scope: &Scope,
-        company: i64,
-        account: i64,
-    ) -> Result<bool> {
-        let other = match self
-            .authentication
-            .authenticate(sql, scope.tenant(), account, String::new())
-            .await
-        {
-            Ok(other) => other,
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        for key in [VIEW, APPROVE_ORDERS] {
-            match bilibi_company::authorize_work_target(sql, &other, company, key).await {
-                Ok(_) => {}
-                Err(Error::Forbidden | Error::NotFound) => return Ok(false),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(true)
-    }
-}
-
 impl ApprovalAdapter for OrderReviews {
     fn optional_approval(&self, case: &str) -> bool {
         case == CASE
@@ -662,7 +591,14 @@ impl ApprovalAdapter for OrderReviews {
         account: i64,
         _identity: &'a AccountIdentity,
     ) -> OwnerFuture<'a, bool> {
-        Box::pin(self.reaches(sql, scope, company, account))
+        Box::pin(reachable(
+            sql,
+            &self.authentication,
+            scope,
+            company,
+            account,
+            ORDER_APPROVER,
+        ))
     }
 
     fn candidate<'a>(
@@ -674,12 +610,15 @@ impl ApprovalAdapter for OrderReviews {
         account: i64,
         _identity: &'a AccountIdentity,
     ) -> OwnerFuture<'a, bool> {
-        Box::pin(async move {
-            if company != subject_company(subject)? {
-                return Ok(false);
-            }
-            self.reaches(sql, scope, company, account).await
-        })
+        Box::pin(candidate_reachable(
+            sql,
+            &self.authentication,
+            scope,
+            subject,
+            company,
+            account,
+            ORDER_APPROVER,
+        ))
     }
 
     fn maintenance<'a>(

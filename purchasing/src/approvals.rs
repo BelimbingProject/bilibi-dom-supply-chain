@@ -1,5 +1,6 @@
-//! Outcome notifications for purchase requests and orders, and the company
-//! approver lookup shared with the delivery portal.
+//! Outcome notifications for purchase requests and orders, the company
+//! approver lookup shared with the delivery portal, and the Workflow adapter
+//! helpers shared by purchase-order, purchase-request and purchase-return approval.
 //!
 //! Requests and orders share the Workflow inbox:
 //! with no published rule they complete in one step and notify nobody; with a
@@ -15,6 +16,7 @@ use bilibi_notifications::{Notice, NotificationBoundary, MAX_RECIPIENTS};
 use bilibi_tenancy::{Authentication, Scope};
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod adapters;
 pub(crate) mod lines;
 
 /// Capability holders or roles read at a time.

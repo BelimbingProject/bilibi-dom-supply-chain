@@ -333,21 +333,12 @@ impl Page<Scope, Error> for Pages {
 }
 
 /// Whether the scope holds `capability` now (Bilimbi `Authz.can/2`).
-async fn can(
-    db: &bilibi_database::Db,
-    core: &Core,
-    scope: &Scope,
-    capability: &str,
-) -> Result<bool> {
-    Ok(capabilities(db, core, scope).await?.contains(capability))
+async fn can(db: &bilibi_database::Db, scope: &Scope, capability: &str) -> Result<bool> {
+    Ok(capabilities(db, scope).await?.contains(capability))
 }
 
 /// The capabilities the scope holds now, for a page that asks after several.
-async fn capabilities(
-    db: &bilibi_database::Db,
-    _core: &Core,
-    scope: &Scope,
-) -> Result<BTreeSet<&'static str>> {
+async fn capabilities(db: &bilibi_database::Db, scope: &Scope) -> Result<BTreeSet<&'static str>> {
     let client = db.get().await?;
     bilibi_authz::effective_capabilities(&**client, scope).await
 }
@@ -452,6 +443,23 @@ pub(super) fn date_cell(
         },
         None => bilibi_ui::Cell::text("—"),
     }
+}
+
+/// Keep each submitted field intact for codepoint validation.
+/// The shared query-form coercion drops values over 1 KiB; optional address
+/// fields must instead be refused when too long, never silently discarded.
+pub(super) fn form_values(
+    payload: &serde_json::Value,
+    namespace: &str,
+    fields: &[&str],
+) -> HashMap<String, String> {
+    fields
+        .iter()
+        .filter_map(|field| {
+            let value = payload.get(format!("{namespace}[{field}]"))?.as_str()?;
+            Some(((*field).to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// A string value of a live event payload.

@@ -135,7 +135,7 @@ static OPERATIONS: &[Operation] = &[
         "Cancel a picking list with a reason when no active packing lists exist.",
         &["warehouse", "picking", "cancel"],
         crate::PICKING_MANAGE,
-        picking_writes::cancel_schema,
+        support::cancel_schema,
         &picking_writes::CANCEL_PICKING_HANDLER
     ),
     op!(
@@ -171,7 +171,7 @@ static OPERATIONS: &[Operation] = &[
         "Cancel a draft packing list with a reason and release its packed allocation quantities.",
         &["warehouse", "packing", "cancel"],
         crate::PICKING_MANAGE,
-        packing_writes::cancel_schema,
+        support::cancel_schema,
         &packing_writes::CANCEL_PACKING_HANDLER
     ),
 ];

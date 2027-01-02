@@ -494,16 +494,3 @@ pub(super) fn complete_schema() -> Value {
         }
     })
 }
-
-pub(super) fn cancel_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["company_id", "id", "expected_revision", "reason"],
-        "properties": {
-            "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1},
-            "expected_revision": {"type": "integer", "minimum": 1},
-            "reason": {"type": "string", "maxLength": 500}
-        }
-    })
-}

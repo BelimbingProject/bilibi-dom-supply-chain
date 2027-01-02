@@ -2,7 +2,8 @@
 //! publish order facts. Lifecycle transitions publish the same facts the
 //! facade publishes, on this plan's transaction.
 use super::support::{
-    archived, check_pricing, check_revision, db, id, review, review_record, saved, sql_refusal,
+    archived, check_pricing, check_revision, custom_fields, db, id, review, review_record, saved,
+    sql_refusal,
 };
 use crate::agent_handler;
 use crate::money;
@@ -15,7 +16,7 @@ use crate::{
 use bilibi_agent_api::{json::Output, OperationClient, Result};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) const CREATE: &str = "supply_chain.purchasing.order.create";
@@ -110,13 +111,6 @@ fn order_charges(value: &Value) -> Vec<NewOrderCharge> {
             allocation_method: bilibi_agent_api::text_field(charge, "allocation_method"),
         })
         .collect()
-}
-
-fn custom_fields(input: &Value) -> Map<String, Value> {
-    match &input["custom_fields"] {
-        Value::Object(fields) => fields.clone(),
-        _ => Map::new(),
-    }
 }
 
 fn new_order(input: &Value) -> NewOrder {

@@ -138,7 +138,7 @@ pub(super) fn code_control(spec: CodeControlSpec<'_>) -> Result<Html> {
     render(&combo)
 }
 
-fn location_choice(code: &str, name: &str) -> Choice {
+fn named_choice(code: &str, name: &str) -> Choice {
     let code = code.trim();
     let name = name.trim();
     if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
@@ -171,7 +171,7 @@ pub(super) async fn load_location_choices(
     }
     Ok(by_loc
         .into_iter()
-        .map(|(code, name)| location_choice(&code, &name))
+        .map(|(code, name)| named_choice(&code, &name))
         .collect())
 }
 
@@ -200,16 +200,6 @@ fn item_choice(code: &str, name: &str) -> Choice {
     let name = name.trim();
     if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
         Choice::new(format!("{code} — {name}"), code)
-    } else {
-        Choice::new(code, code)
-    }
-}
-
-fn unit_choice(code: &str, name: &str) -> Choice {
-    let code = code.trim();
-    let name = name.trim();
-    if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
-        Choice::new(name, code).detail(code)
     } else {
         Choice::new(code, code)
     }
@@ -330,7 +320,7 @@ impl PickingChoiceCatalog {
         let items = item_map.into_values().collect();
         let units = unit_map
             .into_values()
-            .map(|(code, name)| unit_choice(&code, &name))
+            .map(|(code, name)| named_choice(&code, &name))
             .collect();
         let bins = known_bins
             .into_iter()
@@ -593,7 +583,7 @@ impl PackingChoiceCatalog {
                 }
             }
             map.into_values()
-                .map(|(code, name)| unit_choice(&code, &name))
+                .map(|(code, name)| named_choice(&code, &name))
                 .collect()
         };
 

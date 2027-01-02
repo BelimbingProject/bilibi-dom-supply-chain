@@ -77,11 +77,11 @@ records; the schema is private.
 A write answers `Outcome::Saved(record)`, `Outcome::Refused(refusal)` or
 `Outcome::CompanyArchived`. `Refusal` is every reason short of
 authorization a page names: `Invalid` (one `FieldError` per field, with a
-1-based `line` for line errors and form labels in `Refusal::text()`), `SupplierNotFound`, `SupplierInactive`,
+1-based `line` for line errors and form labels in `Refusal::text()`), `SupplierNotFound`, `AlreadySet`, `SupplierInactive`,
 `SupplierEmail`, `MailUnavailable`, `EmailPending`, `EmailTotals`,
 `TaxCodeNotFound`, `RequestNotFound`, `OrderNotFound`, `GoodsReceived`,
 `InvalidTransition { status, target }`, `NoLines`,
-`RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `ReturnNotFound`, `ManagedByWorkflow` and `NeedsSupplyChain`. `Refusal::text()` is Bilimbi's reader-facing sentence for
+`RuleChanged`, `ApprovalRuleRequired`, `OpeningReferenceUsed`, `OpeningOrder`, `ReturnNotFound`, `DeliveryNotFound`, `StaleDraft`, `NoticeGoodsReceived`, `DeliveryDocumentQuarantined`, `FreightBillNotFound`, `ForwarderNotFound`, `ForwarderInactive`, `ManagedByWorkflow`, `SubmitRefused` and `NeedsSupplyChain`. `Refusal::text()` is Bilimbi's reader-facing sentence for
 each (`Web.Refusals.text/1`), so the pages do not drift apart in wording. A
 missing grant is `Error::Forbidden`; a company the scope cannot see is
 `Error::NotFound`.

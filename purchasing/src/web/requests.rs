@@ -163,7 +163,7 @@ impl Requests {
 
     pub(super) async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.display = self.core.display_context(db, scope).await?;
-        let granted = capabilities(db, &self.core, scope).await?;
+        let granted = capabilities(db, scope).await?;
         self.can_manage_rules = can_open_approval_rules(&granted);
         self.can_manage = granted.contains(MANAGE_REQUESTS);
         if self.creating && self.can_manage {
@@ -284,7 +284,7 @@ impl Requests {
                 self.list.apply_filters(&posted);
             }
             "open_request" | "close_request" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                self.can_manage = can(db, scope, MANAGE_REQUESTS).await?;
                 self.rows_changed = false;
                 if !self.can_manage {
                     self.creating = false;
@@ -320,7 +320,7 @@ impl Requests {
             }
             "add_request_line" | "remove_request_line" | "paste_request_lines" => {
                 self.rows_changed = false;
-                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                self.can_manage = can(db, scope, MANAGE_REQUESTS).await?;
                 if !self.can_manage {
                     self.creating = false;
                     self.flash.forbidden("work on purchase requests");
@@ -331,7 +331,7 @@ impl Requests {
             // The capability is read again for every write event; the
             // shared operation checks it again when the write runs.
             "save_request" => {
-                self.can_manage = can(db, &self.core, scope, MANAGE_REQUESTS).await?;
+                self.can_manage = can(db, scope, MANAGE_REQUESTS).await?;
                 if self.can_manage {
                     self.save(db, scope, credential, payload).await?;
                 } else {
