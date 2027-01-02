@@ -108,6 +108,12 @@ impl ItemFills {
         self.reset_currency_for_change(form, currency_key);
     }
 
+    /// Drops every remembered fill, for when the form's company can no longer
+    /// be read.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// Reloads the suggestion list when the company or supplier changes, and
     /// always loads the items currently typed so a fill works past the fifty
     /// most recent.

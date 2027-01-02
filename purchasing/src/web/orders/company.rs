@@ -1,10 +1,10 @@
 //! The new purchase order form's company: its suppliers, tax codes, currency
 //! and the item fill that follows them.
 use super::super::item_fill::FillTarget;
-use super::super::order_currency::{apply_form, suggest, CurrencyFill};
-use super::super::{or_empty, pick_company};
+use super::super::order_currency::{apply_form, suggest};
+use super::super::pick_company;
 use super::Orders;
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 
 /// What the form's supplier, tax code and price agreement lists were loaded
@@ -79,105 +79,148 @@ impl Orders {
                 supplier_id: 0,
                 fingerprint: String::new(),
             });
-            let next = CurrencyFill::default();
-            apply_form(
-                &mut self.form,
-                "order[currency_code]",
-                &mut self.currency_fill,
-                next,
-            );
-            self.item_fills
-                .prepare(
-                    db,
-                    scope,
-                    FillTarget {
-                        company_id: 0,
-                        supplier_id: 0,
-                    },
-                    &self.lines,
-                    &self.form,
-                    "order[currency_code]",
-                )
-                .await?;
-            self.item_fills.apply(
-                &mut self.form,
-                &self.lines,
-                "order[currency_code]",
-                &self.currency_fill.suggested,
-                &today,
-                &self.agreements,
-            );
-            return Ok(());
+            return self.apply_form_fills(db, scope, 0, 0, &today).await;
         }
-        let company_changed = reload
-            || self
-                .form_loaded
-                .as_ref()
-                .is_none_or(|loaded| loaded.company_id != company_id);
         let raw_supplier = self
             .form
             .get("order[supplier_id]")
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|id| *id > 0)
             .unwrap_or(0);
+        let mut checked = None;
+        if !reload {
+            if let Some(loaded) = self
+                .form_loaded
+                .as_ref()
+                .filter(|loaded| loaded.company_id == company_id)
+            {
+                let authorized = {
+                    let client = db.get().await?;
+                    match crate::authorize(&**client, scope, company_id, crate::VIEW).await {
+                        Ok(()) => true,
+                        Err(Error::Forbidden | Error::NotFound) => false,
+                        Err(error) => return Err(error),
+                    }
+                };
+                if !authorized {
+                    self.suppliers.clear();
+                    self.taxes.clear();
+                    self.agreements.clear();
+                    self.item_fills.clear();
+                    self.form_loaded = None;
+                    return self
+                        .apply_form_fills(db, scope, company_id, 0, &today)
+                        .await;
+                }
+                let fingerprint = self
+                    .fingerprint(db, scope, company_id, raw_supplier)
+                    .await?;
+                if loaded.supplier_id == raw_supplier && loaded.fingerprint == fingerprint {
+                    return self
+                        .apply_form_fills(db, scope, company_id, raw_supplier, &today)
+                        .await;
+                }
+                checked = Some(fingerprint);
+            }
+        }
+        // The fingerprint is taken before any list is read, so a write that
+        // lands while the lists load can only make the next load reload again.
+        let fingerprint = match checked {
+            Some(fingerprint) => fingerprint,
+            None => {
+                self.fingerprint(db, scope, company_id, raw_supplier)
+                    .await?
+            }
+        };
+        self.form_loaded = None;
+        let p = &self.core.purchasing;
+        let denied = |error: &Error| matches!(error, Error::Forbidden | Error::NotFound);
+        let suppliers = match p.list_suppliers(db, scope, company_id, true).await {
+            Ok(rows) => rows,
+            Err(error) if denied(&error) => {
+                return self.without_view(db, scope, company_id, &today).await;
+            }
+            Err(error) => return Err(error),
+        };
+        let taxes = match p.list_tax_codes(db, scope, company_id, true).await {
+            Ok(rows) => rows,
+            Err(error) if denied(&error) => {
+                return self.without_view(db, scope, company_id, &today).await;
+            }
+            Err(error) => return Err(error),
+        };
+        self.suppliers = suppliers;
+        self.taxes = taxes;
         let supplier_id = (raw_supplier > 0)
             .then_some(raw_supplier)
             .filter(|id| self.suppliers.iter().any(|supplier| supplier.id == *id))
             .unwrap_or(0);
-        let (changed, checked) = match &self.form_loaded {
-            Some(loaded) if !company_changed => {
-                let fingerprint = {
-                    let client = db.get().await?;
-                    crate::form_choices::fingerprint(
-                        &**client,
-                        scope.tenant(),
-                        company_id,
-                        supplier_id,
-                    )
-                    .await?
-                };
-                let changed =
-                    loaded.supplier_id != supplier_id || loaded.fingerprint != fingerprint;
-                (changed, Some(fingerprint))
-            }
-            _ => (true, None),
+        self.agreements = match (supplier_id > 0).then_some(supplier_id) {
+            Some(supplier) => match p
+                .list_price_agreements(db, scope, company_id, Some(supplier), crate::MAX_LIMIT)
+                .await
+            {
+                Ok(rows) => rows
+                    .into_iter()
+                    .filter(|agreement| agreement.active)
+                    .collect(),
+                Err(error) if denied(&error) => {
+                    return self.without_view(db, scope, company_id, &today).await;
+                }
+                Err(error) => return Err(error),
+            },
+            None => Vec::new(),
         };
-        let p = &self.core.purchasing;
-        let (supplier_id, fingerprint) = if changed {
-            self.suppliers = or_empty(p.list_suppliers(db, scope, company_id, true).await)?;
-            self.taxes = or_empty(p.list_tax_codes(db, scope, company_id, true).await)?;
-            let supplier_id = (raw_supplier > 0)
-                .then_some(raw_supplier)
-                .filter(|id| self.suppliers.iter().any(|supplier| supplier.id == *id))
-                .unwrap_or(0);
-            self.agreements = match (supplier_id > 0).then_some(supplier_id) {
-                Some(supplier) => or_empty(
-                    p.list_price_agreements(
-                        db,
-                        scope,
-                        company_id,
-                        Some(supplier),
-                        crate::MAX_LIMIT,
-                    )
-                    .await,
-                )?
-                .into_iter()
-                .filter(|agreement| agreement.active)
-                .collect(),
-                None => Vec::new(),
-            };
-            let fingerprint = {
-                let client = db.get().await?;
-                crate::form_choices::fingerprint(&**client, scope.tenant(), company_id, supplier_id)
-                    .await?
-            };
-            (supplier_id, fingerprint)
+        self.apply_form_fills(db, scope, company_id, supplier_id, &today)
+            .await?;
+        // A requested supplier no longer in the company's list leaves nothing
+        // to compare a stored choice against; the next event reads again.
+        if raw_supplier > 0 && supplier_id == 0 {
+            self.form_loaded = None;
         } else {
-            (
+            self.form_loaded = Some(FormLoaded {
+                company_id,
                 supplier_id,
-                checked.ok_or(bilibi_database::Error::Internal)?,
-            )
-        };
+                fingerprint,
+            });
+        }
+        Ok(())
+    }
+
+    async fn fingerprint(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+        supplier_id: i64,
+    ) -> Result<String> {
+        let client = db.get().await?;
+        crate::form_choices::fingerprint(&**client, scope.tenant(), company_id, supplier_id).await
+    }
+
+    async fn without_view(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+        today: &str,
+    ) -> Result<()> {
+        self.suppliers.clear();
+        self.taxes.clear();
+        self.agreements.clear();
+        self.item_fills.clear();
+        self.form_loaded = None;
+        self.apply_form_fills(db, scope, company_id, 0, today).await
+    }
+
+    async fn apply_form_fills(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+        supplier_id: i64,
+        today: &str,
+    ) -> Result<()> {
         let next = suggest(
             db,
             scope,
@@ -210,14 +253,9 @@ impl Orders {
             &self.lines,
             "order[currency_code]",
             &self.currency_fill.suggested,
-            &today,
+            today,
             &self.agreements,
         );
-        self.form_loaded = Some(FormLoaded {
-            company_id,
-            supplier_id,
-            fingerprint,
-        });
         Ok(())
     }
 }

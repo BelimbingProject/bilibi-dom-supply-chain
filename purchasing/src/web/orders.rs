@@ -137,8 +137,8 @@ pub(super) struct Orders {
     agreements: Vec<PriceAgreement>,
     /// The company, supplier and rows the form's lists were loaded for.
     form_loaded: Option<FormLoaded>,
-    /// Whether the display context and company date were read at least once.
-    page_facts_loaded: bool,
+    /// Whether the display context was read at least once.
+    display_loaded: bool,
     /// The currency last filled in, so a buyer can change it and keep that choice.
     currency_fill: CurrencyFill,
     /// What the last item choice wrote, so a later choice can replace only that.
@@ -194,7 +194,7 @@ impl Orders {
             taxes: vec![],
             agreements: vec![],
             form_loaded: None,
-            page_facts_loaded: false,
+            display_loaded: false,
             currency_fill: CurrencyFill::default(),
             item_fills: ItemFills::default(),
             display: bilibi_datetime::DisplayContext::anonymous(),
@@ -219,13 +219,13 @@ impl Orders {
         let granted = capabilities(db, &self.core, scope).await?;
         self.can_manage = granted.contains(MANAGE_ORDERS);
         self.can_manage_rules = can_open_approval_rules(&granted);
-        if self.rows_changed || !self.page_facts_loaded {
+        if self.rows_changed || !self.display_loaded {
             self.display = self.core.display_context(db, scope).await?;
-            self.today =
-                bilibi_datetime::company_today(&**db.get().await?, scope, scope.current_company())
-                    .await?;
-            self.page_facts_loaded = true;
+            self.display_loaded = true;
         }
+        self.today =
+            bilibi_datetime::company_today(&**db.get().await?, scope, scope.current_company())
+                .await?;
         self.definitions = if self.can_manage {
             crate::custom::definitions(db, scope, crate::custom::ORDER).await?
         } else {
