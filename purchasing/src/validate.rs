@@ -187,32 +187,11 @@ pub(crate) fn date(field: &'static str, value: &str) -> Check<Option<String>> {
     if value.is_empty() {
         return Ok(None);
     }
-    let invalid = || FieldError::new(field, INVALID);
-    let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return Err(invalid());
+    if bilibi_custom_fields::valid_date(value) {
+        Ok(Some(value.to_owned()))
+    } else {
+        Err(FieldError::new(field, INVALID))
     }
-    let number = |range: std::ops::Range<usize>| -> Check<u32> {
-        let part = &value[range];
-        if part.bytes().all(|c| c.is_ascii_digit()) {
-            part.parse().map_err(|_| invalid())
-        } else {
-            Err(invalid())
-        }
-    };
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return Err(invalid()),
-    };
-    if year == 0 || day == 0 || day > days {
-        return Err(invalid());
-    }
-    Ok(Some(value.to_owned()))
 }
 
 /// A decision or cancellation reason: trimmed, at most 500 codepoints.

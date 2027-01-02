@@ -34,7 +34,7 @@ const RECEIVING_VIEW: &str = "supply-chain.receiving.view";
 const RECEIVING_MANAGE_RECEIPTS: &str = "supply-chain.receiving.receipts.manage";
 #[derive(Clone, Copy)]
 pub(super) enum Action {
-    Submit { requires_approval: bool },
+    Submit,
     Email,
     Send,
     Close,
@@ -43,9 +43,7 @@ pub(super) enum Action {
 impl Action {
     fn parse(value: &str) -> Option<Self> {
         Some(match value {
-            "submit" => Self::Submit {
-                requires_approval: false,
-            },
+            "submit" => Self::Submit,
             "email" => Self::Email,
             "send" => Self::Send,
             "close" => Self::Close,
@@ -55,7 +53,7 @@ impl Action {
     }
     fn key(self) -> &'static str {
         match self {
-            Self::Submit { .. } => "submit",
+            Self::Submit => "submit",
             Self::Email => "email",
             Self::Send => "send",
             Self::Close => "close",
@@ -74,6 +72,7 @@ struct PrintOrder<'a> {
 
 struct Pending {
     action: Action,
+    requires_approval: bool,
     reason: String,
     /// The question and detail of the email that was previewed, never read
     /// again from the page's own copy of the order.
@@ -420,7 +419,10 @@ impl OrderPage {
                         self.review_email(db, scope, credential, &order).await?;
                         return Ok(true);
                     }
-                    let (action, revision, expected) = if matches!(action, Action::Submit { .. }) {
+                    let (action, requires_approval, revision, expected) = if matches!(
+                        action,
+                        Action::Submit
+                    ) {
                         let c = db.get_mut_to_read().await?;
                         let tx = c.transaction().await?;
                         let review = crate::order_approval::review_submit(
@@ -457,9 +459,8 @@ impl OrderPage {
                                 return Ok(true);
                             }
                             Ok(quote) => (
-                                Action::Submit {
-                                    requires_approval: quote.requires_approval,
-                                },
+                                Action::Submit,
+                                quote.requires_approval,
                                 None,
                                 Some(quote.expected),
                             ),
@@ -473,12 +474,14 @@ impl OrderPage {
                     } else {
                         (
                             action,
+                            false,
                             Some(crate::agent_operations::orders::revision(&order)),
                             None,
                         )
                     };
                     self.pending = Some(Pending {
                         action,
+                        requires_approval,
                         revision,
                         expected,
                         email: None,
@@ -508,10 +511,10 @@ impl OrderPage {
             .ok_or(Error::NotFound)?;
         let id = self.id;
         let (contract, reason, message) = match pending.action {
-            Action::Submit { requires_approval } => (
+            Action::Submit => (
                 crate::agent_operations::orders::SUBMIT,
                 None,
-                if requires_approval {
+                if pending.requires_approval {
                     "Order sent for approval."
                 } else {
                     "Order confirmed."
@@ -673,7 +676,9 @@ impl OrderPage {
                     email: Some((question, detail)),
                     ..
                 }) => super::order_confirm::email(question, detail)?,
-                Some(pending) => super::order_confirm::dialog(o, pending.action)?,
+                Some(pending) => {
+                    super::order_confirm::dialog(o, pending.action, pending.requires_approval)?
+                }
                 None => Html::EMPTY,
             };
         }

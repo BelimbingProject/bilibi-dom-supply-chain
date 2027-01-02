@@ -25,14 +25,13 @@ pub(crate) struct PartyRows {
 }
 
 impl PartyRows {
-    fn of(organisation: i64, rows: &[(i64, i64)]) -> Self {
+    fn of(rows: &[(i64, i64)]) -> Self {
         let mut ids: Vec<i64> = rows.iter().map(|(_, id)| *id).collect();
         let mut companies: Vec<i64> = rows.iter().map(|(company, _)| *company).collect();
         ids.sort_unstable();
         ids.dedup();
         companies.sort_unstable();
         companies.dedup();
-        let _ = organisation;
         Self { ids, companies }
     }
 }
@@ -75,14 +74,8 @@ pub(crate) async fn party(
     let suppliers = rows(client, tenant, organisation, "suppliers").await?;
     let forwarders = rows(client, tenant, organisation, "forwarders").await?;
     match (suppliers.is_empty(), forwarders.is_empty()) {
-        (false, true) => Ok(PortalParty::Supplier(PartyRows::of(
-            organisation,
-            &suppliers,
-        ))),
-        (true, false) => Ok(PortalParty::Forwarder(PartyRows::of(
-            organisation,
-            &forwarders,
-        ))),
+        (false, true) => Ok(PortalParty::Supplier(PartyRows::of(&suppliers))),
+        (true, false) => Ok(PortalParty::Forwarder(PartyRows::of(&forwarders))),
         _ => Err(Error::Forbidden),
     }
 }
