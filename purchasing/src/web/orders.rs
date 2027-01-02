@@ -28,6 +28,7 @@ mod company;
 mod due;
 mod lines;
 mod tabs;
+use company::FormLoaded;
 use lines::LINES;
 pub(super) use lines::{
     draft_order_lines, paste_order_lines, take_order_lines, LineGuide, ORDER_LINE_FIELDS,
@@ -134,6 +135,10 @@ pub(super) struct Orders {
     suppliers: Vec<Supplier>,
     taxes: Vec<TaxCode>,
     agreements: Vec<PriceAgreement>,
+    /// The company, supplier and rows the form's lists were loaded for.
+    form_loaded: Option<FormLoaded>,
+    /// Whether the display context was read at least once.
+    display_loaded: bool,
     /// The currency last filled in, so a buyer can change it and keep that choice.
     currency_fill: CurrencyFill,
     /// What the last item choice wrote, so a later choice can replace only that.
@@ -188,6 +193,8 @@ impl Orders {
             suppliers: vec![],
             taxes: vec![],
             agreements: vec![],
+            form_loaded: None,
+            display_loaded: false,
             currency_fill: CurrencyFill::default(),
             item_fills: ItemFills::default(),
             display: bilibi_datetime::DisplayContext::anonymous(),
@@ -212,8 +219,10 @@ impl Orders {
         let granted = capabilities(db, &self.core, scope).await?;
         self.can_manage = granted.contains(MANAGE_ORDERS);
         self.can_manage_rules = can_open_approval_rules(&granted);
-        self.display = self.core.display_context(db, scope).await?;
-        let current = scope.current_company().map(|id| id.get());
+        if self.rows_changed || !self.display_loaded {
+            self.display = self.core.display_context(db, scope).await?;
+            self.display_loaded = true;
+        }
         self.today =
             bilibi_datetime::company_today(&**db.get().await?, scope, scope.current_company())
                 .await?;
@@ -225,12 +234,13 @@ impl Orders {
         self.custom_controls =
             crate::custom::controls(db, scope, "order", &self.form, &self.definitions).await?;
         if !self.rows_changed {
-            self.load_form_company(db, scope).await?;
+            self.load_form_company(db, scope, false).await?;
             return Ok(());
         }
         let p = &self.core.purchasing;
         self.companies = super::allowed_companies(p, db, scope, crate::VIEW).await?;
         let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
+        let current = scope.current_company().map(|id| id.get());
         let selected = super::pick_company(
             self.company_query.is_some(),
             self.company_query.as_deref().unwrap_or(""),
@@ -248,7 +258,7 @@ impl Orders {
         }
         self.total = page.total;
         self.orders = page.rows;
-        self.load_form_company(db, scope).await?;
+        self.load_form_company(db, scope, true).await?;
         self.columns
             .load(&self.orders, |row| row.order.id.to_string());
         Ok(())

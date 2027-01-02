@@ -1804,3 +1804,10 @@ pub use shipped_lines::run_shipped_lines;
 
 mod bay_followups;
 pub use bay_followups::run_bay_followups;
+
+mod order_form;
+
+/// Purchase order draft form live choices proof, on a fresh disposable database.
+pub async fn run_order_form(url: &str) -> Result<()> {
+    order_form::run(url).await
+}
