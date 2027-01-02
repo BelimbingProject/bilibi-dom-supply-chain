@@ -1,7 +1,7 @@
 //! The new purchase order form's company: its suppliers, tax codes, currency
 //! and the item fill that follows them.
 use super::super::item_fill::FillTarget;
-use super::super::order_currency::{apply_form, suggest};
+use super::super::order_currency::{apply_form, suggest, CurrencyFill};
 use super::super::pick_company;
 use super::Orders;
 use bilibi_database::{Error, Result};
@@ -106,7 +106,6 @@ impl Orders {
                     self.suppliers.clear();
                     self.taxes.clear();
                     self.agreements.clear();
-                    self.item_fills.clear();
                     self.form_loaded = None;
                     return self
                         .apply_form_fills(db, scope, company_id, 0, &today)
@@ -208,7 +207,6 @@ impl Orders {
         self.suppliers.clear();
         self.taxes.clear();
         self.agreements.clear();
-        self.item_fills.clear();
         self.form_loaded = None;
         self.apply_form_fills(db, scope, company_id, 0, today).await
     }
@@ -221,14 +219,18 @@ impl Orders {
         supplier_id: i64,
         today: &str,
     ) -> Result<()> {
-        let next = suggest(
-            db,
-            scope,
-            &self.suppliers,
-            company_id,
-            (supplier_id > 0).then_some(supplier_id),
-        )
-        .await?;
+        let next = if company_id > 0 {
+            suggest(
+                db,
+                scope,
+                &self.suppliers,
+                company_id,
+                (supplier_id > 0).then_some(supplier_id),
+            )
+            .await?
+        } else {
+            CurrencyFill::default()
+        };
         apply_form(
             &mut self.form,
             "order[currency_code]",

@@ -34,7 +34,7 @@ jobs:
     with:
       container_id: supply_chain
       beside: domains/commerce
-      build_args: -p bilibi-supply-chain-walkthrough --bin bilibi-supply-chain-walkthrough
+      build_args: -p bilibi-supply-chain-walkthrough --bin bilibi-supply-chain-walkthrough --bin order-form
       # The Supply Chain walkthrough, on a database of its own.
       after: |
         export BILIBI_ENV=development
@@ -43,3 +43,5 @@ jobs:
         export WALKTHROUGH_CHROMIUM="$(command -v google-chrome)"
         export BILIBI_MAIL_DIR="$(mktemp -d)"
         DATABASE_URL="${DATABASE_URL%/*}/supply_chain_walkthrough" "$BILIBI_BUILD_DIR/bilibi-supply-chain-walkthrough"
+        psql "$DATABASE_URL" -c 'CREATE DATABASE supply_chain_order_form'
+        DATABASE_URL="${DATABASE_URL%/*}/supply_chain_order_form" "$BILIBI_BUILD_DIR/order-form"

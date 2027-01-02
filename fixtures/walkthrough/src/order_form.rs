@@ -13,6 +13,9 @@ use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageServic
 use bilibi_user::UserService;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static STEP: AtomicUsize = AtomicUsize::new(0);
 
 fn check(holds: bool, label: &str) -> Result<()> {
     if holds {
@@ -68,12 +71,35 @@ fn input_value(html: &str, name: &str) -> Option<String> {
     Some(rest[..rest.find('"')?].to_owned())
 }
 
+async fn marker(db: &mut Db, label: &str) -> Result<()> {
+    let client = db.get().await?;
+    client
+        .simple_query(&format!("SELECT 'FM_COUNT_{label}'"))
+        .await?;
+    Ok(())
+}
+
 async fn send(
     db: &mut Db,
     live: &mut Box<dyn LiveState<Scope, Error>>,
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Result<String> {
+    let n = STEP.fetch_add(1, Ordering::SeqCst) + 1;
+    let kind = match &input {
+        LiveInput::Refresh => "refresh".to_owned(),
+        LiveInput::Params(_) => "params".to_owned(),
+        LiveInput::Event(value) => format!(
+            "{}-{}",
+            value.get("type").and_then(Value::as_str).unwrap_or("?"),
+            value
+                .get("order[reference]")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        ),
+    };
+    println!("STEP {n:02} {kind}");
+    marker(db, &format!("START_{n:02}")).await?;
     let body = live
         .update(LiveRequest {
             db,
@@ -82,15 +108,17 @@ async fn send(
             input,
         })
         .await?;
+    marker(db, &format!("END_{n:02}")).await?;
     Ok(body.html)
 }
 
-async fn mount(
+async fn mount_with_company(
     db: &mut Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
+    company: &str,
 ) -> Result<Box<dyn LiveState<Scope, Error>>> {
-    let query = HashMap::from([("company".to_owned(), COMPANY.to_string())]);
+    let query = HashMap::from([("company".to_owned(), company.to_owned())]);
     let empty = HashMap::new();
     let mut live = pages
         .0
@@ -107,6 +135,14 @@ async fn mount(
         .ok_or(Error::NotFound)?;
     send(db, &mut live, scope, LiveInput::Refresh).await?;
     Ok(live)
+}
+
+async fn mount(
+    db: &mut Db,
+    pages: &PageService<Scope, Error>,
+    scope: &Scope,
+) -> Result<Box<dyn LiveState<Scope, Error>>> {
+    mount_with_company(db, pages, scope, &COMPANY.to_string()).await
 }
 
 async fn set_timezone(db: &mut Db, zone: &str) -> Result<()> {
@@ -310,6 +346,101 @@ async fn run_today(
     Ok(())
 }
 
+async fn run_no_company(
+    db: &mut Db,
+    pages: &PageService<Scope, Error>,
+    scope: &Scope,
+) -> Result<()> {
+    let mut live = mount_with_company(db, pages, scope, "").await?;
+    let open = json!({"type": "open_order"});
+    let html = send(db, &mut live, scope, LiveInput::Event(&open)).await?;
+    check(
+        html.contains("New purchase order") && !html.contains("OF-ALPHA"),
+        "opening the form on All companies shows it with no company",
+    )?;
+    let mut form = Form::default();
+    form.set("order[company_id]", "");
+    form.set("order[reference]", "no company");
+    let payload = form.event("order_form");
+    let html = send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    check(
+        html.contains("New purchase order") && !html.contains("OF-ALPHA"),
+        "a form event with no company keeps the form open",
+    )?;
+    let close = json!({"type": "close_order"});
+    send(db, &mut live, scope, LiveInput::Event(&close)).await?;
+    Ok(())
+}
+
+async fn run_switched_fills(
+    db: &mut Db,
+    pages: &PageService<Scope, Error>,
+    scope: &Scope,
+    admin: &Scope,
+    users: &UserService,
+    gamma: i64,
+    alpha: i64,
+) -> Result<()> {
+    let mut live = mount(db, pages, scope).await?;
+    let open = json!({"type": "open_order"});
+    send(db, &mut live, scope, LiveInput::Event(&open)).await?;
+    let mut form = Form::default();
+    form.set("order[company_id]", OTHER_COMPANY.to_string());
+    form.set("order[reference]", "company two");
+    form.drop_supplier_and_taxes();
+    let payload = form.event("order_form");
+    send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    form.set("order[supplier_id]", gamma.to_string());
+    form.set("order[reference]", "company two item");
+    form.set("order[lines][0][external_item_ref]", "HIDDEN");
+    form.set("order[lines][0][quantity]", "1");
+    let payload = form.event("order_form");
+    let html = send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    check(
+        input_value(&html, "order[lines][0][description]").as_deref()
+            == Some("Company two hidden item")
+            && input_value(&html, "order[lines][0][unit]").as_deref() == Some("box")
+            && input_value(&html, "order[lines][0][unit_price]").as_deref() == Some("7"),
+        "company 2's item fills its description, unit and price",
+    )?;
+    // The browser posts the server-filled values back on the next event.
+    form.set("order[lines][0][description]", "Company two hidden item");
+    form.set("order[lines][0][unit]", "box");
+    form.set("order[lines][0][unit_price]", "7");
+
+    users
+        .set_desk(db, admin, OTHER_COMPANY, MANAGER, false)
+        .await?;
+    form.set("order[reference]", "company two unavailable");
+    let payload = form.event("order_form");
+    let html = send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    check(
+        !html.contains("OF-GAMMA") && !html.contains("OFC2"),
+        "company 2's choices clear when it is no longer reachable",
+    )?;
+
+    users
+        .set_desk(db, admin, OTHER_COMPANY, MANAGER, true)
+        .await?;
+    form.set("order[company_id]", COMPANY.to_string());
+    form.set("order[reference]", "company one");
+    form.drop_supplier_and_taxes();
+    let payload = form.event("order_form");
+    send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    form.set("order[supplier_id]", alpha.to_string());
+    form.set("order[lines][0][external_item_ref]", "A-ITEM");
+    form.set("order[reference]", "company one item");
+    let payload = form.event("order_form");
+    let html = send(db, &mut live, scope, LiveInput::Event(&payload)).await?;
+    check(
+        input_value(&html, "order[lines][0][description]").as_deref() == Some("Company one item")
+            && input_value(&html, "order[lines][0][unit]").as_deref() == Some("each")
+            && input_value(&html, "order[lines][0][unit_price]").as_deref() == Some("8.5"),
+        "company 1's item replaces the values company 2's fill wrote",
+    )?;
+    Ok(())
+}
+
 pub(super) async fn run(url: &str) -> Result<()> {
     let ctx = bootstrap(url).await?;
     let mut unit = ctx.pool.open();
@@ -447,10 +578,43 @@ pub(super) async fn run(url: &str) -> Result<()> {
         p.send_order(db, manager, OTHER_COMPANY, seeded.id).await?,
         "send company two seed order",
     )?;
+    let seeded_one = saved(
+        p.create_order(
+            db,
+            manager,
+            COMPANY,
+            &NewOrder {
+                supplier_id: Some(alpha.id),
+                currency_code: "MYR".into(),
+                reference: "OF-SEED-ONE".into(),
+                lines: vec![NewOrderLine {
+                    description: "Company one item".into(),
+                    external_item_ref: "A-ITEM".into(),
+                    quantity: "1".into(),
+                    unit: "each".into(),
+                    unit_price: "8.50".into(),
+                    ..NewOrderLine::default()
+                }],
+                ..NewOrder::default()
+            },
+        )
+        .await?,
+        "company one seed order",
+    )?;
+    saved(
+        p.submit_order(db, manager, COMPANY, seeded_one.id).await?,
+        "submit company one seed order",
+    )?;
+    saved(
+        p.send_order(db, manager, COMPANY, seeded_one.id).await?,
+        "send company one seed order",
+    )?;
 
     run_kept_choices(db, &pages, &p, manager, alpha.id, &gear).await?;
     run_revoked_view(db, &pages, manager, &ctx.admin, &users, gamma.id).await?;
     run_today(db, &pages, manager, alpha.id).await?;
+    run_no_company(db, &pages, manager).await?;
+    run_switched_fills(db, &pages, manager, &ctx.admin, &users, gamma.id, alpha.id).await?;
     println!("Purchase order form proof passed.");
     Ok(())
 }
