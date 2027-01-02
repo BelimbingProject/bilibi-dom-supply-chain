@@ -52,6 +52,58 @@ fn to_json(supplier: &Supplier) -> Value {
     })
 }
 
+fn browse_sort(browse: &crate::ListBrowse) -> String {
+    let expr = match browse.sort.as_str() {
+        "company" => "c.name",
+        "name" => "s.name",
+        "contact" => "COALESCE(s.contact_name, '')",
+        "location" => "concat_ws(', ', s.locality, s.country_iso)",
+        "state" => "CASE WHEN s.active THEN 0 ELSE 1 END",
+        _ => "s.code",
+    };
+    crate::browse::order_sql(expr, browse.descending, "s.code, s.id")
+}
+
+/// One page of suppliers matching name or code, plus the count of every
+/// match. Inactive suppliers are included.
+pub(crate) async fn browse(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    companies: &[i64],
+    browse: &crate::ListBrowse,
+) -> Result<crate::ListPage<Supplier>> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
+    let (pattern, offset, limit) = crate::browse::prepare(browse)?;
+    let from = r#"FROM supply_chain_purchasing_suppliers s
+        LEFT JOIN companies c ON c.tenant_id=s.tenant_id AND c.id=s.company_id
+        WHERE s.tenant_id=$1 AND s.company_id = ANY($2) AND s.company_id > 0
+          AND ($3::text IS NULL OR s.name ILIKE $3 ESCAPE '\'
+               OR s.code ILIKE $3 ESCAPE '\')"#;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint {from}"),
+            &[&tenant, &companies, &pattern],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {} {from} ORDER BY {} LIMIT $4 OFFSET $5",
+                crate::browse::qualify(COLUMNS, "s"),
+                browse_sort(browse)
+            ),
+            &[&tenant, &companies, &pattern, &limit, &offset],
+        )
+        .await?
+        .iter()
+        .map(from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::ListPage { rows, total })
+}
+
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     tenant: i64,

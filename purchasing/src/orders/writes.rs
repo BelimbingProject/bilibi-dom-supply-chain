@@ -18,7 +18,6 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use tokio_postgres::types::ToSql;
 
 /// Bilimbi `validate_supplier/3`: a supplier named on a draft is an active
@@ -120,11 +119,10 @@ pub(crate) async fn validate_lines(
         LineSource::Replacement(lines) => Some(lines),
         _ => None,
     };
-    let rates: HashMap<i64, Decimal> = tax_codes::list(client, tenant, company_id, true)
-        .await?
-        .into_iter()
-        .map(|tax_code| (tax_code.id, tax_code.rate))
-        .collect();
+    let mut tax_code_ids: Vec<i64> = lines.iter().filter_map(|line| line.tax_code_id).collect();
+    tax_code_ids.sort_unstable();
+    tax_code_ids.dedup();
+    let rates = tax_codes::active_rates(client, tenant, company_id, &tax_code_ids).await?;
     let mut valid_lines = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
         let number = index + 1;

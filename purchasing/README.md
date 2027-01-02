@@ -19,11 +19,14 @@ records; the schema is private.
 | Function | Capability | Does |
 | --- | --- | --- |
 | `list_suppliers` | `supply-chain.purchasing.view` | The company's suppliers by code; `active_only` keeps active ones |
+| `browse_suppliers` | `supply-chain.purchasing.view` | One page of suppliers plus the count. Search matches name or code; sort follows the list columns. Inactive suppliers are included. `list_suppliers` stays uncut |
 | `get_supplier` | `supply-chain.purchasing.view` | One supplier, or `None` |
 | `create_supplier` | `supply-chain.purchasing.suppliers.manage` | Adds a supplier (`code`, `name`, contact and address facts), creating its Core company |
 | `create_supplier_for_party` | `supply-chain.purchasing.suppliers.manage` | Adds a supplier bound to an existing Core company (`party_id`); returns the existing supplier when that company is already linked in the buying company |
 | `update_supplier` | `supply-chain.purchasing.suppliers.manage` | Changes the given details or `active` flag, or links an unlinked supplier to a Core vendor (`SupplierChanges`); the code never changes |
 | `list_tax_codes` | `supply-chain.purchasing.view` | The company's tax codes by code: `code`, `name`, `rate` (a percentage), `active` |
+| `get_tax_code` | `supply-chain.purchasing.view` | One tax code of the company, or `None` |
+| `browse_tax_codes` | `supply-chain.purchasing.view` | One page of tax codes plus the count. Search matches code or name; sort follows the list columns. Inactive tax codes are included. `list_tax_codes` stays uncut |
 | `create_tax_code` | `supply-chain.purchasing.configuration.manage` | Adds a tax code |
 | `update_tax_code` | `supply-chain.purchasing.configuration.manage` | Changes the given `name`, `rate` or `active` flag (`TaxCodeChanges`) |
 | `list_requests` | `supply-chain.purchasing.requests.view` | Requests with their lines, newest number first; `RequestQuery` takes a status and a `limit` (1 to 500, default 100; outside is `Error::Invalid`) |
@@ -268,7 +271,8 @@ supplier with that order. The supplier keeps its ID and orders. The same write r
 `supply_chain/purchasing.supplier_registered` for the supplier and for each of
 its open orders (submitted, approved, sent or partially received).
 
-A tax code is a company's configuration: a `code` (at most 20 characters),
+Order line validation reads only the active tax codes its lines name, not the
+company's whole tax code table. A tax code is a company's configuration: a `code` (at most 20 characters),
 a `name` (at most 120) and a `rate` in percent from 0 to 100 with up to
 four decimal places, refused rather than rounded when finer. An order line
 that names a tax code snapshots its rate, so changing a rate affects future
@@ -1176,11 +1180,10 @@ edit a draft (`order.update`), [email](#email-an-approved-order), mark sent, clo
 record before trying again. See the [shared write requirements](../README.md#mount).
 
 - **Suppliers** (Bilimbi `SuppliersLive`): the suppliers and tax codes, each
-  a FlexTable (column settings, row height and compact rows, sort on every
-  column in memory over the facade's bounded list; the tax codes' sort
-  query names carry a `tax_` prefix), the New supplier and New tax code
-  forms, Deactivate/Activate per row, and Link vendor on a supplier with no
-  Core party. Supplier changes require `suppliers.manage` (adding a supplier
+  a FlexTable paged in the database (25, 50 or 100 rows; the tax codes' query
+  names carry a `tax_` prefix; sort on every column runs in its SQL read),
+  with the New supplier and New tax code forms, Deactivate/Activate per row,
+  and Link vendor on a supplier with no Core party. Supplier changes require `suppliers.manage` (adding a supplier
   also needs [Core's vendor rights](#suppliers-and-tax-codes)). Tax changes require
   `configuration.manage`. A toggle pressed on an
   [out-of-date page is refused](#suppliers-and-tax-codes).

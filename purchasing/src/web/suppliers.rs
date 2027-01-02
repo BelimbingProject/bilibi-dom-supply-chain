@@ -9,8 +9,8 @@
 //! button carries `active={not active}`, and the page sends the opposite as
 //! `expected_active`, so a page drawn before someone else's change cannot
 //! undo it: the write is refused as already done.
-use super::lists::{columns, sort, table, TwoLineCell};
-use super::{can, capabilities, form_values, id, or_empty, render, Core, Flash};
+use super::lists::{browse_of, columns, paged_table_events, realign, with_pages, TwoLineCell};
+use super::{can, capabilities, form_values, id, or_empty, or_page, render, Core, Flash};
 use crate::suppliers::SharedParty;
 use crate::vendor_rights::Adding;
 use crate::{validate::field_message, Supplier, TaxCode, CONFIGURE};
@@ -45,12 +45,11 @@ const SUPPLIER_FIELDS: [&str; 12] = [
 ];
 const TAX_CODE_FIELDS: [&str; 3] = ["code", "name", "rate"];
 
-/// Sorting on the columns Bilimbi shows, in memory over the facade's bounded
-/// list; the tax codes' names carry a `tax_` prefix so both lists share one
-/// address. The facade's order (by code) is the default and leaves the
-/// address bare.
+/// Sorting and paging on the columns Bilimbi shows, in the database; the tax
+/// codes' names carry a `tax_` prefix so both lists share one address. The
+/// facade's order (by code) is the default and leaves the address bare.
 pub(super) fn spec(prefix: &str, columns: &[&str]) -> Arc<ListSpec> {
-    ListSpec {
+    with_pages(ListSpec {
         sortable: columns
             .iter()
             .map(|column| ((*column).to_owned(), SortDir::Asc))
@@ -64,7 +63,7 @@ pub(super) fn spec(prefix: &str, columns: &[&str]) -> Arc<ListSpec> {
         },
         omit_defaults: true,
         ..ListSpec::default()
-    }
+    })
     .shared()
     .expect("purchasing list spec")
 }
@@ -109,10 +108,12 @@ pub(super) struct Suppliers {
     supplier_errors: BTreeMap<String, Vec<String>>,
     tax_code_form: HashMap<String, String>,
     suppliers: Vec<Supplier>,
+    suppliers_total: i64,
     shared: Vec<SharedParty>,
     linking: Option<i64>,
     candidates: Vec<SharedParty>,
     tax_codes: Vec<TaxCode>,
+    tax_codes_total: i64,
     companies: Vec<super::CompanyName>,
     company_query: Option<String>,
     company_search: String,
@@ -170,10 +171,12 @@ impl Suppliers {
             supplier_errors: BTreeMap::new(),
             tax_code_form: HashMap::new(),
             suppliers: Vec::new(),
+            suppliers_total: 0,
             shared: Vec::new(),
             linking: None,
             candidates: Vec::new(),
             tax_codes: Vec::new(),
+            tax_codes_total: 0,
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
             company_search: String::new(),
@@ -229,16 +232,38 @@ impl Suppliers {
             }
         }
         if self.rows_changed {
-            self.suppliers = or_empty(
+            let browse = browse_of(&self.supplier_list);
+            let mut page = or_page(
                 purchasing
-                    .list_suppliers_in(db, scope, &listed, false)
+                    .browse_suppliers(db, scope, &listed, &browse)
                     .await,
             )?;
-            self.tax_codes = or_empty(
+            if realign(&mut self.supplier_list, page.total) {
+                let browse = browse_of(&self.supplier_list);
+                page = or_page(
+                    purchasing
+                        .browse_suppliers(db, scope, &listed, &browse)
+                        .await,
+                )?;
+            }
+            self.suppliers_total = page.total;
+            self.suppliers = page.rows;
+            let browse = browse_of(&self.tax_code_list);
+            let mut page = or_page(
                 purchasing
-                    .list_tax_codes_in(db, scope, &listed, false)
+                    .browse_tax_codes(db, scope, &listed, &browse)
                     .await,
             )?;
+            if realign(&mut self.tax_code_list, page.total) {
+                let browse = browse_of(&self.tax_code_list);
+                page = or_page(
+                    purchasing
+                        .browse_tax_codes(db, scope, &listed, &browse)
+                        .await,
+                )?;
+            }
+            self.tax_codes_total = page.total;
+            self.tax_codes = page.rows;
         }
         self.shared = match super::chosen_company(
             &self.companies,
@@ -317,6 +342,24 @@ impl Suppliers {
                     self.company_search = value.clone();
                 }
             }
+            "suppliers_page" => {
+                self.supplier_list
+                    .put_page(payload.get("page").and_then(Value::as_str));
+            }
+            "tax_codes_page" => {
+                self.tax_code_list
+                    .put_page(payload.get("page").and_then(Value::as_str));
+            }
+            "suppliers_filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                self.supplier_list.apply_filters(&posted);
+            }
+            "tax_codes_filters" => {
+                let posted = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                self.tax_code_list.apply_filters(&posted);
+            }
             "close_link" => {
                 self.linking = None;
                 self.rows_changed = false;
@@ -354,8 +397,8 @@ impl Suppliers {
         Ok(())
     }
 
-    /// A column operation changes only what is on screen; a sort reorders
-    /// the rows already read.
+    /// A column operation changes only what is on screen; a sort reads the
+    /// page again in its new order.
     fn columns_outcome(&mut self, outcome: ColumnsOutcome, tax_codes: bool) -> Result<()> {
         self.rows_changed = false;
         if let ColumnsOutcome::Sort(column) = outcome {
@@ -367,8 +410,85 @@ impl Suppliers {
             if !list.next_sort(&column) {
                 return Err(Error::Invalid);
             }
+            self.rows_changed = true;
         }
         Ok(())
+    }
+
+    /// Companies to try for a row raised by a control that may no longer be
+    /// on the current page, with the filtered company first.
+    fn lookup_companies(&self) -> Vec<i64> {
+        let mut ids = Vec::with_capacity(self.companies.len() + 1);
+        if let Some(selected) = self
+            .company_query
+            .as_deref()
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+        {
+            ids.push(selected);
+        }
+        for company in &self.companies {
+            if !ids.contains(&company.id) {
+                ids.push(company.id);
+            }
+        }
+        ids
+    }
+
+    async fn supplier_by_id(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        supplier_id: i64,
+    ) -> Result<Option<Supplier>> {
+        if let Some(supplier) = self
+            .suppliers
+            .iter()
+            .find(|supplier| supplier.id == supplier_id)
+        {
+            return Ok(Some(supplier.clone()));
+        }
+        for company in self.lookup_companies() {
+            match self
+                .core
+                .purchasing
+                .get_supplier(db, scope, company, supplier_id)
+                .await
+            {
+                Ok(Some(supplier)) => return Ok(Some(supplier)),
+                Ok(None) | Err(Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    async fn tax_code_by_id(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        tax_code_id: i64,
+    ) -> Result<Option<TaxCode>> {
+        if let Some(tax_code) = self
+            .tax_codes
+            .iter()
+            .find(|tax_code| tax_code.id == tax_code_id)
+        {
+            return Ok(Some(tax_code.clone()));
+        }
+        for company in self.lookup_companies() {
+            match self
+                .core
+                .purchasing
+                .get_tax_code(db, scope, company, tax_code_id)
+                .await
+            {
+                Ok(Some(tax_code)) => return Ok(Some(tax_code)),
+                Ok(None) | Err(Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     async fn write(
@@ -458,9 +578,11 @@ impl Suppliers {
                 }
             }
             "toggle_supplier" => {
-                let Some(shown) = id(payload, "id")
-                    .and_then(|id| self.suppliers.iter().find(|supplier| supplier.id == id))
-                else {
+                let shown = match id(payload, "id") {
+                    Some(supplier_id) => self.supplier_by_id(db, scope, supplier_id).await?,
+                    None => None,
+                };
+                let Some(shown) = shown else {
                     self.flash.error("That supplier is no longer available.");
                     return Ok(());
                 };
@@ -512,9 +634,11 @@ impl Suppliers {
                 }
             }
             "toggle_tax_code" => {
-                let Some(shown) = id(payload, "id")
-                    .and_then(|id| self.tax_codes.iter().find(|tax_code| tax_code.id == id))
-                else {
+                let shown = match id(payload, "id") {
+                    Some(tax_code_id) => self.tax_code_by_id(db, scope, tax_code_id).await?,
+                    None => None,
+                };
+                let Some(shown) = shown else {
                     self.flash.error("That tax code is no longer available.");
                     return Ok(());
                 };
@@ -624,22 +748,8 @@ impl Suppliers {
 
     fn suppliers_table(&self) -> Result<Html> {
         let compact = self.supplier_columns.mode() == RowMode::Compact;
-        let mut suppliers: Vec<&Supplier> = self.suppliers.iter().collect();
-        sort(
-            &mut suppliers,
-            &self.supplier_list,
-            |a: &&Supplier, b: &&Supplier, column| match column {
-                "company" => super::company_name(&self.companies, a.company_id)
-                    .cmp(&super::company_name(&self.companies, b.company_id)),
-                "name" => a.name.cmp(&b.name),
-                "contact" => a.contact_name.cmp(&b.contact_name),
-                "location" => crate::suppliers::location(a).cmp(&crate::suppliers::location(b)),
-                "state" => b.active.cmp(&a.active),
-                _ => a.code.cmp(&b.code),
-            },
-        );
-        let mut rows = Vec::with_capacity(suppliers.len());
-        for supplier in suppliers {
+        let mut rows = Vec::with_capacity(self.suppliers.len() + self.shared.len());
+        for supplier in &self.suppliers {
             let contact = render(&TwoLineCell {
                 first: supplier.contact_name.as_deref().unwrap_or("—"),
                 second: supplier.email.as_deref().filter(|_| !compact),
@@ -679,40 +789,42 @@ impl Suppliers {
             }
             rows.push(row);
         }
-        let search = self.supplier_list.search.to_lowercase();
-        for party in &self.shared {
-            if !search.is_empty()
-                && !party.code.to_lowercase().contains(&search)
-                && !party.name.to_lowercase().contains(&search)
-            {
-                continue;
+        if self.supplier_list.page == 1 {
+            let search = self.supplier_list.search.to_lowercase();
+            for party in &self.shared {
+                if !search.is_empty()
+                    && !party.code.to_lowercase().contains(&search)
+                    && !party.name.to_lowercase().contains(&search)
+                {
+                    continue;
+                }
+                let href = if party.kind == "person" {
+                    format!("/contacts/{}", party.id)
+                } else {
+                    format!("/companies/{}", party.id)
+                };
+                let link = render(&PartyLink {
+                    kind: &party.kind,
+                    id: party.id,
+                    href: &href,
+                    name: &party.name,
+                })?;
+                rows.push(
+                    FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
+                        .slot("code", Html::text(&party.code))
+                        .slot("name", link)
+                        .slot("contact", Html::text("—"))
+                        .slot("location", Html::text("—"))
+                        .slot("state", Html::text("—")),
+                );
             }
-            let href = if party.kind == "person" {
-                format!("/contacts/{}", party.id)
-            } else {
-                format!("/companies/{}", party.id)
-            };
-            let link = render(&PartyLink {
-                kind: &party.kind,
-                id: party.id,
-                href: &href,
-                name: &party.name,
-            })?;
-            rows.push(
-                FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
-                    .slot("code", Html::text(&party.code))
-                    .slot("name", link)
-                    .slot("contact", Html::text("—"))
-                    .slot("location", Html::text("—"))
-                    .slot("state", Html::text("—")),
-            );
         }
         let reason = if self.can_manage_suppliers {
             "Add the first supplier above."
         } else {
             "Ask your administrator to add suppliers."
         };
-        table(
+        paged_table_events(
             "suppliers-table",
             "Suppliers",
             "suppliers_grid",
@@ -720,26 +832,17 @@ impl Suppliers {
             &self.supplier_list,
             rows,
             self.can_manage_suppliers,
+            &["name", "state", "code"],
+            self.suppliers_total,
             EmptyState::missing("No suppliers yet", reason),
+            "suppliers_page",
+            "suppliers_filters",
         )
     }
 
     fn tax_codes_table(&self) -> Result<Html> {
-        let mut tax_codes: Vec<&TaxCode> = self.tax_codes.iter().collect();
-        sort(
-            &mut tax_codes,
-            &self.tax_code_list,
-            |a: &&TaxCode, b: &&TaxCode, column| match column {
-                "company" => super::company_name(&self.companies, a.company_id)
-                    .cmp(&super::company_name(&self.companies, b.company_id)),
-                "name" => a.name.cmp(&b.name),
-                "rate" => a.rate.cmp(&b.rate),
-                "state" => b.active.cmp(&a.active),
-                _ => a.code.cmp(&b.code),
-            },
-        );
-        let mut rows = Vec::with_capacity(tax_codes.len());
-        for tax_code in tax_codes {
+        let mut rows = Vec::with_capacity(self.tax_codes.len());
+        for tax_code in &self.tax_codes {
             let mut row = FlexRow::new(tax_code.id.to_string())
                 .slot(
                     "company",
@@ -759,7 +862,7 @@ impl Suppliers {
             }
             rows.push(row);
         }
-        table(
+        paged_table_events(
             "tax-codes-table",
             "Tax codes",
             "tax_codes_grid",
@@ -767,10 +870,14 @@ impl Suppliers {
             &self.tax_code_list,
             rows,
             self.can_configure,
+            &["name", "state", "code"],
+            self.tax_codes_total,
             EmptyState::missing(
                 "No tax codes yet",
                 "Order lines without a tax code carry no tax.",
             ),
+            "tax_codes_page",
+            "tax_codes_filters",
         )
     }
 }

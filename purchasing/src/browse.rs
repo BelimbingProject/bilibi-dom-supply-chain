@@ -2,8 +2,8 @@
 //! calls stay capped for agents. These reads authorize the same view
 //! capability and return one page plus the count of every match.
 use crate::{
-    delivery, money, orders, prices, requests, returns, suppliers, DeliveryNotice, GoodsReturn,
-    Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, VIEW,
+    delivery, money, orders, prices, requests, returns, suppliers, tax_codes, DeliveryNotice,
+    GoodsReturn, Order, OrderStatus, PriceAgreement, Purchasing, Request, RequestStatus, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -420,6 +420,50 @@ impl Purchasing {
         let client = db.get().await?;
         prove_companies(&**client, scope, companies, crate::VIEW_REQUESTS).await?;
         browse_requests(&**client, scope, companies, status, browse).await
+    }
+
+    /// Suppliers matching `browse.search` (name or code), ordered by a list
+    /// column, one page at a time. Inactive suppliers are included. Capability
+    /// [`VIEW`].
+    pub async fn browse_suppliers(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        browse: &ListBrowse,
+    ) -> Result<ListPage<crate::Supplier>> {
+        prepare(browse)?;
+        if companies.is_empty() {
+            return Ok(ListPage {
+                rows: vec![],
+                total: 0,
+            });
+        }
+        let client = db.get().await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        suppliers::browse(&**client, scope.tenant(), companies, browse).await
+    }
+
+    /// Tax codes matching `browse.search` (code or name), ordered by a list
+    /// column, one page at a time. Inactive tax codes are included. Capability
+    /// [`VIEW`].
+    pub async fn browse_tax_codes(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        browse: &ListBrowse,
+    ) -> Result<ListPage<crate::TaxCode>> {
+        prepare(browse)?;
+        if companies.is_empty() {
+            return Ok(ListPage {
+                rows: vec![],
+                total: 0,
+            });
+        }
+        let client = db.get().await?;
+        prove_companies(&**client, scope, companies, VIEW).await?;
+        tax_codes::browse(&**client, scope.tenant(), companies, browse).await
     }
 
     /// Purchase returns matching return number, order number or reason.
