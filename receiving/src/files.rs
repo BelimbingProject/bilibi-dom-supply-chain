@@ -3,14 +3,14 @@ use crate::{Receipt, ReceiptFile, ReceiptStatus, MANAGE_RECEIPTS, VIEW};
 use bilibi_agent_api::plans::PlanAuthority;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_media::{
-    AttachmentBatchError, AttachmentSubject, Media, Rules, Subject, SubjectAction, SubjectOwner,
-    UploadRef,
+    AttachmentBatchError, AttachmentCheck, AttachmentSubject, Media, Rules, Subject, SubjectAction,
+    SubjectOwner, UploadRef,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{AccountKind, ProofClient, ProofFuture, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
@@ -196,6 +196,103 @@ impl SubjectOwner for ReceiptMedia {
                 return Ok(());
             }
             self.authorize(client, scope, action, subject_id).await
+        })
+    }
+
+    fn authorize_attachments<'a>(
+        &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
+        scope: &'a Scope,
+        action: SubjectAction,
+        attachments: &'a [AttachmentCheck<'a>],
+    ) -> ProofFuture<'a, Vec<bilibi_media::Result<()>>> {
+        Box::pin(async move {
+            if !matches!(action, SubjectAction::Download | SubjectAction::Inspect) {
+                let mut results = Vec::with_capacity(attachments.len());
+                for attachment in attachments {
+                    results.push(
+                        self.authorize(client, scope, action, attachment.subject_id)
+                            .await
+                            .map_err(bilibi_media::Error::from),
+                    );
+                }
+                return Ok(results);
+            }
+            if scope.actor().kind() != AccountKind::Staff {
+                return Ok((0..attachments.len())
+                    .map(|_| Err(bilibi_media::Error::from(Error::Forbidden)))
+                    .collect());
+            }
+            let public_ids: Vec<&str> = attachments
+                .iter()
+                .map(|attachment| attachment.public_id)
+                .collect();
+            let rows = match client
+                .query(
+                    "SELECT public_id, company_id FROM supply_chain_receiving_receipt_attachments \
+                     WHERE tenant_id=$1 AND public_id=ANY($2)",
+                    &[&scope.tenant(), &public_ids],
+                )
+                .await
+            {
+                Ok(rows) => rows,
+                Err(_) => {
+                    let mut results = Vec::with_capacity(attachments.len());
+                    for attachment in attachments {
+                        results.push(
+                            self.authorize_attachment(
+                                client,
+                                scope,
+                                action,
+                                attachment.subject_id,
+                                attachment.public_id,
+                            )
+                            .await
+                            .map_err(bilibi_media::Error::from),
+                        );
+                    }
+                    return Ok(results);
+                }
+            };
+            let mut found: HashMap<String, i64> = HashMap::with_capacity(rows.len());
+            for row in rows {
+                found.insert(row.get(0), row.get(1));
+            }
+            let mut results = Vec::with_capacity(attachments.len());
+            let mut allowed_companies: HashSet<i64> = HashSet::new();
+            let mut allowed_subjects: HashSet<&str> = HashSet::new();
+            for attachment in attachments {
+                if let Some(&company_id) = found.get(attachment.public_id) {
+                    if !allowed_companies.contains(&company_id) {
+                        match bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
+                            .await
+                        {
+                            Ok(_) => {
+                                allowed_companies.insert(company_id);
+                            }
+                            Err(error) => {
+                                results.push(Err(bilibi_media::Error::from(error)));
+                                continue;
+                            }
+                        }
+                    }
+                    results.push(Ok(()));
+                } else if allowed_subjects.contains(attachment.subject_id) {
+                    results.push(Ok(()));
+                } else {
+                    match self
+                        .authorize(client, scope, action, attachment.subject_id)
+                        .await
+                    {
+                        Ok(()) => {
+                            allowed_subjects.insert(attachment.subject_id);
+                            results.push(Ok(()));
+                        }
+                        Err(error) => results.push(Err(bilibi_media::Error::from(error))),
+                    }
+                }
+            }
+            Ok(results)
         })
     }
 }
@@ -452,11 +549,12 @@ pub(crate) async fn read_states(
         return Ok(out);
     }
     let client = db.get().await?;
-    for file in files {
-        let state = match media
-            .inspect_readable_attachment(&**client, scope, &file.public_id)
-            .await
-        {
+    let public_ids: Vec<&str> = files.iter().map(|file| file.public_id.as_str()).collect();
+    let inspected = media
+        .inspect_readable_attachments(&**client, scope, &public_ids)
+        .await;
+    for (file, result) in files.iter().zip(inspected) {
+        let state = match result {
             Ok(_) => FileReadState::Readable,
             Err(bilibi_media::Error::ScanPending) => FileReadState::Pending,
             Err(
