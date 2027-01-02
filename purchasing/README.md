@@ -828,6 +828,16 @@ notice N was submitted.", names the supplier, the delivery order number and
 the order, and opens the notice. No new role, setting or list of recipients
 exists: give someone the Warehouse job, or that capability, to tell them.
 
+The lookup pages every holder and role candidate, then checks each page of live
+staff with Platform's batched effective-capability and work-target reads
+(`effective_capabilities_in_company_many`, `authorize_work_targets`), keeping
+the same per-account tenant, company, capability, account-state and
+direct-denial rules, the same ascending order and the 500-person limit.
+`fixtures/walkthrough/src/approver_reads.rs` (`BILIBI_ENV=development cargo run
+-p bilibi-supply-chain-walkthrough --bin approver-reads` on a fresh disposable
+database) checks the refused and eligible accounts, the limit, and a changed
+desk or lifted denial across lookups; CI runs it on its own fresh database.
+
 ### Goods received against a notice
 
 A goods receipt may name one delivery notice of its order
