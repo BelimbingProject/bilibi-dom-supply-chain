@@ -238,53 +238,54 @@ async fn holders(
         .await?
         .chunks(PAGE as usize)
     {
-        for account in authentication.live_staff(tx.sql(), scope, page).await? {
-            let effective = bilibi_authz::effective_capabilities_in_company(
-                tx.sql(),
-                scope,
-                account,
-                Some(company),
-            )
-            .await?;
-            if effective.allowed.contains(capability)
-                && (!with_view || effective.allowed.contains(VIEW))
-                && (capability != crate::CONFIRM_DIRECT
-                    || effective.allowed.contains(crate::MANAGE_ORDERS))
-                && reaches(authentication, tx, scope, company, account, capability).await?
-            {
-                people.push(account);
-                if people.len() == MAX_RECIPIENTS {
-                    return Ok(people);
+        let live = authentication.live_staff(tx.sql(), scope, page).await?;
+        if live.is_empty() {
+            continue;
+        }
+        let effective = bilibi_authz::effective_capabilities_in_company_many(
+            tx.sql(),
+            scope,
+            &live,
+            Some(company),
+        )
+        .await?;
+        let eligible: Vec<i64> = live
+            .into_iter()
+            .zip(effective)
+            .filter_map(|(account, effective)| {
+                (effective.allowed.contains(capability)
+                    && (!with_view || effective.allowed.contains(VIEW))
+                    && (capability != crate::CONFIRM_DIRECT
+                        || effective.allowed.contains(crate::MANAGE_ORDERS)))
+                .then_some(account)
+            })
+            .collect();
+        if eligible.is_empty() {
+            continue;
+        }
+        let reached = bilibi_company::authorize_work_targets(
+            tx.sql(),
+            authentication,
+            scope,
+            company,
+            capability,
+            &eligible,
+        )
+        .await?;
+        for (account, result) in eligible.into_iter().zip(reached) {
+            match result {
+                Ok(()) => {
+                    people.push(account);
+                    if people.len() == MAX_RECIPIENTS {
+                        return Ok(people);
+                    }
                 }
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
             }
         }
     }
     Ok(people)
-}
-
-/// Whether `account` can use `capability` for `company`, proved as the
-/// record's page proves its reader.
-async fn reaches(
-    authentication: &Authentication,
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    company: i64,
-    account: i64,
-    capability: &str,
-) -> Result<bool> {
-    let other = match authentication
-        .authenticate(tx.sql(), scope.tenant(), account, String::new())
-        .await
-    {
-        Ok(other) => other,
-        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    match bilibi_company::authorize_work_target(tx.sql(), &other, company, capability).await {
-        Ok(_) => Ok(true),
-        Err(Error::Forbidden | Error::NotFound) => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// Ask those who can actually open and confirm this draft. This is an

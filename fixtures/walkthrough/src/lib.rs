@@ -23,6 +23,7 @@
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
 mod approval_grants;
+mod approver_reads;
 mod attachment_reads;
 mod companies;
 mod enhancements;
@@ -498,6 +499,11 @@ async fn bootstrap(url: &str) -> Result<WalkthroughContext> {
         admin,
         viewer,
     })
+}
+
+/// Only the approver lookup proof, on a fresh database.
+pub async fn run_approver_reads(url: &str) -> Result<()> {
+    approver_reads::run_approver_reads(url).await
 }
 
 /// Only who sees each page's History, on a fresh database.
