@@ -23,6 +23,7 @@
 //! Platform fixture refuses a database that already holds other accounts.
 mod agent;
 mod approval_grants;
+mod attachment_reads;
 mod companies;
 mod enhancements;
 mod fine_prices;
@@ -1776,6 +1777,7 @@ pub async fn run(url: &str) -> Result<()> {
     request_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     return_review::run_proofs(db, &services, &manager, &admin, &viewer).await?;
     receiving::run_two_company_list(db, &services, &manager).await?;
+    attachment_reads::run(db, &services).await?;
     Ok(())
 }
 
